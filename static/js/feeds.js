@@ -26,7 +26,7 @@
   if(!feeds.length){list.append(node('p','暂无自动任务。点击「用 EnGenie 创建自动任务」，提供网页或 API 地址即可开始。','feed-empty'));return;}
   for(const feed of feeds){
    const card=node('section',undefined,'feed-card');card.dataset.feedId=feed.id;
-   const title=node('h2',feed.kb_name);title.translate='no';card.append(title);const link=node('a','打开知识库');link.href='/kb/manage/'+encodeURIComponent(feed.kb)+'/';card.append(link);
+   const title=node('h2',feed.kb_name);title.translate='no';card.append(title);const link=node('a','打开知识库');link.href=(globalThis.APP_BASE||'')+'/kb/manage/'+encodeURIComponent(feed.kb)+'/';card.append(link);
    const documents=feed.ingest_mode==='documents';
    card.append(node('p',(feed.mode==='pull'?'定时采集 · '+feed.cron+' · '+feed.timezone:'外部脚本推送')+' · '+(feed.enabled?'已启用':'已暂停')+' · '+(documents?'每条记录作为文档 · '+feed.items+' 份文档':(feed.write_mode==='upsert'?'覆盖相同 ID':'追加保留历史')+' · '+feed.items+' 条记录'),'feed-meta'));
    if(feed.mode==='pull')card.append(node('p','下次运行：'+date(feed.next_run_at,feed.timezone),'feed-meta'));

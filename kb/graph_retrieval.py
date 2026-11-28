@@ -6,7 +6,7 @@ import logging
 
 from . import keyword_index
 from .models import Document
-from .retriever import get_kb_vectorstore
+from .retriever import get_kb_vectorstore, kb_vectorstore
 
 logger = logging.getLogger(__name__)
 
@@ -31,13 +31,14 @@ def search_document(document: Document, query: str, chunks: list[dict], *,
 
     vector_status = 'ok'
     try:
-        store = get_kb_vectorstore(document.kb.slug)
-        embedding = store.embeddings.embed_query(query)
-        if embedding is None:
-            raise ValueError('查询向量不可用')
-        result = store._collection.query(  # noqa: SLF001 已安装 Chroma 原生支持 ids 与 source 的前置过滤。
-            query_embeddings=[embedding],ids=list(canonical),where={'source':document.original_name},
-            n_results=min(max(limit*3,8),len(canonical)),include=['metadatas'])
+        # 租用：嵌入是远程调用，期间这个库的客户端不能被缓存淘汰关掉
+        with kb_vectorstore(document.kb.slug, opener=get_kb_vectorstore) as store:
+            embedding = store.embeddings.embed_query(query)
+            if embedding is None:
+                raise ValueError('查询向量不可用')
+            result = store._collection.query(  # noqa: SLF001 已安装 Chroma 原生支持 ids 与 source 的前置过滤。
+                query_embeddings=[embedding],ids=list(canonical),where={'source':document.original_name},
+                n_results=min(max(limit*3,8),len(canonical)),include=['metadatas'])
         ids = (result.get('ids') or [[]])[0] or []
         if not ids:
             vector_status = 'empty'

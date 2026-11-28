@@ -46,13 +46,19 @@ def root_kb(kb):
     return kb
 
 
+def _dept_visible(entity, mine):
+    """实体（根库/子库）对部门集合是否可见：主部门命中，或共享部门有交集。"""
+    return entity.department in mine or bool(
+        set(entity.shared_department_names) & mine)
+
+
 def kb_accessible(user,kb):
     if not can_use_kbs(user):return False
     root=root_kb(kb)
     mine=set(user_departments(user))  # 已含「通用」
     if root.visibility=='individual':return root.created_by_id==user.pk
-    if kb.visibility=='individual':return kb.created_by_id==user.pk and (is_global_admin(user) or root.department in mine)
-    return is_global_admin(user) or all(value in mine for value in (root.department,kb.department))
+    if kb.visibility=='individual':return kb.created_by_id==user.pk and (is_global_admin(user) or _dept_visible(root,mine))
+    return is_global_admin(user) or (_dept_visible(root,mine) and _dept_visible(kb,mine))
 
 
 def can_manage_kb(user,kb):
@@ -80,8 +86,15 @@ def _permission_q(user,prefix='',manage=False,admin_all=True):
         if manage and not is_manager(user):return Q(**{path+'pk__in':[]})
         value=Q(**{path+'visibility':'shared'})
         if not (is_global_admin(user) and (manage or admin_all)):
-            value &= Q(**{path+'department__in':write_departments(user)}) if manage \
-                else Q(**{path+'department__in':user_departments(user)})
+            if manage:
+                value &= Q(**{path+'department__in':write_departments(user)})
+            else:
+                # 读可见性 = 主部门 ∪ 共享部门（多选）。pk 子查询避免 M2M 连接的重复行。
+                depts=user_departments(user)
+                readable=KnowledgeBase.objects.filter(
+                    Q(department__in=depts)|Q(shared_departments__name__in=depts)
+                ).values('pk')
+                value &= Q(**{path+'pk__in':readable})
         return value
     top=Q(**{prefix+'parent__isnull':True})&(private(prefix)|shared(prefix))
     parent_private=Q(**{prefix+'parent__isnull':False})&private(prefix+'parent__')

@@ -15,7 +15,7 @@
 </svg>
 <header class="page-head">
   <div class="page-head-main">
-    <a class="page-back" href="/kb/manage/">知识库中心</a>
+    <a class="page-back" href="{{ APP_BASE_PATH }}/kb/manage/">知识库中心</a>
     <h1 data-i18n-preserve-text>{{ kb.name }} <span class="dept-badge" id="kbAccessBadge">{{ kb.access_label }}</span>{% if kb.table_query %} <span class="kb-purpose-badge">表格查询</span>{% endif %}{% if not can_manage %} <span class="ro-badge" title="通用库对所有部门开放：可浏览、可检索、可问答；上传与修改由全局管理员维护">只读</span>{% endif %}{% if not kb.table_query and kb.embedding_label %} <span class="emb-badge"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-sparkles"></use></svg>{{ kb.embedding_label }}</span>{% endif %}</h1>
     <p class="page-desc"><span id="kbDescText"{% if kb.description %} translate="no"{% endif %}>{% if kb.description %}{{ kb.description }}{% else %}（无描述）{% endif %}</span>
       · 文档 <span id="kbDocCount">{{ docs_total }}</span>
@@ -23,9 +23,9 @@
     {% if kb.table_query %}<p class="kb-table-query-help">表格按行保存，支持通过 EnGenie 进行条件查询和统计，不对整张表做向量化。首个非空行为表头，可包含多个 Sheet。</p>{% endif %}
   </div>
   <div class="page-actions">
-    {% if not kb.table_query %}<a class="btn outline" href="/kb/inspection/">检查项提取</a>{% endif %}
+    {% if not kb.table_query %}<a class="btn outline" href="{{ APP_BASE_PATH }}/kb/inspection/">检查项提取</a>{% endif %}
     {% if kb.is_folder %}<a class="btn outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">自动更新数据源</a>{% endif %}
-    {% if not kb.table_query %}{% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="/kb/manage/{{ kb.slug }}/tracker/">配置 AI 提炼字段</a>{% elif kb.tracker.enabled %}<a class="btn outline" id="trkEntry" href="/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}{% endif %}
+    {% if not kb.table_query %}{% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">配置 AI 提炼字段</a>{% elif kb.tracker.enabled %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}{% endif %}
     {% if can_manage %}<button type="button" id="descEditBtn" class="btn outline">编辑知识库</button>{% endif %}
   </div>
 </header>
@@ -125,7 +125,7 @@
       <div class="doc-name">
         <span class="ftype ftype-{{ doc.badge_kind }}" title="文件类型">{{ doc.badge_label }}</span>
         {% if doc.status == 'completed' %}
-        <span class="doc-name-text"><a href="/kb/doc/{{ doc.id }}/html/" target="_blank" rel="noopener"
+        <span class="doc-name-text"><a href="{{ APP_BASE_PATH }}/kb/doc/{{ doc.id }}/html/" target="_blank" rel="noopener"
            title="查看文档（含插图）">{{ doc.original_name }}</a></span>
         {% else %}<span class="doc-name-text">{{ doc.original_name }}</span>{% endif %}
       </div>
@@ -171,7 +171,7 @@
 {% if show_tracker_data %}</details>{% endif %}
 {% endblock %}
 
-{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=2-library-layout" defer></script>
+{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=3-shared-chips" defer></script>
 <script>
 // ── 名称/描述 编辑弹窗（POST kb_rename，AJAX；与全站 fos-dialog 同款）──
 (function(){
@@ -445,40 +445,75 @@ pickDirBtn.addEventListener('click', () => dirInput.click());
 dirInput.addEventListener('change', () => addFiles(dirInput.files));
 
 // 逐个 AJAX 上传（后端单文件接口复用；page_embed 勾选随每个请求）
+// 文件之间留一段间隔：SQLite 同时只有一个写入者，整文件夹一口气 POST 会与
+// 后台入库 worker 的写事务相撞，表现为批量上传里"总有几个失败"（500 database is locked）。
+// 收尾再对失败文件自动重试一次——写锁冲突是瞬时的，重试基本就能过。
+const UPLOAD_GAP_MS = 3000;
+const UPLOAD_RETRY_GAP_MS = 6000;
+const uploadSleep = ms => new Promise(res => setTimeout(res, ms));
+
+async function sendUpload(f, pageEmbed){
+  const fd = new FormData();
+  fd.append('csrfmiddlewaretoken', getCSRFToken());
+  fd.append('file', f);
+  if (pageEmbed) fd.append('page_embed', pageEmbed);
+  const r = await fetch(location.href, {
+    method: 'POST', body: fd,
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  });
+  const ct = r.headers.get('content-type') || '';
+  if (!ct.includes('json')){
+    // 会话过期等 → 服务端 302 到登录页（fetch 跟随拿到 HTML）
+    throw new Error('登录已过期，请刷新页面重新登录');
+  }
+  const data = await r.json();
+  if (data.ok === false) throw new Error(data.message || '上传失败');
+  return data;
+}
+
 uploadForm = document.getElementById('uploadForm');
 uploadForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!pendingFiles.length || uploadBtn.disabled) return;
   uploadBtn.disabled = true;
   const pageEmbed = pageEmbedOpt.checked ? 'on' : '';
-  let okN = 0, failN = 0;
-  for (let i = 0; i < pendingFiles.length; i++){
-    const f = pendingFiles[i];
-    uploadBtn.textContent = `上传中 ${i + 1}/${pendingFiles.length}…`;
+  let okN = 0;
+  const failed = [];            // 待重试的下标
+  const failText = new Map();   // 失败原因（登录过期不重试）
+  const total = pendingFiles.length;
+  for (let i = 0; i < total; i++){
+    if (i){                       // 第 2 个起才等：单文件上传不拖慢
+      setQueueState(i, 'run', `等待 ${Math.round(UPLOAD_GAP_MS / 1000)}s 后上传…`);
+      uploadBtn.textContent = `上传中 1/${total}…（间隔 ${Math.round(UPLOAD_GAP_MS / 1000)}s）`;
+      await uploadSleep(UPLOAD_GAP_MS);
+    }
+    uploadBtn.textContent = `上传中 ${i + 1}/${total}…`;
     setQueueState(i, 'run', '上传中…');
-    const fd = new FormData();
-    fd.append('csrfmiddlewaretoken', getCSRFToken());
-    fd.append('file', f);
-    if (pageEmbed) fd.append('page_embed', pageEmbed);
     try {
-      const r = await fetch(location.href, {
-        method: 'POST', body: fd,
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      });
-      const ct = r.headers.get('content-type') || '';
-      if (!ct.includes('json')){
-        // 会话过期等 → 服务端 302 到登录页（fetch 跟随拿到 HTML）
-        throw new Error('登录已过期，请刷新页面重新登录');
-      }
-      const data = await r.json();
-      if (data.ok === false) throw new Error(data.message || '上传失败');
+      await sendUpload(pendingFiles[i], pageEmbed);
       setQueueState(i, 'done', '已提交');
       okN++;
     } catch (err) {
-      setQueueState(i, 'fail', err.message || '失败');
-      failN++;
+      const why = err.message || '失败';
+      setQueueState(i, 'fail', why);
+      failText.set(i, why);
+      if (!why.includes('登录')) failed.push(i);   // 登录过期重试无用，直接让用户刷新
     }
   }
+  // 失败自动重试一轮（写锁冲突是瞬时的）
+  for (const i of [...failed]){
+    setQueueState(i, 'run', `重试中…（等待 ${Math.round(UPLOAD_RETRY_GAP_MS / 1000)}s）`);
+    await uploadSleep(UPLOAD_RETRY_GAP_MS);
+    try {
+      await sendUpload(pendingFiles[i], pageEmbed);
+      setQueueState(i, 'done', '已提交（重试成功）');
+      okN++;
+      failed.splice(failed.indexOf(i), 1);
+    } catch (err) {
+      setQueueState(i, 'fail', err.message || '失败');
+    }
+  }
+  const failN = failed.length;   // 重试成功的已从列表移除
   if (window.fosToast){
     fosToast(`上传完成：${okN} 个已提交后台处理${failN ? '，' + failN + ' 个失败' : ''}`,
              failN ? 'warn' : 'ok');
@@ -623,7 +658,7 @@ function renderDocRow(d) {
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   let inner = row.querySelector('.doc-main');
   let html = d.status === 'completed'
-    ? `<div class="doc-name">${ftypeBadge(d.name, d.file_type)}<span class="doc-name-text"><a href="/kb/doc/${d.id}/html/" target="_blank" rel="noopener" title="查看文档（含插图）">${esc(d.name)}</a></span></div>`
+    ? `<div class="doc-name">${ftypeBadge(d.name, d.file_type)}<span class="doc-name-text"><a href="{{ APP_BASE_PATH }}/kb/doc/${d.id}/html/" target="_blank" rel="noopener" title="查看文档（含插图）">${esc(d.name)}</a></span></div>`
     : `<div class="doc-name">${ftypeBadge(d.name, d.file_type)}<span class="doc-name-text">${esc(d.name)}</span></div>`;
 
   if (d.status === 'completed') {

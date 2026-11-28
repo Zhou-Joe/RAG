@@ -13,7 +13,7 @@
         controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
-          const response = await fetchImpl('/kb/conv/states/', {cache:'no-store',signal:controller.signal});
+          const response = await fetchImpl((globalThis.APP_BASE||'')+'/kb/conv/states/', {cache:'no-store',signal:controller.signal});
           if (!response.ok) throw new Error('会话状态读取失败');
           const data = await response.json();
           if (paused || version !== epoch) return;
@@ -32,7 +32,7 @@
           if (!row || !row.unread || !row.answer_id) return false;
           const answerId = row.answer_id;
           try {
-            const response = await fetchImpl('/kb/conv/' + encodeURIComponent(thread) + '/read/', {
+            const response = await fetchImpl((globalThis.APP_BASE||'')+'/kb/conv/' + encodeURIComponent(thread) + '/read/', {
               method:'POST', headers:{'X-CSRFToken':csrf(),'Content-Type':'application/x-www-form-urlencoded'},
               body:new URLSearchParams({answer_id:String(answerId)}).toString(),
             });

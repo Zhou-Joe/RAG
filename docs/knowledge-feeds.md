@@ -317,6 +317,9 @@ Playwright's locator and network capabilities follow the [official browser docum
 [locator documentation](https://playwright.dev/python/docs/locators), and [network documentation](https://playwright.dev/python/docs/network).
 New installations should install the project requirements and run `python -m playwright install chromium` on hosts
 without Edge. `FOS_BROWSER_EXECUTABLE` optionally selects an existing browser executable; users do not configure it in normal operation.
+The Docker image ships Debian's Chromium and points `FOS_BROWSER_EXECUTABLE` at it; it also sets `FOS_BROWSER_NO_SANDBOX=1`,
+because the container runs as root and Chromium refuses to start its sandbox there. The build launches the browser once and
+fails if it does not start.
 
 Browser traffic is proxied through bounded HTTP requests with pinned DNS/TLS checks. Private-network requests require
 the administrator opt-in and an approved source origin; link-local/metadata addresses remain blocked. Service workers,

@@ -18,6 +18,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(BASE_DIR / ".env")
 
+# 部署数据根目录：比赛工作站把 /data 挂进容器（唯一可持久化路径）。
+# 本地开发不设 FOS_DATA_DIR → 一切照旧落在项目根。
+DATA_ROOT = Path(os.environ["FOS_DATA_DIR"]) if os.environ.get("FOS_DATA_DIR") else BASE_DIR
+
+# 平台把应用挂在 /uc<NN>/ 下（Caddy 剥前缀后转发）；Django 生成 URL 时带上前缀。
+FORCE_SCRIPT_NAME = os.environ.get("APP_BASE_PATH") or None
+
 LLM_EXTRA_BODY = json.loads(os.environ.get("LLM_EXTRA_BODY", "{}"))
 LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "2048"))
 
@@ -39,6 +46,9 @@ FEED_REPORT_PUBLIC_BASE = _env("FEED_REPORT_PUBLIC_BASE").rstrip("/")
 # Opt in only behind a proxy that strips and sets these headers itself.
 DJANGO_TRUST_PROXY_HEADERS = _env("DJANGO_TRUST_PROXY_HEADERS", "False").lower() in ("1", "true", "yes")
 USE_X_FORWARDED_HOST = DJANGO_TRUST_PROXY_HEADERS
+# MyID 单点登录（accounts/myid.py）：工作站门口登录后应用直接认人，不再有自己的登录页。
+# 挂在 /uc<NN>/ 下（APP_BASE_PATH 有值）即默认开启；本地开发默认关闭，照旧用账号密码。
+MYID_DOOR = _env("AIGAME_MYID", "1" if FORCE_SCRIPT_NAME else "0").lower() in ("1", "true", "yes")
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if DJANGO_TRUST_PROXY_HEADERS else None
 
 INSTALLED_APPS = [
@@ -62,6 +72,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "accounts.myid.MyIDMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
 
@@ -78,6 +89,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "accounts.context.user_department",
+                "fos_rag.context_processors.app_base",
             ],
         },
     },
@@ -89,11 +101,15 @@ ASGI_APPLICATION = "fos_rag.asgi.application"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+        "NAME": DATA_ROOT / "db.sqlite3",
         # 后台线程（文档流水线/追踪表抽取）与请求并发写：WAL 允许读写共存，
-        # busy timeout 把偶发锁竞争从"报错"变成"等待"
+        # busy timeout 把偶发锁竞争从"报错"变成"等待"。
+        # 60s：入库 worker 一跑就是一串写，20s 在批量上传时会被等满（上传 500）。
+        # IMMEDIATE：事务一开始就取写锁。默认的 DEFERRED 在读到一半时别的连接提交过（网页进程
+        # 对上定时调度器），再写就是 WAL 的快照冲突，直接报 database is locked，上面的超时不生效。
         "OPTIONS": {
-            "timeout": 20,
+            "timeout": 60,
+            "transaction_mode": "IMMEDIATE",
             "init_command": "PRAGMA journal_mode=WAL;",
         },
     }
@@ -107,9 +123,10 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
-LOGIN_REDIRECT_URL = "/"
-LOGIN_URL = "/accounts/login/"
-LOGOUT_REDIRECT_URL = "/accounts/login/"
+# 登录跳转也带平台前缀（否则 302 到站点根 → 代理报 "No app is mounted"）
+LOGIN_REDIRECT_URL = (FORCE_SCRIPT_NAME or "") + "/"
+LOGIN_URL = (FORCE_SCRIPT_NAME or "") + "/accounts/login/"
+LOGOUT_REDIRECT_URL = (FORCE_SCRIPT_NAME or "") + "/accounts/login/"
 
 LANGUAGE_CODE = "zh-hans"
 LANGUAGES = [("zh-hans", "简体中文"), ("en", "English")]
@@ -122,12 +139,19 @@ STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 
+# 平台前缀：{% static %} / {{ file.url }} 生成 /uc<NN>/… 地址；
+# 服务路径不变（代理剥前缀后仍按 /static/ 命中）
+STORAGES = {
+    "default": {"BACKEND": "fos_rag.storages.PrefixedFileSystemStorage"},
+    "staticfiles": {"BACKEND": "fos_rag.storages.PrefixedStaticFilesStorage"},
+}
+
 # Windows can register .mjs as text/plain, which browsers reject for modules.
 mimetypes.add_type("application/javascript", ".mjs")
 
 # 用户上传文件
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = DATA_ROOT / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -172,7 +196,7 @@ KB_CHUNK_OVERLAP = int(_env("KB_CHUNK_OVERLAP", "150"))
 KB_TOP_K = int(_env("KB_TOP_K", "5"))
 
 # 数据目录
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = DATA_ROOT / "data"
 CHROMA_ROOT = DATA_DIR / "chroma"       # 每个向量库一个子目录
 MD_ROOT = DATA_DIR / "md"               # OCR 输出的 Markdown
 

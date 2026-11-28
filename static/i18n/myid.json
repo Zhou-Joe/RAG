@@ -1,0 +1,20 @@
+{
+  "messages": {
+    "用 Disney 账号登录": "Sign in with your Disney account",
+    "本系统使用 Disney 账号（MyID）登录，没有单独的用户名和密码。": "This system signs you in with your Disney account (MyID). There is no separate user name or password.",
+    "账号已停用": "Account disabled",
+    "该 Disney 账号对应的账号已被管理员停用。": "The account for this Disney login has been disabled by an administrator.",
+    "如需恢复，请联系本系统的部门管理员。": "To restore it, contact a department administrator of this system.",
+    "查看账号信息，更新姓名。用 Disney 账号（MyID）登录，无需密码。": "View your account and update your name. You sign in with your Disney account (MyID); no password is needed.",
+    "Disney 邮箱（MyID）": "Disney email (MyID)",
+    "Disney 邮箱": "Disney email",
+    "未关联 Disney 邮箱": "No Disney email linked",
+    "原用户名": "Former user name",
+    "本人用这个 Disney 账号（MyID）打开即是此账号，保留原有部门和记录。": "When this person opens the system with this Disney account (MyID), they get this account, with its departments and records kept.",
+    "本人用 Disney 账号（MyID）打开即可使用，无需密码。": "They open the system with their Disney account (MyID); no password is needed.",
+    "first.last@disney.com，可一次粘贴多个": "first.last@disney.com — paste several at once if you like",
+    "搜索姓名、邮箱或部门": "Search name, email or department",
+    "请填写 Disney 邮箱（如 first.last@disney.com）。": "Enter a Disney email (for example first.last@disney.com).",
+    "已用 Disney 账号（MyID）登录，无需密码。": "You are signed in with your Disney account (MyID); no password is needed."
+  }
+}

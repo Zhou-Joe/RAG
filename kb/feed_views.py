@@ -69,8 +69,9 @@ def index(request):
 
 
 @login_required
-@transaction.atomic
 def state(request):
+    # 只读，不加 atomic：事务一律在开始时占写库锁（settings 的 transaction_mode），
+    # 加了这个轮询会排在采集发布后面，等它写完才返回。
     libraries=_managed(request.user)
     feeds=KnowledgeFeed.objects.filter(kb__in=libraries).select_related('kb').order_by('-created_at')
     if request.GET.get('kb'):feeds=feeds.filter(kb__slug=request.GET['kb'])

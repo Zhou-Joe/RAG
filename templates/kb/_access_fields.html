@@ -13,4 +13,27 @@
     {% else %}<input type="hidden" name="department" value="{{ user_department }}"><span class="dept-badge">{{ user_department }}</span>{% endif %}
     {% if not is_global_admin and my_departments and my_departments|length > 1 %}<small>你属于多个部门，部门库可以建到其中任何一个。</small>{% endif %}
   </div>
+  {% if is_global_admin %}
+  <div class="field" data-access-shared><label>共享部门（多选）</label>
+    <input type="hidden" name="shared_departments_present" value="1">
+    <style>
+      .sd-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+      .sd-chip{display:inline-flex;align-items:center;cursor:pointer;user-select:none}
+      .sd-chip input{position:absolute;opacity:0;pointer-events:none}
+      .sd-chip span{font-size:12.5px;padding:5px 12px;border-radius:999px;white-space:nowrap;
+        border:1px solid var(--rule);background:var(--surface);color:var(--mute);
+        transition:all .14s ease}
+      .sd-chip:hover span{border-color:var(--brand);color:var(--brand)}
+      .sd-chip input:checked + span{background:var(--brand-soft);border-color:var(--brand);color:var(--brand);font-weight:600}
+      .sd-chip input:checked + span::before{content:"✓ "}
+      .sd-chip input:focus-visible + span{outline:2px solid var(--brand);outline-offset:1px}
+    </style>
+    <div class="sd-chips">
+      {% for d in departments %}{% if d != '通用' %}
+        <label class="sd-chip"><input type="checkbox" name="shared_departments" value="{{ d }}"{% if d in kb_shared %} checked{% endif %}><span>{{ d }}</span></label>
+      {% endif %}{% endfor %}
+    </div>
+    <small>点亮后这些部门也能**查看/检索**本库；上传与管理仍限主部门。「通用」= 全员可见，无需点亮。</small>
+  </div>
+  {% endif %}
 </div>

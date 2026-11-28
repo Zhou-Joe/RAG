@@ -141,7 +141,7 @@ class SpreadsheetRowsTests(TestCase):
         doc = self.document()
         import_spreadsheet_document(doc)
         with patch('kb.spreadsheet_rows.MAX_ROWS', 2):
-            with self.assertRaisesMessage(ValueError, '超过 100000 行'):
+            with self.assertRaisesMessage(ValueError, '超过 2 行'):
                 import_spreadsheet_document(doc)
         self.assertEqual(doc.tracker_rows.count(), 2)
         Path(doc.file.path).write_bytes(b'Header only\n')

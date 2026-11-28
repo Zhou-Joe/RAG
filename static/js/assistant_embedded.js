@@ -1,13 +1,10 @@
 (()=>{
  'use strict';if(window.parent===window)return;
- const user=document.currentScript.dataset.user,input=document.getElementById('input'),send=document.getElementById('sendBtn'),stop=document.getElementById('stopBtn');
+ const user=document.currentScript.dataset.user,input=document.getElementById('input'),stop=document.getElementById('stopBtn');
  const draftKey='rag-assistant-draft-'+user,post=data=>parent.postMessage(data,location.origin);
  const visible=node=>node.getClientRects().length&&!node.disabled&&!node.closest('[inert]');
  const focusables=()=>[...document.querySelectorAll('button,input,textarea,a[href],[tabindex="0"]')].filter(visible);
- const icon='<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg>';
- send.innerHTML=icon;send.setAttribute('aria-label','发送');send.title='发送';
- stop.innerHTML='<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>';stop.setAttribute('aria-label','停止回答');stop.title='停止回答';
- stop.classList.remove('outline');stop.classList.add('primary');
+ // 发送 / 停止的图标在页面模板里（直接打开 ?embed=1 时也要有），这里不再注入
  input.placeholder='向 EnGenie 提问…';input.setAttribute('aria-label','向 EnGenie 提问');
  try{if(!input.value)input.value=sessionStorage.getItem(draftKey)||'';}catch(_){}
  input.dispatchEvent(new Event('input'));

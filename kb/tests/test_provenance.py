@@ -205,11 +205,8 @@ class AnnotateAndEvidenceTests(TestCase):
         self.assertEqual(c.get("/kb/evidence/ev-chunk-1/page.png").status_code, 404)
 
     def test_page_png_renders_pdf(self):
-        import pymupdf
-        buf = pymupdf.open()
-        for _ in range(6):
-            buf.new_page()
-        pdf_bytes = buf.tobytes()
+        from kb.tests.pdf_samples import build_pdf
+        pdf_bytes = build_pdf([{} for _ in range(6)])
         with tempfile.TemporaryDirectory() as td:
             with override_settings(MEDIA_ROOT=Path(td)):
                 self.doc.file.save("ev.pdf", ContentFile(pdf_bytes))
@@ -229,6 +226,26 @@ class AnnotateAndEvidenceTests(TestCase):
                 for page in ("0", "5", "-1", "abc"):
                     response = c.get("/kb/evidence/ev-chunk-1/page.png", {"page": page})
                     self.assertIn(response.status_code, (400, 404))
+
+    def test_page_png_that_does_not_render_is_reported_with_its_cause(self):
+        from django.test import Client
+        from kb.pdf_pages import PdfError
+        from kb.tests.pdf_samples import build_pdf
+        with tempfile.TemporaryDirectory() as td:
+            with override_settings(MEDIA_ROOT=Path(td)):
+                self.doc.file.save("ev.pdf", ContentFile(build_pdf([{} for _ in range(6)])))
+                admin = get_user_model().objects.create_user(
+                    username="ev-admin5", password="pw", is_staff=True, is_superuser=True)
+                c = Client()
+                c.force_login(admin)
+                failure = PdfError("Failed to load page.")
+                with patch("kb.pdf_pages.render_page_png", side_effect=failure), \
+                        self.assertLogs("kb.views", level="WARNING") as logs:
+                    response = c.get("/kb/evidence/ev-chunk-1/page.png?page=4")
+                self.assertEqual(response.status_code, 500)
+                self.assertEqual(logs.output[0].splitlines()[0],
+                                 "WARNING:kb.views:证据页渲染失败 chunk=ev-chunk-1 page=4: PdfError: Failed to load page.")
+                self.assertIs(logs.records[0].exc_info[1], failure)
 
 
 class PageEmbedTests(TestCase):
@@ -267,13 +284,11 @@ class PageEmbedTests(TestCase):
         self.assertEqual(items[1][0].metadata["page"], 1)
 
     def test_render_page_jpeg(self):
-        import pymupdf
         from kb.pipeline import _render_page_jpeg
+        from kb.tests.pdf_samples import build_pdf
         import tempfile
-        buf = pymupdf.open()
-        buf.new_page()  # 默认 595x842
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
-            f.write(buf.tobytes())
+            f.write(build_pdf([{}]))  # 默认 595x842
             path = f.name
         raw = _render_page_jpeg(Path(path), 0)
         self.assertTrue(raw and raw[:2] == b"\xff\xd8")  # JPEG magic

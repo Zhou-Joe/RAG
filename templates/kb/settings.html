@@ -365,7 +365,7 @@ document.addEventListener('click', async (e) => {
       fd.set('csrfmiddlewaretoken', CSRF);
       fd.set('target', target);
       let data;
-      try { data = await fetchJSON('/kb/settings/test/', {method:'POST', body:fd}); }
+      try { data = await fetchJSON((window.APP_BASE||'')+'/kb/settings/test/', {method:'POST', body:fd}); }
       catch (ex) { pending.textContent = (CAT_LABEL[target] || target) + '：请求失败 ' + ex; continue; }
       let html = '';
       for (const [k, v] of Object.entries(data.results || {})){

@@ -111,7 +111,10 @@
     const viewport = element(document, 'div', 'chat-table-viewport'); viewport.id = id;
     const preview = element(document, 'button', 'chat-kb-image-preview'); preview.type = 'button';
     const image = document.createElement('img');
-    image.src = url; image.loading = 'lazy'; image.decoding = 'async';
+    // 服务端给的是不带挂载前缀的站内地址；平台把应用挂在 /uc<NN>/ 下（规则 6），
+    // 不补前缀浏览器会按站点根去请求，落到代理的「No app is mounted at this path」
+    const src = (globalThis.APP_BASE||'') + url;
+    image.src = src; image.loading = 'lazy'; image.decoding = 'async';
     image.alt = labels.image + ': ' + chip.title + (page ? ' (' + page + ')' : '');
     const unavailable = element(document, 'span', 'chat-kb-image-unavailable', labels.unavailable);
     unavailable.hidden = true; unavailable.setAttribute('role', 'status');
@@ -137,7 +140,7 @@
     caption.appendChild(source);
     if (page) caption.appendChild(element(document, 'span', 'chat-kb-image-page', page));
     const original = element(document, 'a', 'chat-kb-image-original', labels.original);
-    original.href = url; original.target = '_blank'; original.rel = 'noopener'; caption.appendChild(original);
+    original.href = src; original.target = '_blank'; original.rel = 'noopener'; caption.appendChild(original);
     header.appendChild(title); header.appendChild(toggle); preview.appendChild(image); preview.appendChild(unavailable);
     viewport.appendChild(preview); card.appendChild(header); card.appendChild(viewport); card.appendChild(caption);
     update(); return card;
@@ -149,11 +152,11 @@
     if (kind === 'tracker') {
       name = string(group.items.find(item => item.kb_name)?.kb_name || first.kb_slug);
       chip = element(document, 'a', 'cite-chip chat-source-chip');
-      chip.href = '/kb/manage/' + encodeURIComponent(string(first.kb_slug)) + '/';
+      chip.href = (globalThis.APP_BASE||'')+'/kb/manage/' + encodeURIComponent(string(first.kb_slug)) + '/';
     } else if (kind === 'graph') {
       name = string(first.source || first.label || labels.graph);
       chip = element(document, 'a', 'cite-chip chat-source-chip');
-      chip.href = '/kb/graph/fact/' + encodeURIComponent(string(first.relation_id)) + '/?v=' + encodeURIComponent(string(first.fact_digest));
+      chip.href = (globalThis.APP_BASE||'')+'/kb/graph/fact/' + encodeURIComponent(string(first.relation_id)) + '/?v=' + encodeURIComponent(string(first.fact_digest));
     } else {
       name = string(first.source || labels.document);
       if (chunks.length) {
@@ -164,7 +167,7 @@
         const highlights = uniqueValues(group.items, 'highlights').filter(value => typeof value === 'string' && value.length >= 3).slice(0, 12);
         const selected = uniqueValues(group.items, 'selected_chunk_ids').filter(value => typeof value === 'string').slice(0, 16);
         const query = selected.map(value => 'chunk=' + encodeURIComponent(value)).concat(highlights.map(value => 'h=' + encodeURIComponent(value))).join('&');
-        chip.href = '/kb/doc/' + encodeURIComponent(string(first.doc_id)) + '/slices/' + (query ? '?' + query : '');
+        chip.href = (globalThis.APP_BASE||'')+'/kb/doc/' + encodeURIComponent(string(first.doc_id)) + '/slices/' + (query ? '?' + query : '');
       }
     }
     if (chip.tagName.toLowerCase() === 'a') { chip.target = '_blank'; chip.rel = 'noopener'; }

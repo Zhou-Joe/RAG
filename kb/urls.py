@@ -2,7 +2,7 @@
 from django.contrib.auth.decorators import login_required
 from django.urls import path
 
-from . import graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
+from . import restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
 from . import report_views, analysis_exports
 
@@ -62,6 +62,8 @@ urlpatterns = [
 
     # 文档查看（所有登录用户）
     path("doc/<uuid:doc_id>/html/", views.document_html, name="document_html"),
+    # 文档查看页右侧的原文页（0 基页码）
+    path("doc/<uuid:doc_id>/page/<int:number>.jpg", views.document_page, name="document_page"),
     path("doc/<uuid:doc_id>/slices/", views.document_slices, name="document_slices"),
     path("doc/<uuid:doc_id>/img/<str:name>", views.doc_image, name="doc_image"),
 
@@ -71,6 +73,7 @@ urlpatterns = [
 
     # 站点配置（仅 staff）
     path("settings/", views.site_settings, name="settings"),
+    path("restore/", restore.restore_view, name="restore"),
     path("settings/test/", views.settings_test, name="settings_test"),
     path("eval/", views.eval_panel, name="eval_panel"),
 

@@ -71,8 +71,8 @@
         <button class="chat-attach-button" id="chatAttachBtn" type="button" aria-label="添加照片或文件" title="可添加照片或文件，仅用于本次对话；最多 5 个，每个 10 MB，总计 25 MB。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 12 5.8-5.8a3 3 0 0 1 4.2 4.2l-8.1 8.1a5 5 0 0 1-7.1-7.1L12 3.3a1 1 0 0 1 1.4 1.4L5.3 12.8a3 3 0 0 0 4.2 4.2l8.1-8.1a1 1 0 0 0-1.4-1.4L10.4 13a1 1 0 0 0 1.4 1.4l4.1-4.1"/></svg></button>
         <input type="file" id="chatAttachmentPicker" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.txt,.md,.csv,.tsv,.xlsx,.xlsm" multiple hidden>
         <textarea id="input" rows="1"></textarea>
-        <button class="btn primary" id="sendBtn">发送</button>
-        <button class="btn outline" id="stopBtn" type="button" style="display:none" hidden>停止回答</button>
+        <button class="btn primary" id="sendBtn" aria-label="发送" title="发送"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg></button>
+        <button class="btn primary" id="stopBtn" type="button" aria-label="停止回答" title="停止回答" style="display:none" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg></button>
         <p class="chat-attachment-error" id="chatAttachmentError" role="alert" hidden></p>
       </div>
       <div class="composer-hint">Enter 发送 · Shift+Enter 换行</div>
@@ -84,20 +84,20 @@
 {% block scripts %}
 <script src="{% static 'js/vendor/marked.min.js' %}"></script>
 <script src="{% static 'js/vendor/purify.min.js' %}"></script>
-<script src="{% static 'js/evidence_panel.js' %}?v=2-citation-navigation"></script>
+<script src="{% static 'js/evidence_panel.js' %}?v=20261124-pdfium"></script>
 <script src="{% static 'js/chat_input.js' %}"></script>
 <script src="{% static 'js/interactive_table.js' %}?v=1"></script>
 <script src="{% static 'js/extended_visualizations.js' %}?v=1"></script>
-<script src="{% static 'js/report_chart_runtime.js' %}?v=20261115-presentation"></script>
-<script src="{% static 'js/chat_visualizations.js' %}?v=20261115-presentation"></script>
+<script src="{% static 'js/report_chart_runtime.js' %}?v=20261117-values"></script>
+<script src="{% static 'js/chat_visualizations.js' %}?v=20261117-label"></script>
 <script src="{% static 'js/chat_table_cards.js' %}?v=2-expanded-tables"></script>
-<script src="{% static 'js/chat_citations.js' %}?v=4-value-only"></script>
+<script src="{% static 'js/chat_citations.js' %}?v=20261126-imagebase"></script>
 <script src="{% static 'js/chat_attachments.js' %}?v=1"></script>
 <script src="{% static 'js/chat_stream.js' %}?v=20261113-attachments"></script>
 <script src="{% static 'js/tool_disclosure.js' %}?v=20261115-presentation"></script>
 <script src="{% static 'js/assistant_activity.js' %}?v=5-extended-visuals"></script>
-<script src="{% static 'js/chat_recovery.js' %}?v=20260921"></script>
-<script src="{% static 'js/conversation_badges.js' %}?v=1"></script>
+<script src="{% static 'js/chat_recovery.js' %}?v=20261117-basepath"></script>
+<script src="{% static 'js/conversation_badges.js' %}?v=20261117-basepath"></script>
 <script src="{% static 'js/vendor/jspdf.umd.min.js' %}" defer></script>
 <script src="{% static 'js/vendor/jspdf.plugin.autotable.min.js' %}" defer></script>
 <script>
@@ -634,7 +634,7 @@ except ImportError:
       reportBack.error = String(e && (e.stack || e.message) || e);
     } finally {
       if (reportBack.aid){
-        fetch('/kb/analysis/report/', {
+        fetch((window.APP_BASE||'')+'/kb/analysis/report/', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json',
                      'X-CSRFToken': getCSRFToken(),
@@ -822,7 +822,7 @@ except ImportError:
     btn.dataset.deleting = '1';
     btn.disabled = true;
     try {
-      const resp = await fetch('/kb/conv/' + encodeURIComponent(thread) + '/delete/', {
+      const resp = await fetch((window.APP_BASE||'')+'/kb/conv/' + encodeURIComponent(thread) + '/delete/', {
         method: 'POST',
         headers: { 'X-CSRFToken': getCSRFToken(), 'X-Requested-With': 'XMLHttpRequest' },
       });
@@ -992,7 +992,7 @@ except ImportError:
       if (c.kind === 'graph' && c.relation_id && c.fact_digest) {
         const link = document.createElement('a');
         link.className = 'cite-chip'; link.target = '_blank'; link.rel = 'noopener';
-        link.href = '/kb/graph/fact/' + encodeURIComponent(c.relation_id) + '/?v=' + encodeURIComponent(c.fact_digest);
+        link.href = (window.APP_BASE||'')+'/kb/graph/fact/' + encodeURIComponent(c.relation_id) + '/?v=' + encodeURIComponent(c.fact_digest);
         link.textContent = '◇ ' + (c.source || '图谱原始依据').slice(0, 45);
         link.title = c.label || '查看已核对的关系与原始来源';
         row.appendChild(link); shown++; return;
@@ -1028,7 +1028,7 @@ except ImportError:
         const a = document.createElement('a');
         a.className = 'cite-chip';
         a.target = '_blank'; a.rel = 'noopener';
-        const base = '/kb/doc/' + encodeURIComponent(c.doc_id) + '/slices/';
+        const base = (window.APP_BASE||'')+'/kb/doc/' + encodeURIComponent(c.doc_id) + '/slices/';
         const hls = (c.highlights || []).filter(h => h && h.length >= 3).slice(0, 12);
         const selected = (c.selected_chunk_ids || []).filter(id => typeof id === 'string').slice(0, 16);
         const qs = selected.map(id => 'chunk=' + encodeURIComponent(id)).concat(hls.map(h => 'h=' + encodeURIComponent(h))).join('&');
@@ -1106,7 +1106,7 @@ except ImportError:
     let turnCitations = [];  // 本轮检索的来源出处（citations 事件累积）
     messages.scrollTop = messages.scrollHeight;
 
-    const url = '/kb/stream/';
+    const url = (window.APP_BASE||'')+'/kb/stream/';
     const body = hasAttachments ? FosChatAttachments.buildBody(text, submittedThread, uploadBatch) : new URLSearchParams({
       message: text,
       thread_id: submittedThread,
@@ -1285,5 +1285,5 @@ except ImportError:
   });
 })();
 </script>
-{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261107-arrival" data-user="{{ user.pk }}" defer></script>{% endif %}
+{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261124-sendicon" data-user="{{ user.pk }}" defer></script>{% endif %}
 {% endblock %}

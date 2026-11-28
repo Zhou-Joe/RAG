@@ -1,19 +1,44 @@
 {% extends "kb/_base.html" %}
+{% load static %}
 {% block title %}{{ doc.original_name }} · 文档查看{% endblock %}
 
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
-    <a class="page-back" translate="no" href="/kb/manage/{{ doc.kb.slug }}/">{{ doc.kb.name }}</a>
+    <a class="page-back" translate="no" href="{{ APP_BASE_PATH }}/kb/manage/{{ doc.kb.slug }}/">{{ doc.kb.name }}</a>
     <h1 class="dv-title" translate="no" title="{{ doc.original_name }}">{{ doc.original_name }}</h1>
   </div>
+  {% if page_count %}<button type="button" class="btn sm outline doc-pages-toggle" data-doc-pages-toggle aria-pressed="true" title="显示或收起右侧的原文页">原文页</button>{% endif %}
 </header>
 
 {% if doc.status == 'superseded' %}<p class="fos-sub">此文档是历史版本，已不参与当前检索。</p>{% endif %}
 {% if feed_record %}<p class="fos-sub">自动更新数据源：{{ feed_record.feed.name }}{% if feed_record.upstream_updated_at %} · 上游更新时间：{{ feed_record.upstream_updated_at }}{% endif %}{% if feed_record.source_url %} · <a href="{{ feed_record.source_url }}" target="_blank" rel="noopener noreferrer">查看原始报告</a>{% endif %}</p>{% endif %}
 
 {% if html_body %}
+{% if page_count %}
+{# 左边是识别出的正文，右边是原 PDF 页。正文里每个版面块的开头有 span.doc-pg 页码锚点（kb/doc_pages.py）。 #}
+<div class="doc-split" data-doc-pages data-page-url="{{ APP_BASE_PATH }}/kb/doc/{{ doc.id }}/page/" data-page-count="{{ page_count }}">
+  <div class="doc-viewer" id="docViewer">{{ html_body|safe }}</div>
+  <aside class="doc-pages" aria-label="原文页">
+    <div class="doc-pages-bar">
+      <button type="button" class="doc-pages-nav" data-page-prev aria-label="上一页">‹</button>
+      <span class="doc-pages-num" translate="no"><b data-page-current>1</b> / {{ page_count }}</span>
+      <button type="button" class="doc-pages-nav" data-page-next aria-label="下一页">›</button>
+      <button type="button" class="doc-pages-follow" data-page-follow aria-pressed="true" title="滚动正文时，原文页跟着翻到正在看的那一页">跟随</button>
+      <button type="button" class="doc-pages-hide" data-doc-pages-hide aria-label="收起原文页">收起</button>
+    </div>
+    <div class="doc-pages-scroll" data-page-scroll tabindex="0" aria-label="原文页，可用左右方向键翻页">
+      <div class="doc-pages-stage" data-page-stage>
+        <img class="doc-pages-img" data-page-image alt="原文页" decoding="async">
+        <div class="doc-pages-box" data-page-box hidden></div>
+      </div>
+      <div class="doc-pages-note" data-page-note>正在打开原文页…</div>
+    </div>
+  </aside>
+</div>
+{% else %}
 <div class="doc-viewer" id="docViewer">{{ html_body|safe }}</div>
+{% endif %}
 {% else %}
 <div class="fos-tag" style="margin-top:18px">
   <div class="th warn">⚠ 暂无内容 NOTICE<span class="stamp">空</span></div>
@@ -23,6 +48,7 @@
 {% endblock %}
 
 {% block scripts %}
+{% if page_count %}<script src="{% static 'js/doc_pages.js' %}?v=20261127-docpages2" defer></script>{% endif %}
 {{ highlights|json_script:"hl-data" }}
 <script>
 /* 来源出处批量高亮：根据 ?h= 携带的多个文本片段，在正文里逐个做

@@ -34,7 +34,9 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*|[\u4e00-\u9fff\u3400
 
 
 def _db_path() -> Path:
-    d = Path(settings.BASE_DIR) / "data"
+    # DATA_DIR（部署时 = /data/data，随 /data 卷持久化；旧写法 BASE_DIR/data
+    # 在容器里落在镜像内，重部署即丢，且与备份包 data/keyword.db 布局不符）
+    d = Path(settings.DATA_DIR)
     d.mkdir(parents=True, exist_ok=True)
     return d / "keyword.db"
 

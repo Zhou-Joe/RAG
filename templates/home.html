@@ -145,7 +145,7 @@
           <input id="homeQ" type="text" maxlength="500" aria-label="问题">
           <button class="go" type="submit">提问</button>
         </form>
-        <div class="home-alt">完整会话与历史，去 <a href="/kb/ask/">检索</a> · 管理文档，去 <a href="/kb/manage/">知识库中心</a></div>
+        <div class="home-alt">完整会话与历史，去 <a href="{{ APP_BASE_PATH }}/kb/ask/">检索</a> · 管理文档，去 <a href="{{ APP_BASE_PATH }}/kb/manage/">知识库中心</a></div>
       </div>
       <div class="home-stats">
         <div class="st"><div class="n">{{ kb_count }}</div><div class="l">知识库</div></div>
@@ -181,7 +181,7 @@
 <script src="{% static 'js/vendor/marked.min.js' %}"></script>
 <script src="{% static 'js/vendor/purify.min.js' %}"></script>
 <script src="{% static 'js/chat_stream.js' %}?v=20260921"></script>
-<script src="{% static 'js/chat_recovery.js' %}?v=20260921"></script>
+<script src="{% static 'js/chat_recovery.js' %}?v=20261117-basepath"></script>
 <script>
 
 // ── 提问框占位：逐字打出示例问题（聚焦或已有输入时停住） ──
@@ -246,7 +246,7 @@
         stop.onclick = async () => { stop.disabled = true; try { await FosAnswerRecovery.stop(threadId, csrf()); } catch(error) { status.textContent = error.message; stop.disabled = false; } };
         log.appendChild(stop);
       }
-      const link = document.createElement('a'); link.href = '/kb/ask/?conv=' + encodeURIComponent(threadId); link.textContent = '打开完整会话与出处'; log.appendChild(link);
+      const link = document.createElement('a'); link.href = (window.APP_BASE||'')+'/kb/ask/?conv=' + encodeURIComponent(threadId); link.textContent = '打开完整会话与出处'; log.appendChild(link);
     }, onError(error) {
       busy = false; log.hidden = false;
       const terminal = [401,403,404].includes(error.status);
@@ -270,7 +270,7 @@
   function submitQ(){
     const text = input.value.trim();
     if (!text || busy) return;
-    if (!AUTHED) { location.href = '/accounts/login/?next=/'; return; }
+    if (!AUTHED) { location.href = (window.APP_BASE||'')+'/accounts/login/?next='+encodeURIComponent((window.APP_BASE||'')+'/'); return; }
     input.value = '';
     if (!threadId) threadId = 'home-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     FosAnswerRecovery.remember(recoveryKey, threadId);
@@ -378,7 +378,7 @@
           log.scrollTop = log.scrollHeight;
       }});
       activeStream = stream;
-      await stream.run('/kb/stream/', {method: 'POST', body: fd});
+      await stream.run((window.APP_BASE||'')+'/kb/stream/', {method: 'POST', body: fd});
       answerEl.classList.remove('thinking');
       Object.values(toolRows).forEach(markDone);
       render();
@@ -396,7 +396,7 @@
           // 查询串必须以 ? 开头——此前漏掉导致 /slices/h=…&h=… 变路径段 → 404
           const hls = (c.highlights || []).filter(h => h && h.length >= 3).slice(0, 12);
           const qs = hls.map(h => 'h=' + encodeURIComponent(h)).join('&');
-          a.href = '/kb/doc/' + encodeURIComponent(c.doc_id) + '/slices/' + (qs ? '?' + qs : '');
+          a.href = (window.APP_BASE||'')+'/kb/doc/' + encodeURIComponent(c.doc_id) + '/slices/' + (qs ? '?' + qs : '');
           let name = (c.source || '文档').replace(/\.[^.]+$/, '');
           a.textContent = name.slice(0, 22);
           row.appendChild(a);

@@ -130,7 +130,7 @@
       if(run?.counts?.warnings)card.append(el('p','cx-badge is-warning',`${run.counts.warnings} 条记录已保留原文，请在${documentMode?'文档':'追踪表'}查看采集提示。`));
       const actions = el('div', 'cx-actions');
       const again=el('button','btn primary','继续与 EnGenie 调整任务');again.type='button';again.dataset.cxContinue=job.id;actions.append(again);
-      const link = el('a', 'btn outline', '查看数据源'); link.href = '/kb/feeds/'; actions.append(link); card.append(actions);
+      const link = el('a', 'btn outline', '查看数据源'); link.href = (globalThis.APP_BASE||'')+'/kb/feeds/'; actions.append(link); card.append(actions);
       if(ingestMode(job)==='documents'&&job.kb_url){const library=el('a','btn outline','查看文档与 AI 提炼');library.href=job.kb_url;actions.prepend(library);}
       else if(job.tracker_url){const table=el('a','btn outline','打开追踪表');table.href=job.tracker_url;actions.prepend(table);}
       card.append(el('p','cx-note','此任务的对话与 AI 上下文会保留。以后可从「自动更新」页面继续修改；新方案经你确认后才替换当前脚本。'));

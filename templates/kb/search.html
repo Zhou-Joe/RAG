@@ -41,7 +41,7 @@
           <td class="sr-snip">{{ r.snippet }}</td>
           <td>
             {% if r.doc_id %}
-            <a class="btn sm outline" href="/kb/doc/{{ r.doc_id }}/html/" target="_blank">查看</a>
+            <a class="btn sm outline" href="{{ APP_BASE_PATH }}/kb/doc/{{ r.doc_id }}/html/" target="_blank">查看</a>
             {% endif %}
           </td>
         </tr>
@@ -114,7 +114,7 @@ async function doSearch(query){
   searchStatus.innerHTML = '<span class="spinner"></span>搜索中…';
 
   try {
-    const url = '/kb/search/?q=' + encodeURIComponent(query);
+    const url = (window.APP_BASE||'')+'/kb/search/?q=' + encodeURIComponent(query);
     const resp = await fetch(url, {
       headers: { 'X-Requested-With': 'XMLHttpRequest' }
     });
@@ -140,7 +140,7 @@ async function doSearch(query){
       + '</tr></thead><tbody>';
 
     data.results.forEach(function(r, i){
-      const viewLink = r.doc_id ? '<a class="btn sm outline" href="/kb/doc/' + r.doc_id + '/html/" target="_blank">查看</a>' : '';
+      const viewLink = r.doc_id ? '<a class="btn sm outline" href="{{ APP_BASE_PATH }}/kb/doc/' + r.doc_id + '/html/" target="_blank">查看</a>' : '';
       html += '<tr>'
         + '<td class="sr-idx">' + (i + 1) + '</td>'
         + '<td class="sr-doc" title="' + escapeHtml(r.doc_name) + '">' + escapeHtml((r.doc_name||'').slice(0,20)) + '</td>'

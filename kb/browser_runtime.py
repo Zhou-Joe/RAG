@@ -166,6 +166,22 @@ class ResourceTransport:
         for client in clients:client.close()
 
 
+def running_as_root()->bool:
+    return os.name!='nt' and hasattr(os,'geteuid') and os.geteuid()==0
+
+
+def launch_options()->dict:
+    """启动浏览器的参数：FOS_BROWSER_EXECUTABLE 优先，Windows 上用自带的 Edge，否则用 Playwright 自带的 Chromium。"""
+    options={'headless':True,'args':['--disable-background-networking','--disable-component-update','--disable-default-apps','--force-webrtc-ip-handling-policy=disable_non_proxied_udp']}
+    edge=Path(os.environ.get('PROGRAMFILES(X86)','C:/Program Files (x86)'))/'Microsoft/Edge/Application/msedge.exe'
+    executable=os.environ.get('FOS_BROWSER_EXECUTABLE','')
+    if executable:options['executable_path']=executable
+    elif os.name=='nt' and edge.exists():options['channel']='msedge'
+    # 容器里以 root 运行，Chromium 不肯带沙箱启动；FOS_BROWSER_NO_SANDBOX=1 也可以明确指定。
+    if os.environ.get('FOS_BROWSER_NO_SANDBOX')=='1' or running_as_root():options['args'].append('--no-sandbox')
+    return options
+
+
 class BrowserSession:
     """独立事件循环中的真实浏览器，避免与模型的异步流互相阻塞。"""
     def __init__(self,*,approved_urls,headers=None,credential_origin=None,login=None,credential_profiles=None,allow_private=False,screenshot_path=None,checkpoint=None,timezone='Asia/Shanghai',fetcher=None):
@@ -220,12 +236,7 @@ class BrowserSession:
         if self.page:return
         from playwright.async_api import async_playwright
         self.playwright=await async_playwright().start()
-        options={'headless':True,'args':['--disable-background-networking','--disable-component-update','--disable-default-apps','--force-webrtc-ip-handling-policy=disable_non_proxied_udp']}
-        edge=Path(os.environ.get('PROGRAMFILES(X86)','C:/Program Files (x86)'))/'Microsoft/Edge/Application/msedge.exe'
-        executable=os.environ.get('FOS_BROWSER_EXECUTABLE','')
-        if executable:options['executable_path']=executable
-        elif os.name=='nt' and edge.exists():options['channel']='msedge'
-        self.browser=await self.playwright.chromium.launch(**options)
+        self.browser=await self.playwright.chromium.launch(**launch_options())
         self.context=await self.browser.new_context(viewport={'width':1440,'height':1050},locale='en-US',timezone_id=self.zone,service_workers='block',accept_downloads=False)
         self.context.set_default_timeout(8000);self.context.set_default_navigation_timeout(25000)
         await self.context.route('**/*',self._route)

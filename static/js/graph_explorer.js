@@ -36,7 +36,7 @@
       inspector.replaceChildren(element('p', '正在加载关系与原文…', 'graph-inspector-hint'));
       try {
         const query = new URLSearchParams({kb:parameters().get('kb') || ''});
-        const result = await read('/kb/graph/relation/' + encodeURIComponent(id) + '/?' + query, detailRequest.signal);
+        const result = await read((globalThis.APP_BASE||'')+'/kb/graph/relation/' + encodeURIComponent(id) + '/?' + query, detailRequest.signal);
         if (!disposed && ticket === detailSequence) inspector.innerHTML = result.html;
       } catch (error) {
         if (!disposed && ticket === detailSequence && error.name !== 'AbortError') inspector.replaceChildren(element('p', error.message));

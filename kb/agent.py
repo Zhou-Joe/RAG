@@ -753,7 +753,11 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
 - 把检索到的数据作为字面量写进代码，例如：df = pd.DataFrame([...])。沙箱里【没有】用户本地文件或任何输入文件——禁止 pd.read_excel/read_csv 去读本地路径，数据一律来自检索结果构造的 DataFrame。
 - **字符串引号安全**：中文/英文字符串内部若含双引号，用单引号定义该字符串，或用「」代替内部双引号。绝对禁止在 "..." 字符串内部出现未转义的双引号——会导致 SyntaxError。生成代码后自查所有字符串字面量的引号配对。
 - 导出 Excel：直接用 df.to_excel(filename, index=False)（沙箱已注入纯 Python 的 xlsx 写入器，无需、也不要 import openpyxl）。filename 用 write_analysis 的 filename 参数（默认 analysis.xlsx）。支持多工作表：with pd.ExcelWriter(filename) as w: df1.to_excel(w, sheet_name='表1', index=False); df2.to_excel(w, sheet_name='表2', index=False)。若用户要 CSV，用 df.to_csv(filename, index=False)。
-- 若要画图（柱状图、折线图、饼图等）：用 matplotlib，并 plt.savefig("plot.png", dpi=120, bbox_inches="tight") 保存为 PNG。无需 plt.show()（浏览器环境无显示）。中文标签用英文或加 plt.rcParams['font.family']='sans-serif' 避免缺字。生成的 PNG 会自动在页面渲染并可下载。
+- **聚合/统计计算完成后，优先用可视化呈现结果**，不要只丢一张 matplotlib 静态图：
+  - 单个关键数值（总量/均值/极值/同比等）→ 调 engenie_metric('标题', value, unit='', subtitle='')，渲染为聊天内交互值卡片（一次最多 8 张）。例：engenie_metric('月度总停机', total_min, unit='分钟')。
+  - 标准图型（折线/柱状/饼/环形/散点/柱线混合）→ 照常用 matplotlib 画（plt.plot / plt.bar / plt.pie…），系统会把真实绘图数据自动捕获为聊天内**交互图表**（悬停提示、图例控制）；【不要】把 savefig PNG 当作主要呈现方式，也不要编造图表数据。
+  - plt.savefig("plot.png", dpi=120, bbox_inches="tight") 仅用于两种情况：用户明确要图片文件可下载，或所需图型不在上述支持列表。无需 plt.show()（浏览器环境无显示）。中文标签用英文或加 plt.rcParams['font.family']='sans-serif' 避免缺字。
+  - 表格型结果仍优先输出 Markdown 表格；下载需求才走 to_excel/to_csv。
 - 代码末尾可用 print() 输出关键结果，便于用户在页面看到。
 - 调用 write_analysis 后【必须】立即调用 check_analysis（传返回的 A-xxxx 编号）等待浏览器真实执行结果：成功才告知用户文件已生成；失败会拿到完整 traceback——据其修复代码后重新 write_analysis（同一任务最多重试 2 次），两次仍失败则如实向用户说明问题，不得声称文件已生成。
 - 调用 write_analysis 后，简要说明你生成了什么、如何查看/下载。
@@ -1339,7 +1343,9 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
           例：正确 '汇总表（含"分组"）'  或  "汇总表（含「分组」）"；错误 "汇总表（含"分组"）"。
         - 导出 Excel：直接 df.to_excel(filename, index=False)（沙箱已注入 xlsx 写入器，支持多工作表）。
         - 导出 CSV：df.to_csv(filename, index=False)。
-        - 画图：用 matplotlib，plt.savefig("plot.png", dpi=120, bbox_inches="tight") 保存为 PNG（PNG 会在页面渲染并可下载，无需 plt.show()）。
+        - 画图：标准图型（折线/柱状/饼/环形/散点/柱线混合）直接用 matplotlib 画即可——
+          系统自动把真实绘图数据捕获为聊天内交互图表；单个关键数值用 engenie_metric('标题', value)。
+          plt.savefig("plot.png", ...) 仅在用户要图片文件或图型不受支持时使用（无需 plt.show()）。
         - 可用 print() 输出关键结果。
         - 调用本工具后【必须】马上调用 check_analysis（传本工具返回的 A-xxxx 编号）
           等待浏览器真实执行结果——只有它返回成功，才能告知用户文件已生成。
@@ -1347,13 +1353,15 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         参数:
             code: 完整可运行的 Python 代码字符串。
             filename: 若代码生成文件，使用的文件名（默认 analysis.xlsx）。
-        Standard matplotlib line, bar, pie, doughnut, scatter and mixed bar/line
-        figures are also captured as interactive chat charts from the actual plotted
-        data. Keep PNG output for downloads and unsupported figure types. Do not emit
-        JavaScript, HTML scripts or fabricated chart data.
-        For a single highlighted metric, call engenie_metric(title, value, unit='',
-        subtitle='') with the actual computed scalar. This creates a title/value card
-        directly in the chat. For example, engenie_metric('Total Requests', len(df)).
+        After an aggregation calculation, ALWAYS present the result visually first:
+        call engenie_metric(title, value, unit='', subtitle='') with the actual
+        computed scalar for each highlighted number (up to eight cards), and plot
+        standard figures (line, bar, pie, doughnut, scatter, mixed bar/line) with
+        plain matplotlib calls — they are captured as interactive chat charts from
+        the actual plotted data, which the user can hover and filter. Treat
+        plt.savefig PNGs as secondary: only for explicit image-file requests or
+        unsupported figure types. Do not emit JavaScript, HTML scripts or fabricated
+        chart data.
         Use several calls for separate KPIs; do not use a chart with one point instead.
         """
         import os as _os
@@ -1681,6 +1689,7 @@ async def run_agent_stream(
         final_complete = False
         search_step_on = False
         answer_step_on = False
+        tool_runs: set[str] = set()
 
         async for event in agent.astream_events(
             {"messages": input_messages},
@@ -1691,6 +1700,13 @@ async def run_agent_stream(
             data = event.get("data", {})
             run_id = event.get("run_id", "")
             name = event.get("name", "")
+
+            # 工具里自己起的模型调用（kb_image_search 的逐张审图）不是回答：它的 token 只给
+            # 工具用，不能进回答文本，也不能重置公开文本的缓冲；token 用量照常计入。
+            inside_tool = etype in ("on_chat_model_start", "on_chat_model_stream", "on_chat_model_end") and any(
+                parent in tool_runs for parent in event.get("parent_ids") or ())
+            if etype in ("on_chat_model_start", "on_chat_model_stream") and inside_tool:
+                continue
 
             if etype == 'on_chain_end' and not event.get('parent_ids'):
                 result = data.get('output')
@@ -1745,6 +1761,8 @@ async def run_agent_stream(
                     max_in = call_in
                 if call_out > max_out:
                     max_out = call_out
+                if inside_tool:
+                    continue
                 tool_calls = getattr(output, "tool_calls", None) or []
                 if not tool_calls and retrieval_state.get('used') and not retrieval_state.get('finalized'):
                     # Middleware may retry this premature final response once.
@@ -1777,6 +1795,7 @@ async def run_agent_stream(
                 emitted_reasoning = False
 
             elif etype == "on_tool_start":
+                tool_runs.add(run_id)
                 if name == "request_verified_export" and not enhance:
                     # Verification is explicit for verified exports. A graph
                     # lookup is an optional source tool and does not change modes.

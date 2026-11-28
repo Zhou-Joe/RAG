@@ -2,7 +2,7 @@
  *
  * 数据 GET /kb/evidence/<chunk_id>/preview/ →
  *   {source, pages:[s,e], page_label, blocks:[{page,bbox:[x0,y0,x1,y1],kind,rows}], has_pdf, quote}
- * 页图 GET /kb/evidence/<chunk_id>/page.png?page=N（PyMuPDF 2x 渲染）
+ * 页图 GET /kb/evidence/<chunk_id>/page.png?page=N（PDFium 2x 渲染）
  * bbox 是 MinerU 归一化坐标（0-1000，左上原点）→ 直接换算成百分比定位，
  * 与渲染尺寸无关；红框用圆角边框 + 半透明底色实现（跨页块可翻页）。 */
 (function () {
@@ -34,7 +34,7 @@
     pendingPreview = new AbortController();
     let data;
     try {
-      const r = await fetch('/kb/evidence/' + encodeURIComponent(chunkId) + '/preview/', {signal: pendingPreview.signal, cache: 'no-store'});
+      const r = await fetch((globalThis.APP_BASE||'')+'/kb/evidence/' + encodeURIComponent(chunkId) + '/preview/', {signal: pendingPreview.signal, cache: 'no-store'});
       if (!r.ok) throw new Error('HTTP ' + r.status);
       data = await r.json();
       if (sequence !== requestSequence) return;
@@ -94,7 +94,7 @@
     zoom.type = 'button'; zoom.className = 'btn outline sm'; zoom.textContent = '放大';
     const docLink = document.createElement('a');
     docLink.className = 'btn outline sm'; docLink.target = '_blank'; docLink.rel = 'noopener';
-    docLink.href = '/kb/doc/' + encodeURIComponent(data.doc_id) + '/html/';
+    docLink.href = (globalThis.APP_BASE||'')+'/kb/doc/' + encodeURIComponent(data.doc_id) + '/html/';
     docLink.textContent = '整篇文档';
     toolbar.append(prev, pageIdx, next, zoom, docLink);
     let select, pageSelect;
@@ -203,7 +203,7 @@
       const img = document.createElement('img');
       img.className = 'ev-img';
       img.alt = '原 PDF 第 ' + (cur + 1) + ' 页';
-      img.src = '/kb/evidence/' + encodeURIComponent(chunkId) + '/page.png?page=' + cur;
+      img.src = (globalThis.APP_BASE||'')+'/kb/evidence/' + encodeURIComponent(chunkId) + '/page.png?page=' + cur;
       const spin = document.createElement('span');
       spin.className = 'spinner ev-spin';
       page.append(spin, img);
@@ -212,7 +212,7 @@
         if (cur !== renderedPage || !img.isConnected) return;
         spin.remove();
         img.remove();
-        page.innerHTML = '<div class="ev-noimg">原页渲染失败（服务端 PyMuPDF 不可用或文件损坏），' +
+        page.innerHTML = '<div class="ev-noimg">原页渲染失败（服务端 PDF 渲染组件不可用或文件损坏），' +
           '可点「整篇文档」查看全文。</div>';
       });
       // bbox 红圈：当前页上的块（0-1000 归一化 → 百分比）

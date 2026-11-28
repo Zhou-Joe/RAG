@@ -41,6 +41,12 @@ class KnowledgeBase(models.Model):
     department = models.CharField(
         "部门", max_length=50, default=DEPARTMENT_GENERAL,
     )
+    # 共享部门（多选）：主部门之外额外**可见**的部门。仅放宽读可见性；
+    # 管理/上传权限仍按主部门判定（见 kb/access.py）。「通用」本就全员可见，不入此列。
+    shared_departments = models.ManyToManyField(
+        "accounts.Department", blank=True, related_name="shared_kbs",
+        verbose_name="共享部门（多选）",
+    )
     visibility = models.CharField('访问范围',max_length=16,choices=[('shared','通用/部门'),('individual','个人（仅本人）')],default='shared',db_index=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
@@ -73,7 +79,15 @@ class KnowledgeBase(models.Model):
 
     @property
     def access_label(self):
-        return '个人（仅本人）' if self.access_level=='individual' else self.department
+        if self.access_level=='individual':return '个人（仅本人）'
+        shared=self.shared_department_names
+        return self.department if not shared else f"{self.department} +{len(shared)}部门"
+
+    @property
+    def shared_department_names(self) -> list[str]:
+        """共享部门名列表（按名称排序；个人库恒为空）。"""
+        if self.visibility=='individual':return []
+        return list(self.shared_departments.order_by("name").values_list("name", flat=True))
 
     @transaction.atomic
     def save(self,*args,**kwargs):

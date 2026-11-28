@@ -2,7 +2,7 @@
  'use strict';
  function sync(form){
   const field=form.querySelector('[name=access_level]');if(!field)return;
-  for(const group of form.querySelectorAll('[data-access-department]')){
+  for(const group of form.querySelectorAll('[data-access-department],[data-access-shared]')){
    const shown=field.value==='department';group.hidden=!shown;
    for(const input of group.querySelectorAll('input,select'))input.disabled=!shown||field.disabled;
   }

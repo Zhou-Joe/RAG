@@ -3,7 +3,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from django.test import SimpleTestCase, TestCase
+from django.test import TestCase
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 from langchain.agents import create_agent
@@ -26,7 +26,8 @@ def tracker(slug='operations', version='one'):
             'source': 'Tracker Query'}
 
 
-class CitationNumberTests(SimpleTestCase):
+class CitationNumberTests(TestCase):
+    # run_agent_stream 会查 field_visibility_scope（隐藏字段可见范围），SimpleTestCase 禁 DB 会直接报错。
     def test_tracker_queries_share_a_display_number_without_losing_any_snapshot(self):
         rows = [tracker(version='one'), tracker(version='two'), tracker('other')]
         snapshots = [row['tracker_snapshot'] for row in rows]

@@ -3,7 +3,7 @@
   'use strict';
   const EXTENDED_TYPES = new Set(['progress', 'sparkline', 'heatmap', 'pareto', 'timeline']);
   const TYPES = new Set(['line', 'bar', 'pie', 'combo', 'area', 'scatter', 'doughnut', 'metric', ...EXTENDED_TYPES, 'table']);
-  const MAX_CHARTS = 8, MAX_SERIES = 8, MAX_POINTS = 500, mounted = new Set(), sizes = new WeakMap(), tablePreferences = new WeakMap();
+  const MAX_CHARTS = 8, MAX_SERIES = 8, MAX_POINTS = 500, mounted = new Set(), sizes = new WeakMap(), valueLabels = new WeakMap(), tablePreferences = new WeakMap();
   const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   function text(value, max = 4000) {
     if (typeof value !== 'string' || value.length > max) throw new TypeError('Invalid chart label');
@@ -156,6 +156,7 @@
     const region = document.createElement('section');
     region.className = 'chat-chart-grid'; region.setAttribute('aria-label', options.language === 'zh-hans' ? '交互图表' : 'Interactive Charts');
     const expanded = sizes.get(container) || new Map(); sizes.set(container, expanded);
+    const valueFlags = valueLabels.get(container) || new Map(); valueLabels.set(container, valueFlags);
     const state = {container, region, canvases: [], charts: items, options: {...options}};
     let count = 0;
     for (const [index, item] of items.entries()) {
@@ -176,10 +177,40 @@
         const label = data.language === 'zh-hans' ? (value ? '收起' : '展开') : (value ? 'Collapse' : 'Expand');
         toggle.textContent = label; toggle.setAttribute('aria-label', label + (data.title ? ': ' + data.title : ''));
         toggle.setAttribute('aria-expanded', String(value));
+        // 数值标签开关只在展开态出现（收起的小卡片保持简洁）；
+        // 仅用 setAttribute 翻值 + CSS 选择器，便于轻量 DOM 测试桩
+        if (valueToggle) valueToggle.setAttribute('data-collapsed', value ? '' : '1');
         canvas._ercTooltip?.hide?.();
       }
       toggle.addEventListener('click', event => { event.stopPropagation?.(); setExpanded(!expanded.get(key)); });
-      header.addEventListener('click', event => { if (event.target !== toggle) setExpanded(!expanded.get(key)); });
+      header.addEventListener('click', event => { if (event.target !== toggle && event.target !== valueToggle) setExpanded(!expanded.get(key)); });
+      let valueToggle = null;
+      const canValues = ['bar', 'line', 'area', 'scatter', 'combo'].includes(data.type);
+      const valueKey = 'values:' + key;
+      function renderCanvas(show) {
+        return root.EnGenieReportCharts.render(canvas, show ? {...data, show_values: true} : data);
+      }
+      if (canValues) {
+        valueToggle = document.createElement('button'); valueToggle.type = 'button';
+        valueToggle.className = 'chat-chart-size chat-chart-values';
+        function setValues(on) {
+          valueFlags.set(valueKey, on);
+          if (on) valueToggle.classList.add('is-on'); else valueToggle.classList.remove('is-on');
+          valueToggle.setAttribute('aria-pressed', String(on));
+          const word = data.language === 'zh-hans' ? '数值' : 'Values';
+          const hint = data.language === 'zh-hans' ? '显示/隐藏数值标签' : 'Show/hide value labels';
+          valueToggle.textContent = word; valueToggle.title = hint; valueToggle.setAttribute('aria-label', hint);
+          canvas._ercTooltip?.hide?.();
+          renderCanvas(on);
+        }
+        valueToggle.addEventListener('click', event => { event.stopPropagation?.(); setValues(!valueFlags.get(valueKey)); });
+        // 初始文案/无障碍标签（此前为空白药丸，看起来像没渲染）
+        const word0 = data.language === 'zh-hans' ? '数值' : 'Values';
+        const hint0 = data.language === 'zh-hans' ? '显示/隐藏数值标签' : 'Show/hide value labels';
+        valueToggle.textContent = word0; valueToggle.title = hint0; valueToggle.setAttribute('aria-label', hint0);
+        valueToggle.setAttribute('aria-pressed', 'false');
+        header.appendChild(valueToggle);
+      }
       header.appendChild(toggle); card.appendChild(header);
       const canvas = document.createElement('div'); canvas.className = 'chat-chart-canvas';
       if (data.type === 'table') {
@@ -189,7 +220,7 @@
       }
       card.appendChild(canvas); region.appendChild(card); state.canvases.push(canvas);
       setExpanded(expanded.has(key) ? expanded.get(key) : data.type === 'table');
-      try { root.EnGenieReportCharts.render(canvas, data); } catch (_error) {
+      try { renderCanvas(canValues && valueFlags.get(valueKey) === true); } catch (_error) {
         canvas._ercTooltip?.destroy(); canvas._ercCleanup?.(); card.remove(); state.canvases.pop(); continue;
       }
       const omitted = data.meta?.omitted_groups || data.meta?.omitted_points || 0;

@@ -177,6 +177,23 @@ test('document fallback, graph links and source images keep protected destinatio
   assert.equal(h.api.protectedImage('/kb/doc/doc-1/img/%2e%2e/x'), '');
 });
 
+test('KB image cards keep the mount prefix on previews and original links, and still resolve their pages', () => {
+  const h = environment(), m = h.message('Diagrams [1].');
+  h.scope.APP_BASE = '/uc12';
+  h.api.render(m.ai, [doc(1, {
+    images: ['/kb/doc/doc-1/img/a.png', '/kb/evidence/image-chunk/page.png?page=7', 'https://evil.example/track'],
+    image_snapshots: [{doc_id: 'doc-1', image: 'a.png', page: 'Page 3'}],
+    chunks: [{chunk_id: 'image-chunk', page: 'Page 7', is_image: true}],
+  })]);
+  const cards = m.bubble.querySelectorAll('.chat-kb-image-card'); assert.equal(cards.length, 2);
+  assert.equal(cards[0].querySelector('img').src, '/uc12/kb/doc/doc-1/img/a.png');
+  assert.equal(cards[0].querySelector('.chat-kb-image-original').href, '/uc12/kb/doc/doc-1/img/a.png');
+  assert.equal(cards[0].querySelector('.chat-kb-image-page').textContent, 'Page 3');
+  assert.equal(cards[1].querySelector('img').src, '/uc12/kb/evidence/image-chunk/page.png?page=7');
+  assert.equal(cards[1].querySelector('.chat-kb-image-original').href, '/uc12/kb/evidence/image-chunk/page.png?page=7');
+  assert.equal(cards[1].querySelector('.chat-kb-image-page').textContent, 'Page 7');
+});
+
 test('source IDs are scoped to each message and language switching changes controls while preserving names and markers', () => {
   const h = environment(), first = h.message('Source [1]'), second = h.message('Source [1]');
   const citations = [tracker()]; h.api.render(first.ai, citations); h.api.render(second.ai, citations);

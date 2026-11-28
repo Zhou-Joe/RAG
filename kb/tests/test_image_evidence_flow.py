@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TransactionTestCase
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from kb import access
@@ -40,20 +42,40 @@ class ImageEvidenceFlowTests(TransactionTestCase):
         self.text={'type':'text','text':'TEXT_CANDIDATE_NOT_READ','source':self.doc.original_name,'doc_id':str(self.doc.pk),
             'kb_slug':self.kb.slug,'chunk_id':'text-chunk'}
 
-    def execute(self,responses,*,vision=False,enhanced=False,images=None):
+    def execute(self,responses,*,vision=False,enhanced=False,images=None,review=None):
         model=ConversationModel(responses=responses)
         config={'llm':{'vision':vision,'qa_enhance':enhanced},'top_k':5,'user_id':self.user.pk}
         async def consume():
             return [event async for event in run_agent_stream('Find a bearing diagram.','image-flow','',config)]
-        with patch('kb.agent._get_llm',return_value=model), \
+        # 给了 review 就不替换 _judge_candidate：让审图模型真跑一遍，它是工具里嵌套的另一次模型调用。
+        get_llm=(Mock(return_value=model) if review is None else
+                 Mock(side_effect=lambda cfg:review if cfg.get('temperature')==0.0 else model))
+        judge_patch=(patch('kb.agent._judge_candidate',return_value={'match':True,'caption':'Bearing diagram','confidence':99})
+                     if review is None else nullcontext())
+        with patch('kb.agent._get_llm',get_llm), \
              patch('kb.pipeline._embeddings',return_value=SimpleNamespace(embed_query=lambda q:[1,0])), \
              patch('kb.retriever._image_lane',return_value=[self.picture] if images is None else images), \
              patch('kb.retriever.search',return_value=[self.text]),patch('kb.provenance.annotate_results'), \
              patch('kb.qa_steps.plan_query',new_callable=AsyncMock,return_value=(None,{'input_tokens':0,'output_tokens':0})), \
              patch('kb.qa_steps.verify_answer',new_callable=AsyncMock,return_value=({'verdict':'pass'},{'input_tokens':0,'output_tokens':0})) as verify, \
-             patch('kb.agent._judge_candidate',return_value={'match':True,'caption':'Bearing diagram','confidence':99}) as judge:
+             judge_patch as judge:
             events=asyncio.run(consume())
         return events,config,model,verify,judge
+
+    def test_image_review_output_stays_out_of_the_answer(self):
+        # 审图是 kb_image_search 工具里另起的模型调用，JSON 判定只给工具用。事件循环原先把
+        # 每一次模型调用的 token 都当成回答，答案开头就多出一行原始 JSON。
+        review=GenericFakeChatModel(messages=iter([AIMessage(
+            content='{"match": true, "confidence": 72, "caption": "Bearing diagram", "reason": "It is a bearing"}')]))
+        events,config,_,_,judge=self.execute([
+            call('kb_image_search',{'query':'bearing diagram','kb_slug':self.kb.slug},'image'),
+            call('kb_select_evidence',{'candidate_ids':['C1']},'select'),
+            AIMessage(content='The matched bearing diagram is attached.')],vision=True,review=review)
+        self.assertIsNone(judge)
+        self.assertFalse(any(kind=='error' for kind,_ in events),events)
+        self.assertTrue(config['next_context']['evidence'][0]['visual_confirmed'])
+        tokens=''.join(data['text'] for kind,data in events if kind=='token')
+        self.assertEqual(tokens,'The matched bearing diagram is attached.')
 
     def test_mixed_text_preview_and_image_search_recovers_a_skipped_selection(self):
         events,config,model,_,_=self.execute([

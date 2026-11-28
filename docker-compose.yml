@@ -1,0 +1,61 @@
+# 用例 12 — Engineering RAG Knowledge Base（FOS-RAG）
+# 平台契约九要素齐全（规则 4）；模型服务映射到共享 AIGAME_* API。
+
+name: uc12
+
+services:
+  app:
+    build: .
+    container_name: uc12-app
+    restart: unless-stopped
+
+    ports:
+      # 8100 + 用例号 12 = 8112；容器内固定 8080
+      - "127.0.0.1:8112:8080"
+
+    env_file:
+      # API key 与模型地址：工作站写入；本地开发回落到自己的 .env
+      - path: ${UC_SECRETS_FILE:-./.env}
+        required: false
+      # /uc12/_settings/ 页面里自己加的变量
+      - path: ${UC_EXTRA_ENV_FILE:-./.env.local}
+        required: false
+
+    environment:
+      # 持久化：SQLite/媒体/向量库全部进 /data（唯一可持久化路径，规则 9）
+      - FOS_DATA_DIR=/data
+      # ── 共享模型 API 映射（本地开发回落到工作站地址常量）──
+      - LLM_BASE_URL=${AIGAME_BASE:-http://w-cnkc-sdr4041d.apac.wdpr.disney.com:18080/v1}
+      - LLM_API_KEY=${AIGAME_KEY:-}
+      - LLM_MODEL=qwen3.8-27b
+      # 嵌入用 EmbeddingGemma 2（768 维）——与备份语料的向量同空间，索引可直接恢复
+      - EMBEDDING_BASE_URL=${AIGAME_GEMMA_EMBED_BASE:-http://w-cnkc-sdr4041d.apac.wdpr.disney.com:18086/v1}
+      - EMBEDDING_API_KEY=${AIGAME_KEY:-}
+      - EMBEDDING_MODEL=embeddinggemma-2
+      - EMBEDDING_DIMENSIONS=768
+      - RERANK_BASE_URL=${AIGAME_RERANK_BASE:-http://w-cnkc-sdr4041d.apac.wdpr.disney.com:18083/v1}
+      - RERANK_API_KEY=${AIGAME_KEY:-}
+      - RERANK_MODEL=qwen3-reranker-0.6b
+      # 文档解析走平台共享 MinerU（协议不同，见 kb/pipeline.py 适配层）
+      - MINERU_API_MODE=aigame
+      - MINERU_API_BASE=${AIGAME_PARSE_BASE:-http://w-cnkc-sdr4041d.apac.wdpr.disney.com:18084/v1}
+      - DJANGO_ALLOWED_HOSTS=*
+
+    volumes:
+      - ${UC_DATA_DIR:-./data}:/data
+
+    # RAG 处理大型文档（规则 4：大文档场景 8g；CPU 重档 6.0）
+    mem_limit: 8g
+    cpus: 4.0
+
+    healthcheck:
+      # -slim 镜像没有 curl，用 python（检查跑在容器内，端口是 8080）
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health').read()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

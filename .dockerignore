@@ -1,0 +1,16 @@
+# 平台规则 2/5：密钥与本地运行数据绝不进镜像
+.git
+.venv
+.embed-venv
+.env
+.env.local
+data
+media
+db.sqlite3
+db.sqlite3-shm
+db.sqlite3-wal
+staticfiles
+.cache
+logs
+__pycache__
+*.pyc

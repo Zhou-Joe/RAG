@@ -122,43 +122,45 @@ def _image(payload):
 
 
 def _pdf(payload, *, vision, name):
-    import pymupdf
+    from .pdf_pages import PdfError, PdfPages, PdfPasswordError
     try:
-        with pymupdf.open(stream=payload, filetype='pdf') as book:
-            if book.needs_pass:
-                raise ValueError('无法读取加密的 PDF 附件，请先取消密码保护。')
-            if not book.page_count or book.page_count > MAX_PDF_PAGES:
-                raise ValueError('PDF 附件页数过多，请拆分文件后上传。')
-            parts = []
-            scanned = False
-            has_images = False
-            for number, page in enumerate(book, 1):
-                text = page.get_text('text')
-                scanned = scanned or not text.strip()
-                has_images = has_images or bool(page.get_images())
-                parts.append(f'Page {number}\n{text}')
-                _checked_text('\n\n'.join(parts), name)
-            extracted = '\n\n'.join(parts)
-            visual_pages = 0
-            if scanned:
-                if not vision:
-                    raise ValueError('扫描或图片 PDF 需要启用支持图片的多模态模型。')
-                if book.page_count > MAX_VISUAL_PAGES:
-                    raise ValueError('扫描 PDF 附件最多支持 8 页，请拆分后上传；未忽略后续页面。')
-                visual_pages = book.page_count
-            elif vision and book.page_count <= MAX_VISUAL_PAGES:
-                # Text-bearing pages can still contain the photo/diagram the
-                # user is asking about. Preserve both text and page pixels.
-                visual_pages = book.page_count
-            elif vision and has_images:
-                raise ValueError('包含图片的 PDF 附件最多支持 8 页，请拆分后上传；未忽略图片内容。')
-            elif book.page_count > MAX_VISUAL_PAGES:
-                extracted = ('PDF text extraction only; page images are not included.\n\n' + extracted)
-            return extracted, visual_pages
-    except ValueError:
-        raise
-    except Exception as exc:
+        pdf = PdfPages(payload)
+    except PdfPasswordError:
+        raise ValueError('无法读取加密的 PDF 附件，请先取消密码保护。')  # noqa: B904
+    except PdfError as exc:
         raise ValueError('无法读取 PDF 附件，请确认文件未损坏。') from exc
+    with pdf:
+        if len(pdf) > MAX_PDF_PAGES:
+            raise ValueError('PDF 附件页数过多，请拆分文件后上传。')
+        parts = []
+        scanned = False
+        has_images = False
+        for number in range(len(pdf)):
+            try:
+                text, has_image = pdf.page_text(number), pdf.page_has_images(number)
+            except PdfError as exc:
+                raise ValueError('无法读取 PDF 附件，请确认文件未损坏。') from exc
+            scanned = scanned or not text.strip()
+            has_images = has_images or has_image
+            parts.append(f'Page {number + 1}\n{text}')
+            _checked_text('\n\n'.join(parts), name)
+        extracted = '\n\n'.join(parts)
+        visual_pages = 0
+        if scanned:
+            if not vision:
+                raise ValueError('扫描或图片 PDF 需要启用支持图片的多模态模型。')
+            if len(pdf) > MAX_VISUAL_PAGES:
+                raise ValueError('扫描 PDF 附件最多支持 8 页，请拆分后上传；未忽略后续页面。')
+            visual_pages = len(pdf)
+        elif vision and len(pdf) <= MAX_VISUAL_PAGES:
+            # Text-bearing pages can still contain the photo/diagram the
+            # user is asking about. Preserve both text and page pixels.
+            visual_pages = len(pdf)
+        elif vision and has_images:
+            raise ValueError('包含图片的 PDF 附件最多支持 8 页，请拆分后上传；未忽略图片内容。')
+        elif len(pdf) > MAX_VISUAL_PAGES:
+            extracted = ('PDF text extraction only; page images are not included.\n\n' + extracted)
+        return extracted, visual_pages
 
 
 def _document(payload, extension, *, vision, name):
@@ -340,19 +342,18 @@ def _content_blocks(attachment, *, vision):
     if attachment.visual_pages:
         if not vision:
             raise ValueError('此会话包含扫描 PDF，请启用支持图片的多模态模型后继续。')
-        import pymupdf
+        from .pdf_pages import PdfError, PdfPages
         try:
-            with pymupdf.open(stream=payload, filetype='pdf') as book:
-                if book.page_count != attachment.visual_pages or book.page_count > MAX_VISUAL_PAGES:
+            with PdfPages(payload) as pdf:
+                if len(pdf) != attachment.visual_pages or len(pdf) > MAX_VISUAL_PAGES:
                     raise ValueError('扫描 PDF 页数已变化，请重新上传。')
-                for number, page in enumerate(book, 1):
-                    scale = min(1.5, MAX_IMAGE_SIDE / max(page.rect.width, page.rect.height))
-                    image = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-                    blocks.extend([{'type': 'text', 'text': f'{attachment.original_name} — page {number}'},
-                                   _image_block(image.tobytes('jpeg'))])
+                for number in range(len(pdf)):
+                    image = pdf.render(number, image_format='JPEG', max_side=MAX_IMAGE_SIDE, scale_cap=1.5)
+                    blocks.extend([{'type': 'text', 'text': f'{attachment.original_name} — page {number + 1}'},
+                                   _image_block(image)])
         except ValueError:
             raise
-        except Exception as exc:
+        except PdfError as exc:
             raise ValueError('无法呈现扫描 PDF 附件，请重新上传。') from exc
     return blocks
 

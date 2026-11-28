@@ -52,7 +52,7 @@
  function openEvidence(data){
   if(typeof data.chunkId!=='string'||!data.chunkId||data.chunkId.length>200)return;
   if(!getComputedStyle(root).getPropertyValue('--surface').trim()){expanded=true;layout();tell({type:'rag-chat:evidence-local',chunkId:data.chunkId,chunks:data.chunks});return;}
-  if(!window.fosEvidencePanel&&!evidencePromise)evidencePromise=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='/static/js/evidence_panel.js';script.onload=resolve;script.onerror=()=>{evidencePromise=null;reject(new Error('原文面板加载失败'));};document.head.append(script);});
+  if(!window.fosEvidencePanel&&!evidencePromise)evidencePromise=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=(globalThis.APP_BASE||'')+'/static/js/evidence_panel.js';script.onload=resolve;script.onerror=()=>{evidencePromise=null;reject(new Error('原文面板加载失败'));};document.head.append(script);});
   Promise.resolve(evidencePromise).then(()=>window.fosEvidencePanel(data.chunkId,{chunks:(Array.isArray(data.chunks)?data.chunks:[]).slice(0,100).map(row=>({chunk_id:String(row.chunk_id||'').slice(0,200),page:String(row.page||'').slice(0,100)}))})).catch(error=>window.fosToast?.(error.message,'err'));
  }
  window.addEventListener('message',event=>{
@@ -90,7 +90,7 @@
  window.addEventListener('resize',layout);window.visualViewport?.addEventListener('resize',viewport);window.visualViewport?.addEventListener('scroll',viewport);
  async function watchBackground(){
   if(frame||!busy)return;
-  try{const response=await fetch('/kb/conv/states/',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!response.ok||response.redirected)return;const data=await response.json();let thread='';try{thread=sessionStorage.getItem('rag-ask-'+root.dataset.user)||'';}catch(_){}
+  try{const response=await fetch((globalThis.APP_BASE||'')+'/kb/conv/states/',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!response.ok||response.redirected)return;const data=await response.json();let thread='';try{thread=sessionStorage.getItem('rag-ask-'+root.dataset.user)||'';}catch(_){}
    const row=(data.conversations||[]).find(item=>item.thread_id===thread);if(row){busy=row.running===true;if(!busy)unread=row.unread===true;signal();}
   }catch(_){}finally{if(busy&&!frame)pollTimer=setTimeout(watchBackground,3000);}
  }

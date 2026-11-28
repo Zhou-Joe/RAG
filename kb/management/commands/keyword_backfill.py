@@ -11,11 +11,11 @@ from django.core.management.base import BaseCommand
 
 from kb import keyword_index
 from kb.models import Document
-from kb.retriever import get_kb_vectorstore
+from kb.retriever import kb_vectorstore
 
 
 class Command(BaseCommand):
-    help = "从 Chroma 现有向量回填关键词检索索引（混合检索的文本路）"
+    help = "从 Chroma 现有向量回填关键词检索（混合检索的文本路）"
 
     def add_arguments(self, parser):
         parser.add_argument("--kb", default="", help="只回填指定 slug 的文档库")
@@ -40,11 +40,11 @@ class Command(BaseCommand):
             n = 0
             for doc in docs:
                 try:
-                    vs = get_kb_vectorstore(kb_slug)
-                    res = vs._collection.get(  # noqa: SLF001  与 fetch_doc 同一模式
-                        where={"source": doc.original_name},
-                        include=["documents", "metadatas"],
-                    )
+                    with kb_vectorstore(kb_slug) as vs:
+                        res = vs._collection.get(  # noqa: SLF001  与 fetch_doc 同一模式
+                            where={"source": doc.original_name},
+                            include=["documents", "metadatas"],
+                        )
                     texts = res.get("documents") or []
                     metas = res.get("metadatas") or []
 

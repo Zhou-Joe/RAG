@@ -1204,6 +1204,7 @@
     "原文 PDF 不可用（非 PDF 文档或原文件已删除）。下方为该片段的嵌入文本与定位页码，可点「整篇文档」查看全文。": "The original PDF is unavailable (this is not a PDF document, or the file was deleted). The indexed passage and page reference appear below. Select “Full document” to read the complete text.",
     "原文 PDF 不可用（非 PDF 文档或原文件已删除）。": "The original PDF is unavailable (this is not a PDF document, or the file was deleted).",
     "下方为该片段的嵌入文本与定位页码，可点「整篇文档」查看全文。": "The indexed passage and page reference appear below. Select “Full document” to read the complete text.",
+    "原页渲染失败（服务端 PDF 渲染组件不可用或文件损坏），可点「整篇文档」查看全文。": "Source page rendering failed (the server's PDF renderer is unavailable or the file is damaged). Select “Full document” to read the complete text.",
     "页面加载失败，请重试。": "Could not load the page. Try again.",
     "PDF 页面加载失败，请重试。": "Could not load the PDF page. Try again.",
     "小时": "hours",
@@ -1310,9 +1311,22 @@
     "请选择具体部门，或使用通用访问范围。": "Select a department or use general access.",
     "没有权限向该知识库上传。": "You cannot upload to this knowledge base.",
     "名称同时用于数据源和 M365 报告计划；修改后自动同步。": "This name is also used for the data source and M365 report plan. Changes sync automatically.",
-    "请填写不超过100字符的知识库名称。": "Enter a knowledge base name of up to 100 characters."
+    "请填写不超过100字符的知识库名称。": "Enter a knowledge base name of up to 100 characters.",
+    "原文页": "Source page",
+    "跟随": "Follow",
+    "收起": "Collapse",
+    "收起原文页": "Collapse the source page",
+    "正在打开原文页…": "Loading the source page…",
+    "原文页没有打开（文件已删除或渲染失败）": "The source page did not open (file removed or rendering failed)",
+    "显示或收起右侧的原文页": "Show or hide the source page on the right",
+    "滚动正文时，原文页跟着翻到正在看的那一页": "As you scroll the text, the source page follows what you are reading",
+    "原文页，可用左右方向键翻页": "Source page. Use the left and right arrow keys to turn pages"
   },
   "patterns": [
+    {
+      "source": "原文第 {page} 页",
+      "target": "Source page {page}"
+    },
     {
       "source": "全部 {count} 条采集记录 · 展开查看明细",
       "target": "All {count} collected records · expand for details"

@@ -216,7 +216,6 @@ def guess_kind(combined_mapping: dict[str, list[str]]) -> str:
     return StructuredDataset.Kind.OTHER
 
 
-@transaction.atomic
 def import_structured_dataset(upload, kind: str, user=None, kb=None) -> StructuredDataset:
     if kb is not None:
         from .access import can_manage_kb
@@ -241,6 +240,14 @@ def import_structured_dataset(upload, kind: str, user=None, kb=None) -> Structur
     if not kind:
         kind = guess_kind(combined_mapping)
 
+    return _store_dataset(kb=kb, kind=kind, user=user, source_name=source_name, checksum=checksum,
+                          mapping=dict(combined_mapping), rows=rows)
+
+
+@transaction.atomic
+def _store_dataset(*, kb, kind, user, source_name, checksum, mapping, rows) -> StructuredDataset:
+    # 读文件、解析表格都在 import_structured_dataset 里做完才进这里：事务一开始就占写库锁
+    # （settings 的 transaction_mode），解析大表的那几秒到几十秒不能挡住全站的写入。
     duplicate = StructuredDataset.objects.filter(
         kind=kind, checksum=checksum, active=True, kb=kb,
     ).first()
@@ -256,7 +263,7 @@ def import_structured_dataset(upload, kind: str, user=None, kb=None) -> Structur
         source_name=source_name,
         checksum=checksum,
         row_count=len(rows),
-        mapping=dict(combined_mapping),
+        mapping=mapping,
         kb=kb,
         imported_by=user if getattr(user, "is_authenticated", False) else None,
     )

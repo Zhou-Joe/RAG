@@ -84,6 +84,27 @@ class IngestionQueueTests(TestCase):
         self.assertEqual(self.doc.status,'failed')
         self.assertFalse(run_next())
 
+    def test_queue_health_counts_stages_without_login(self):
+        Document.objects.create(kb=self.kb,original_name='a.txt',status='pending')
+        Document.objects.create(kb=self.kb,original_name='b.pdf',status='ocr',stage_detail='解析中…')
+        Document.objects.create(kb=self.kb,original_name='c.pdf',status='completed')
+        response=self.client.get('/health/queue/')   # 不登录：外部由平台网关 Basic 挡
+        self.assertEqual(response.status_code,200)
+        body=response.json()
+        # pending=2：本条新建的 + setUp 里那份默认待处理的
+        self.assertEqual((body['pending'],body['ocr'],body['indexing']),(2,1,0))
+        self.assertEqual((body['current']['name'],body['current']['stage']),('b.pdf','解析中…'))
+        self.assertGreaterEqual(body['current']['stage_age_s'],0)
+        self.assertNotIn('parser',body)   # 没开共享服务模式就不探测解析服务
+
+    def test_queue_health_reveals_stalled_document(self):
+        from django.utils import timezone
+        import datetime
+        stuck=Document.objects.create(kb=self.kb,original_name='z.pdf',status='ocr',stage_detail='解析中…')
+        Document.objects.filter(id=stuck.id).update(updated_at=timezone.now()-datetime.timedelta(minutes=40))
+        body=self.client.get('/health/queue/').json()
+        self.assertGreaterEqual(body['current']['stage_age_s'],2390)   # 一眼看出这份卡了 40 分钟
+
 
 from django.test import TransactionTestCase, override_settings
 import tempfile
@@ -124,3 +145,25 @@ class HostQueueConcurrencyTests(TransactionTestCase):
             self.assertTrue(all(not worker.is_alive() for worker in workers))
         self.assertEqual(calls,[str(first.id),str(second.id)])
         self.assertEqual(peak,1)
+
+    def test_broken_restart_recovery_does_not_kill_the_worker(self):
+        """重启恢复这一步出错只是少做一步，线程不能退出：它一死整条队列停摆，
+        处理中的文件永远卡在原阶段，直到有人再上传才可能被重新拉起。"""
+        from kb.ingestion import _loop, _wake
+        kb=KnowledgeBase.objects.create(name='recover',slug='recover')
+        doc=Document.objects.create(kb=kb,original_name='go.txt')
+        done=threading.Event(); stop=threading.Event()
+        def process(doc_id):
+            Document.objects.filter(id=doc_id).update(status='completed')
+            done.set()
+        with tempfile.TemporaryDirectory() as root, override_settings(DATA_DIR=Path(root)), \
+                patch('kb.ingestion.recover_interrupted',side_effect=RuntimeError('db hiccup')), \
+                patch('kb.pipeline.process_document',side_effect=process), \
+                self.assertLogs('kb.ingestion',level='ERROR'):
+            worker=threading.Thread(target=_loop,args=(stop,),daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(done.wait(5))
+            finally:
+                stop.set(); _wake.set(); worker.join(5)
+        self.assertFalse(worker.is_alive())

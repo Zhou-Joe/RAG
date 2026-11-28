@@ -4,10 +4,12 @@
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import re
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -15,21 +17,79 @@ from django.conf import settings
 from langchain_chroma import Chroma
 
 from .config import embedding_settings, retrieval_settings
-from .pipeline import _chroma_collection_name, _embeddings, _kb_persist_dir
+from .pipeline import (
+    _chroma_collection_name,
+    _embeddings,
+    _kb_persist_dir,
+    chroma_client,
+    chroma_settings,
+)
 
-# 进程级缓存：kb_slug -> Chroma。Chroma 的 Rust 后端在多线程下重复创建
-# PersistentClient 会触发 'RustBindingsAPI' object has no attribute 'bindings'，
-# 因此复用同一个客户端实例。
-_VS_CACHE: dict[str, Chroma] = {}
-_VS_LOCK = threading.Lock()
+# 进程级缓存：kb_slug -> Chroma，带上限的近似 LRU（末尾是最近使用）。Chroma 的
+# Rust 后端在多线程下重复创建 PersistentClient 会触发 'RustBindingsAPI' object
+# has no attribute 'bindings'，因此同一个库复用客户端实例、创建过程串行化。
+# 但每个客户端常驻约 11 个文件句柄和若干线程：全站检索会挨个打开几百个库，
+# 不设上限就把容器的 1024 个句柄用光（此后连登录页都 500）。超出上限时最久
+# 未用的被关掉；正被租用（kb_vectorstore）的不会在查询途中被关。
+_VS_CACHE_SIZE = 24
+_VS_CACHE: "OrderedDict[str, _CachedStore]" = OrderedDict()
+_VS_LOCK = threading.RLock()
 # 缓存对应的 embedding 配置指纹（base_url + model）。设置页换了 embedding
 # 端点/模型后指纹变化，缓存全部失效——否则运行中的服务会继续拿【旧模型】
 # 编码查询向量去比【新模型】入库的向量，结果静默变成垃圾。
 _EMB_FINGERPRINT: str | None = None
 
 
+class _CachedStore:
+    """缓存里的一个向量库客户端：in_use 是租约数；retired 的已让出缓存位，
+    等租约还清（或立刻，若没人租）就关。"""
+
+    __slots__ = ("store", "in_use", "retired")
+
+    def __init__(self, store: Chroma):
+        self.store, self.in_use, self.retired = store, 0, False
+
+
+def _close_stores(clients: list) -> None:
+    """关掉一批不再使用的 Chroma 客户端（调用方持 _VS_LOCK，与创建串行）。
+
+    langchain 的 Chroma 包着 _client，裸 PersistentClient 自己就是客户端。
+    Chroma 按目录记引用数，最后一个引用关掉时才真正停掉它的 System
+    （sqlite 连接、Rust hnsw 段、线程）——别的客户端还在同一目录上工作时不受影响。
+    """
+    for client in clients:
+        try:
+            getattr(client, "_client", client).close()
+        except Exception:
+            pass
+
+
+def _evict_idle_locked(keep: str | None = None) -> list:
+    """缓存超限时淘汰最久未用的空闲项（调用方持 _VS_LOCK），返回让出的客户端。"""
+    stores: list = []
+    while len(_VS_CACHE) > _VS_CACHE_SIZE:
+        slug = next((slug for slug, cached in _VS_CACHE.items()
+                     if cached.in_use == 0 and slug != keep), None)
+        if slug is None:
+            break  # 全在用：先超着，等租约归还时再淘汰
+        stores.append(_VS_CACHE.pop(slug).store)
+    return stores
+
+
+def _release(cached: _CachedStore) -> None:
+    """归还一份租约；退役且无人再用的客户端此时关掉。"""
+    with _VS_LOCK:
+        cached.in_use -= 1
+        close = [cached.store] if cached.retired and cached.in_use == 0 else []
+        _close_stores(close + _evict_idle_locked())
+
+
 def get_kb_vectorstore(kb_slug: str) -> Chroma:
-    """打开指定 KB 的 Chroma 向量库（缓存实例，线程安全）。"""
+    """打开指定 KB 的 Chroma 向量库（缓存实例，线程安全）。
+
+    返回的实例只在紧随其后的一次本地查询里有保证；中间要跨远程调用（先嵌入
+    再查询）或跨多条语句持有，用 kb_vectorstore() 租用。
+    """
     global _EMB_FINGERPRINT
     with _VS_LOCK:
         e = embedding_settings()
@@ -38,18 +98,59 @@ def get_kb_vectorstore(kb_slug: str) -> Chroma:
         import hashlib
         key_h = hashlib.sha256((e["api_key"] or "").encode()).hexdigest()[:8]
         fp = f"{e['base_url']}|{e['model']}|{key_h}"
+        close: list = []
         if fp != _EMB_FINGERPRINT:
-            _VS_CACHE.clear()
             _EMB_FINGERPRINT = fp
-        vs = _VS_CACHE.get(kb_slug)
-        if vs is None:
-            vs = Chroma(
+            # 在用的旧实例等租约归还再关
+            for slug, stale in list(_VS_CACHE.items()):
+                stale.retired = True
+                _VS_CACHE.pop(slug)
+                if stale.in_use == 0:
+                    close.append(stale.store)
+        cached = _VS_CACHE.get(kb_slug)
+        if cached is None:
+            cached = _CachedStore(Chroma(
                 collection_name=_chroma_collection_name(kb_slug),
                 embedding_function=_embeddings(),
                 persist_directory=str(_kb_persist_dir(kb_slug)),
-            )
-            _VS_CACHE[kb_slug] = vs
-        return vs
+                client_settings=chroma_settings(),
+            ))
+            _VS_CACHE[kb_slug] = cached
+        _VS_CACHE.move_to_end(kb_slug)
+        _close_stores(close + _evict_idle_locked(keep=kb_slug))
+        return cached.store
+
+
+@contextlib.contextmanager
+def kb_vectorstore(kb_slug: str, opener=None):
+    """租用知识库的向量库客户端：with 块内它不会被缓存淘汰关闭。
+
+    opener 默认是本模块的 get_kb_vectorstore；别的模块若自己 from-import 了它
+    （以便打桩），把自己的名字传进来。取用与登记租约在同一把锁里完成。
+    """
+    with _VS_LOCK:
+        store = (opener or get_kb_vectorstore)(kb_slug)
+        cached = _VS_CACHE.get(kb_slug)
+        if cached is None or cached.store is not store:
+            cached = None  # 打了桩：没有可登记的缓存项
+        else:
+            cached.in_use += 1
+    try:
+        yield store
+    finally:
+        if cached is not None:
+            _release(cached)
+
+
+def close_kb_vectorstore(kb_slug: str) -> None:
+    """让指定库的客户端退出缓存并关掉（目录被改名/移走前调用）；有人租用时等归还再关。"""
+    with _VS_LOCK:
+        cached = _VS_CACHE.pop(kb_slug, None)
+        close = []
+        if cached is not None:
+            cached.retired = True
+            close = [] if cached.in_use else [cached.store]
+        _close_stores(close)
 
 
 def close_chroma_handles() -> None:
@@ -61,14 +162,10 @@ def close_chroma_handles() -> None:
     Linux 无此约束，调用亦无害。
     """
     with _VS_LOCK:
-        instances = list(_VS_CACHE.values())
+        instances = [cached.store for cached in _VS_CACHE.values()]
         _VS_CACHE.clear()
+        _close_stores(instances)
     from chromadb.api.shared_system_client import SharedSystemClient
-    for vs in instances:
-        try:
-            getattr(vs, "_client").close()
-        except Exception:
-            pass
     # 调用方可能仍握有裸 PersistentClient（如测试）：直接 stop 其 System
     for system in list(SharedSystemClient._identifier_to_system.values()):
         try:
@@ -84,16 +181,23 @@ def reset_kb_collection(kb_slug: str) -> None:
     Deleting/recreating the collection also resets its embedding dimension.
     Other collections and the database file remain intact.
     """
-    from chromadb import PersistentClient
     from chromadb.errors import NotFoundError
     with _VS_LOCK:
-        cached = _VS_CACHE.get(kb_slug)
-        client = cached._client if cached is not None else PersistentClient(path=str(_kb_persist_dir(kb_slug)))
+        cached = _VS_CACHE.pop(kb_slug, None)
+        # 未缓存时走 chroma_client()：Settings 必须与其它调用点一致，
+        # 否则同一目录上会抛「already exists ... with different settings」。
+        client, own = (cached.store._client, False) if cached is not None else (chroma_client(kb_slug), True)
         try:
             client.delete_collection(_chroma_collection_name(kb_slug))
         except NotFoundError:
             pass
-        _VS_CACHE.pop(kb_slug, None)
+        # 旧实例的 collection 已删，不能再被检索到；有人租用时等归还再关
+        if cached is not None:
+            cached.retired = True
+            if cached.in_use == 0:
+                _close_stores([cached.store])
+        elif own:
+            _close_stores([client])
 
 
 def delete_doc_vectors(kb_slug: str, source: str) -> bool:
@@ -104,18 +208,15 @@ def delete_doc_vectors(kb_slug: str, source: str) -> bool:
     - embedding 配置（api_key 等）未就绪时，langchain 的 Chroma() 构造即抛
       'Missing credentials'，导致文档已删但向量残留（检索仍能搜到已删内容）。
     """
-    from chromadb import PersistentClient
-    from chromadb.config import Settings
     from chromadb.errors import NotFoundError
     from . import keyword_index
 
-    persist_dir = str(_kb_persist_dir(kb_slug))
     coll_name = _chroma_collection_name(kb_slug)
-    # 整体兜底：任何阶段失败（含 PersistentClient 构造期，如目录损坏）
+    # 整体兜底：任何阶段失败（含 chroma_client() 构造期，如目录损坏）
     # 都不放过关键词清理——否则已删文档在关键词路"复活"
     vectors_removed = True
     try:
-        client = PersistentClient(path=persist_dir, settings=Settings(anonymized_telemetry=False))
+        client = chroma_client(kb_slug)
         try:
             col = client.get_collection(coll_name)
         except NotFoundError:
@@ -123,6 +224,8 @@ def delete_doc_vectors(kb_slug: str, source: str) -> bool:
             pass
         else:
             col.delete(where={"source": source})
+        # 用完即关：否则这个库的连接和线程一直占到进程退出
+        client.close()
     except Exception:
         vectors_removed = False
         logging.getLogger(__name__).exception(
@@ -254,24 +357,25 @@ def search(kb_slug: str, query: str, k: int | None = None,
     # ---- 向量路 ----
     vec_docs: list[tuple[Any, dict]] = []
     try:
-        vs = get_kb_vectorstore(kb_slug)
-        if query_embedding is None:
-            query_embedding = vs.embeddings.embed_query(query)
-        if query_embedding is not None:
-            # include 不收 "ids"（chromadb 校验拒绝），但 query 结果恒带 ids
-            res = vs._collection.query(  # noqa: SLF001 同 fetch_doc 的原生查询模式
-                query_embeddings=[query_embedding], n_results=recall,
-                **({'where': {'source': next(iter(published))}} if published is not None
-                   else {'where': {'source': {'$in': sorted(manual_sources)}}}
-                   if manual_sources is not None else {}),
-                include=["documents", "metadatas"])
-            from langchain_core.documents import Document as _Doc
-            for d, m, cid in zip((res.get("documents") or [[]])[0] or [],
-                                 (res.get("metadatas") or [[]])[0] or [],
-                                 (res.get("ids") or [[]])[0] or []):
-                meta = dict(m or {})
-                meta["chunk_id"] = cid  # 溯源表按向量 id 关联（页码/证据面板）
-                vec_docs.append((_Doc(page_content=d, metadata=meta), meta))
+        # 租用：嵌入是远程调用，期间别的检索不能把这个库的客户端淘汰关掉
+        with kb_vectorstore(kb_slug) as vs:
+            if query_embedding is None:
+                query_embedding = vs.embeddings.embed_query(query)
+            if query_embedding is not None:
+                # include 不收 "ids"（chromadb 校验拒绝），但 query 结果恒带 ids
+                res = vs._collection.query(  # noqa: SLF001 同 fetch_doc 的原生查询模式
+                    query_embeddings=[query_embedding], n_results=recall,
+                    **({'where': {'source': next(iter(published))}} if published is not None
+                       else {'where': {'source': {'$in': sorted(manual_sources)}}}
+                       if manual_sources is not None else {}),
+                    include=["documents", "metadatas"])
+                from langchain_core.documents import Document as _Doc
+                for d, m, cid in zip((res.get("documents") or [[]])[0] or [],
+                                     (res.get("metadatas") or [[]])[0] or [],
+                                     (res.get("ids") or [[]])[0] or []):
+                    meta = dict(m or {})
+                    meta["chunk_id"] = cid  # 溯源表按向量 id 关联（页码/证据面板）
+                    vec_docs.append((_Doc(page_content=d, metadata=meta), meta))
     except Exception as e:
         # 降级为纯关键词检索，但必须留痕——embedding 端点挂掉时运维要能发现
         logging.getLogger(__name__).warning("向量检索失败（降级纯关键词）kb=%s: %s", kb_slug, e)
@@ -374,7 +478,8 @@ def search(kb_slug: str, query: str, k: int | None = None,
 def is_kb_ready(kb_slug: str) -> bool:
     """该 KB 是否已有向量。"""
     try:
-        return get_kb_vectorstore(kb_slug)._collection.count() > 0  # noqa: SLF001
+        with kb_vectorstore(kb_slug) as vs:
+            return vs._collection.count() > 0  # noqa: SLF001
     except Exception:
         return False
 
@@ -415,16 +520,16 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
         feed_scope = _feed_document_search_scope(slug)
         manual_sources = feed_scope[0] if feed_scope is not None else None
         try:
-            col = get_kb_vectorstore(slug)._collection  # noqa: SLF001
             image_where: dict = {'type': 'image'}
             if manual_sources is not None:
                 image_where = {'$and': [image_where,
                                        {'source': {'$in': sorted(manual_sources)}}]}
-            res = col.query(
-                query_embeddings=[query_embedding], n_results=limit,
-                where=image_where,
-                include=["documents", "metadatas", "distances"],
-            )
+            with kb_vectorstore(slug) as vs:
+                res = vs._collection.query(  # noqa: SLF001
+                    query_embeddings=[query_embedding], n_results=limit,
+                    where=image_where,
+                    include=["documents", "metadatas", "distances"],
+                )
             docs = (res.get("documents") or [[]])[0] or []
             metas = (res.get("metadatas") or [[]])[0] or []
             dists = (res.get("distances") or [[]])[0] or []
@@ -630,7 +735,6 @@ def fetch_doc(
         return raw_out
     if len(raw_out) >= limit:
         return raw_out
-    vs = get_kb_vectorstore(kb_slug)
     where: dict[str, str] = {}
     if source:
         where["source"] = source
@@ -641,10 +745,11 @@ def fetch_doc(
     # 因为 contains 是取出后才做的过滤，若先 limit=N 再过滤，会把目标片段
     # 排在 N 之后的情况漏掉（整本文档可能几百块，关键词散落在各处）。
     # 所以先全量取（仅按 where 过滤），再用 contains 过滤，最后截断到 limit。
-    res = vs._collection.get(  # noqa: SLF001  与 views.py 的 delete(where=) 同一模式
-        where=where or None,
-        include=["documents", "metadatas"],
-    )
+    with kb_vectorstore(kb_slug) as vs:
+        res = vs._collection.get(  # noqa: SLF001  与 views.py 的 delete(where=) 同一模式
+            where=where or None,
+            include=["documents", "metadatas"],
+        )
     out: list[dict[str, Any]] = []
     docs = res.get("documents") or []
     metas = res.get("metadatas") or []

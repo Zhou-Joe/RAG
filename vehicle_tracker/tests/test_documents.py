@@ -3,11 +3,11 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-import pymupdf
 from django.contrib.auth import get_user_model
-from django.test import TestCase, SimpleTestCase, override_settings
+from django.test import TestCase, override_settings
 
 from kb.models import KnowledgeBase, Document
+from kb.tests.pdf_samples import build_pdf
 from vehicle_tracker import documents
 
 
@@ -23,15 +23,11 @@ class DrawingDocumentsTests(TestCase):
         self.admin = get_user_model().objects.create_user(username="drawing-admin", is_staff=True)
         self.kb = KnowledgeBase.objects.create(name="授权手册", slug="drawing-public")
         self.private = KnowledgeBase.objects.create(name="其他部门资料", slug="drawing-private", department="Other")
-        pdf = pymupdf.open()
-        page = pdf.new_page(width=600, height=800)
-        page.insert_text((80, 120), "SDLDWARMV0222 / SDLDWARMV02220", fontsize=14)
-        page = pdf.new_page(width=600, height=800)
-        page.insert_text((90, 130), "SDLDWARMV0222", fontsize=14)
-        page.set_rotation(90)
-        pdf.new_page(width=600, height=800)
-        pdf.save(Path(self.tmp.name)/"drawing.pdf")
-        pdf.close()
+        (Path(self.tmp.name)/"drawing.pdf").write_bytes(build_pdf([
+            {"size": (600, 800), "text": [(80, 120, "SDLDWARMV0222 / SDLDWARMV02220", 14)]},
+            {"size": (600, 800), "rotate": 90, "text": [(90, 130, "SDLDWARMV0222", 14)]},
+            {"size": (600, 800)},
+        ]))
         self.doc = Document.objects.create(kb=self.kb, original_name="手册.pdf", file="drawing.pdf", file_type="pdf", status="completed")
         self.secret = Document.objects.create(kb=self.private, original_name="机密手册.pdf", file="drawing.pdf", file_type="pdf", status="completed")
         self.client.force_login(self.user)
@@ -62,6 +58,18 @@ class DrawingDocumentsTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.content.startswith(b"\x89PNG"))
         self.assertIn("no-store", response["Cache-Control"])
+
+    def test_vertical_title_block_text_is_located(self):
+        # 标题栏里竖排（自下而上）的图号：靠右边、沿页面竖向展开
+        (Path(self.tmp.name)/"vertical.pdf").write_bytes(build_pdf([
+            {"size": (800, 600), "text": [(760, 500, "SDLDWARMV0222", 14, (0, 1, -1, 0))]}]))
+        doc = Document.objects.create(kb=self.kb, original_name="竖排图号.pdf", file="vertical.pdf", file_type="pdf", status="completed")
+        data = documents.locations(doc, "SDLDWARMV0222")
+        (x0,y0,x1,y1), = data["occurrences"][0]["boxes"]
+        self.assertGreater(x0, 900)
+        self.assertLess(x1, 1000)
+        self.assertTrue(600 < y0 < y1 < 850)
+        self.assertIn("SDLDWARMV0222", data["occurrences"][0]["quote"])
 
     def test_provenance_fallback_is_labeled_region_and_rejects_bad_boxes(self):
         rows = [{"page_idx":2,"text":"SDLDWARMV0222","bbox":[100,200,400,300]},

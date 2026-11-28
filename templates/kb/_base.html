@@ -3,6 +3,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<script>window.APP_BASE="{{ APP_BASE_PATH }}";</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 {% include '_interface_language.html' %}
 <script>
@@ -22,7 +23,7 @@
 </script>
 <link rel="icon" href="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" type="image/svg+xml">
 <title>{% block title %}SHDR RAG{% endblock %}</title>
-<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261113-chart-hover">
+<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261127-docpages">
 <link rel="stylesheet" href="{% static 'css/fos_shell.css' %}?v=20261102-logo">
 <link rel="stylesheet" href="{% static 'css/fos_fx.css' %}?v=20261108-circle-reveal">
 <script src="{% static 'js/fos_vibe.js' %}?v=1" defer></script>
@@ -44,43 +45,43 @@
 <div class="fx-aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 <aside class="fos-sidebar" id="sidebar" aria-label="侧边栏">
   <span class="side-stars" aria-hidden="true"><i></i></span>
-  <a class="side-brand" href="/">
+  <a class="side-brand" href="{{ APP_BASE_PATH }}/">
     <span class="side-logo"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="40" height="40" alt="" aria-hidden="true"></span>
     <span class="side-name"><span translate="no">SHDR<span class="dot">·</span>EnGenie</span><small>知识库工作台</small></span>
   </a>
   <nav id="nav" aria-label="主导航">
     <div class="nav-group" data-group="工作台">
       <div class="nav-label">工作台</div>
-      {% if user.is_authenticated %}<a class="nav-item" href="/kb/manage/" data-tone="blue" data-nav-also="/kb/inspection/ /kb/doc/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 15.5v-5M9.8 12.6 12 10.4l2.2 2.2"/></svg><span>知识库中心</span></a>
+      {% if user.is_authenticated %}<a class="nav-item" href="{{ APP_BASE_PATH }}/kb/manage/" data-tone="blue" data-nav-also="/kb/inspection/ /kb/doc/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 15.5v-5M9.8 12.6 12 10.4l2.2 2.2"/></svg><span>知识库中心</span></a>
       <a class="nav-item" href="{% url 'kb:feeds' %}" data-tone="teal"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9"/></svg><span>自主数据引擎</span></a>{% endif %}
-      <a class="nav-item" href="/kb/search/" data-tone="cyan" data-nav-also="/kb/assets/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>综合搜索</span></a>
-      <a class="nav-item" href="/kb/graph/" data-tone="violet"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.4 7.6 15.6 6.4M7.2 9.2l3.6 6.6M16.9 8.3l-3.7 7.5"/></svg><span>知识图谱</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/search/" data-tone="cyan" data-nav-also="/kb/assets/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>综合搜索</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/graph/" data-tone="violet"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.4 7.6 15.6 6.4M7.2 9.2l3.6 6.6M16.9 8.3l-3.7 7.5"/></svg><span>知识图谱</span></a>
       {% include "vehicle_tracker/_nav.html" %}
       {% include "operations_workbench/_nav.html" %}
       <button type="button" class="nav-item rag-chat-nav" data-tone="indigo" data-rag-chat-open>{% include 'kb/_assistant_avatar.html' with avatar_class='ni' %}<span>EnGenie</span></button>
     </div>
     <div class="nav-group" data-group="运营">
       <div class="nav-label">运营</div>
-      <a class="nav-item" href="/dashboard/" data-tone="green"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></svg><span>运行日志</span></a>
-      {% if user_is_staff or user_is_manager %}<a class="nav-item" href="/accounts/users/" data-tone="amber"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3.5 3.5 0 0 1 0 7M21 20c0-2.5-1.5-4.6-3.7-5.5"/></svg><span>用户管理</span></a>{% endif %}
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/dashboard/" data-tone="green"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></svg><span>运行日志</span></a>
+      {% if user_is_staff or user_is_manager %}<a class="nav-item" href="{{ APP_BASE_PATH }}/accounts/users/" data-tone="amber"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3.5 3.5 0 0 1 0 7M21 20c0-2.5-1.5-4.6-3.7-5.5"/></svg><span>用户管理</span></a>{% endif %}
     </div>
     {% if user_is_staff %}
     <div class="nav-group" data-group="系统">
       <div class="nav-label">系统</div>
-      <a class="nav-item" href="/kb/settings/" data-tone="indigo"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>站点配置</span></a>
-      <a class="nav-item" href="/kb/eval/" data-tone="teal"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg><span>检索评估</span></a>
-      <a class="nav-item" href="/admin/" data-tone="rose"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.6c0 4.2-2.9 7.6-7 8.9-4.1-1.3-7-4.7-7-8.9V6z"/></svg><span>后台管理</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/settings/" data-tone="indigo"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>站点配置</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/eval/" data-tone="teal"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg><span>检索评估</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/admin/" data-tone="rose"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.6c0 4.2-2.9 7.6-7 8.9-4.1-1.3-7-4.7-7-8.9V6z"/></svg><span>后台管理</span></a>
     </div>
     {% endif %}
   </nav>
   <div class="side-foot">
     {% if user.is_authenticated %}
     <a class="side-user" href="{% url 'accounts:profile' %}" title="个人信息">
-      <span class="side-ava" aria-hidden="true" translate="no">{{ user.username|first|upper }}</span>
-      <span class="side-who"><b translate="no">{{ user.username }}</b><small{% if user_departments|length > 1 %} title='{{ user_departments|join:"、" }}'{% endif %}>{{ user_department_label|default:"已登录" }}</small></span>
+      {% firstof user.get_full_name user.username as side_who %}<span class="side-ava" aria-hidden="true" translate="no">{{ side_who|first|upper }}</span>
+      <span class="side-who"><b translate="no">{{ side_who }}</b><small{% if user_departments|length > 1 %} title='{{ user_departments|join:"、" }}'{% endif %}>{{ user_department_label|default:"已登录" }}</small></span>
     </a>
     {% else %}
-    <a class="side-user" href="/accounts/login/"><span class="side-ava" aria-hidden="true">?</span><span class="side-who"><b>登录</b><small>访问知识库</small></span></a>
+    <a class="side-user" href="{{ APP_BASE_PATH }}/accounts/login/"><span class="side-ava" aria-hidden="true">?</span><span class="side-who"><b>登录</b><small>访问知识库</small></span></a>
     {% endif %}
     <div class="side-tools">
       <button class="theme-btn" id="themeBtn" type="button" aria-label="切换亮暗主题" title="切换亮暗主题">
@@ -95,7 +96,7 @@
 <div class="fos-scrim" id="navScrim" hidden></div>
 <header class="fos-topbar">
   <button class="fos-nav-toggle" id="navToggle" aria-label="菜单" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-  <a class="brand" href="/" translate="no"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="30" height="30" alt="" aria-hidden="true">SHDR<span class="dot">·</span>EnGenie</a>
+  <a class="brand" href="{{ APP_BASE_PATH }}/" translate="no"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="30" height="30" alt="" aria-hidden="true">SHDR<span class="dot">·</span>EnGenie</a>
 </header>
 <div class="fos-container">
   {% block content %}{% endblock %}
@@ -261,10 +262,11 @@ window.fosToast = function(text, type, opts){
 })();
 // 当前页导航高亮：按最长路径前缀匹配 href 与 data-nav-also
 (function(){
-  var path=location.pathname,best=null,bestLen=0;
+  var base=window.APP_BASE||'';   // /uc<NN>/ 部署下剥前缀再比对
+  var path=location.pathname.slice(base.length),best=null,bestLen=0;
   document.querySelectorAll('#nav a[href]').forEach(function(a){
     var prefixes=[a.getAttribute('href')].concat((a.dataset.navAlso||'').split(' ').filter(Boolean));
-    prefixes.forEach(function(p){if(p!=='/'&&path.indexOf(p)===0&&p.length>bestLen){best=a;bestLen=p.length;}});
+    prefixes.forEach(function(p){p=p.slice(base.length);if(p!=='/'&&path.indexOf(p)===0&&p.length>bestLen){best=a;bestLen=p.length;}});
   });
   if(best){best.classList.add('active');best.setAttribute('aria-current','page');}
   var main=document.querySelector('.fos-container .page-head .page-head-main');
@@ -309,7 +311,7 @@ window.fosToast = function(text, type, opts){
   });
 })();
 </script>
-{% if user.is_authenticated %}
+{% if user.is_authenticated and not MYID_DOOR %}
 {# 自助改密弹窗：个人信息页与用户管理页「改密」按钮共用 #}
 <dialog id="pwdDialog" class="fos-dialog">
   <form id="pwdForm">
@@ -353,7 +355,7 @@ document.addEventListener('click', function(e){
     btn.disabled = true; btn.textContent = '保存中…'; err.hidden = true;
     try {
       var m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
-      var resp = await fetch('/accounts/password/change/', {
+      var resp = await fetch((window.APP_BASE||'')+'/accounts/password/change/', {
         method: 'POST', body: new FormData(this),
         headers: {'X-Requested-With': 'XMLHttpRequest',
                   'X-CSRFToken': m ? decodeURIComponent(m[1]) : ''},

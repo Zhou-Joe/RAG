@@ -1,0 +1,9 @@
+{% extends "accounts/_auth_base.html" %}
+{% block title %}登录 · SHDR RAG{% endblock %}
+{% block auth_card %}
+<div class="ah">用 Disney 账号登录</div>
+<div class="ab">
+  <p>本系统使用 Disney 账号（MyID）登录，没有单独的用户名和密码。</p>
+  <a class="btn primary" href="{{ signin_url }}">用 Disney 账号登录</a>
+</div>
+{% endblock %}

@@ -3,9 +3,9 @@
 {% block extra_head %}
   <meta name="csrf-token" content="{{ csrf_token }}">
   <script>document.documentElement.classList.add('vehicle-workbench');</script>
-  <link rel="stylesheet" href="/static/vehicle_tracker/css/vehicle_tracker.css?v={{ asset_version }}">
-  <link rel="stylesheet" href="/static/vehicle_tracker/css/vehicle_tracker_ai.css?v={{ asset_version }}">
-  <link rel="stylesheet" href="/static/vehicle_tracker/css/vehicle_workspace.css?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ APP_BASE_PATH }}/static/vehicle_tracker/css/vehicle_tracker.css?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ APP_BASE_PATH }}/static/vehicle_tracker/css/vehicle_tracker_ai.css?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ APP_BASE_PATH }}/static/vehicle_tracker/css/vehicle_workspace.css?v={{ asset_version }}">
   <script type="importmap">{{ import_map_json|safe }}</script>
 {% endblock %}
 {% block content %}
@@ -86,7 +86,7 @@
 <input type="file" id="vt-input-reference" accept="image/png,image/jpeg,image/webp" multiple hidden>
 <input type="file" id="vt-input-attachment" multiple hidden>
 <input type="file" id="vt-input-restore" accept=".json" hidden>
-<script src="/static/vehicle_tracker/vendor/xlsx-0.20.3.full.min.js"></script>
+<script src="{{ APP_BASE_PATH }}/static/vehicle_tracker/vendor/xlsx-0.20.3.full.min.js"></script>
 <div id="vt-boot-error" class="vt-boot-error" role="alert" hidden><strong>车辆模型未能启动</strong><p>请按 <kbd>Ctrl</kbd> + <kbd>F5</kbd> 强制刷新。如仍为空白：关闭其他车辆模型页面后再刷新；并确认使用最新版 Chrome 或 Edge 的普通窗口（非 InPrivate / 无痕），且允许此网站保存数据。</p><small id="vt-boot-detail"></small></div>
 <script>
 (function(){
@@ -103,7 +103,7 @@
   setTimeout(function(){fail('启动超过 15 秒仍未完成。');},15000);
 })();
 </script>
-<script type="module" src="/static/vehicle_tracker/js/vehicle-tracker.mjs?v={{ asset_version|default:"0" }}" onerror="document.getElementById('vt-boot-error').hidden=false"></script>
+<script type="module" src="{{ APP_BASE_PATH }}/static/vehicle_tracker/js/vehicle-tracker.mjs?v={{ asset_version|default:"0" }}" onerror="document.getElementById('vt-boot-error').hidden=false"></script>
 
 </div>
 {% endblock %}

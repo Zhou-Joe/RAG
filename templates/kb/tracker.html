@@ -3,7 +3,7 @@
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
-    {% if show_analysis %}<a class="page-back" href="{% url 'kb:manage_list' %}">业务数据</a>{% else %}<a class="page-back" href="/kb/manage/{{ kb.slug }}/">{{ kb.name }}</a>{% endif %}
+    {% if show_analysis %}<a class="page-back" href="{% url 'kb:manage_list' %}">业务数据</a>{% else %}<a class="page-back" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/">{{ kb.name }}</a>{% endif %}
     <h1>{{ kb.name }} <span class="dept-badge">{% if show_analysis %}业务数据{% else %}追踪表{% endif %}</span>{% if not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
     {% if not can_manage %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
   </div>
@@ -30,7 +30,7 @@
     <button type="button" class="btn outline" id="trkBackfill" title="为库里已完成但未登记的文档排队抽取">补录已有文档</button>
     {% endif %}
     {% endif %}
-    <a class="btn outline" href="/kb/manage/{{ kb.slug }}/tracker/?xlsx=1">导出 Excel</a>
+    <a class="btn outline" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/?xlsx=1">导出 Excel</a>
   </div>
 </div>
 
@@ -149,7 +149,7 @@
   <div><h2>抽取配置</h2><p>字段即表格列名；抽取由站点 LLM 完成，失败可重试</p></div>
 </div>
 <div class="trk-config">
-  <form method="post" action="/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm">
+  <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm">
     {% csrf_token %}
     <input type="hidden" name="action" value="config_save">
     <div class="trk-grid">

@@ -488,7 +488,10 @@ h1{font-family:var(--fd);font-weight:700;font-size:22px;line-height:1.3;letter-s
   border:1px solid var(--rule);border-radius:10px;padding:11px 13px;font-size:14px;line-height:1.5;
   resize:none;outline:none;font-family:inherit;transition:border-color .12s}
 .composer textarea:focus{border-color:var(--brand)}
-.composer .btn{height:46px;min-width:74px;flex-shrink:0}
+/* 发送 / 停止是图标按钮（与附件按钮同高），名称放在 aria-label / title 里 */
+.composer .btn{display:grid;place-items:center;height:46px;width:46px;min-width:46px;min-height:0;padding:0;flex-shrink:0;border-radius:10px}
+.composer .btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.composer #stopBtn svg{fill:currentColor;stroke:none}
 .composer-hint{font-family:var(--fm);font-size:10px;color:var(--mute);text-align:right;padding:4px 2px 0}
 @media (hover:none),(pointer:coarse){.composer-hint{display:none}}
 
@@ -589,6 +592,43 @@ h1{font-family:var(--fd);font-weight:700;font-size:22px;line-height:1.3;letter-s
 @keyframes citeflash{0%{background:var(--warn);box-shadow:0 0 0 4px var(--warn-soft)}100%{background:var(--warn);box-shadow:0 0 0 2px var(--warn-soft)}}
 .doc-viewer mark.cite-hit{animation:citeflash 1.2s ease 1}
 
+/* 文档对照阅读：左边识别出的正文，右边原 PDF 页（static/js/doc_pages.js） */
+.fos-container:has(.doc-split){max-width:1680px}
+.doc-split{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,40%,660px);gap:22px;align-items:start}
+.doc-split .doc-viewer{min-width:0}
+.doc-split.is-collapsed{grid-template-columns:minmax(0,1fr)}
+.doc-split.is-collapsed .doc-pages{display:none}
+.doc-pages{position:sticky;top:calc(var(--topbar-h) + 24px);z-index:5;display:flex;flex-direction:column;
+  max-height:calc(100vh - var(--topbar-h) - 48px);max-height:calc(100dvh - var(--topbar-h) - 48px);
+  background:var(--surface);border:1px solid var(--rule);border-radius:8px;overflow:hidden;box-shadow:var(--shadow-sm)}
+.doc-pages-bar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--rule-soft);flex-wrap:wrap}
+.doc-pages-bar button{font:12px var(--fd);line-height:1.2;padding:6px 8px;border:1px solid var(--rule-soft);border-radius:6px;
+  background:var(--surface);color:var(--text);cursor:pointer;transition:border-color .12s,color .12s,background .12s}
+.doc-pages-bar button:hover{border-color:var(--brand);color:var(--brand)}
+.doc-pages-bar button:disabled{opacity:.4;cursor:default;pointer-events:none}
+.doc-pages-bar button[aria-pressed="true"]{border-color:var(--brand);background:var(--brand-soft);color:var(--brand)}
+.doc-pages-bar .doc-pages-nav{font:600 16px/1 var(--fd);padding:5px 10px}
+.doc-pages-num{font:600 12px var(--fm);color:var(--dim);min-width:58px;text-align:center}
+.doc-pages-hide{margin-left:auto}
+.doc-pages-scroll{flex:1;min-height:0;overflow:auto;background:var(--paper);padding:12px 12px 84px;
+  display:flex;justify-content:center;align-items:flex-start}
+.doc-pages-scroll:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.doc-pages-stage{position:relative;width:100%;line-height:0}
+.doc-pages-img{display:block;width:100%;border:1px solid var(--rule-soft);border-radius:4px;background:#fff;box-shadow:0 2px 14px rgba(0,0,0,.12)}
+.doc-pages-box{position:absolute;border:2.5px solid #e5484d;border-radius:10px;background:rgba(229,72,77,.14);
+  box-shadow:0 0 0 3px rgba(229,72,77,.18);pointer-events:none}
+.doc-pages-box.is-table{border-color:#d97706;background:rgba(217,119,6,.10);box-shadow:0 0 0 3px rgba(217,119,6,.16)}
+.doc-pages-note{font:12px var(--fm);color:var(--dim);padding:22px 10px;text-align:center;line-height:1.7}
+.doc-pg-hit{animation:docpghit 1.2s ease-out 1}
+@keyframes docpghit{0%{background:var(--brand-soft);box-shadow:0 0 0 4px var(--brand-soft)}100%{background:transparent;box-shadow:none}}
+@media (max-width:1080px){.doc-split{grid-template-columns:minmax(0,1fr) clamp(240px,38%,420px);gap:14px}}
+/* 手机：原文页贴在顶栏下面，排在正文前面 */
+@media (max-width:760px){
+  .doc-split{display:flex;flex-direction:column;gap:12px}
+  .doc-split .doc-pages{order:-1;top:calc(var(--topbar-h) + 8px);max-height:42vh}
+  .doc-split .doc-pages-scroll{padding:8px 8px 12px}
+}
+
 /* 手机：整页聊天 + 会话抽屉 + 安全区自适应输入条 */
 @media (max-width:760px){
   .fos-container:has(.qa-layout){padding-bottom:calc(12px + env(safe-area-inset-bottom))}
@@ -608,7 +648,6 @@ h1{font-family:var(--fd);font-weight:700;font-size:22px;line-height:1.3;letter-s
   .msg.user .bubble{max-width:88%}
   .composer{position:sticky;bottom:0;background:var(--paper);padding-bottom:2px}
   .composer textarea{font-size:16px}   /* ≥16px 防 iOS 聚焦自动放大 */
-  .composer .btn{min-width:64px}
 }
 
 
@@ -874,3 +913,7 @@ dialog.ev-dialog .ev-quote-text{font:11.5px var(--fcode);color:var(--dim);line-h
 .fos-chart-tooltip{position:fixed;z-index:1200;max-width:min(340px,calc(100vw - 16px));padding:9px 12px;border:1px solid var(--rule-strong,var(--rule));border-radius:9px;background:var(--surface);color:var(--ink,var(--text));box-shadow:var(--shadow-md);font:12px/1.55 var(--fb);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;white-space:pre-wrap;pointer-events:none}
 .fos-chart-tooltip[hidden]{display:none!important}
 .fos-chart-tooltip>div:first-child{font-weight:650}
+
+/* 数值标签开关（chat 图表卡片，展开态出现；收起态 data-collapsed=1 隐藏） */
+.chat-chart-values[data-collapsed="1"]{display:none}
+.chat-chart-values.is-on{background:var(--brand);border-color:var(--brand);color:#fff}

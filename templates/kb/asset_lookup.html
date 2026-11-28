@@ -100,7 +100,7 @@
             {{ forloop.counter }}. {{ m.snippet|truncatechars:16 }}{% if m.page_short %} <span class="sem-page">P{{ m.page_short }}</span>{% endif %}
           </button>
           {% else %}
-          <a class="hit-chip" href="/kb/doc/{{ m.doc_id }}/html/?h={{ m.highlight|urlencode }}&h={{ m.highlight_short|urlencode }}" target="_blank"
+          <a class="hit-chip" href="{{ APP_BASE_PATH }}/kb/doc/{{ m.doc_id }}/html/?h={{ m.highlight|urlencode }}&h={{ m.highlight_short|urlencode }}" target="_blank"
              title="第 {{ forloop.counter }} 处{% if m.section %}（{{ m.section }}）{% endif %}：{{ m.snippet }}">
             {{ forloop.counter }}. {{ m.snippet|truncatechars:16 }}
           </a>
@@ -126,7 +126,7 @@
         <p>{{ m.text|truncatechars:180 }}</p>
         <div class="hit-chips">
           {% if m.chunk_id %}<button type="button" class="hit-chip ev-open" data-chunk="{{ m.chunk_id }}">📍 证据定位</button>{% endif %}
-          <a class="hit-chip" href="/kb/doc/{{ m.doc_id }}/slices/?h={{ m.anchor|urlencode }}" target="_blank" rel="noopener">查看切片上下文</a>
+          <a class="hit-chip" href="{{ APP_BASE_PATH }}/kb/doc/{{ m.doc_id }}/slices/?h={{ m.anchor|urlencode }}" target="_blank" rel="noopener">查看切片上下文</a>
         </div>
       </article>
       {% endfor %}
@@ -219,7 +219,7 @@ button.hit-chip{font:500 12px var(--fb);text-align:left}
 .rel-badge i{font-style:normal;position:relative}
 .img-rel{position:absolute;top:6px;left:6px;opacity:.95}
 </style>
-<script src="{% static 'js/evidence_panel.js' %}"></script>
+<script src="{% static 'js/evidence_panel.js' %}?v=20261124-pdfium"></script>
 <script>
 /* 证据定位按钮（语义命中卡片 / 图片命中的 📍）→ 打开证据面板 */
 document.addEventListener('click', function (e) {

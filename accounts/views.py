@@ -15,6 +15,80 @@ from .models import (DEPARTMENT_GENERAL, UserProfile, assign_departments,
 
 logger = logging.getLogger(__name__)
 
+
+def _safe_next(request, default: str) -> str:
+    from django.utils.http import url_has_allowed_host_and_scheme
+
+    from .myid import base_path
+
+    nxt = request.POST.get("next") or request.GET.get("next") or ""
+    if not (nxt and url_has_allowed_host_and_scheme(nxt, allowed_hosts={request.get_host()},
+                                                   require_https=False)):
+        return default
+    base = base_path()
+    # 应用里很多 next 不带 /uc12 前缀（如 next=/kb/search/）；交给门口前补上
+    if base and nxt.startswith("/") and nxt != base and not nxt.startswith(base + "/"):
+        nxt = base + nxt
+    return nxt
+
+
+def login_view(request):
+    """登录入口。工作站上（MyID 开启）不显示账号密码表单，直接交给门口的 MyID：
+
+    1. 已认出的人 → 回到 next；
+    2. 还没认出 → 跳门口 /uc12/_auth/myid，登录完回到这里（带 myid=1）；
+    3. 回来了仍没有身份（门口 MyID 被关掉等）→ 说明页，不再循环跳转。
+    本地开发（MyID 关闭）照旧是 Django 的账号密码登录页。
+    """
+    from django.contrib.auth import views as auth_views
+    from urllib.parse import urlencode
+
+    from .myid import base_path, door_enabled, door_signin_url
+
+    if not door_enabled():
+        return auth_views.LoginView.as_view(template_name="accounts/login.html")(request)
+    home = base_path() + "/"
+    nxt = _safe_next(request, home)
+    if request.user.is_authenticated:
+        return redirect(nxt)
+    if request.GET.get("myid"):
+        return render(request, "accounts/myid_needed.html",
+                      {"signin_url": door_signin_url(nxt)}, status=401)
+    back = f"{base_path()}/accounts/login/?" + urlencode({"myid": 1, "next": nxt})
+    return redirect(door_signin_url(back))
+
+
+def admin_login_view(request, extra_context=None):
+    """Django 后台（/admin/）也不另设登录：MyID 认出的全局管理员直接进，其他人 403。"""
+    from django.contrib import admin
+    from django.core.exceptions import PermissionDenied
+    from urllib.parse import urlencode
+
+    from .myid import base_path, door_enabled
+
+    if not door_enabled():
+        return type(admin.site).login(admin.site, request, extra_context)
+    nxt = _safe_next(request, base_path() + "/admin/")
+    if not request.user.is_authenticated:
+        return redirect(f"{base_path()}/accounts/login/?" + urlencode({"next": nxt}))
+    if not request.user.is_staff:
+        raise PermissionDenied("需要全局管理员")
+    return redirect(nxt)
+
+
+@require_http_methods(["POST"])
+def logout_view(request):
+    """退出：结束本应用会话；MyID 开启时再到门口退出（之后打开不会被自动登回去）。"""
+    from django.contrib.auth import logout
+
+    from .myid import base_path, door_enabled, door_signout_url
+
+    logout(request)
+    if door_enabled():
+        return redirect(door_signout_url())
+    return redirect(base_path() + "/")
+
+
 def _department_pool() -> list[str]:
     """可选部门池（登记行 ∪ 用户 ∪ 知识库；新部门只能由管理员在用户管理页创建）。"""
     from kb.access import all_departments
@@ -54,8 +128,12 @@ def _requested_roles(request, allowed: list[str]) -> dict[str, str]:
 def register_view(request):
     """用户注册。新账号一律「通用」部门——注册不受理部门自选
     （自选即越权获得该部门全部知识库的访问），归属由管理员在用户管理页指派。"""
+    from .myid import door_enabled
+
     if request.user.is_authenticated:
         return redirect("/")
+    if door_enabled():  # 用 Disney 账号（MyID）登录，第一次进来自动建号，不再单独注册
+        return redirect("accounts:login")
     if request.method == "POST":
         form = UserCreationForm(request.POST)
         if form.is_valid():
@@ -81,11 +159,17 @@ def profile(request):
     from .forms import PersonalInfoForm
     from .models import user_department, user_role
 
+    from .myid import door_enabled
+
+    myid = door_enabled()
     form = PersonalInfoForm(request.POST if request.method == "POST" else None, instance=request.user)
+    if myid:  # 邮箱就是 MyID 身份，改了下次就认不出本人
+        form.fields["email"].disabled = True
+        form.fields["email"].label = "Disney 邮箱（MyID）"
     if request.method == "POST" and form.is_valid():
         user = form.save(commit=False)
         # Avoid overwriting a password, login timestamp or permissions changed concurrently.
-        user.save(update_fields=['first_name', 'last_name', 'email'])
+        user.save(update_fields=['first_name', 'last_name'] + ([] if myid else ['email']))
         messages.success(request, "个人信息已保存。")
         response = redirect('accounts:profile')
     else:
@@ -107,6 +191,10 @@ def password_change(request):
     """
     from django.contrib.auth import update_session_auth_hash
 
+    from .myid import door_enabled
+
+    if door_enabled():
+        return JsonResponse({"ok": False, "message": "已用 Disney 账号（MyID）登录，无需密码。"})
     old = request.POST.get("old_password") or ""
     new1 = request.POST.get("new_password1") or ""
     new2 = request.POST.get("new_password2") or ""
@@ -195,6 +283,45 @@ def _handle_department_action(request, action: str) -> None:
                 _messages.success(request, f"部门「{name}」已删除。")
 
 
+def _link_email(request, target, raw) -> None:
+    """全局管理员把旧账号（如 Kingkong123）关联到本人的 Disney 邮箱：本人用 MyID 进来就是它。
+
+    邮箱已被 MyID 自动建的空账号占着（本人在关联前先进来过）→ 删掉那个空账号再关联；
+    那个账号已经有记录（会话、知识库…）→ 不动，提示管理员先处理。
+    """
+    from .myid import account_has_records, email_owner, is_myid_only_account, normalise_email
+
+    raw = (raw or "").strip()
+    current = (target.email or "").lower()
+    if raw.lower() == current:
+        return
+    if not raw:
+        target.email = ""
+        target.save(update_fields=["email"])
+        messages.success(request, f"已取消「{target.username}」的 Disney 邮箱关联。")
+        return
+    email = normalise_email(raw)
+    if not email:
+        messages.error(request, f"「{raw}」不是有效的邮箱。")
+        return
+    other = email_owner(email, exclude_pk=target.pk)
+    if other is not None:
+        if other.is_superuser or other.is_staff or not is_myid_only_account(other) \
+                or account_has_records(other):
+            messages.error(request, f"邮箱 {email} 已属于账号「{other.username}」，且该账号已有记录，"
+                                    f"未关联。如确认是同一人，请先删除「{other.username}」再关联。")
+            return
+        try:
+            with transaction.atomic():
+                other.delete()  # 本人关联前先用 MyID 进来过、自动建的空账号
+        except IntegrityError:
+            messages.error(request, f"邮箱 {email} 已属于账号「{other.username}」，删除它失败，未关联。")
+            return
+    target.email = email
+    target.save(update_fields=["email"])
+    messages.success(request, f"「{target.username}」已关联 {email}：本人用 Disney 账号打开即是此账号。")
+
+
 @login_required
 @user_passes_test(
     lambda u: (u.is_staff or u.is_superuser) or _is_dept_admin(u),
@@ -212,6 +339,7 @@ def user_list(request):
     """
     User = get_user_model()
     from .models import ensure_profile, user_departments, user_department
+    from .myid import create_account, door_enabled, email_owner, split_emails
     viewer_global = request.user.is_staff or request.user.is_superuser
     viewer_dept = user_department(request.user)
     # 部门管理员能碰的部门：他在这些部门里是**部门管理员**的那些
@@ -264,17 +392,9 @@ def user_list(request):
                 # 主部门取勾到的第一个；没勾就按自己的主部门（旧行为）
                 department = extra[0] if extra else (
                     viewer_dept if viewer_dept in viewer_depts else DEPARTMENT_GENERAL)
-            if not username:
-                ok, msg = False, "用户名不能为空。"
-            elif User.objects.filter(username=username).exists():
-                ok, msg = False, f"用户名「{username}」已存在。"
-            elif len(password) < 6:
-                ok, msg = False, "密码至少 6 位。"
-            else:
-                user = User.objects.create_user(username=username, password=password)
-                UserProfile.objects.update_or_create(
-                    user=user, defaults={"department": department, "role": UserProfile.Role.USER})
-                allowed_roles = all_departments() if viewer_global else sorted(viewer_depts)
+            allowed_roles = all_departments() if viewer_global else sorted(viewer_depts)
+
+            def _assign(user):
                 requested_roles = _requested_roles(request, allowed_roles)
                 if department != DEPARTMENT_GENERAL and department in allowed_roles:
                     value = (request.POST.get(f"dept_role__{department}") or "").strip()
@@ -290,9 +410,41 @@ def user_list(request):
                         requested_roles[DEPARTMENT_GENERAL] = role
                 else:
                     requested_roles.pop(DEPARTMENT_GENERAL, None)
-                names = assign_departments(
-                    user, [department, *extra], primary=department,
-                    roles=requested_roles)
+                return assign_departments(user, [department, *extra], primary=department,
+                                          roles=requested_roles)
+
+            if door_enabled():
+                # MyID：按 Disney 邮箱开号（可一次粘贴多个），本人用 MyID 进来就是这个账号
+                emails = split_emails(request.POST.get("emails") or username)
+                made, existing, names = [], [], []
+                for email in emails:
+                    if email_owner(email) is not None:
+                        existing.append(email)
+                        continue
+                    user = create_account(email)
+                    names = _assign(user)
+                    made.append(email)
+                if not emails:
+                    ok, msg = False, "请填写 Disney 邮箱（如 first.last@disney.com）。"
+                elif not made:
+                    ok, msg = False, f"这些邮箱已有账号：{'、'.join(existing)}。要改权限请在列表里点「编辑权限」。"
+                else:
+                    ok = True
+                    msg = (f"已添加 {len(made)} 个账号（部门：{'、'.join(names)}）。"
+                           f"本人用 Disney 账号打开即可使用，无需密码。")
+                    if existing:
+                        msg += f" 已有账号未改动：{'、'.join(existing)}。"
+            elif not username:
+                ok, msg = False, "用户名不能为空。"
+            elif User.objects.filter(username=username).exists():
+                ok, msg = False, f"用户名「{username}」已存在。"
+            elif len(password) < 6:
+                ok, msg = False, "密码至少 6 位。"
+            else:
+                user = User.objects.create_user(username=username, password=password)
+                UserProfile.objects.update_or_create(
+                    user=user, defaults={"department": department, "role": UserProfile.Role.USER})
+                names = _assign(user)
                 ok, msg = True, (f"账号「{username}」已创建（部门："
                                  f"{'、'.join(names)}，初始密码已生效）。")
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
@@ -334,6 +486,8 @@ def user_list(request):
                         logger.exception("User %s could not be hard-deleted; account disabled", target_id)
                         messages.warning(request, "关联记录阻止彻底删除；账号已停用，无法再登录。历史记录仍保留。")
             else:  # save：编辑
+                if viewer_global and door_enabled() and "myid_email" in request.POST:
+                    _link_email(request, target, request.POST.get("myid_email"))
                 if viewer_global:
                     if not target.is_superuser:
                         from kb.access import all_departments
@@ -407,6 +561,8 @@ def user_list(request):
         rows.append({
             "id": u.pk,
             "username": u.username,
+            "email": (u.email or "").lower(),
+            "full_name": u.get_full_name(),
             "department": dept,
             "departments": depts,
             "extra_departments": [d for d in depts if d != DEPARTMENT_GENERAL],
@@ -457,4 +613,5 @@ def user_list(request):
         "viewer_department": viewer_dept,
         "viewer_departments": user_departments(request.user),
         "dept_rows": dept_rows,
+        "myid": door_enabled(),
     })

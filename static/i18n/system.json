@@ -179,7 +179,6 @@
     "记录时间": "Recorded at",
     "错误": "Error",
     "原文不可用": "Source text unavailable",
-    "服务端未安装 PyMuPDF，无法渲染原页": "PyMuPDF is not installed on the server, so the source page cannot be rendered",
     "无效页码": "Invalid page number",
     "原页渲染失败，请检查原文或重新建立定位": "Source page rendering failed. Check the original file or rebuild its page references",
     "该会话已有回答任务，请等待或停止后再提问。": "An answer is already being generated in this conversation. Wait or stop it before asking another question.",

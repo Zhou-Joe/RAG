@@ -1,13 +1,14 @@
-"""MinerU 协议适配层：4.0.x File API 与 4.1.x Tasks API（全离线，httpx.MockTransport）。
+"""MinerU 协议适配层：4.0.x File API、4.1.x Tasks API 与比赛平台共享解析 API（全离线，httpx.MockTransport）。
 
 覆盖版本探测与分叉、4.1 的「声明→上传→轮询→下载 result.zip」全流程，
 以及两种协议产物归一后的 md / images / content_list 形状（chunk 溯源与
-PDF 红圈定位都靠它）。
+PDF 红圈定位都靠它）；平台共享解析另测服务重启丢任务的快速报错。
 """
 import base64
 import hashlib
 import io
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -402,3 +403,103 @@ class VersionParsingTests(_MineruTestsMixin, SimpleTestCase):
             pipeline._mineru_protocol(client, _BASE)   # 命中缓存，不再发探测请求
         self.assertEqual((probes, len(server.gets)), (1, 1))   # 只探 /v1/health 一次
         self.assertEqual(pipeline._MINERU_VERSION_CACHE[_BASE][1], (4, 1))
+
+
+class FakeAigameParser(_ServerBase):
+    """比赛平台共享解析 API：POST /parse → GET /jobs/{id} 轮询 → /jobs/{id}/markdown。"""
+
+    def __init__(self, statuses=("queued", "done"), lost_after=None, unreachable=0, markdown="# 检验报告"):
+        super().__init__("aigame")
+        self.statuses, self.lost_after, self.unreachable = list(statuses), lost_after, unreachable
+        self.markdown, self.polls = markdown, 0
+
+    def handle(self, request, path):
+        if path == "/parse" and request.method == "POST":
+            self.submitted = request.headers.get("content-type", "")
+            return self._json({"id": "j1"})
+        if path == "/jobs/j1":
+            self.polls += 1
+            if self.lost_after is not None and self.polls > self.lost_after:
+                return self._json({"detail": "Not Found"}, 404)   # 服务重启后任务就查不到了
+            if self.polls <= self.unreachable:
+                raise httpx.ConnectError("connection refused")
+            status = self.statuses[min(self.polls - self.unreachable, len(self.statuses)) - 1]
+            if status == "http503":
+                return self._json({"detail": "restarting"}, 503)
+            return self._json({"id": "j1", "status": status})
+        if path == "/jobs/j1/markdown":
+            return httpx.Response(200, text=self.markdown)
+        raise AssertionError(f"unexpected request {request.method} {path}")
+
+
+class AigameParserTests(SimpleTestCase):
+    """共享解析服务跑在 CPU 上且常因内存超限重启：丢任务要立刻报错，不能白等 60 分钟。"""
+
+    def run_ocr(self, server):
+        with patch.dict(os.environ, {"AIGAME_PARSE_BASE": _BASE, "AIGAME_KEY": "pk",
+                                     "MINERU_API_MODE": "aigame"}), \
+                patch.object(pipeline, "_MINERU_TRANSPORT", httpx.MockTransport(server)), \
+                patch.object(pipeline, "_AIGAME_POLL_SECONDS", 0), \
+                patch.object(pipeline, "_AIGAME_MAX_BLIPS", 2):
+            with tempfile.TemporaryDirectory() as td:
+                path = Path(td) / "大型 报告.pdf"
+                path.write_bytes(b"%PDF-1.7 fake")
+                return pipeline._ocr_pdf(path)
+
+    def test_polls_until_done_and_returns_markdown(self):
+        server = FakeAigameParser()
+        md, images, content_list = self.run_ocr(server)
+        self.assertEqual((md, images, content_list), ("# 检验报告", {}, None))
+        self.assertEqual(server.polls, 2)
+        self.assertTrue(server.submitted.startswith("multipart/form-data"), server.submitted)
+        self.assertEqual(server.posts[0][1].headers.get("authorization"), "Bearer pk")
+
+    def test_task_lost_after_service_restart_fails_fast(self):
+        server = FakeAigameParser(lost_after=1)
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_ocr(server)
+        self.assertEqual(server.polls, 2)   # 第二次就发现没了，不是一路轮满 60 分钟
+        self.assertIn("丢失", str(caught.exception))
+
+    def test_restart_window_of_unreachable_polls_is_retried(self):
+        self.assertEqual(self.run_ocr(FakeAigameParser(unreachable=2))[0], "# 检验报告")
+        self.assertEqual(self.run_ocr(FakeAigameParser(statuses=("http503", "queued", "done")))[0], "# 检验报告")
+
+    def test_service_staying_down_is_reported(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_ocr(FakeAigameParser(statuses=("queued",), unreachable=99))
+        self.assertIn("连续不可访问", str(caught.exception))
+
+    def test_failed_task_is_reported_with_server_detail(self):
+        server = FakeAigameParser(statuses=("failed",))
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_ocr(server)
+        self.assertIn("文档解析失败", str(caught.exception))
+
+
+class ParserHealthTests(SimpleTestCase):
+    """体检接口透传共享解析服务的 /health：base 带 /v1，体检查根路径；坏了也要给结论。"""
+
+    def test_probes_root_path(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request.url.path)
+            return httpx.Response(200, json={"status": "ok", "device": "cpu", "server_restarts": 49})
+
+        with patch.dict(os.environ, {"AIGAME_PARSE_BASE": _BASE + "/v1"}), \
+                patch.object(pipeline, "_MINERU_TRANSPORT", httpx.MockTransport(handler)):
+            self.assertEqual(pipeline.parser_health()["server_restarts"], 49)
+        self.assertEqual(seen, ["/health"])
+
+    def test_unreachable_parser_returns_error_not_exception(self):
+        def down(request):
+            raise httpx.ConnectError("connection refused")
+
+        with patch.dict(os.environ, {"AIGAME_PARSE_BASE": _BASE + "/v1"}), \
+                patch.object(pipeline, "_MINERU_TRANSPORT", httpx.MockTransport(down)):
+            self.assertIn("ConnectError", pipeline.parser_health()["error"])
+
+    def test_missing_base_config(self):
+        with patch.dict(os.environ, {"AIGAME_PARSE_BASE": ""}):
+            self.assertIn("未配置", pipeline.parser_health()["error"])

@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>数据恢复 · FOS-RAG</title>
+<style>
+  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f5f5f4;color:#1c1917;margin:0;padding:40px 16px}
+  .wrap{max-width:720px;margin:0 auto}
+  h1{font-size:20px;margin:0 0 6px}
+  .sub{color:#78716c;font-size:13px;margin-bottom:24px}
+  .card{background:#fff;border:1px solid #e7e5e4;border-radius:10px;padding:20px;margin-bottom:16px}
+  .card h2{font-size:15px;margin:0 0 4px}
+  .card p{font-size:12.5px;color:#78716c;margin:0 0 12px}
+  .bar{height:8px;background:#e7e5e4;border-radius:4px;overflow:hidden;margin:10px 0 4px}
+  .bar>div{height:100%;width:0;background:#2563eb;transition:width .2s}
+  .meta{font-size:12px;color:#57534e;min-height:16px}
+  button{border:0;border-radius:6px;padding:8px 14px;font-size:13px;cursor:pointer;background:#2563eb;color:#fff}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.ghost{background:#e7e5e4;color:#1c1917}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .warn{background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;padding:10px 12px;font-size:12.5px;color:#92400e;margin-bottom:16px}
+  #status{font-size:13px;color:#57534e;margin-top:8px;min-height:18px}
+  input[type=file]{font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>生产数据恢复</h1>
+  <div class="sub">备份包直接换入 /data；应用后容器自动重启（约 1 分钟）。仅管理员可见。</div>
+  <div class="warn">先恢复 <b>数据库包</b>（重启完成、重新登录后再传媒体包），顺序不能反。<br>确认 _settings_ 里已配置 ADMIN_USERNAME / ADMIN_PASSWORD，否则恢复后没有已知账号可登录。</div>
+
+  <div class="card">
+    <h2>① 数据库包（db_bak.zip）</h2>
+    <p>db.sqlite3 + keyword.db + chroma 向量 + doc_images/doc_meta + secrets/ 凭据密钥；包里没有的保留现有，只补密钥时包里放 secrets/feed-credentials.key 一项即可。恢复后旧库挪到 /data/restore/old_db 可回滚。</p>
+    <div class="row">
+      <input type="file" id="dbFile" accept=".zip">
+      <button id="dbUp" class="ghost">上传</button>
+      <button id="dbApply" disabled>应用并重启</button>
+    </div>
+    <div class="bar"><div id="dbBar"></div></div>
+    <div class="meta" id="dbMeta">未上传</div>
+  </div>
+
+  <div class="card">
+    <h2>② 媒体包（media_bak.zip）</h2>
+    <p>原始 PDF 等上传文件 → media/。数据库恢复并重启后再做这步。</p>
+    <div class="row">
+      <input type="file" id="mediaFile" accept=".zip">
+      <button id="mediaUp" class="ghost">上传</button>
+      <button id="mediaApply" disabled>应用并重启</button>
+    </div>
+    <div class="bar"><div id="mediaBar"></div></div>
+    <div class="meta" id="mediaMeta">未上传</div>
+  </div>
+
+  <div id="status">空闲</div>
+</div>
+<script>
+const CSRF = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || "";
+function upload(kind, file, bar, meta, applyBtn, upBtn) {
+  const CHUNK = 20 * 1024 * 1024;
+  const total = Math.ceil(file.size / CHUNK) || 1;
+  let idx = 0;
+  upBtn.disabled = true; meta.textContent = "上传中… 0/" + total + " 片";
+  function postChunk() {
+    const blob = file.slice(idx * CHUNK, Math.min((idx + 1) * CHUNK, file.size));
+    const fd = new FormData();
+    fd.append("blob", blob); fd.append("kind", kind);
+    fd.append("index", String(idx));
+    if (idx === 0) fd.append("reset", "1");
+    fetch("?action=chunk", {method: "POST", body: fd, headers: {"X-CSRFToken": CSRF}})
+      .then(r => r.json()).then(r => {
+        if (!r.ok) throw new Error(r.error || "分片失败");
+        idx++;
+        bar.style.width = (idx / total * 100) + "%";
+        meta.textContent = "上传中… " + idx + "/" + total + " 片（" + (r.size/1048576).toFixed(0) + " MB）";
+        if (idx < total) return postChunk();
+        return fetch("?action=commit", {method: "POST", body: new URLSearchParams({kind}), headers: {"X-CSRFToken": CSRF}})
+          .then(r => r.json()).then(c => {
+            if (!c.ok) throw new Error(c.error || "提交失败");
+            meta.textContent = "已上传 " + (c.size/1048576).toFixed(1) + " MB，可以应用";
+            applyBtn.disabled = false; upBtn.disabled = false;
+          });
+      })
+      .catch(e => { meta.textContent = "上传失败：" + e.message + "（可重试，会从头传）"; upBtn.disabled = false; });
+  }
+  postChunk();
+}
+function apply(kind) {
+  const fd = new FormData(); fd.append("kind", kind);
+  fetch("?action=apply", {method:"POST", body:fd, headers:{"X-CSRFToken":CSRF}})
+    .then(r => r.json()).then(r => {
+      document.getElementById("status").textContent = r.ok ? "应用中…容器随后自动重启，约 1 分钟后刷新本页（可能需要重新登录）" : "失败：" + r.error;
+    }).catch(() => { document.getElementById("status").textContent = "请求失败"; });
+}
+function poll() {
+  fetch("?action=status").then(r => r.json()).then(s => {
+    document.getElementById("status").textContent = "状态：" + s.phase + (s.detail ? "（" + s.detail + "）" : "");
+  }).catch(() => {
+    document.getElementById("status").textContent = "容器重启中或已退出——稍后刷新页面。";
+  });
+}
+document.getElementById("dbUp").onclick = () => { const f = document.getElementById("dbFile").files[0]; if (f) upload("db", f, document.getElementById("dbBar"), document.getElementById("dbMeta"), document.getElementById("dbApply"), document.getElementById("dbUp")); };
+document.getElementById("mediaUp").onclick = () => { const f = document.getElementById("mediaFile").files[0]; if (f) upload("media", f, document.getElementById("mediaBar"), document.getElementById("mediaMeta"), document.getElementById("mediaApply"), document.getElementById("mediaUp")); };
+document.getElementById("dbApply").onclick = () => apply("db");
+document.getElementById("mediaApply").onclick = () => apply("media");
+setInterval(poll, 4000);
+</script>
+</body>
+</html>

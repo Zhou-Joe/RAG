@@ -43,6 +43,17 @@ def recover_interrupted():
         status=Document.Status.PENDING, stage_detail="服务重启，等待从保存进度继续", updated_at=timezone.now())
 
 
+def _recover_logged():
+    """退回处理中断的文档。这一步抛异常会让线程整个退出：队列从此停摆，
+    处理中的文件永远停在原阶段，直到有人再上传一份才会把线程重新拉起。"""
+    try:
+        recovered = recover_interrupted()
+        if recovered:
+            logger.warning("服务重启，%d 份处理中的文档退回队列继续", recovered)
+    except Exception:
+        logger.exception("重启恢复失败，直接开始处理队列")
+
+
 def run_next():
     from .models import Document
     from .pipeline import process_document
@@ -74,7 +85,7 @@ def _loop(stop=None):
         else:
             return
         close_old_connections()
-        recover_interrupted()
+        _recover_logged()
         while stop is None or not stop.is_set():
             try:
                 close_old_connections()

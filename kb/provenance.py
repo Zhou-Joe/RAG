@@ -422,9 +422,10 @@ def get_chunk_text(kb_slug: str, chunk_id: str) -> str:
     （embedding 配置缺失/库不存在）返回空串，调用方降级即可。
     """
     try:
-        from .retriever import get_kb_vectorstore
-        res = get_kb_vectorstore(kb_slug)._collection.get(  # noqa: SLF001
-            ids=[chunk_id], include=["documents"])
+        from .retriever import kb_vectorstore
+        with kb_vectorstore(kb_slug) as vs:
+            res = vs._collection.get(  # noqa: SLF001
+                ids=[chunk_id], include=["documents"])
         docs = res.get("documents") or []
         return (docs[0] or "") if docs else ""
     except Exception:

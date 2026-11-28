@@ -66,45 +66,18 @@ def match_pattern(code):
     return re.compile(r"(?<![A-Z0-9])" + re.escape(code) + r"(?![A-Z0-9])", re.I)
 
 
-def normalized_box(rect, page):
-    import pymupdf
-    rect = pymupdf.Rect(rect) * page.rotation_matrix
-    rect = rect & page.rect
-    if rect.is_empty or page.rect.width <= 0 or page.rect.height <= 0:
-        return None
-    return [round(rect.x0 / page.rect.width * 1000, 2), round(rect.y0 / page.rect.height * 1000, 2),
-            round(rect.x1 / page.rect.width * 1000, 2), round(rect.y1 / page.rect.height * 1000, 2)]
-
-
 @lru_cache(maxsize=48)
 def scan_pdf(path_name, version, code):
-    import pymupdf
-    pattern = match_pattern(code)
+    from kb.pdf_pages import PdfPages
     occurrences = []
-    with pymupdf.open(path_name) as pdf:
+    with PdfPages(path_name) as pdf:
         page_count = len(pdf)
         for number in range(min(page_count, MAX_PAGES)):
-            page = pdf[number]
-            boxes, quotes = [], []
-            for block in page.get_text("rawdict").get("blocks", []):
-                for line in block.get("lines", []):
-                    chars = [char for span in line.get("spans", []) for char in span.get("chars", [])]
-                    text = "".join(char.get("c", "") for char in chars)
-                    for match in pattern.finditer(text):
-                        selected = chars[match.start():match.end()]
-                        if not selected:
-                            continue
-                        rect = pymupdf.Rect(selected[0]["bbox"])
-                        for char in selected[1:]:
-                            rect |= pymupdf.Rect(char["bbox"])
-                        rect.x0 -= 1;rect.y0 -= 1;rect.x1 += 1;rect.y1 += 1
-                        bbox = normalized_box(rect, page)
-                        if bbox:
-                            boxes.append(bbox)
-                            quotes.append(text[max(0, match.start()-80):match.end()+100])
-            if boxes:
-                occurrences.append({"page": number, "boxes": boxes[:30], "precision": "text",
-                                    "quote": " · ".join(dict.fromkeys(quotes))[:500]})
+            # 精确到字：PDF 原生文字层里图号所在的视觉行
+            matches = pdf.find_text(number, match_pattern(code), code)
+            if matches:
+                occurrences.append({"page": number, "boxes": [box for _quote, box in matches][:30], "precision": "text",
+                                    "quote": " · ".join(dict.fromkeys(quote for quote, _box in matches))[:500]})
     return {"page_count": page_count, "occurrences": occurrences,
             "limited_pages": page_count > MAX_PAGES, "version": version}
 
@@ -145,6 +118,7 @@ def locations(doc, code):
         data["occurrences"] += parsed_locations(doc, code, data["page_count"], native)
         data["occurrences"].sort(key=lambda row: row["page"])
         return data
+    # PDF 打不开/损坏时 kb.pdf_pages 抛 PdfError（RuntimeError 的子类）
     except (OSError, RuntimeError, ValueError):
         return {"page_count": 0, "occurrences": [], "limited_pages": False, "version": "", "has_pdf": False}
 
@@ -189,16 +163,14 @@ def page_metadata(user, doc_id, code, number, expected_version=""):
 
 
 def render_page(user, doc_id, number, expected_version=""):
-    import pymupdf
+    from kb.pdf_pages import render_page_png
     doc = document_for(user, doc_id)
     path = pdf_path(doc)
     if not path:
         raise Http404("原PDF不可用。")
     if expected_version and expected_version != file_version(path):
         raise ValueError("原文已更新，请刷新出处后重试。")
-    with pymupdf.open(path) as pdf:
-        if not 0 <= number < len(pdf):
-            raise ValueError("页码超出原PDF范围。")
-        page = pdf[number]
-        scale = min(2, 2400 / max(page.rect.width, page.rect.height, 1))
-        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
+    try:
+        return render_page_png(path, number)
+    except IndexError:
+        raise ValueError("页码超出原PDF范围。") from None  # noqa: B904

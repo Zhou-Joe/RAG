@@ -190,9 +190,9 @@ class Command(BaseCommand):
                 "文件夹不直接挂文档，请在管理页把它们移动/重新上传到对应子库。"
             ))
 
-        # 刷新进程内向量库缓存，避免后续检索拿到旧的 collection 句柄
+        # 让旧库的向量库客户端退出缓存并关掉，避免后续检索拿到旧的 collection 句柄
         try:
-            from kb.retriever import _VS_CACHE
-            _VS_CACHE.pop(old_slug, None)
+            from kb.retriever import close_kb_vectorstore
+            close_kb_vectorstore(old_slug)
         except Exception:
             pass

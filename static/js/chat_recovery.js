@@ -7,7 +7,7 @@
         controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
-          const response = await fetchImpl('/kb/conv/' + encodeURIComponent(thread) + '/messages/', {signal: controller.signal, cache: 'no-store'});
+          const response = await fetchImpl((globalThis.APP_BASE||'')+'/kb/conv/' + encodeURIComponent(thread) + '/messages/', {signal: controller.signal, cache: 'no-store'});
           if (!response.ok || response.redirected) {
             const error = new Error('读取会话失败（HTTP ' + (response.redirected ? 401 : response.status) + '）');
             error.status = response.redirected ? 401 : response.status;
@@ -30,7 +30,7 @@
     remember(key, thread) { try { sessionStorage.setItem(key, thread); } catch (_) {} },
     recalled(key) { try { return sessionStorage.getItem(key) || ''; } catch (_) { return ''; } },
     async stop(thread, csrf) {
-      const response = await fetch('/kb/conv/' + encodeURIComponent(thread) + '/stop/', {method:'POST', headers:{'X-CSRFToken':csrf}});
+      const response = await fetch((globalThis.APP_BASE||'')+'/kb/conv/' + encodeURIComponent(thread) + '/stop/', {method:'POST', headers:{'X-CSRFToken':csrf}});
       if (!response.ok) throw new Error('停止失败（HTTP ' + response.status + '）');
       return response.json();
     }

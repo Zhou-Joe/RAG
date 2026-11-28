@@ -27,10 +27,10 @@
 </head>
 <body>
 <div class="topbar">
-  <a href="/">← 首页</a>
+  <a href="{{ APP_BASE_PATH }}/">← 首页</a>
   <span class="spacer"></span>
   <span style="font-size:13px;color:var(--mute)">{{ username }}</span>
-  <a href="/accounts/logout/">退出</a>
+  <a href="{{ APP_BASE_PATH }}/accounts/logout/">退出</a>
 </div>
 <div id="chat">
   <div id="messages">
@@ -61,7 +61,7 @@
     am.innerHTML='<div class="bubble"><div class="answer">思考中…</div></div>';
     messages.appendChild(am);
     const ans=am.querySelector('.answer'); ans.textContent='';
-    const resp=await fetch('/kb/stream/?message='+encodeURIComponent(text),{method:'POST'});
+    const resp=await fetch((window.APP_BASE||'')+'/kb/stream/?message='+encodeURIComponent(text),{method:'POST'});
     const reader=resp.body.getReader(); const dec=new TextDecoder(); let buf='';
     while(true){
       const{value,done}=await reader.read(); if(done) break;

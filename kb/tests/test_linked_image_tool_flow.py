@@ -200,16 +200,12 @@ class LinkedImageToolFlowTests(TestCase):
         self.assertEqual(citations, [])
 
     def test_page_one_pixels_are_from_the_first_pdf_page(self):
-        import pymupdf
         from PIL import Image
+        from kb.tests.pdf_samples import build_pdf
 
         # Different solid colors make an off-by-one PDF page read observable.
-        document = pymupdf.open()
-        for color in ((1, 0, 0), (0, 0, 1)):
-            page = document.new_page(width=100, height=100)
-            page.draw_rect(page.rect, color=color, fill=color)
-        document.save(self.data_dir / 'source.pdf')
-        document.close()
+        (self.data_dir / 'source.pdf').write_bytes(build_pdf([
+            {'size': (100, 100), 'fill': (1, 0, 0)}, {'size': (100, 100), 'fill': (0, 0, 1)}]))
         self.doc.file = 'source.pdf'
         self.doc.save(update_fields=['file'])
         with override_settings(MEDIA_ROOT=self.data_dir):

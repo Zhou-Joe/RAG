@@ -20,6 +20,7 @@ from kb.chat_attachments import (
     validate_conversation_context,
 )
 from kb.models import ChatAttachment, Conversation, Message
+from kb.tests.pdf_samples import build_pdf, encrypted_pdf
 
 
 class ChatAttachmentTests(TestCase):
@@ -46,16 +47,10 @@ class ChatAttachmentTests(TestCase):
         return SimpleUploadedFile(name, stream.getvalue(), content_type='application/octet-stream')
 
     def pdf_upload(self, *, name='source.pdf', pages=1, include_image=False):
-        import pymupdf
-        image = self.image_upload().read() if include_image else None
-        book = pymupdf.open()
-        for index in range(pages):
-            page = book.new_page()
-            page.insert_text((70, 70), f'Inspection page {index + 1}. Pressure is 42 kPa.')
-            if image:
-                page.insert_image(pymupdf.Rect(70, 100, 170, 160), stream=image)
-        payload = book.tobytes()
-        book.close()
+        payload = build_pdf([
+            {'text': [(70, 70, f'Inspection page {index + 1}. Pressure is 42 kPa.', 11)],
+             **({'image': [(70, 842 - 160, 100, 60)]} if include_image else {})}
+            for index in range(pages)])
         return SimpleUploadedFile(name, payload)
 
     def save_next_message(self, uploads, *, vision=True):
@@ -208,24 +203,19 @@ class ChatAttachmentTests(TestCase):
         self.assertIn('=B2*2', attachment.extracted_text)
 
     def test_readable_pdf_text_is_available_without_vision(self):
-        import pymupdf
-        pdf = pymupdf.open()
-        page = pdf.new_page()
-        page.insert_text((70, 70), 'Inspection complete. Pressure 42 kPa.')
-        payload = pdf.tobytes()
-        pdf.close()
+        payload = build_pdf([{'text': [(70, 70, 'Inspection complete. Pressure 42 kPa.', 11)]}])
         attachment, = self.save([SimpleUploadedFile('inspection.pdf', payload)], vision=False)
         self.assertEqual(attachment.kind, 'document')
         self.assertIn('Pressure 42 kPa.', attachment.extracted_text)
 
+    def test_password_protected_pdf_is_rejected_but_an_owner_lock_alone_is_not(self):
+        with self.assertRaisesRegex(ValueError, '加密'):
+            prepare_uploads([SimpleUploadedFile('locked.pdf', encrypted_pdf('secret', 'owner'))], vision=True)
+        attachment, = self.save([SimpleUploadedFile('locked.pdf', encrypted_pdf('', 'owner'))])
+        self.assertIn('Encrypted sample.', attachment.extracted_text)
+
     def test_scanned_pdf_is_visual_with_vision_and_rejected_without_it(self):
-        import pymupdf
-        image = self.image_upload().read()
-        pdf = pymupdf.open()
-        page = pdf.new_page()
-        page.insert_image(page.rect, stream=image)
-        payload = pdf.tobytes()
-        pdf.close()
+        payload = build_pdf([{'image': [(0, 0, 595, 842)]}])
         with self.assertRaises(ValueError):
             prepare_uploads([SimpleUploadedFile('scanned.pdf', payload)], vision=False)
         attachment, = self.save([SimpleUploadedFile('scanned.pdf', payload)])

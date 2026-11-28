@@ -13,6 +13,7 @@ OCR + 向量化流水线引擎。
 from __future__ import annotations
 
 import base64 as _base64
+import contextlib
 import html
 import io
 import json
@@ -277,7 +278,10 @@ def _mineru_wait(client: httpx.Client, api_base: str, task_id: str, d: dict,
     waited = 0
     while (d.get("status") or "").lower() in _MINERU_PENDING and waited < _MINERU_MAX_WAIT:
         if on_progress and waited % 12 == 0:
-            on_progress(f"OCR 识别中…（已等待 {waited}s）")
+            # 排队还是识别、服务侧任务号：显卡上没动静时，凭这行对到 MinerU 的日志
+            queued = (d.get("status") or "").lower() != "running"
+            on_progress(f"OCR {'排队' if queued else '识别'}中…"
+                        f"（已等待 {waited}s · 服务任务 {task_id[:8] or '?'}）")
         time.sleep(_MINERU_POLL_SECONDS)
         waited += max(_MINERU_POLL_SECONDS, 1)
         rp = client.get(f"{api_base}/v1/tasks/{task_id}", headers=headers, timeout=30)
@@ -536,12 +540,94 @@ def _mineru_finalize(md: str, sc: dict | None,
     return md, images, content_list or None
 
 
+def parser_health() -> dict:
+    """平台共享解析服务的 /health 原样带回（它的 base 带 /v1，体检在根路径）。
+
+    排查「解析中」卡住要看它：device 是不是 cpu、queued 有没有堆、
+    server_restarts 是否在涨——一涨就是在跑的任务丢了。
+    """
+    base = (os.environ.get("AIGAME_PARSE_BASE") or "").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    if not base:
+        return {"error": "AIGAME_PARSE_BASE 未配置"}
+    try:
+        with _mineru_client(timeout=5) as client:
+            return client.get(f"{base}/health", timeout=5).json()
+    except Exception as exc:  # noqa: BLE001 - 体检对任何异常都给结论，而不是把调用方带崩
+        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+_AIGAME_POLL_SECONDS = 5    # 平台契约：5 秒轮一次，不要 1 秒
+_AIGAME_MAX_BLIPS = 24      # 连续 24 次（约 2 分钟）轮不上就当解析服务没回来
+
+
+def _ocr_pdf_aigame(pdf_path: Path, on_progress=None) -> tuple[str, dict[str, str], list | None]:
+    """比赛工作站共享文档解析 API（AIGAME_PARSE_BASE）适配层。
+
+    协议与 MinerU 4.x 任务 API 不同：POST /parse（multipart）→ {"id"}；
+    GET /jobs/{id} 每 5 秒轮询（平台契约要求）；done 后 GET /jobs/{id}/markdown
+    取全文。平台只回 Markdown 文本——无图片/结构化产物，插图与页级溯源
+    按缺省降级（chunk 正常入库，证据面板无红圈定位）。
+    这个共享服务全比赛共用、跑在 CPU 上，且常因内存超限被重启（实测 /health 里
+    server_restarts=48）：服务一重启任务就没了，之后查任务是 404——立刻报错让重试，
+    不能拿着丢掉的任务号白轮满 60 分钟（2026-11-27 的「解析中」卡住就是这么来的）。
+    """
+    base = (os.environ.get("AIGAME_PARSE_BASE") or "").rstrip("/")
+    key = os.environ.get("AIGAME_KEY") or mineru_settings().get("api_key") or ""
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    raw = pdf_path.read_bytes()
+    with _mineru_client() as client:
+        if on_progress:
+            on_progress("正在提交到文档解析服务…")
+        r = client.post(
+            f"{base}/parse", headers=headers,
+            files={"file": (pdf_path.name, raw, "application/pdf")},
+            timeout=600,
+        )
+        if r.status_code >= 400:
+            raise RuntimeError(f"文档解析提交失败 HTTP {r.status_code}: {r.text[:300]}")
+        job = (r.json() or {}).get("id") or ""
+        if not job:
+            raise RuntimeError(f"文档解析未返回任务 id: {r.text[:200]}")
+        deadline = time.monotonic() + 3600
+        blips = 0
+        while time.monotonic() < deadline:
+            time.sleep(_AIGAME_POLL_SECONDS)  # 契约：5 秒轮一次，不要 1 秒
+            if on_progress:
+                on_progress("解析中…（长文档排队可能需要几分钟）")
+            try:
+                jp = client.get(f"{base}/jobs/{job}", headers=headers, timeout=60)
+            except httpx.HTTPError:
+                jp = None
+            if jp is not None and jp.status_code == 404:
+                raise RuntimeError(f"解析服务已重启、任务 {job[:8]} 丢失，可点重试重新提交")
+            if jp is None or jp.status_code >= 500:
+                blips += 1   # 服务正在重启：给它一会儿回来的时间，回来前轮不到结果
+                if blips > _AIGAME_MAX_BLIPS:
+                    raise RuntimeError("解析服务连续不可访问（可能在重启），可稍后点重试")
+                continue
+            jp.raise_for_status()
+            blips = 0
+            status = ((jp.json() or {}).get("status") or "").lower()
+            if status in ("done", "succeeded", "success"):
+                break
+            if status in ("failed", "error", "cancelled"):
+                raise RuntimeError(f"文档解析失败: {jp.text[:300]}")
+        else:
+            raise RuntimeError("文档解析超时（60 分钟）")
+        md = client.get(f"{base}/jobs/{job}/markdown", headers=headers, timeout=300).text
+    return md, {}, None
+
+
 def _ocr_pdf(pdf_path: Path, on_progress=None) -> tuple[str, dict[str, str], list | None]:
     """调 MinerU 把 PDF 转为 Markdown，自动适配 4.0.x / 4.1.x 两套 v1 协议。
 
     返回 (md, images, content_list)，形状与协议无关，见 _mineru_finalize。
     on_progress: 可选回调 fn(str) → None，在上传与轮询时调用以更新进度描述。
     """
+    if (os.environ.get("MINERU_API_MODE") or "").strip().lower() == "aigame":
+        return _ocr_pdf_aigame(pdf_path, on_progress)
     api_base = mineru_settings()["api_base"].rstrip("/")
     # 旧 backend 取值映射到 4.x 的 tier：pipeline→standard、vlm→flash；
     # 也允许直接配置 flash/basic/standard/advanced。
@@ -708,6 +794,18 @@ def rewrite_img_srcs(html: str, doc_id) -> str:
         return tag
 
     return re.sub(r"<img\b[^>]*>", _img_tag_repl, html, flags=re.IGNORECASE)
+
+
+def mount_doc_images(html: str) -> str:
+    """文档查看页输出前调用：文档图片地址补上挂载前缀（APP_BASE_PATH）。
+
+    入库时存的是不带前缀的站内地址（/kb/doc/<id>/img/<name>），聊天引用那条路是前端补前缀的；
+    但查看页是整段 HTML 直接输出，只能在这里补。平台挂在 /uc<NN>/ 下时不补，浏览器会按站点根去
+    请求，落到代理的「No app is mounted at this path」。已经带前缀的不动（幂等）。"""
+    base = (settings.FORCE_SCRIPT_NAME or "").rstrip("/")
+    if not base or not html:
+        return html
+    return re.sub(r'src=(["\'])/kb/doc/', lambda m: f"src={m.group(1)}{base}/kb/doc/", html)
 
 
 # ------------------------------------------------------------------
@@ -1124,6 +1222,47 @@ def _kb_persist_dir(kb_slug: str) -> Path:
     return d
 
 
+def chroma_settings():
+    """全进程唯一权威的 Chroma Settings，所有客户端都必须用它。
+
+    chromadb 按 persist 目录缓存 System，同一个目录上出现不同的 Settings 会直接抛
+    「An instance of Chroma already exists for <dir> with different settings」。
+    langchain 的 Chroma() 不传 client_settings 时用的是默认值（telemetry 开），
+    而删除/清理路径过去各自传 anonymized_telemetry=False——于是「先删文档、
+    再删知识库」在同一个服务进程里必然 500（manage_delete）。
+    """
+    from chromadb.config import Settings
+    return Settings(anonymized_telemetry=False)
+
+
+def chroma_client(kb_slug: str):
+    """打开该库的原生 Chroma 客户端（与 langchain 侧同一 Settings，可安全共存）。"""
+    from chromadb import PersistentClient
+    return PersistentClient(path=str(_kb_persist_dir(kb_slug)), settings=chroma_settings())
+
+
+@contextlib.contextmanager
+def _chroma_writer(kb_slug: str):
+    """入库用的 Chroma 句柄，用完即关。
+
+    不关的话它的 sqlite 连接和线程一直占到进程退出：入库过多少个库，就常驻
+    多少套，检索侧的客户端缓存上限也就管不住它们。
+    """
+    vs = Chroma(
+        collection_name=_chroma_collection_name(kb_slug),
+        embedding_function=_embeddings(),
+        persist_directory=str(_kb_persist_dir(kb_slug)),
+        client_settings=chroma_settings(),
+    )
+    try:
+        yield vs
+    finally:
+        try:
+            vs._client.close()
+        except Exception:
+            pass
+
+
 def _chroma_collection_name(kb_slug: str) -> str:
     """把 kb_slug 转成合法的 Chroma collection 名。
 
@@ -1335,17 +1474,12 @@ _PAGE_EMBED_BATCH = 4        # 页面图 base64 大，批量压小避免单请�
 def _render_page_jpeg(pdf_path: Path, page_no: int,
                       max_side: int = _PAGE_RENDER_MAX_SIDE) -> bytes | None:
     """渲染 PDF 某页为 JPEG（等比缩到 max_side 内）。失败返回 None。"""
+    from .pdf_pages import PdfError, render_page_jpeg
     try:
-        import pymupdf
-        with pymupdf.open(pdf_path) as pdf:
-            if page_no < 0 or page_no >= pdf.page_count:
-                return None
-            page = pdf[page_no]
-            r = page.rect
-            scale = max_side / max(r.width, r.height) if max(r.width, r.height) > 0 else 1.0
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-            return pix.tobytes("jpeg") if hasattr(pix, "tobytes") else pix.tobytes("jpg")
-    except Exception:
+        return render_page_jpeg(pdf_path, page_no, max_side)
+    except IndexError:   # 越页
+        return None
+    except (OSError, PdfError):
         logging.getLogger(__name__).warning(
             "页面渲染失败（跳过该页块）page=%s", page_no, exc_info=True)
         return None
@@ -1465,20 +1599,16 @@ def _index_page_chunks(vs, doc, kb_slug: str, content_list: list) -> int:
 
 def _remove_page_chunks(kb_slug: str, doc_id) -> int:
     """删除某文档的全部整页块（关闭视觉文档模式时）。返回删除向量数。"""
-    import chromadb
-    from chromadb.config import Settings as CBSettings
     from .models import ChunkProvenance
 
     n = ChunkProvenance.objects.filter(document_id=doc_id,
                                        chunk_id__startswith=f"page-{doc_id}-").delete()[0]
     try:
-        client = chromadb.PersistentClient(
-            path=str(_kb_persist_dir(kb_slug)),
-            settings=CBSettings(anonymized_telemetry=False))
-        col = client.get_collection(_chroma_collection_name(kb_slug))
-        col.delete(where={"$and": [{"type": "image"},
-                                   {"source": {"$exists": True}},
-                                   {"page": {"$gte": 0}}]})
+        with contextlib.closing(chroma_client(kb_slug)) as client:  # 用完即关
+            col = client.get_collection(_chroma_collection_name(kb_slug))
+            col.delete(where={"$and": [{"type": "image"},
+                                       {"source": {"$exists": True}},
+                                       {"page": {"$gte": 0}}]})
     except Exception:
         logging.getLogger(__name__).warning(
             "整页块向量删除失败（溯源已清）kb=%s doc=%s", kb_slug, doc_id,
@@ -1508,77 +1638,73 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
     chunks = _section_aware_chunk(clean_md, source_name)
     if not chunks and not doc_id:
         return 0
-    vs = Chroma(
-        collection_name=_chroma_collection_name(kb_slug),
-        embedding_function=_embeddings(),
-        persist_directory=str(_kb_persist_dir(kb_slug)),
-    )
-    chunk_ids: list[str] = []
-    if chunks:
-        # Stable IDs are durable checkpoints shared by vectors, FTS and citations.
-        from .index_batches import write_batches
-        ef = vs._embedding_function
-        e = embedding_settings()
-        fingerprint = _embedding_fingerprint(e)
-        batch_size = getattr(ef, "chunk_size", getattr(ef, "_BATCH", 4))
-        metadata = vs._collection.metadata or {}
-        previous = metadata.get("embedding_fingerprint")
-        if previous and previous != fingerprint:
-            raise ValueError("向量模型配置已变化，请重建该库，不能继续混用旧模型片段")
-        if not previous:
-            vs._collection.modify(metadata={**metadata, "embedding_fingerprint": fingerprint})
-        chunk_ids = write_batches(vs, chunks, identity=doc_id or (kb_slug, source_name),
-                                  fingerprint=fingerprint, batch_size=batch_size,
-                                  progress=on_progress)
-    # Publish keyword rows only after vectors succeed; failures remain retryable.
-    from . import keyword_index
-    if chunks:
-        keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True)
-    n_img = 0
-    img_names: list[str] = []
-    if doc_id:
-        try:
-            from .provenance import parse_content_list as _parse_cl
-            cl = _parse_cl(content_list) if content_list is not None else None
-            img_items = _image_chunks(md_content, source_name, doc_id,
-                                      content_list=cl)
-            n_img = _index_image_chunks(vs, img_items, kb_slug, source_name,
-                                        doc_id=doc_id)
-            img_names = [c.metadata.get("image", "") for c, _p in img_items]
-        except Exception:
-            logging.getLogger(__name__).exception(
-                "图片块索引失败（不影响文本块）doc=%s", doc_id)
-        # chunk 溯源（页码 + 版面 bbox）：content_list 为空 → 清掉旧行即可
-        # （无溯源，引用退化到原文切片页）
+    with _chroma_writer(kb_slug) as vs:
+        chunk_ids: list[str] = []
+        if chunks:
+            # Stable IDs are durable checkpoints shared by vectors, FTS and citations.
+            from .index_batches import write_batches
+            ef = vs._embedding_function
+            e = embedding_settings()
+            fingerprint = _embedding_fingerprint(e)
+            batch_size = getattr(ef, "chunk_size", getattr(ef, "_BATCH", 4))
+            metadata = vs._collection.metadata or {}
+            previous = metadata.get("embedding_fingerprint")
+            if previous and previous != fingerprint:
+                raise ValueError("向量模型配置已变化，请重建该库，不能继续混用旧模型片段")
+            if not previous:
+                vs._collection.modify(metadata={**metadata, "embedding_fingerprint": fingerprint})
+            chunk_ids = write_batches(vs, chunks, identity=doc_id or (kb_slug, source_name),
+                                      fingerprint=fingerprint, batch_size=batch_size,
+                                      progress=on_progress)
+        # Publish keyword rows only after vectors succeed; failures remain retryable.
+        from . import keyword_index
+        if chunks:
+            keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True)
+        n_img = 0
+        img_names: list[str] = []
         if doc_id:
             try:
-                from . import provenance as _prov
-                _prov.persist_content_list(doc_id, content_list)
-                if content_list:
-                    from .models import Document
-                    _doc = Document.objects.get(id=doc_id)
-                    _prov.save_provenance(
-                        _doc, kb_slug, chunk_ids, chunks, clean_md,
-                        content_list, image_names=img_names)
-                else:
-                    from .models import ChunkProvenance
-                    ChunkProvenance.objects.filter(document_id=doc_id).delete()
-                # 视觉文档模式（用户按文档勾选，图纸/扫描件用）：整页渲染 +
-                # 页文本锚定的多模态块——文本查询可命中纯 CAD 图纸页
-                if cl:
-                    from .models import Document
-                    _doc = Document.objects.get(id=doc_id)
-                    if getattr(_doc, "page_embed", False) and _doc.file_type == "pdf":
-                        try:
-                            n_img += _index_page_chunks(vs, _doc, kb_slug, cl)
-                        except Exception:
-                            logging.getLogger(__name__).exception(
-                                "整页块索引失败（不影响文本块）doc=%s", doc_id)
+                from .provenance import parse_content_list as _parse_cl
+                cl = _parse_cl(content_list) if content_list is not None else None
+                img_items = _image_chunks(md_content, source_name, doc_id,
+                                          content_list=cl)
+                n_img = _index_image_chunks(vs, img_items, kb_slug, source_name,
+                                            doc_id=doc_id)
+                img_names = [c.metadata.get("image", "") for c, _p in img_items]
             except Exception:
                 logging.getLogger(__name__).exception(
-                    "chunk 溯源写入失败（不影响向量入库）doc=%s", doc_id)
-    _stamp_embedding_model(kb_slug)
-    return len(chunks) + n_img
+                    "图片块索引失败（不影响文本块）doc=%s", doc_id)
+            # chunk 溯源（页码 + 版面 bbox）：content_list 为空 → 清掉旧行即可
+            # （无溯源，引用退化到原文切片页）
+            if doc_id:
+                try:
+                    from . import provenance as _prov
+                    _prov.persist_content_list(doc_id, content_list)
+                    if content_list:
+                        from .models import Document
+                        _doc = Document.objects.get(id=doc_id)
+                        _prov.save_provenance(
+                            _doc, kb_slug, chunk_ids, chunks, clean_md,
+                            content_list, image_names=img_names)
+                    else:
+                        from .models import ChunkProvenance
+                        ChunkProvenance.objects.filter(document_id=doc_id).delete()
+                    # 视觉文档模式（用户按文档勾选，图纸/扫描件用）：整页渲染 +
+                    # 页文本锚定的多模态块——文本查询可命中纯 CAD 图纸页
+                    if cl:
+                        from .models import Document
+                        _doc = Document.objects.get(id=doc_id)
+                        if getattr(_doc, "page_embed", False) and _doc.file_type == "pdf":
+                            try:
+                                n_img += _index_page_chunks(vs, _doc, kb_slug, cl)
+                            except Exception:
+                                logging.getLogger(__name__).exception(
+                                    "整页块索引失败（不影响文本块）doc=%s", doc_id)
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "chunk 溯源写入失败（不影响向量入库）doc=%s", doc_id)
+        _stamp_embedding_model(kb_slug)
+        return len(chunks) + n_img
 
 
 def _stamp_embedding_model(kb_slug: str) -> None:
@@ -1771,12 +1897,8 @@ def _page_embed_async(doc_id: str) -> None:
                 logging.getLogger(__name__).warning(
                     "视觉模式需版面数据（content_list）——旧入库文档请重新上传，doc=%s", doc_id)
                 return
-            vs = Chroma(
-                collection_name=_chroma_collection_name(doc.kb.slug),
-                embedding_function=_embeddings(),
-                persist_directory=str(_kb_persist_dir(doc.kb.slug)),
-            )
-            n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
+            with _chroma_writer(doc.kb.slug) as vs:
+                n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
             if n:
                 doc.chunk_count = doc.chunk_count + n
                 doc.save(update_fields=["chunk_count", "updated_at"])

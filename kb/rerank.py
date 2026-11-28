@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import logging
 
+import os
+
 import httpx
 
 from .config import rerank_settings
@@ -26,7 +28,9 @@ def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[d
     """
     cfg = rerank_settings()
     if not (cfg["enabled"] and cfg["base_url"] and cfg["model"]):
+        rerank.last_error = f"配置不全: enabled={cfg['enabled']} base={cfg['base_url']!r} model={cfg['model']!r}"
         return None
+    rerank.last_error = None
     payload = {
         "model": cfg["model"],
         "query": query,
@@ -35,12 +39,13 @@ def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[d
     if top_n:
         payload["top_n"] = top_n
     try:
-        r = httpx.post(
-            (cfg["base_url"].rstrip("/") if cfg["base_url"].rstrip("/").endswith("/rerank") else cfg["base_url"].rstrip("/") + "/rerank"),
-            json=payload,
-            headers={"Authorization": f"Bearer {cfg['api_key'] or 'local-no-key'}"},
-            timeout=15,
-        )
+        url = (cfg["base_url"].rstrip("/") if cfg["base_url"].rstrip("/").endswith("/rerank") else cfg["base_url"].rstrip("/") + "/rerank")
+        headers = {"Authorization": f"Bearer {cfg['api_key'] or os.environ.get('AIGAME_KEY', '') or 'local-no-key'}"}
+        r = httpx.post(url, json=payload, headers=headers, timeout=20)
+        if r.status_code >= 400 and "model" in payload:
+            # 部分服务（如平台共享 Cohere 形态）拒收未知 model 字段：去掉重试一次
+            payload.pop("model")
+            r = httpx.post(url, json=payload, headers=headers, timeout=20)
         r.raise_for_status()
         results = (r.json() or {}).get("results") or []
         # 缺 index 的条目视为协议错误直接丢弃（默认绑到第 0 篇会产生重复项）
@@ -50,6 +55,7 @@ def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[d
         out.sort(key=lambda x: x["relevance_score"], reverse=True)
         return out if out else None
     except Exception as e:
+        rerank.last_error = f"HTTP {getattr(e, 'response', None) is not None and e.response.status_code or ''} {e}"[:200]
         logger.warning("rerank 调用失败（降级 RRF 序）: %s", e)
         return None
 
@@ -63,7 +69,7 @@ def sanity_check() -> dict:
     ]
     res = rerank("座椅受力部件的材料牌号是什么", docs)
     if res is None:
-        return {"ok": False, "detail": "rerank 服务不可用或未启用"}
+        return {"ok": False, "detail": f"rerank 服务不可用或未启用（{getattr(rerank, 'last_error', None) or '返回空结果'}）"}
     first = res[0]["index"]
     return {
         "ok": first == 0,

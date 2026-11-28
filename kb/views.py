@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import unicodedata
@@ -19,11 +20,49 @@ from django.shortcuts import get_object_or_404, redirect, render
 
 from .models import Conversation, Document, KnowledgeBase, Message
 from .active_fields import field_options, validate_selection, visible_fields
+from .db_retry import retry_on_db_lock
+
+logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------
 # 工具
 # ------------------------------------------------------------------
+
+
+def _log_render_failure(what: str, exc: BaseException, **where) -> None:
+    """原文页渲染失败时留一行查得出原因的日志。
+
+    异常类型和报错原文写在第一行：页面只回一句「原页渲染失败」，Django 的那行日志里也只有路径，
+    不记下来的话分不清是文件坏了、这一页本身渲染不了，还是引擎出了错。
+    """
+    logger.warning("%s失败 %s: %s: %s", what, " ".join("%s=%s" % item for item in where.items()),
+                   type(exc).__name__, " ".join(str(exc).split()), exc_info=True)
+
+
+@require_http_methods(["GET"])
+def queue_health(request):
+    """入库队列体检（对外由平台网关的 Basic 挡着，应用侧免登录）：各阶段数量 + 现在在处理谁。
+
+    pending 堆积=队列线程没在跑；长期一份 ocr=卡在共享解析服务（它会重启丢任务）；
+    parser 段原样带回共享解析服务的 /health。排查「上传了一直排队/解析中」用。
+    """
+    import os
+    from django.utils import timezone
+    from .models import Document
+    body = {}
+    for status in (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING):
+        body[status.value] = Document.objects.filter(status=status).count()
+    current = (Document.objects.filter(status__in=[Document.Status.OCR, Document.Status.INDEXING])
+               .order_by("updated_at", "created_at").first())
+    if current is not None:
+        body["current"] = {"name": current.original_name, "status": current.status,
+                           "stage": current.stage_detail,
+                           "stage_age_s": int((timezone.now() - current.updated_at).total_seconds())}
+    if (os.environ.get("MINERU_API_MODE") or "").strip().lower() == "aigame":
+        from .pipeline import parser_health
+        body["parser"] = parser_health()
+    return JsonResponse(body)
 
 
 def _derive_unique_slug(original_name: str) -> str:
@@ -139,6 +178,7 @@ def _recount(kb: KnowledgeBase) -> None:
     kb.save(update_fields=["doc_count", "chunk_count", "updated_at"])
 
 
+@retry_on_db_lock()
 def _create_manual_document(kb: KnowledgeBase, upload, user,
                             page_embed: bool = False) -> Document:
     """把文件上传到指定知识库；文件夹库自动创建隔离的子文档库。
@@ -203,6 +243,35 @@ def _mgr_role(u) -> bool:
 # ------------------------------------------------------------------
 # 管理页面（共享库管理员，或个人知识库的创建者）
 # ------------------------------------------------------------------
+def _apply_shared_departments(request, kb):
+    """按表单设置共享部门（多选，仅全局管理员；「通用」全员可见故排除）。
+
+    复选框未勾选不发包，靠 shared_departments_present 隐藏域识别「表单带了这一节」；
+    未带时不动现有共享设置。返回错误信息或 None。
+    """
+    from . import access as kb_access
+    # 访问范围不是「部门」时共享无意义（通用=全员可见、个人=仅创建者）：
+    # 前端已把这一节隐藏并禁用（不发包），这里对任何保存兜底清空遗留共享。
+    if kb.access_level != "department":
+        if kb.shared_department_names:
+            kb.shared_departments.set([], clear=True)
+        return None
+    if request.POST.get("shared_departments_present") != "1":
+        return None
+    if not kb_access.is_global_admin(request.user):
+        return "共享部门仅全局管理员可设置。"
+    names = [n.strip() for n in request.POST.getlist("shared_departments") if n.strip()]
+    pool = set(kb_access.all_departments())
+    bad = [n for n in names if n not in pool]
+    if bad:
+        return f"未知部门：{'、'.join(bad)}"
+    from .models import DEPARTMENT_GENERAL
+    names = [n for n in dict.fromkeys(names) if n != DEPARTMENT_GENERAL]
+    from accounts.models import Department
+    kb.shared_departments.set(Department.objects.filter(name__in=names), clear=True)
+    return None
+
+
 @_is_manager
 @login_required
 def manage_list(request):
@@ -224,7 +293,7 @@ def manage_list(request):
             if name:
                 from .models import DEPARTMENT_GENERAL
                 slug = _derive_unique_slug(name)
-                KnowledgeBase.objects.create(
+                kb_new = KnowledgeBase.objects.create(
                     name=name, slug=slug,
                     description=(request.POST.get("description") or "").strip()[:200],
                     created_by=request.user,
@@ -232,6 +301,7 @@ def manage_list(request):
                     table_query=request.POST.get("table_query") == "on",
                     **scope,
                 )
+                _apply_shared_departments(request, kb_new)
                 ok, msg = True, f"手册库「{name}」已创建，可以上传手册了。"
             else:
                 slug = ""
@@ -321,6 +391,7 @@ def manage_list(request):
     # 部门池（用户 ∪ 知识库；新部门唯一入口 = 用户管理页），表单只能从中选
     departments = kb_access.all_departments()
     return render(request, "kb/manage_list.html", {
+        "kb_shared": [],
         "pinned_kbs": pinned_kbs,
         "kbs": kbs,
         "business_kbs": business_kbs,
@@ -390,6 +461,7 @@ def manage_detail(request, slug):
         from .models import KbTracker, TrackerRow
         tracker = KbTracker.objects.filter(kb=kb).first()
         return render(request, "kb/manage_feed_detail.html", {
+        "kb_shared": kb.shared_department_names,
             "kb": kb,
             "feeds": kb.feeds.order_by("created_at"),
             "total_rows": TrackerRow.objects.filter(feed__kb=kb, status=TrackerRow.Status.DONE).count(),
@@ -414,6 +486,7 @@ def manage_detail(request, slug):
                           status=TrackerRow.Status.DONE, document__in=docs).count()
                           if show_tracker_data else 0)
     return render(request, "kb/manage_detail.html", {
+        "kb_shared": kb.shared_department_names,
         "kb": kb,
         "docs": docs,
         "feed_owned_child_ids": feed_owned_child_ids,
@@ -533,6 +606,9 @@ def kb_rename(request, slug):
         if department in kb_access.all_departments():
             from .access import set_kb_department
             set_kb_department(kb, department)
+    shared_err = _apply_shared_departments(request, kb)
+    if shared_err:
+        return JsonResponse({"ok": False, "message": shared_err}, status=400)
 
     is_ajax = (request.headers.get("x-requested-with") == "XMLHttpRequest"
                or "application/json" in (request.META.get("HTTP_ACCEPT") or ""))
@@ -540,6 +616,7 @@ def kb_rename(request, slug):
         kb.refresh_from_db()
         return JsonResponse({"ok": True, "name": kb.name, "department": kb.department,
                              "description": kb.description,"access_level":kb.access_level,"access_label":kb.access_label,
+                             "shared_departments": kb.shared_department_names,
                              "active_fields": kb.active_fields})
     messages.success(request, f"已更新「{kb.name}」。")
     return redirect("kb:manage_list")
@@ -1205,7 +1282,13 @@ def document_html(request, doc_id):
     # 限量防滥用（≤12 个 × ≤160 字符，与前端 slice(0,12) 对齐）；
     # 模板用 |json_script 渲染（XSS 安全，勿改回 |safe + json.dumps）。
     highlights = [h.strip()[:160] for h in request.GET.getlist("h") if h.strip()][:12]
-    from .pipeline import rewrite_img_srcs
+    from .pipeline import mount_doc_images, rewrite_img_srcs
+    html_body = mount_doc_images(rewrite_img_srcs(doc.html_content or "", doc.id))
+    # 原文对照（只有 PDF 有）：右侧渲染原页，正文里插页码锚点，点正文跳到所在页
+    page_count = _pdf_page_count(doc)
+    if page_count:
+        from .doc_pages import annotate_document
+        html_body = annotate_document(doc, html_body)
     feed_record=None
     if doc.kb.slug.startswith('syncitem-'):
         from .models import FeedRecord
@@ -1213,9 +1296,63 @@ def document_html(request, doc_id):
     return render(request, "kb/document_html.html", {
         'feed_record':feed_record,
         "doc": doc,
-        "html_body": rewrite_img_srcs(doc.html_content or "", doc.id),
+        "html_body": html_body,
         "highlights": highlights,
+        "page_count": page_count,
     })
+
+
+def _pdf_file(doc):
+    """原文 PDF 的本地路径；不是 PDF 或文件已不在，返回 None。"""
+    if doc.file_type != "pdf" or not doc.file or not doc.file.name:
+        return None
+    try:
+        path = Path(doc.file.path)
+    except (NotImplementedError, ValueError):
+        return None
+    return path if path.is_file() else None
+
+
+def _pdf_page_count(doc):
+    """原文 PDF 的页数；打不开返回 None（查看页退回没有原文栏的样子）。"""
+    from .pdf_pages import PdfError, PdfPages
+    pdf_path = _pdf_file(doc)
+    if pdf_path is None:
+        return None
+    try:
+        with PdfPages(pdf_path) as pdf:
+            return len(pdf)
+    except (OSError, PdfError) as exc:
+        _log_render_failure("读原文页数", exc, doc=doc.id)
+        return None
+
+
+@login_required
+@require_http_methods(["GET"])
+def document_page(request, doc_id, number):
+    """文档查看页右侧的原文页：把 PDF 第 number 页（0 基）渲染成 JPEG。
+
+    能看这篇文档就能取任何一页，越界 404。原文不会变，允许浏览器缓存一天。
+    """
+    from . import access as kb_access
+    from .pdf_pages import PdfError, render_page_jpeg
+    doc = get_object_or_404(Document, id=doc_id)
+    if not kb_access.kb_accessible(request.user, doc.kb):
+        raise Http404("文档不存在")
+    pdf_path = _pdf_file(doc)
+    if pdf_path is None:
+        raise Http404("原文不是 PDF 或文件已删除")
+    try:
+        data = render_page_jpeg(pdf_path, number, max_side=2000)
+    except IndexError:
+        raise Http404("页码超出原文范围")  # noqa: B904
+    except (OSError, PdfError) as exc:
+        _log_render_failure("原文页渲染", exc, doc=doc_id, page=number)
+        return HttpResponse("原页渲染失败，请检查原文文件", status=500)
+    resp = HttpResponse(data, content_type="image/jpeg")
+    resp["Cache-Control"] = "private, max-age=86400"
+    resp["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 # ------------------------------------------------------------------
@@ -1276,10 +1413,11 @@ def evidence_preview(request, chunk_id):
 
 @login_required
 def evidence_page_png(request, chunk_id):
-    """渲染 chunk 所在的原 PDF 页为 PNG（PyMuPDF 2x）。
+    """渲染 chunk 所在的原 PDF 页为 PNG（PDFium 2x）。
 
     ?page=N 指定页（0 基，跨页 chunk 翻页用），默认 chunk 起始页。
     """
+    from .pdf_pages import PdfError, render_page_png
     prov = _evidence_prov(request, chunk_id)
     doc = prov.document
     if doc.file_type != "pdf" or not doc.file or not doc.file.name:
@@ -1290,13 +1428,6 @@ def evidence_page_png(request, chunk_id):
         raise Http404("原文不可用")  # noqa: B904
     if not pdf_path.is_file():
         raise Http404("原文文件已删除")
-    try:
-        try:
-            import pymupdf  # PyMuPDF ≥1.28 的推荐导入名
-        except ImportError:
-            import fitz as pymupdf  # 兼容旧版本导入名
-    except ImportError:
-        return HttpResponse("服务端未安装 PyMuPDF，无法渲染原页", status=503)
 
     try:
         page_no = int(request.GET.get("page", prov.page_start))
@@ -1308,16 +1439,11 @@ def evidence_page_png(request, chunk_id):
     if page_no < 0 or page_no not in source_pages:
         raise Http404("该页不属于此证据")
     try:
-        with pymupdf.open(pdf_path) as pdf:
-            if page_no >= pdf.page_count:
-                raise Http404("证据页码与原文不一致，请重新建立定位")
-            page = pdf[page_no]
-            scale = min(2.0, 2400 / max(page.rect.width, page.rect.height, 1))
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-            data = pix.tobytes("png")
-    except Http404:
-        raise
-    except Exception:
+        data = render_page_png(pdf_path, page_no)
+    except IndexError:
+        raise Http404("证据页码与原文不一致，请重新建立定位")  # noqa: B904
+    except (OSError, PdfError) as exc:
+        _log_render_failure("证据页渲染", exc, chunk=chunk_id, page=page_no)
         return HttpResponse("原页渲染失败，请检查原文或重新建立定位", status=500)
     resp = HttpResponse(data, content_type="image/png")
     resp["Cache-Control"] = "private, no-store"

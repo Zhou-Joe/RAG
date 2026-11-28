@@ -7,9 +7,9 @@
   <div class="page-head-main">
     <a class="page-back" href="{% url 'home' %}">返回首页</a>
     <h1>个人信息</h1>
-    <p class="page-desc">查看账号信息，更新姓名与联系邮箱。</p>
+    <p class="page-desc">{% if MYID_DOOR %}查看账号信息，更新姓名。用 Disney 账号（MyID）登录，无需密码。{% else %}查看账号信息，更新姓名与联系邮箱。{% endif %}</p>
   </div>
-  <div class="page-actions"><button type="button" class="btn outline pw-open">修改密码</button></div>
+  {% if not MYID_DOOR %}<div class="page-actions"><button type="button" class="btn outline pw-open">修改密码</button></div>{% endif %}
 </header>
 <div class="profile-grid">
   <section class="card" aria-labelledby="profileDetailsTitle">

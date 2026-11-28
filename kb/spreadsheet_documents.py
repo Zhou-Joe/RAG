@@ -9,9 +9,9 @@ import zipfile
 from pathlib import Path
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
-MAX_TEXT_CHARS = 5_000_000
+MAX_TEXT_CHARS = 50_000_000
 MAX_EXPANDED_BYTES = 100 * 1024 * 1024
-MAX_ROWS = 100_000
+MAX_ROWS = 5_000_000
 MAX_COLUMNS = 1_000
 
 
@@ -36,7 +36,7 @@ def _sheet_markdown(title, matrix, budget):
     width = 0
     for number, values in enumerate(matrix, 1):
         if number > MAX_ROWS:
-            raise ValueError("表格超过 100000 行，请拆分后上传；未截断原文。")
+            raise ValueError(f"表格超过 {MAX_ROWS} 行，请拆分后上传；未截断原文。")
         values = list(values)
         while values and values[-1] is None:
             values.pop()
@@ -47,7 +47,7 @@ def _sheet_markdown(title, matrix, budget):
         rendered = [_cell(value) for value in values]
         budget[0] += sum(len(value) for value in rendered) + 3 * len(values) + 20
         if budget[0] > MAX_TEXT_CHARS:
-            raise ValueError("表格正文超过 5000000 字符，请拆分后上传；未截断原文。")
+            raise ValueError(f"表格正文超过 {MAX_TEXT_CHARS} 字符，请拆分后上传；未截断原文。")
         rows.append((number, rendered))
         width = max(width, len(values))
     heading = "## " + re.sub(r'([\\`*_{}\[\]()#!|~])', r'\\\1', str(title))
@@ -62,7 +62,7 @@ def _sheet_markdown(title, matrix, budget):
             '<td>' + value + '</td>' for value in values + [''] * (width - len(values))) + '</tr>'
         budget[1] += len(line) + 1
         if budget[1] > MAX_TEXT_CHARS:
-            raise ValueError("表格正文超过 5000000 字符，请拆分后上传；未截断原文。")
+            raise ValueError(f"表格正文超过 {MAX_TEXT_CHARS} 字符，请拆分后上传；未截断原文。")
         lines.append(line)
     lines.append('</tbody></table>')
     return heading + "\n\n" + ''.join(lines)

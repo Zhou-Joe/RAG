@@ -16,7 +16,7 @@
   <div><h2>用户</h2><p>共 {{ rows|length }} 人 · 部门决定可见范围，管理员级别决定管理权限</p></div>
 </div>
 <div class="user-tools" role="search">
-  <label class="user-search"><span aria-hidden="true">⌕</span><input id="userSearch" type="search" placeholder="搜索用户名或部门" aria-label="搜索用户名或部门"></label>
+  <label class="user-search"><span aria-hidden="true">⌕</span><input id="userSearch" type="search" placeholder="搜索姓名、邮箱或部门" aria-label="搜索姓名、邮箱或部门"></label>
   <div class="user-filters" role="group" aria-label="筛选账号">
     <button type="button" class="user-filter is-active" data-filter="all" aria-pressed="true">全部</button>
     <button type="button" class="user-filter" data-filter="admin" aria-pressed="false">管理员</button>
@@ -26,10 +26,10 @@
 </div>
 <div class="user-list" id="userList">
   {% for r in rows %}
-  <article class="user-card{% if not r.is_active %} row-inactive{% endif %}" data-search="{{ r.username|lower }} {{ r.departments|join:' '|lower }}" data-kind="{% if r.is_superuser or r.is_staff or r.admin_of %}admin{% else %}member{% endif %}">
+  <article class="user-card{% if not r.is_active %} row-inactive{% endif %}" data-search="{{ r.username|lower }} {{ r.email }} {{ r.full_name|lower }} {{ r.departments|join:' '|lower }}" data-kind="{% if r.is_superuser or r.is_staff or r.admin_of %}admin{% else %}member{% endif %}">
     <div class="user-avatar" aria-hidden="true">{{ r.username|first|upper }}</div>
     <div class="user-main">
-      <div class="user-name-line"><h3>{{ r.username }}</h3>
+      <div class="user-name-line"><h3>{{ r.full_name|default:r.username }}</h3>
         {% if r.is_superuser %}<span class="user-role-badge is-global">全局管理员</span>
         {% elif r.is_staff %}<span class="user-role-badge is-global">全局管理</span>
         {% elif r.admin_of %}<span class="user-role-badge is-admin">部门管理员</span>
@@ -40,11 +40,11 @@
       <div class="user-memberships" aria-label="所属部门">
         {% for d in r.departments %}<span class="user-dept-pill{% if d in r.admin_of %} is-admin{% endif %}">{{ d }}{% if d == r.department %}<small>主部门</small>{% endif %}{% if d in r.admin_of %}<small>管理员</small>{% endif %}</span>{% endfor %}
       </div>
-      <div class="user-meta">加入于 {{ r.date_joined|date:"Y-m-d" }}</div>
+      <div class="user-meta">{% if myid %}{% if r.email %}<span translate="no">{{ r.email }}</span>{% else %}<b class="user-unlinked">未关联 Disney 邮箱</b>{% endif %}{% if r.username != r.email %} · 原用户名 <span translate="no">{{ r.username }}</span>{% endif %} · {% endif %}加入于 {{ r.date_joined|date:"Y-m-d" }}</div>
     </div>
     <div class="user-actions">
       {% if r.can_edit %}<button type="button" class="btn sm outline user-edit-open" data-user-id="{{ r.id }}" data-user-name="{{ r.username }}">编辑权限</button>{% endif %}
-      {% if r.is_self %}<button type="button" class="btn sm outline pw-open">改密</button>{% endif %}
+      {% if r.is_self and not myid %}<button type="button" class="btn sm outline pw-open">改密</button>{% endif %}
       {% if r.can_delete %}<form method="post" action="{% url 'accounts:user_list' %}" data-confirm-title="移除用户" data-confirm="确定移除用户「{{ r.username }}」？若关联记录阻止删除，账号将被停用且历史记录保留。">
         {% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="user_id" value="{{ r.id }}">
         <button class="btn sm danger" type="submit">删除</button>
@@ -54,6 +54,9 @@
   {% if r.can_edit %}<template id="userEditor-{{ r.id }}">
     <form method="post" class="user-editor-form" action="{% url 'accounts:user_list' %}">
       {% csrf_token %}<input type="hidden" name="action" value="save"><input type="hidden" name="user_id" value="{{ r.id }}">
+      {% if myid and viewer_global %}<div class="editor-primary"><label for="myid-email-{{ r.id }}">Disney 邮箱</label>
+        <input id="myid-email-{{ r.id }}" type="email" name="myid_email" value="{{ r.email }}" placeholder="first.last@disney.com" autocomplete="off" spellcheck="false">
+        <small>本人用这个 Disney 账号（MyID）打开即是此账号，保留原有部门和记录。</small></div>{% endif %}
       {% if viewer_global %}<div class="editor-primary"><label for="primary-{{ r.id }}">主部门</label>
         <select id="primary-{{ r.id }}" name="department">{% for d in departments %}<option value="{{ d }}"{% if r.department == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
         <small>新建知识库的默认归属；选择后会自动加入该部门。</small></div>{% endif %}
@@ -83,8 +86,13 @@
   <form id="userAddForm">
     {% csrf_token %}
     <input type="hidden" name="action" value="user_add">
+    {% if myid %}
+    <div class="field"><label>Disney 邮箱</label><textarea name="emails" rows="3" autocomplete="off" spellcheck="false" placeholder="first.last@disney.com，可一次粘贴多个" required></textarea>
+      <small>本人用 Disney 账号（MyID）打开即可使用，无需密码。</small></div>
+    {% else %}
     <div class="field"><label>用户名</label><input type="text" name="username" autocomplete="off" required></div>
     <div class="field"><label>初始密码</label><input type="password" name="password" autocomplete="new-password" minlength="6" placeholder="至少 6 位" required></div>
+    {% endif %}
     {% if viewer_global %}
     <div class="field"><label>主部门</label>
       <select name="department">

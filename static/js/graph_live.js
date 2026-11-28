@@ -180,7 +180,7 @@
       if (!window.EventSource) { state('Live connections are unavailable in this browser. Check task progress below.',true); return; }
       state('Connecting…');
       const query = new URLSearchParams({kb:scope(),after:String(cursor)});
-      const connection = new EventSource('/kb/graph/extraction/' + encodeURIComponent(selected) + '/events/?' + query);
+      const connection = new EventSource((globalThis.APP_BASE||'')+'/kb/graph/extraction/' + encodeURIComponent(selected) + '/events/?' + query);
       source = connection;
       const current = () => !disposed && source === connection;
       connection.addEventListener('snapshot', event => {

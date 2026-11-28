@@ -1,0 +1,10 @@
+{% extends "accounts/_auth_base.html" %}
+{% block title %}账号已停用 · SHDR RAG{% endblock %}
+{% block auth_card %}
+<div class="ah">账号已停用</div>
+<div class="ab">
+  <div class="auth-error"><span translate="no">{{ email }}</span></div>
+  <p>该 Disney 账号对应的账号已被管理员停用。</p>
+  <p>如需恢复，请联系本系统的部门管理员。</p>
+</div>
+{% endblock %}

@@ -135,7 +135,7 @@
     {% for kb in kbs %}
     <div class="dash-kb-row">
       <div class="dash-kb-main">
-        <a class="dash-kb-name" href="/kb/manage/{{ kb.slug }}/">{{ kb.name }}</a>
+        <a class="dash-kb-name" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/">{{ kb.name }}</a>
         <span class="dash-kb-slug">{{ kb.slug }}</span>
       </div>
       <div class="dash-kb-stats">
@@ -159,7 +159,7 @@
   {% if recent %}
   <div class="dash-act-list">
     {% for c in recent %}
-    <a class="dash-act-row" href="/kb/ask/?conv={{ c.thread_id }}">
+    <a class="dash-act-row" href="{{ APP_BASE_PATH }}/kb/ask/?conv={{ c.thread_id }}">
       <span class="da-title">{{ c.title|default:"（无标题会话）" }}</span>
       <span class="da-meta">{{ c.user.username }} · {{ c.updated_at|date:"m-d H:i" }}</span>
     </a>

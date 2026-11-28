@@ -46,7 +46,7 @@ def _parse_sheet(title, matrix):
     width = 0
     for number, source in enumerate(matrix, 1):
         if number > MAX_ROWS:
-            raise ValueError('表格超过 100000 行，请拆分后上传；未保存部分数据。')
+            raise ValueError(f'表格超过 {MAX_ROWS} 行，请拆分后上传；未保存部分数据。')
         values = list(source)
         while values and values[-1] is None:
             values.pop()

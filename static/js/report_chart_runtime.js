@@ -73,6 +73,9 @@
     if(!labels.length||!series.some(item=>item.values.some(finite))){const p=document.createElement('p');p.className='erc-empty';p.textContent=zh?'没有可绘制的数值。':'No numeric values to plot.';host.appendChild(p);legend();return;}
     const svg=node(document,'svg',{viewBox:'0 0 560 310',role:'group','aria-label':data.title||kind});host.appendChild(svg);
     function add(tag,attrs,text){const n=node(document,tag,attrs,text);svg.appendChild(n);return n;}
+    const showValues=data.show_values===true&&['bar','line','area','scatter','combo'].includes(kind);
+    const valueEvery=showValues?Math.max(1,Math.ceil(labels.length/16)):0;
+    function valueTag(x,y,text,anchor='middle'){add('text',{x,y,'text-anchor':anchor,fill:TEXT,'font-size':9,'paint-order':'stroke',stroke:SURFACE,'stroke-width':2.5},text);}
     function label(item,index,value){const quality=item.quality?.[index];return [labels[index],item.label+': '+format(value,language),quality?(zh?'有效 / 记录':'Valid / records')+`: ${quality.valid} / ${quality.records}`:''].filter(Boolean).join('\n');}
     function mark(target,item,index,value){tips.bind(target,label(item,index,value));}
     if(kind==='pie'||kind==='doughnut'){
@@ -96,7 +99,9 @@
       for(let i=0;i<=4;i++){const value=range.low+(range.high-range.low)*i/4,position=x(value);add('line',{x1:position,y1:top,x2:position,y2:bottom,class:'erc-grid'});add('text',{x:position,y:293,'text-anchor':'middle',class:'erc-axis'},format(value,language));}
       labels.forEach((category,index)=>{if(index%Math.max(1,Math.ceil(labels.length/12))===0)add('text',{x:left-9,y:top+(index+.5)*slot+3,'text-anchor':'end',class:'erc-axis'},short(category,19));let positive=0,negative=0;
         barSeries.forEach((item,sub)=>{const value=item.values[index];if(!finite(value))return;const width=slot*.72/(options.stacked?1:barSeries.length),base=options.stacked?(Number(value)>=0?positive:negative):0,end=base+Number(value);
-          const bar=add('rect',{x:Math.min(x(base),x(end)),y:top+index*slot+slot*.14+(options.stacked?0:sub*width),width:Math.max(.5,Math.abs(x(end)-x(base))),height:Math.max(.5,width-1),rx:2,fill:COLORS[item.index%COLORS.length]});mark(bar,item,index,value);if(options.stacked){if(Number(value)>=0)positive=end;else negative=end;}});
+          const bar=add('rect',{x:Math.min(x(base),x(end)),y:top+index*slot+slot*.14+(options.stacked?0:sub*width),width:Math.max(.5,Math.abs(x(end)-x(base))),height:Math.max(.5,width-1),rx:2,fill:COLORS[item.index%COLORS.length]});mark(bar,item,index,value);
+          if(showValues&&index%valueEvery===0&&!options.stacked)valueTag(x(end)+5,top+index*slot+slot*.5+3,format(value,language),'start');
+          if(options.stacked){if(Number(value)>=0)positive=end;else negative=end;}});
       });
     }else{
       const hasRight=series.some(item=>item.axis==='right'),left=57,right=hasRight?502:539,top=19,bottom=247,slot=(right-left)/Math.max(1,labels.length);
@@ -120,12 +125,15 @@
       if(hasRight&&options.right_y_label)add('text',{x:right,y:301,'text-anchor':'end',class:'erc-axis'},short(options.right_y_label,35));
       const stacked={left:{positive:labels.map(()=>0),negative:labels.map(()=>0)},right:{positive:labels.map(()=>0),negative:labels.map(()=>0)}};
       const bars=series.filter(item=>(kind==='combo'?item.type:kind)==='bar');
+      const barSeriesTotal=bars.length;
       for(const item of series){
         const type=kind==='combo'?item.type:kind,axis=item.axis||'left',color=COLORS[item.index%COLORS.length];
         if(type==='bar'){
           const barIndex=bars.indexOf(item),width=Math.min(38,slot*.74/(options.stacked?1:bars.length));
           item.values.forEach((value,index)=>{if(!finite(value))return;const pile=Number(value)>=0?'positive':'negative',base=options.stacked?stacked[axis][pile][index]:0,end=base+Number(value);
-            const bar=add('rect',{x:x(index)-(options.stacked?width/2:bars.length*width/2-barIndex*width),y:Math.min(y(base,axis),y(end,axis)),width:Math.max(.5,width-1),height:Math.max(.5,Math.abs(y(end,axis)-y(base,axis))),rx:2,fill:color});mark(bar,item,index,value);if(options.stacked)stacked[axis][pile][index]=end;});
+            const bar=add('rect',{x:x(index)-(options.stacked?width/2:bars.length*width/2-barIndex*width),y:Math.min(y(base,axis),y(end,axis)),width:Math.max(.5,width-1),height:Math.max(.5,Math.abs(y(end,axis)-y(base,axis))),rx:2,fill:color});mark(bar,item,index,value);
+            if(showValues&&index%valueEvery===0&&(!options.stacked||barSeriesTotal===1))valueTag(x(index),Number(value)>=0?y(end,axis)-4:y(end,axis)+11,format(value,language));
+            if(options.stacked)stacked[axis][pile][index]=end;});
           continue;
         }
         let segment=[];function flush(){if(segment.length>1&&type!=='scatter'){
@@ -133,7 +141,8 @@
           add('path',{d:path,fill:'none',stroke:color,'stroke-width':2,'stroke-linecap':'round','stroke-linejoin':'round','pointer-events':'none'});}segment=[];}
         item.values.forEach((value,index)=>{if(!finite(value)){flush();return;}segment.push([x(index),y(value,axis)]);});flush();
         item.values.forEach((value,index)=>{if(!finite(value))return;add('circle',{cx:x(index),cy:y(value,axis),r:type==='scatter'?3:2.2,fill:color,'pointer-events':'none'});
-          const hit=add('circle',{cx:x(index),cy:y(value,axis),r:8,fill:'transparent'});mark(hit,item,index,value);});
+          const hit=add('circle',{cx:x(index),cy:y(value,axis),r:8,fill:'transparent'});mark(hit,item,index,value);
+          if(showValues&&index%valueEvery===0)valueTag(x(index),y(value,axis)-7,format(value,language));});
       }
     }
     legend();
