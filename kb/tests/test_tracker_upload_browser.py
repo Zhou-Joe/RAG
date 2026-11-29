@@ -1,0 +1,415 @@
+"""Exercise the upload decision using real browser file drops and the Django upload view."""
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.test import override_settings
+from django.urls import reverse
+from playwright.sync_api import expect, sync_playwright
+
+from kb.browser_runtime import launch_options
+from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem
+
+
+class WebRecordUploadTests(StaticLiveServerTestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(override_settings(MEDIA_ROOT=root, DATA_DIR=root))
+        self.enterContext(patch('kb.pipeline.process_document_async'))
+        owner = get_user_model().objects.create_user('record-owner')
+        self.kb = KnowledgeBase.objects.create(name='Records', slug='web-records', visibility='individual',
+                                               created_by=owner, is_folder=True)
+        self.client.force_login(owner)
+        self.url = self.live_server_url + reverse('kb:manage_detail', args=[self.kb.slug])
+
+    @contextmanager
+    def browser_page(self, language='zh-hans', url=None):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(**launch_options())
+            try:
+                page = browser.new_page(viewport={'width': 800, 'height': 800}, reduced_motion='reduce')
+                page.set_default_timeout(5000)
+                page.context.add_cookies([{'name': settings.SESSION_COOKIE_NAME, 'url': self.live_server_url,
+                                           'value': self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
+                if language == 'en':
+                    page.add_init_script("localStorage.setItem('fos-language','en')")
+                page.goto(url or self.url)
+                yield page
+            finally:
+                browser.close()
+
+    def drop(self, page, *names):
+        page.locator('.upload-area').evaluate("""
+            (area, names) => {
+                const transfer = new DataTransfer();
+                for (const name of names) transfer.items.add(new File([name], name, {type:'text/plain'}));
+                area.dispatchEvent(new DragEvent('drop', {dataTransfer:transfer, bubbles:true, cancelable:true}));
+            }
+        """, list(names))
+
+    def save_tracker_action(self, page, action):
+        result = page.request.post(
+            self.url + 'tracker/', form={'action': action},
+            headers={'X-Requested-With': 'XMLHttpRequest',
+                     'X-CSRFToken': page.locator('#uploadForm [name=csrfmiddlewaretoken]').input_value()})
+        self.assertTrue(result.json()['ok'])
+
+    @contextmanager
+    def held_extraction(self, result):
+        release = Event()
+        def infer(prompt):
+            if not release.wait(20):
+                raise TimeoutError("Test extraction was not released")
+            return result
+        with patch("kb.tracker._llm_invoke", side_effect=infer):
+            try:
+                yield release
+            finally:
+                release.set()
+
+    def test_extraction_fills_one_row_while_the_editor_draft_and_scroll_stay_in_place(self):
+        from kb.models import TrackerRow
+        labels = ["Reading", *[f"Column {i}" for i in range(14)]]
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": name} for name in labels])
+        child = KnowledgeBase.objects.create(name="Source", slug="live-child", parent=self.kb, created_by=self.kb.created_by)
+        active_doc = Document.objects.create(kb=child, original_name="active.txt", file_type="txt",
+                                             status="completed", md_content="measured value: 72")
+        active = TrackerRow.objects.create(tracker=tracker, document=active_doc, status="failed")
+        for i in range(21):
+            doc = Document.objects.create(kb=child, original_name=f"archive-{i}.txt", file_type="txt", status="completed")
+            stable = TrackerRow.objects.create(tracker=tracker, document=doc, status="done", values={"Reading": "Original"})
+        with self.held_extraction('{"Reading":"72"}') as release, self.browser_page(url=self.url+"tracker/?per=25") as page:
+            page.set_default_timeout(12000)
+            row = page.locator(f'tr.trk-row[data-row-id="{active.pk}"]')
+            other = page.locator(f'tr.trk-row[data-row-id="{stable.pk}"]')
+            config = page.locator('#trackerFields')
+            expect(config).to_be_hidden()
+            page.locator('.tracker-manage summary').click()
+            page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
+            expect(config).to_be_focused()
+            config.fill("unsaved field draft")
+            other.locator('.trk-row-select').check()
+            row.locator('.trk-retry').click()
+            expect(row).to_have_attribute("data-status", "running", timeout=12000)
+            row.locator('td.c-time').click()
+            other.locator('.trk-edit').click()
+            editor = page.locator('#trackerCellDialog')
+            value = page.locator('#trackerCellValue')
+            value.fill("my draft")
+            start = page.evaluate("""id => {
+              window.unreloadedTracker = document.querySelector('tr.trk-row[data-row-id="'+id+'"]');
+              const wrap = document.querySelector('.trk-table-wrap');
+              wrap.scrollLeft = 130; wrap.scrollTop = 80;
+              return [wrap.scrollLeft, wrap.scrollTop];
+            }""", stable.pk)
+            self.assertGreater(start[0], 0)
+            self.assertGreater(start[1], 0)
+            release.set()
+            expect(row).to_have_attribute("data-status", "done", timeout=12000)
+            expect(row.locator('.c-val').first).to_have_text('72')
+            expect(row.locator('xpath=following-sibling::tr[1]')).to_be_visible()
+            expect(editor).to_be_visible()
+            expect(value).to_be_focused()
+            expect(value).to_have_value("my draft")
+            expect(config).to_have_value("unsaved field draft")
+            expect(other.locator('.trk-row-select')).to_be_checked()
+            self.assertTrue(other.evaluate("row => row === window.unreloadedTracker"))
+            self.assertEqual(page.locator('.trk-table-wrap').evaluate("el => [el.scrollLeft, el.scrollTop]"), start)
+            page.locator('#trackerCellSave').click()
+            expect(other.locator('.c-val').first).to_have_text("my draft")
+            expect(config).to_have_value("unsaved field draft")
+            expect(row.locator('xpath=following-sibling::tr[1]')).to_be_visible()
+            polls = []
+            page.on('request', lambda req: polls.append(req.url) if "updates=1" in req.url else None)
+            page.clock.install()
+            page.clock.run_for(60000)
+            self.assertEqual(polls, [])
+
+    def test_a_selected_record_name_survives_completion_and_the_result_appears_on_deselect(self):
+        from kb.models import TrackerRow
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "Reading"}])
+        child = KnowledgeBase.objects.create(name="Source", slug="selected-source", parent=self.kb, created_by=self.kb.created_by)
+        doc = Document.objects.create(kb=child, original_name="selected-file.txt", file_type="txt", status="completed")
+        target = TrackerRow.objects.create(tracker=tracker, document=doc, status="failed")
+        with self.held_extraction('{"Reading":"55"}') as release, self.browser_page(url=self.url+"tracker/") as page:
+            row = page.locator(f'tr.trk-row[data-row-id="{target.pk}"]')
+            row.locator('.trk-retry').click()
+            expect(row).to_have_attribute("data-status", "running", timeout=12000)
+            row.locator('td.c-doc').evaluate("""cell => {
+              window.originalTrackerDocument = document;
+              const range = document.createRange();
+              range.selectNodeContents(cell);
+              window.getSelection().removeAllRanges();
+              window.getSelection().addRange(range);
+            }""")
+            with page.expect_response(lambda res: "updates=1" in res.url and res.status == 200 and
+                                      '55' in res.json().get("rows_html", ""), timeout=12000) as update:
+                release.set()
+            self.assertIn('55', update.value.json()["rows_html"])
+            expect(row).to_have_attribute("data-status", "running")
+            self.assertIn("selected-file.txt", page.evaluate("getSelection().toString()"))
+            page.evaluate("getSelection().removeAllRanges()")
+            expect(row.locator('.c-val')).to_have_text("55")
+            self.assertTrue(page.evaluate("document === window.originalTrackerDocument"))
+
+    def test_generated_drafts_can_be_cancelled_edited_and_saved_for_library_and_file(self):
+        child = KnowledgeBase.objects.create(name="Manual", slug="description-manual", parent=self.kb,
+                                             created_by=self.kb.created_by)
+        doc = Document.objects.create(kb=child, original_name="Guide.txt", file_type="txt", status="completed",
+                                      description="Old file description.", md_content="Pump alignment steps.")
+        with patch("kb.descriptions._invoke", return_value="Covers pump alignment."), self.browser_page("en") as page:
+            library = page.locator("#kbEditDialog")
+            page.locator("#descEditBtn").click()
+            library.get_by_role("button", name="Generate one sentence").click()
+            expect(library.locator("[name=description]")).to_have_value("Covers pump alignment.")
+            library.get_by_role("button", name="Cancel").click()
+            page.locator("#descEditBtn").click()
+            expect(library.locator("[name=description]")).to_have_value("")
+            library.get_by_role("button", name="Generate one sentence").click()
+            expect(library.locator("[name=description]")).to_have_value("Covers pump alignment.")
+            library.get_by_role("button", name="Save", exact=True).click()
+            expect(page.locator("#kbDescText")).to_have_text("Covers pump alignment.")
+            page.locator(".desc-edit-btn").click()
+            editor = page.locator("#documentDescriptionDialog")
+            expect(editor.locator("textarea")).to_have_value("Old file description.")
+            editor.get_by_role("button", name="Generate one sentence").click()
+            expect(editor.locator("textarea")).to_have_value("Covers pump alignment.")
+            editor.locator("textarea").fill("Field guide for pump alignment.")
+            editor.get_by_role("button", name="Save", exact=True).click()
+            expect(page.locator("[data-doc-desc]")).to_have_text("Field guide for pump alignment.")
+            row = page.locator("#docList > .doc-item")
+            caption = row.locator(".doc-main > .doc-summary")
+            expect(caption.get_by_text("Field guide for pump alignment.")).to_be_visible()
+            expect(caption.locator(".doc-summary-fallback")).to_be_hidden()
+            page.set_viewport_size({"width": 390, "height": 800})
+            for button in ("#dvtGrid", "#dvtList"):
+                page.locator(button).click()
+                expect(caption).to_be_visible()
+                self.assertLess(row.locator(".doc-name").bounding_box()["y"], caption.bounding_box()["y"])
+                self.assertLess(caption.bounding_box()["y"], row.locator(".doc-detail").bounding_box()["y"])
+            page.reload()
+            expect(page.locator("[data-doc-desc]")).to_have_text("Field guide for pump alignment.")
+            row.locator(".desc-edit-btn").click()
+            editor.locator("textarea").fill("")
+            editor.get_by_role("button", name="Save", exact=True).click()
+            expect(caption.get_by_text("No description yet")).to_be_visible()
+        doc.refresh_from_db()
+        self.assertEqual(doc.description, "")
+
+    def test_mobile_owner_can_review_and_open_a_scoped_chat_from_the_kb(self):
+        from kb.models import TrackerRow
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": f"F{i}"} for i in range(12)])
+        child = KnowledgeBase.objects.create(name="Inspection source", slug="review-source", parent=self.kb)
+        doc = Document.objects.create(kb=child, original_name="inspection.txt", status="completed")
+        row = TrackerRow.objects.create(document=doc, tracker=tracker, status="proposed",
+                                        values={"F0":"old"}, proposed_values={"F0":"checked"})
+        with self.browser_page(language="en") as page:
+            page.set_viewport_size({"width":390, "height":844})
+            add = page.locator("#addTrackerRecord")
+            expect(add).to_be_in_viewport()
+            add.click()
+            expect(page.locator("#uploadForm")).to_be_in_viewport()
+            queue = page.locator('[data-status-filter="proposed"]')
+            with page.expect_response(lambda response: 'kind=rows' in response.url and
+                                      'status=proposed' in response.url) as filtered:
+                queue.click()
+            self.assertEqual(filtered.value.status, 200)
+            self.assertEqual([record["row_id"] for record in filtered.value.json()["rows"]], [row.pk])
+            expect(queue).to_have_attribute("aria-current", "true")
+            page.locator("#feedKbRowsBody .trk-confirm").click()
+            expect(page.locator("#trkConfirmDialog")).to_be_visible()
+            page.locator("#trkCfAllNew").click()
+            page.locator("#trkCfOk").click()
+            expect(queue.locator("b")).to_have_text("0")
+            page.locator('[data-status-filter="done"]').click()
+            page.locator("#feedKbRowsBody .fkd-expand").click()
+            page.locator('#feedKbRowsBody a[href*="scope_row="]').click()
+            chat = page.frame_locator("#ragChatFrame")
+            expect(chat.locator("#chatSourceName")).to_contain_text("inspection.txt")
+            chat.locator("#input").fill("Which inspection is due?")
+            chat.locator("#chatAttachmentPicker").set_input_files({
+                "name": "note.txt", "mimeType": "text/plain", "buffer": b"draft note"})
+            chat.locator("#clearChatSource").click()
+            expect(chat.locator("#chatSource")).to_be_hidden()
+            expect(chat.locator("#input")).to_have_value("Which inspection is due?")
+            expect(chat.locator("#chatAttachmentPending")).to_contain_text("note.txt")
+            self.assertNotIn("scope_row=", chat.locator("body").evaluate("() => location.href"))
+            page.locator("#ragChatClose").click()
+            page.goto(self.url + "tracker/")
+            selected = page.locator(f"#record-{row.pk}")
+            expect(selected.locator(".c-status")).to_be_in_viewport()
+            expect(page.locator(".tracker-manage #trkDisable")).to_be_hidden()
+            page.locator(".tracker-manage summary").click()
+            expect(page.locator("#trkDisable")).to_be_visible()
+            page.set_viewport_size({"width":1440, "height":900})
+            expect(selected.locator(".c-status")).to_be_in_viewport()
+        row.refresh_from_db()
+        self.assertEqual(row.values["F0"], "checked")
+
+    def test_dashboard_updates_processing_records_and_preserves_expanded_details(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from django.db import connections
+        from django.utils import timezone
+        from kb.models import TrackerRow
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "Reading"}])
+        child = KnowledgeBase.objects.create(name="Sources", slug="dashboard-progress", parent=self.kb,
+                                             created_by=self.kb.created_by)
+        rows = []
+        for name in ("A.txt", "B.txt"):
+            doc = Document.objects.create(kb=child, original_name=name, status="completed")
+            rows.append(TrackerRow.objects.create(tracker=tracker, document=doc, status="running"))
+
+        def complete(row, reading):
+            try:
+                TrackerRow.objects.filter(pk=row.pk).update(status="done", values={"Reading": reading},
+                                                            updated_at=timezone.now())
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as worker, self.browser_page("en") as page:
+            processing = page.locator('[data-status-filter="processing"] b')
+            expect(processing).to_have_text("2")
+            first = page.get_by_role("button", name="A.txt", exact=True)
+            first_row = first.locator("xpath=ancestor::tr")
+            second = page.get_by_role("button", name="B.txt", exact=True)
+            expect(first_row.locator(".badge-pending")).to_be_visible()
+            page.evaluate("window.originalDashboard = document")
+            worker.submit(complete, rows[0], "12").result(timeout=10)
+            expect(first_row.locator(".badge-completed")).to_be_visible(timeout=12000)
+            second.click()
+            expect(second).to_have_attribute("aria-expanded", "true")
+            worker.submit(complete, rows[1], "34").result(timeout=10)
+            update = page.locator("#refreshTrackerRows")
+            expect(update).to_be_visible(timeout=12000)
+            expect(processing).to_have_text("0")
+            expect(second).to_have_attribute("aria-expanded", "true")
+            update.click()
+            expect(page.locator("#feedKbRowsBody .badge-completed")).to_have_count(2)
+            expect(update).to_be_hidden()
+            self.assertTrue(page.evaluate("document === window.originalDashboard"))
+            polls = []
+            page.on("request", lambda req: polls.append(req.url) if "kind=progress" in req.url else None)
+            page.clock.install()
+            page.clock.run_for(60000)
+            self.assertEqual(polls, [])
+
+    def test_two_drops_in_tracker_without_fields_create_one_named_row(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[])
+        with self.browser_page() as page:
+            self.drop(page, 'application.txt', 'wrong.txt')
+            self.drop(page, 'approval.txt')
+            page.get_by_role('button', name='移除 wrong.txt').click()
+            expect(page.locator('#uploadQueue li')).to_have_count(2)
+            group = page.get_by_role('radio', name='将所选文件合为一条记录')
+            expect(group).to_be_visible()
+            group.check()
+            page.get_by_role('button', name='创建一条记录').click()
+            expect(page.get_by_label('记录名称')).to_be_focused()
+            page.get_by_label('记录名称').fill('Application 017')
+            expect(page.locator('#recordPreview')).to_contain_text('2 个文件')
+            expect(page.locator('#recordPreview')).to_contain_text('1 条记录')
+            expect(page.locator('#recordPreview')).to_contain_text('Application 017')
+            page.get_by_role('button', name='创建一条记录').click()
+            page.wait_for_url(lambda url: '/tracker/?record=' in url and '#record-' in url)
+            expect(page.locator('tr.trk-row')).to_have_count(1)
+            expect(page.locator('tr.trk-detail')).to_be_visible()
+            expect(page.locator('tr.trk-detail .trk-sources a')).to_have_count(2)
+            for name in ('application.txt', 'approval.txt'):
+                expect(page.get_by_role('link', name=name)).to_be_visible()
+        row = tracker.rows.get()
+        self.assertEqual(row.item.name, 'Application 017')
+        self.assertEqual(row.item.documents.count(), 2)
+
+    def test_editing_a_member_refreshes_the_group_caption_without_reloading(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        item = TrackerItem.objects.create(tracker=tracker, name="Inspection package")
+        child = KnowledgeBase.objects.create(name="Sources", slug="group-sources", parent=self.kb)
+        first = Document.objects.create(kb=child, tracker_item=item, original_name="Brakes.txt", status="completed",
+                                        description="Original brake inspection.")
+        Document.objects.create(kb=child, tracker_item=item, original_name="Approval.txt", status="completed")
+        with self.browser_page("en") as page:
+            page.locator("#kbDocumentDetails > summary").click()
+            card = page.locator("#docList > .record-entry")
+            expect(card.locator(".record-descriptions")).to_contain_text("Original brake inspection.")
+            card.locator(".record-controls summary").click()
+            card.locator(f'.record-source-row[data-doc-id="{first.pk}"] .desc-edit-btn').click()
+            editor = page.locator("#documentDescriptionDialog")
+            editor.locator("textarea").fill("Annual parking brake inspection.")
+            editor.get_by_role("button", name="Save", exact=True).click()
+            expect(card.locator(".record-descriptions")).to_contain_text("Annual parking brake inspection.")
+            expect(card.locator(".record-controls")).to_have_attribute("open", "")
+
+    def test_grouping_follows_the_saved_tracker_toggle_without_losing_staged_files(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=False, fields=[{'label': 'Reference'}])
+        with self.browser_page(language='en') as page:
+            self.drop(page, 'one.txt', 'two.txt')
+            modes = page.locator('input[name="record_mode"]')
+            expect(modes).to_have_count(0)
+            expect(page.locator('#uploadBtn')).to_be_visible()
+            self.assertNotIn('.zip', page.locator('#fileInput').get_attribute('accept'))
+
+            def toggle(save=True):
+                page.locator('#descEditBtn').click()
+                page.locator('#descForm .trk-switch .sl').click()
+                page.locator('#descSaveBtn' if save else '#descCancelBtn').click()
+                expect(page.locator('#kbEditDialog')).to_be_hidden()
+
+            toggle(save=False)
+            expect(modes).to_have_count(0)
+            page.route("**/*upload_options=1*", lambda route: route.abort())
+            toggle()
+            expect(page.get_by_role('radio', name='Upload separately')).to_be_checked()
+            self.assertIn('.zip', page.locator('#fileInput').get_attribute('accept'))
+            page.get_by_role('radio', name='Group selected files into one record').check()
+            page.get_by_label('Record name').fill('Case 8')
+            toggle()
+            expect(modes).to_have_count(0)
+            expect(page.get_by_label('Record name')).to_have_count(0)
+            expect(page.locator('#uploadQueue li')).to_have_count(2)
+            self.assertNotIn('.zip', page.locator('#fileInput').get_attribute('accept'))
+            page.locator('#uploadBtn').click()
+            expect(page.locator('#uploadBtn')).to_be_hidden()
+        tracker.refresh_from_db()
+        self.assertFalse(tracker.enabled)
+        self.assertFalse(tracker.rows.exists())
+        self.assertEqual(Document.objects.filter(kb__parent=self.kb, tracker_item__isnull=True).count(), 2)
+
+    def test_separate_upload_does_not_enable_the_tracker(self):
+        with self.browser_page() as page:
+            self.drop(page, 'part-a.txt', 'part-b.txt')
+            expect(page.locator('input[name="record_mode"]')).to_have_count(0)
+            page.locator('#uploadBtn').click()
+            expect(page.locator('#uploadBtn')).to_be_hidden()
+        self.assertFalse(KbTracker.objects.filter(kb=self.kb).exists())
+        names = Document.objects.filter(kb__parent=self.kb, tracker_item__isnull=True).values_list('original_name', flat=True)
+        self.assertCountEqual(names, ['part-a.txt', 'part-b.txt'])
+
+    def test_stale_group_submission_is_refused_and_removes_the_option(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        with self.browser_page() as page:
+            self.drop(page, 'request.txt', 'decision.txt')
+            page.get_by_role('radio', name='将所选文件合为一条记录').check()
+            page.get_by_label('记录名称').fill('Case 9')
+            self.save_tracker_action(page, 'disable')
+            page.locator('#uploadBtn').click()
+            expect(page.locator('#itemUploadError')).to_contain_text('请先启用文档追踪表')
+            expect(page.locator('input[name="record_mode"]')).to_have_count(0)
+            expect(page.locator('#uploadQueue li')).to_have_count(2)
+        self.assertFalse(tracker.rows.exists())
+        self.assertFalse(Document.objects.filter(kb__parent=self.kb).exists())
+
+    def test_file_drop_rechecks_tracker_changes_made_outside_the_upload_form(self):
+        KbTracker.objects.create(kb=self.kb, enabled=False)
+        with self.browser_page(language='en') as page:
+            self.save_tracker_action(page, 'enable')
+            self.drop(page, 'first.txt', 'second.txt')
+            expect(page.get_by_role('radio', name='Group selected files into one record')).to_be_visible()
+            self.save_tracker_action(page, 'disable')
+            self.drop(page, 'last.txt')
+            expect(page.locator('input[name="record_mode"]')).to_have_count(0)
+            expect(page.locator('#uploadQueue li')).to_have_count(3)

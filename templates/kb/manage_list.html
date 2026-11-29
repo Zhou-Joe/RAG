@@ -7,8 +7,9 @@
     <p class="page-desc">管理各部门的文档知识、表格查询与自动采集数据。</p>
   </div>
   <div class="page-actions">
+    <a class="btn outline" href="{% url 'accounts:services' %}">个人 AI 服务</a>
     <a class="btn outline" href="{% url 'kb:feeds' %}">自主数据引擎</a>
-    <button class="btn primary" type="button" id="openKbCreate">＋ 新建手册库</button>
+    <button class="btn primary" type="button" id="openKbCreate">＋ 新建知识库</button>
   </div>
 </header>
 
@@ -24,35 +25,71 @@
   </div>
 </section>
 
-<dialog id="kbCreateDialog" class="fos-dialog">
-  <form id="kbCreateForm">
+<dialog id="kbCreateDialog" class="fos-dialog kb-create" aria-labelledby="kbCreateTitle">
+  <form id="kbCreateForm" method="post">
     {% csrf_token %}
     <input type="hidden" name="action" value="create_kb">
-    <div class="dialog-title">新建手册库</div>
-    <div class="field"><label>手册库名称</label>
-      <input name="name" required maxlength="80"></div>
-    <div class="field"><label>描述（可选，会展示给 AI 帮它判断该搜哪个库）</label>
-      <input name="description" maxlength="200"></div>
-    <div class="field kb-query-mode">
-      <label class="kb-query-mode-choice" for="kbCreateTableQuery"><input type="checkbox" id="kbCreateTableQuery" name="table_query" value="on"><span>主要用于表格查询</span></label>
-      <p class="kb-query-mode-help">不勾选：用于文档知识问答。勾选：将 Excel / CSV / TSV 逐行保存，用于条件查询和统计，不对整张表做向量化。首个非空行为表头，可包含多个 Sheet。</p>
-    </div>
-    {% include "kb/_access_fields.html" %}
-    <div class="dialog-err" id="kbCreateErr" hidden></div>
+    <h2 id="kbCreateTitle">新建知识库</h2>
+    <fieldset id="kbPurposeStep">
+      <legend>你要管理什么资料？</legend>
+      <div class="kb-purpose-grid">
+        {% for value, label, hint in library_purposes %}
+        <label class="kb-purpose-card">
+          <input type="radio" name="purpose" value="{{ value }}" required>
+          <span><strong>{{ label }}</strong><small>{{ hint }}</small></span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <fieldset id="kbSetupStep" disabled hidden>
+      <legend id="kbPurposeName"></legend>
+      <div class="field"><label for="kbCreateName">知识库名称</label>
+        <input id="kbCreateName" name="name" required maxlength="80" autocomplete="off"></div>
+      <fieldset data-purposes="documents records" class="field">
+        <label for="kbPdfLayout">PDF 主要包含什么？</label>
+        <select id="kbPdfLayout" name="pdf_layout">
+          <option value="text">文字为主，按段落检索</option>
+          <option value="visual">扫描件或图纸，同时检索整页画面</option>
+        </select>
+      </fieldset>
+      <fieldset data-purposes="records" class="field">
+        <label for="kbRecordFields">每条记录需要登记哪些字段？</label>
+        <textarea id="kbRecordFields" name="record_fields" rows="2" required aria-describedby="kbFieldHelp"></textarea>
+        <small id="kbFieldHelp">用逗号或换行分隔字段名。材料入库后自动提取这些字段。</small>
+      </fieldset>
+      <fieldset data-purposes="spreadsheets" class="field">
+        <label for="kbSheetMode">你希望怎样使用工作表？</label>
+        <select name="sheet_mode" id="kbSheetMode">
+          <option value="search">按含义搜索单元格里的知识</option>
+          <option value="rows">按行筛选、计数和汇总</option>
+        </select>
+        <small data-sheet-help="search">工作表内容会转换为可检索的文本片段。</small>
+        <small data-sheet-help="rows" hidden>首个非空行用作表头，每条记录保留工作表名和原始行号。</small>
+      </fieldset>
+      <p data-purposes="gallery" class="kb-create-note">照片使用图片向量检索，PDF 图册默认逐页建立视觉索引。图库以缩略图展示。</p>
+      <p id="kbVisualHelp" class="kb-create-note" hidden>画面检索需要站点的向量服务支持图片。</p>
+      <div class="field"><label for="kbCreateDesc">描述（可选）</label>
+        <input id="kbCreateDesc" name="description" maxlength="200" aria-describedby="kbDescHelp">
+        <small id="kbDescHelp">留空时，首份文档入库后会自动生成一句描述。</small></div>
+      {% include "kb/_access_fields.html" %}
+    </fieldset>
+    <div class="dialog-err" id="kbCreateErr" role="alert" hidden></div>
     <div class="dialog-actions">
       <button type="button" class="btn outline" id="kbCreateCancel">取消</button>
-      <button type="submit" class="btn primary" id="kbCreateSubmit">创建</button>
+      <button type="button" class="btn outline" id="kbCreateBack" hidden>上一步</button>
+      <button type="button" class="btn primary" id="kbCreateNext" disabled>下一步</button>
+      <button type="submit" class="btn primary" id="kbCreateSubmit" hidden>创建知识库</button>
     </div>
   </form>
 </dialog>
 
 <section id="kbManualSection" data-kb-category>
   <div class="section-bar">
-    <div><h2>手册库</h2><p>PDF / Word / Excel / 邮件 / Markdown / TXT / 图片，上传至指定知识库。</p></div>
+    <div><h2>上传的知识库</h2><p>PDF / Word / Excel / 邮件 / Markdown / TXT / 图片，上传至指定知识库。</p></div>
   </div>
   <div class="kb-list-grid" id="kbManualGrid">
     {% for kb in kbs %}{% include "kb/_manage_library_card.html" %}
-    {% empty %}<div class="empty">{% if pinned_kbs %}其余手册库会显示在这里。{% elif read_kbs %}你还没有可管理的手册库；下方「公共知识库」可以直接查阅。{% else %}还没有手册库{% endif %}</div>{% endfor %}
+    {% empty %}<div class="empty">{% if pinned_kbs %}其他上传的知识库会显示在这里。{% elif read_kbs %}你可查阅的共享资料列在下方公共知识库中。{% else %}暂无上传的知识库{% endif %}</div>{% endfor %}
   </div>
 </section>
 
@@ -93,7 +130,7 @@
       {% if kb.auto_collected %}{% include "kb/_auto_collection_badge.html" with show_icon=True %}{% endif %}
       <span class="pl-meta">
         <span>{{ kb.access_label }}</span>
-        · <span>{% if kb.category == 'business' %}业务数据{% else %}手册库{% endif %}</span>
+        · <span>{% if kb.category == 'business' %}业务数据{% elif kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}手册库{% endif %}</span>
         {% if kb.category == 'business' %}
         · <span class="pl-num">{{ kb.business_row_count }}</span> <span>条记录</span>
         {% else %}
@@ -110,6 +147,23 @@
 
 {% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=3-shared-chips" defer></script>
 <style>
+.kb-create{min-width:0;width:min(590px,94vw);max-height:90dvh;overflow:auto}
+.kb-create h2{font:600 23px/1.25 var(--fd);margin:24px 0 18px;color:var(--text)}
+.kb-create fieldset{padding:0;border:0;min-width:0;margin:0}
+.kb-create legend{font-weight:600;font-size:15px;margin-bottom:12px;color:var(--dim)}
+.kb-purpose-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kb-purpose-card{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--rule);border-radius:8px;padding:15px;cursor:pointer;background:var(--surface);color:var(--text)}
+.kb-purpose-card:has(:checked){border-color:var(--brand);background:var(--brand-soft)}
+.kb-purpose-card:focus-within{outline:2px solid var(--brand);outline-offset:2px}
+.kb-purpose-card input{margin:3px 0 0;accent-color:var(--brand);flex:none}
+.kb-purpose-card strong,.kb-purpose-card small{display:block}
+.kb-purpose-card strong{font-size:14px}
+.kb-purpose-card small,.kb-create .field small,.kb-create-note{font-size:12px;line-height:1.5;color:var(--dim);margin-top:5px}
+.kb-create .field textarea{min-height:54px}
+.kb-create-note{margin:0 0 14px}
+.kb-create [hidden]{display:none!important}
+.kb-create #kbCreateCancel{margin-right:auto}
+@media(max-width:520px){.kb-purpose-grid{grid-template-columns:1fr}.kb-purpose-card{padding:11px}.kb-create h2{margin-top:16px}}
 #kbFavoriteSection[hidden],#kbReadSection[hidden]{display:none}
 .kb-favorite-bar{margin-top:8px}
 .kb-favorite-bar h2{color:var(--brand)}
@@ -158,7 +212,7 @@
 @media(prefers-reduced-motion:reduce){.kb-list-card,.kb-pin-toggle{transition:none}.kb-list-card:hover{transform:none}}
 </style>
 <script>
-/* 新建手册库弹窗（AJAX）：创建成功后只替换卡片网格，页面无刷新 */
+
 function getCSRFToken(){
   const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
   return m ? decodeURIComponent(m[1]) : '';
@@ -204,46 +258,6 @@ document.addEventListener('click', async (event) => {
     if (button.isConnected) button.disabled = false;
   }
 });
-(function(){
-  const dlg = document.getElementById('kbCreateDialog');
-  if (!dlg) return;
-  const form = document.getElementById('kbCreateForm');
-  const err = document.getElementById('kbCreateErr');
-  const submit = document.getElementById('kbCreateSubmit');
-
-  document.getElementById('openKbCreate').addEventListener('click', () => {
-    err.hidden = true;
-    form.elements.namedItem('name').value = '';
-    form.elements.namedItem('table_query').checked = false;
-    dlg.showModal();
-    form.elements.namedItem('name').focus();
-  });
-  document.getElementById('kbCreateCancel').addEventListener('click', () => dlg.close());
-
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    err.hidden = true;
-    submit.disabled = true; submit.textContent = '创建中…';
-    let created = false;
-    try {
-      const resp = await fetch(location.href, {
-        method: 'POST',
-        body: new FormData(form),
-        headers: {'X-Requested-With': 'XMLHttpRequest', 'X-CSRFToken': getCSRFToken()},
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) { err.textContent = data.message || '创建失败'; err.hidden = false; return; }
-      created = true;
-      dlg.close();
-      await refreshLibrarySections();
-      if (window.fosToast) fosToast(data.message, 'ok');
-    } catch(ex) {
-      if (created) location.reload();
-      else { err.textContent = '请求失败：' + ex; err.hidden = false; }
-    } finally {
-      submit.disabled = false; submit.textContent = '创建';
-    }
-  });
-})();
 </script>
+<script src="{% static 'js/kb_create.js' %}?v=1"></script>
 {% endblock %}

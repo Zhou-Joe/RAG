@@ -4,43 +4,53 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const file = path.join(__dirname, '../../templates/kb/manage_detail.html');
-const html = fs.readFileSync(file, 'utf8');
-const block = html.slice(html.indexOf('const UPLOAD_GAP_MS'), html.indexOf('setTimeout(poll, 1200)'));
+const html = fs.readFileSync(path.join(__dirname, '../../templates/kb/manage_detail.html'), 'utf8');
+const start = html.indexOf('const UPLOAD_RETRY_GAP_MS');
+const end = html.indexOf('\n}\n', html.indexOf('schedulePoll(1200);', start));
+const source = html.slice(start, end).replace(/\{%[^%]*%\}/g, '');
 
-test('batch uploads are paced so the SQLite writer is not stampeded', () => {
-  assert.match(block, /const UPLOAD_GAP_MS = \d{3,};/, '批量上传必须有一个明确的文件间隔');
-  assert.match(block, /const UPLOAD_RETRY_GAP_MS = \d{3,};/, '重试前还要再等一段排水时间');
-  assert.match(block, /if \(i\)\{[\s\S]*?await uploadSleep\(UPLOAD_GAP_MS\)/,
-    '间隔只能加在第 2 个文件之后——单文件上传不该被拖慢');
-  assert.ok(block.indexOf('if (i){') < block.indexOf('await sendUpload(pendingFiles[i], pageEmbed)'),
-    '等待必须发生在发送之前');
-  assert.match(block, /setQueueState\(i, 'run', `等待/, '等待期间队列要有可见状态');
+async function submit(replies) {
+  let handler;
+  const files = ['a.pdf', 'b.pdf'].map(name => ({name}));
+  const uploaded = [], waits = [], messages = [];
+  const form = {elements:{}, closest: () => ({toggleAttribute() {}}), addEventListener: (_, fn) => { handler = fn; }};
+  const context = {
+    FormData: class extends Map { append(k, v) { this.set(k, v); } },
+    document: {getElementById: id => id === 'uploadForm' ? form : id === 'recordUploadSlot' ? {} : null},
+    location: {href: '/upload'}, pendingFiles: files, uploadBtn: {style:{}},
+    fileName: {}, fileInput:{}, dirInput:{}, pickDirBtn:{}, pageEmbedOpt:{checked:true, closest: () => ({hidden:false})}, getCSRFToken: () => 'token',
+    setQueueState() {}, renderQueue() {}, syncUploadChoices() {}, schedulePoll() {}, window: {fosToast:true},
+    fosToast(message) { messages.push(message); },
+    setTimeout(resolve, ms) { waits.push(ms); resolve(); },
+    fetch: async (url, {body}) => {
+      const result = replies.shift();
+      uploaded.push(body.get('file').name);
+      assert.equal(body.get('csrfmiddlewaretoken'), 'token');
+      assert.equal(body.get('page_embed'), 'on');
+      return {headers:{get: () => 'application/json'}, status: result.status || 200,
+              ok: !result.status, json: async () => result};
+    },
+  };
+  vm.runInNewContext(source, context);
+  await handler({preventDefault() {}});
+  return {uploaded, waits, messages, pending: Array.from(context.pendingFiles, file => file.name)};
+}
+
+test('acknowledged files are submitted in order without sleeping', async () => {
+  const {uploaded, waits} = await submit([{ok:true}, {ok:true}]);
+  assert.deepEqual(uploaded, ['a.pdf', 'b.pdf']);
+  assert.deepEqual(waits, []);
 });
-
-test('failed files retry once automatically, but a logged-out session does not', () => {
-  assert.match(block, /if \(!why\.includes\('登录'\)\) failed\.push\(i\)/,
-    '登录过期重试没有意义，必须排除');
-  assert.match(block, /for \(const i of \[\.\.\.failed\]\)\{[\s\S]*?await uploadSleep\(UPLOAD_RETRY_GAP_MS\)[\s\S]*?await sendUpload/,
-    '失败文件要在收尾时自动重试一次');
-  assert.match(block, /failed\.splice\(failed\.indexOf\(i\), 1\)/, '重试成功要从失败列表移除');
-  assert.match(block, /const failN = failed\.length/, '最终失败数只统计重试后仍失败的');
+test('a busy writer backs off and retries before sending the next file', async () => {
+  const {uploaded, waits} = await submit([{ok:false,retryable:true,status:503}, {ok:true}, {ok:true}]);
+  assert.deepEqual(uploaded, ['a.pdf','a.pdf','b.pdf']);
+  assert.equal(waits.length, 1);
+  assert.ok(waits[0] > 0);
 });
-
-test('upload body building stays in one place and keeps the CSRF and vision flags', () => {
-  const sends = block.match(/fetch\(location\.href/g) || [];
-  assert.equal(sends.length, 1, '只能有一个发送实现，重试与首传必须共用');
-  assert.match(block, /fd\.append\('csrfmiddlewaretoken', getCSRFToken\(\)\)/);
-  assert.match(block, /if \(pageEmbed\) fd\.append\('page_embed', pageEmbed\)/);
-});
-
-test('the pacing script is syntactically valid JavaScript once Django tags resolve', () => {
-  // 只校验新增段落：再往前那段本来就被 {% if %} 包着 JS 语句（花括号不配平），
-  // 不是本次改动引入的，所以不能一并在内。
-  const from = html.indexOf('const UPLOAD_GAP_MS');
-  const to = html.indexOf('});', html.indexOf('setTimeout(poll, 1200)')) + 3;
-  const js = html.slice(from, to).replace(/\{%[^%]*%\}|\{\{[^}]*\}\}/g, '0');
-  assert.ok(from > 0 && to > from);
-  assert.equal(js.split('{').length - js.split('}').length, 0, '新增段落必须花括号配平');
-  new vm.Script(js, {filename: 'manage_detail-upload.js'});
+test('invalid uploads are counted without a retry', async () => {
+  const {uploaded, waits, messages, pending} = await submit([{ok:false,message:'invalid'}, {ok:true}]);
+  assert.deepEqual(uploaded, ['a.pdf','b.pdf']);
+  assert.deepEqual(waits, []);
+  assert.match(messages[0], /1 个失败/);
+  assert.deepEqual(pending, ['a.pdf']);
 });

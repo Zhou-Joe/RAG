@@ -26,7 +26,8 @@ DATA_ROOT = Path(os.environ["FOS_DATA_DIR"]) if os.environ.get("FOS_DATA_DIR") e
 FORCE_SCRIPT_NAME = os.environ.get("APP_BASE_PATH") or None
 
 LLM_EXTRA_BODY = json.loads(os.environ.get("LLM_EXTRA_BODY", "{}"))
-LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "2048"))
+LLM_MAX_CONCURRENT_ANSWERS = max(1, int(os.environ.get("LLM_MAX_CONCURRENT_ANSWERS", "2")))
+LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "8192"))
 
 LOCAL_ONLY = os.environ.get("FOS_LOCAL_ONLY", "0").lower() in ("1", "true", "yes")
 if LOCAL_ONLY:
@@ -73,6 +74,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "accounts.myid.MyIDMiddleware",
+    "kb.personal_services.PersonalServiceMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
 
@@ -166,11 +168,10 @@ CSRF_TRUSTED_ORIGINS = [
 # ============================================================
 # RAG 配置（独立读取 .env，不依赖父项目 common.config）
 # ============================================================
-# MinerU OCR
-MINERU_API_BASE = _env("MINERU_API_BASE", "http://localhost:8888").rstrip("/")
-MINERU_API_KEY = _env("MINERU_API_KEY", "")
-MINERU_BACKEND = _env("MINERU_BACKEND", "pipeline")
-MINERU_LANG = _env("MINERU_LANG", "ch")
+# OvisOCR3 OCR
+OVISOCR_API_BASE = _env("OVISOCR_API_BASE", "http://localhost:8889/v1").rstrip("/")
+OVISOCR_API_KEY = _env("OVISOCR_API_KEY", "")
+OVISOCR_MODEL = _env("OVISOCR_MODEL", "ATH-MaaS/OvisOCR3")
 
 # Embedding
 EMBEDDING_BASE_URL = _env("EMBEDDING_BASE_URL", "").rstrip("/")
@@ -219,5 +220,6 @@ LOGGING = {
     "disable_existing_loggers": False,
     "formatters": {"qa_stage": {"format": "{asctime} {levelname} {message}", "style": "{"}},
     "handlers": {"qa_stage": {"class": "logging.StreamHandler", "formatter": "qa_stage"}},
-    "loggers": {"kb.streaming": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False}},
+    "loggers": {"kb.ingestion.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+                "kb.streaming": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False}},
 }

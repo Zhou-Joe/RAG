@@ -1,0 +1,220 @@
+import json
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from reportlab.pdfgen import canvas
+
+from kb.agent import _build_agent
+from kb.document_outline import document_index, reader_target, source_query
+from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRow
+from kb.provenance import persist_content_list
+from kb.publication import validate_sources, visible_citations
+from kb.tracker import run_extraction
+from kb.tracker_evidence import extract_cells, select_passages
+
+
+def bookmarked_pdf():
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf)
+    for i, title in enumerate(["Cover", "Maintenance", "Exceptions", "Appendix"]):
+        pdf.bookmarkPage(str(i))
+        if i in (1, 3):
+            pdf.addOutlineEntry(title, str(i))
+        pdf.drawString(50, 700, title)
+        pdf.showPage()
+    pdf.save()
+    return buf.getvalue()
+
+
+class DocumentOutlineTests(TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(override_settings(DATA_DIR=root, MEDIA_ROOT=root))
+        self.owner = get_user_model().objects.create_user("outline-owner")
+        self.kb = KnowledgeBase.objects.create(name="Manuals", slug="test-outlines", visibility="individual",
+                                               created_by=self.owner)
+        self.doc = Document.objects.create(kb=self.kb, file_type="pdf", original_name="Guide.pdf", status="completed",
+                                           md_content="Maintenance\nExceptions\nAppendix\nLimit 42 mm")
+        self.doc.file.save("guide.pdf", ContentFile(bookmarked_pdf()))
+        self.blocks = [
+            {"page_idx": 0, "type": "text", "text": "Cover"},
+            {"page_idx": 1, "type": "text", "text": "Maintenance", "text_level": 1},
+            {"page_idx": 1, "type": "text", "text": "See the appendix for the special units."},
+            {"page_idx": 2, "type": "text", "text": "## Exceptions"},
+            {"page_idx": 3, "type": "text", "text": "Appendix", "text_level": 1},
+            {"page_idx": 3, "type": "text", "text": "Limit 42 mm", "bbox": [50, 60, 550, 90]},
+        ]
+        persist_content_list(self.doc.pk, self.blocks)
+        self.client.force_login(self.owner)
+
+    def test_hybrid_directory_older_pdf_cache_and_unpaged_markdown(self):
+        tree = document_index(self.doc)
+        self.assertEqual([(n["title"], n["page"], n["end_page"], n["depth"]) for n in tree["nodes"]],
+                         [("Maintenance", 2, 3, 1), ("Exceptions", 3, 3, 2), ("Appendix", 4, 4, 1)])
+        with patch("kb.document_outline._inputs", side_effect=AssertionError("parsed twice")):
+            self.assertEqual(document_index(self.doc), tree)
+        # No saved OCR for an older native PDF: bookmark destinations and page text remain available.
+        from kb.provenance import _meta_dir
+        (_meta_dir(self.doc.pk) / "content_list.json").unlink()
+        native = document_index(self.doc)
+        self.assertEqual(native["units"][3]["text"], "Appendix")
+        self.assertNotEqual(native["revision"], tree["revision"])
+        plain = Document.objects.create(kb=self.kb, status="completed", file_type="md", original_name="sheet.md",
+                    md_content="# Overview\n~~~\n# inside a fence\n~~~\n## Service\nUse the proper revision.")
+        idx = document_index(plain)
+        self.assertEqual([(n["title"], n["page"], n["depth"]) for n in idx["nodes"]],
+                         [("Overview", None, 1), ("Service", None, 2)])
+        self.assertContains(self.client.get(reverse("kb:document_html", args=[plain.pk])), "data-doc-outline")
+
+    def test_agent_reads_disjoint_pages_checks_sources_and_rejects_updated_layout(self):
+        evidence, citations = [], []
+        with patch("langchain.agents.create_agent") as create, patch("kb.agent._get_llm"):
+            _build_agent("", "outline-test", {}, 4, None, citations=citations, evidence=evidence,
+                         relationship_user_id=self.owner.pk, allowed_kb_slugs=[self.kb.slug])
+        tools = {t.__name__: t for t in create.call_args.kwargs["tools"]}
+        args = dict(kb_slug=self.kb.slug, source=str(self.doc.pk))
+        tree = json.loads(tools["kb_document_outline"](**args))
+        args["revision"] = tree["revision"]
+        res = json.loads(tools["kb_section_passages"](**args, pages=[2, 4]))
+        ids = [c["candidate_id"] for c in res["candidates"]]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(citations, [])
+        self.assertIn("error", json.loads(tools["kb_select_evidence"](ids)))
+        read = json.loads(tools["kb_read_chunks"](ids))
+        self.assertIn("42 mm", read["chunks"][1]["text"])
+        self.assertEqual(json.loads(tools["kb_select_evidence"](ids))["selected_chunks"], 2)
+        self.assertEqual([s["page"] for s in citations[0]["page_sources"]], [2, 4])
+        self.assertTrue(validate_sources(evidence, self.owner.pk))
+        self.assertTrue(visible_citations(citations, self.owner))
+        card = json.loads(tools["kb_show_value"](ids[-1], "Limit", 42, "Limit 42 mm", "mm"))
+        self.assertIn("chart", card)
+        self.assertTrue(visible_citations(citations, self.owner))
+        ref = citations[0]["page_sources"][1]
+        dest = self.client.get(reverse("kb:document_html", args=[self.doc.pk]) + "?" + source_query(ref))
+        self.assertEqual(dest.context["passage_target"]["page"], 4)
+        outsider = get_user_model().objects.create_user("outline-other")
+        self.assertFalse(validate_sources(evidence, outsider.pk))
+        persist_content_list(self.doc.pk, self.blocks[:-1])
+        self.assertFalse(validate_sources(evidence, self.owner.pk))
+        self.assertFalse(visible_citations(citations, self.owner))
+        self.assertIn("error", json.loads(tools["kb_select_evidence"](ids)))
+        self.assertIn("已更新", tools["kb_section_passages"](**args, section="s1"))
+        self.assertTrue(reader_target(document_index(self.doc), {"passage":"3", "v":ref["revision"]})["stale"])
+
+    def test_outline_tools_check_record_members_before_returning_previews(self):
+        tr = KbTracker.objects.create(kb=self.kb, enabled=True)
+        item = TrackerItem.objects.create(tracker=tr, name="My group")
+        row = TrackerRow.objects.create(tracker=tr, item=item, status="done")
+        with patch("langchain.agents.create_agent") as create, patch("kb.agent._get_llm"):
+            _build_agent("", "record-outline", {}, 4, None, relationship_user_id=self.owner.pk,
+                         allowed_kb_slugs=[self.kb.slug], search_scope={"kb":self.kb.slug, "row":row.pk})
+        tools = {t.__name__: t for t in create.call_args.kwargs["tools"]}
+        self.assertNotIn("sections", tools["kb_document_outline"](self.kb.slug, str(self.doc.pk)))
+        self.doc.tracker_item = item
+        self.doc.save(update_fields=["tracker_item"])
+        self.assertIn("sections", tools["kb_document_outline"](self.kb.slug, str(self.doc.pk)))
+
+
+    def test_deleting_source_expires_its_derived_passages_after_commit(self):
+        from kb.provenance import _meta_dir
+        document_index(self.doc)
+        cached = _meta_dir(self.doc.pk) / "outline.json"
+        with self.captureOnCommitCallbacks(execute=True):
+            self.doc.delete()
+            self.assertTrue(cached.exists())
+        self.assertFalse(cached.exists())
+
+    def test_folder_manual_can_open_its_own_childs_pages(self):
+        from kb.outline_tools import outline_tools
+        self.kb.is_folder = True
+        self.kb.save(update_fields=["is_folder"])
+        child = KnowledgeBase.objects.create(name="Guide", slug="guide-child", parent=self.kb)
+        Document.objects.filter(pk=self.doc.pk).update(kb=child)
+        open_outline, _ = outline_tools(lambda kb: kb.pk == child.pk, None)
+        outline = json.loads(open_outline(self.kb.slug, self.doc.original_name))
+        self.assertEqual(outline["kb_slug"], child.slug)
+        self.assertEqual(outline["sections"][-1]["page"], 4)
+
+
+class TrackerPageEvidenceTests(TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(override_settings(DATA_DIR=root, MEDIA_ROOT=root))
+        self.owner = get_user_model().objects.create_user("evidence-owner")
+        self.kb = KnowledgeBase.objects.create(name="Records", slug="evidence-rows", visibility="individual",
+                                               created_by=self.owner)
+        self.tracker = KbTracker.objects.create(kb=self.kb, enabled=True,
+                                               fields=[{"label":"Lot"}, {"label":"Result"}])
+        self.item = TrackerItem.objects.create(tracker=self.tracker, name="Inspection")
+        self.short = Document.objects.create(kb=self.kb, tracker_item=self.item, original_name="Certificate.txt",
+                        file_type="txt", status="completed", md_content="Lot A-91")
+        texts = [f"## Stage {i}\n" + "Routine observations. " * 70 for i in range(1, 33)]
+        texts[17] = "## Central results\nResult: MIDDLE-PASS"
+        self.long = Document.objects.create(kb=self.kb, tracker_item=self.item, original_name="Report.pdf",
+                        file_type="pdf", status="completed", md_content="\n".join(texts))
+        persist_content_list(self.long.pk, [{"page_idx": i, "type":"text", "text":t} for i, t in enumerate(texts)])
+        self.client.force_login(self.owner)
+
+    def replies(self, prompt):
+        if "passages 是" in prompt:
+            return '{"passages":["D2.18","unknown"]}'
+        self.assertIn("Lot A-91", prompt)
+        self.assertIn("Result: MIDDLE-PASS", prompt)
+        return json.dumps({"cells":[{"field":"Lot","value":"A-91","sources":[{"id":"D1.1","quote":"Lot A-91"}]},
+                    {"field":"Result","value":"MIDDLE-PASS","sources":[{"id":"D2.18","quote":"Result: MIDDLE-PASS"}]}]})
+
+    def test_long_group_middle_page_links_and_manual_review(self):
+        with patch("kb.tracker._llm_invoke", side_effect=self.replies) as llm:
+            self.assertTrue(run_extraction(self.short.pk))
+            self.assertEqual(llm.call_count, 2)
+        row = self.tracker.rows.get()
+        self.assertEqual(row.values, {"Lot":"A-91", "Result":"MIDDLE-PASS"})
+        self.assertEqual(row.field_sources["Result"][0]["page"], 18)
+        self.assertIsNone(row.field_sources["Lot"][0]["page"])
+        url = reverse("kb:tracker", args=[self.kb.slug])
+        self.assertContains(self.client.get(url), "Report.pdf · P18")
+        payload = self.client.get(reverse("kb:tracker_kb_data", args=[self.kb.slug]),
+                                  {"kind":"record", "row":row.pk}).json()
+        link = payload["field_sources"]["Result"][0]
+        self.assertEqual(self.client.get(link["url"]).context["passage_target"]["block"], 17)
+        self.client.post(url, {"action":"cell_edit", "row_id":row.pk, "field":"Result", "value":"Reviewed"})
+        row.refresh_from_db()
+        self.assertIsNone(row.field_sources["Result"])
+        row.status = "pending"
+        row.save(update_fields=["status"])
+        with patch("kb.tracker._llm_invoke", side_effect=self.replies):
+            self.assertTrue(run_extraction(self.short.pk))
+        row.refresh_from_db()
+        self.assertEqual((row.values["Result"], row.status), ("Reviewed", "proposed"))
+        self.assertEqual(row.proposed_sources["Result"][0]["page"], 18)
+        self.client.post(url, {"action":"row_confirm","row_id":row.pk,"choices":json.dumps({"Result":"new"})})
+        row.refresh_from_db()
+        self.assertEqual((row.field_sources["Result"][0]["page"], row.values["Result"]), (18, "MIDDLE-PASS"))
+
+    def test_failed_routing_keeps_middle_evidence_and_rejects_unseen_sources(self):
+        def unavailable(_):
+            raise ValueError("Offline")
+        selected = select_passages(self.item, self.tracker.fields, 24000, unavailable)
+        self.assertLessEqual(sum(len(p.render()) for p in selected.values()), 24000)
+        self.assertIn("D2.18", selected)
+        with self.assertRaisesRegex(ValueError, "缺少可核对"):
+            extract_cells({"cells":[{"field":"Lot","value":""},{"field":"Result","value":"fabricated","sources":[{"id":"D9.1","quote":"unseen"}]}]},
+                          self.tracker.fields, selected, {})
+
+    def test_conflicting_sources_and_incomplete_fields(self):
+        other = Document.objects.create(kb=self.kb, tracker_item=self.item, original_name="Revision.txt",
+                                        md_content="Lot B-44", status="completed")
+        selected = select_passages(self.item, self.tracker.fields, 24000, lambda prompt: {})
+        _, sources = extract_cells({"cells":[
+            {"field":"Lot","value":"Certificate A-91 / Revision B-44","sources":[
+                {"id":"D1.1","quote":"Lot A-91"}, {"id":"D3.1","quote":"Lot B-44"}]},
+            {"field":"Result","value":""}]}, self.tracker.fields, selected, {})
+        self.assertEqual([s["doc_id"] for s in sources["Lot"]], [str(self.short.pk), str(other.pk)])
+        with self.assertRaisesRegex(ValueError, "不完整"):
+            extract_cells({"cells":[{"field":"Lot","value":"A-91"}]}, self.tracker.fields, selected, {})

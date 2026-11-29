@@ -2,31 +2,92 @@
 {% load static %}
 {% block title %}{{ doc.original_name }} · 文档查看{% endblock %}
 
+{% block extra_head %}{% if source_item %}<style>
+.record-files{padding:12px 16px;margin:0 0 16px;border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface)}
+.record-files-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin-bottom:8px;overflow-wrap:anywhere}
+.record-files-head h2{font-size:14px;margin:0}
+.record-files-label{font-size:12px;color:var(--dim)}
+.record-files ul{list-style:none;display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:3px;max-height:9rem;overflow:auto}
+.record-files li{max-width:min(100%,30rem)}
+.record-files a{display:flex;align-items:center;gap:7px;min-height:32px;padding:4px 10px;box-sizing:border-box;border:1px solid var(--rule);border-radius:6px;color:var(--ink);font-size:13px;text-decoration:none;overflow-wrap:anywhere}
+.record-files a:hover,.record-files a:focus-visible{border-color:var(--brand)}
+.record-files a[aria-current]{color:var(--brand);border-color:var(--brand);background:var(--brand-soft);font-weight:600}
+.record-file-status{font-size:11px;color:var(--dim);white-space:nowrap}
+.record-file-copy{min-width:0}
+.record-file-caption{display:block;margin-top:2px;color:var(--dim);font-size:12px;font-weight:400;line-height:1.45}
+</style>{% endif %}{% endblock %}
+
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
-    <a class="page-back" translate="no" href="{{ APP_BASE_PATH }}/kb/manage/{{ doc.kb.slug }}/">{{ doc.kb.name }}</a>
+    <a class="page-back" translate="no" href="{% url 'kb:manage_detail' reader_kb.slug %}">{{ reader_kb.name }}</a>
     <h1 class="dv-title" translate="no" title="{{ doc.original_name }}">{{ doc.original_name }}</h1>
   </div>
+  {% if ask_record %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ ask_record.tracker.kb.slug|urlencode }}&amp;scope_row={{ ask_record.pk }}">询问此记录</a>{% else %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ reader_kb.slug|urlencode }}">询问此知识库</a>{% endif %}
   {% if page_count %}<button type="button" class="btn sm outline doc-pages-toggle" data-doc-pages-toggle aria-pressed="true" title="显示或收起右侧的原文页">原文页</button>{% endif %}
 </header>
+
+{% if source_item %}
+<nav class="record-files" aria-labelledby="recordFilesLabel">
+  <div class="record-files-head">
+    <h2 translate="no">{{ source_item.name }}</h2>
+    <span class="record-files-label"><span id="recordFilesLabel">本记录的文件</span> <span>({{ source_documents|length }})</span></span>
+  </div>
+  <ul>{% for source in source_documents %}
+    <li><a href="{% url 'kb:document_html' source.pk %}"{% if source.pk == doc.pk %} aria-current="page"{% endif %}
+           aria-labelledby="record-file-{{ source.pk }}{% if source.status != 'completed' %} record-state-{{ source.pk }}{% endif %}"{% if source.description %} aria-describedby="record-desc-{{ source.pk }}"{% endif %}>
+      <span class="ftype ftype-{{ source.badge_kind }}" aria-hidden="true">{{ source.badge_label }}</span>
+      <span class="record-file-copy" translate="no"><span id="record-file-{{ source.pk }}">{{ source.original_name }}</span>{% if source.description %}<small class="record-file-caption" id="record-desc-{{ source.pk }}">{{ source.description }}</small>{% endif %}</span>
+      {% if source.status != "completed" %}<span class="record-file-status" id="record-state-{{ source.pk }}">{{ source.get_status_display }}</span>{% endif %}
+    </a></li>
+  {% endfor %}</ul>
+</nav>
+{% endif %}
 
 {% if doc.status == 'superseded' %}<p class="fos-sub">此文档是历史版本，已不参与当前检索。</p>{% endif %}
 {% if feed_record %}<p class="fos-sub">自动更新数据源：{{ feed_record.feed.name }}{% if feed_record.upstream_updated_at %} · 上游更新时间：{{ feed_record.upstream_updated_at }}{% endif %}{% if feed_record.source_url %} · <a href="{{ feed_record.source_url }}" target="_blank" rel="noopener noreferrer">查看原始报告</a>{% endif %}</p>{% endif %}
 
+{% if passage_target.stale %}<p class="fos-sub" role="status">来源内容已更新，请重新核对引用。</p>{% endif %}
 {% if html_body %}
-{% if page_count %}
-{# 左边是识别出的正文，右边是原 PDF 页。正文里每个版面块的开头有 span.doc-pg 页码锚点（kb/doc_pages.py）。 #}
-<div class="doc-split" data-doc-pages data-page-url="{{ APP_BASE_PATH }}/kb/doc/{{ doc.id }}/page/" data-page-count="{{ page_count }}">
-  <div class="doc-viewer" id="docViewer">{{ html_body|safe }}</div>
+{{ passage_target|json_script:"doc-passage-target" }}
+<div data-doc-reader {% if page_count %}class="doc-split" data-doc-pages data-page-url="{{ APP_BASE_PATH }}/kb/doc/{{ doc.id }}/page/" data-page-count="{{ page_count }}" data-layout-revision="{{ layout_version }}" data-csrf-token="{{ csrf_token }}"{% endif %}>
+  <section class="doc-text-pane" aria-label="OCR 正文">
+    <div class="doc-reader-tools" data-reader-tools>
+      {% if outline_nodes %}<label class="doc-outline-control"><span>章节目录</span>
+        <select data-doc-outline aria-label="章节目录" aria-controls="docViewer">
+          <option value="">选择章节</option>
+          {% for n in outline_nodes %}<option value="{{ n.id }}" data-page="{{ n.page|default_if_none:'' }}" data-block="{{ n.block|default_if_none:'' }}" data-title="{{ n.title }}" translate="no">{{ n.indent }}{{ n.title }}{% if n.page %} · P{{ n.page }}{% endif %}</option>{% endfor %}
+        </select></label>{% endif %}
+      <div class="doc-find" role="search" aria-label="搜索 OCR 正文">
+        <input type="search" data-doc-find aria-controls="docViewer" aria-label="搜索 OCR 正文" placeholder="搜索 OCR 正文" autocomplete="off">
+        <span class="doc-find-count" data-find-count role="status" aria-live="polite"></span>
+        <button type="button" data-find-prev aria-label="上一个匹配" title="上一个匹配" disabled>↑</button>
+        <button type="button" data-find-next aria-label="下一个匹配" title="下一个匹配" disabled>↓</button>
+      </div>
+      <div class="doc-zoom" data-zoom="text">
+        <button type="button" data-step="-1" aria-label="缩小正文" title="缩小正文">−</button>
+        <output translate="no">100%</output>
+        <button type="button" data-step="1" aria-label="放大正文" title="放大正文">+</button>
+      </div>
+    </div>
+    <div class="doc-viewer" id="docViewer">{{ html_body|safe }}</div>
+  </section>
+  {% if page_count %}
+  <div class="doc-divider" data-doc-divider role="separator" tabindex="0" aria-orientation="vertical" aria-controls="docViewer" aria-label="调整正文宽度" title="拖动调整分栏宽度，双击恢复默认" aria-valuemin="25" aria-valuemax="75" aria-valuenow="60"></div>
   <aside class="doc-pages" aria-label="原文页">
     <div class="doc-pages-bar">
       <button type="button" class="doc-pages-nav" data-page-prev aria-label="上一页">‹</button>
       <span class="doc-pages-num" translate="no"><b data-page-current>1</b> / {{ page_count }}</span>
       <button type="button" class="doc-pages-nav" data-page-next aria-label="下一页">›</button>
+      <div class="doc-zoom" data-zoom="page">
+        <button type="button" data-step="-1" aria-label="缩小原文页" title="缩小原文页">−</button>
+        <output translate="no">100%</output>
+        <button type="button" data-step="1" aria-label="放大原文页" title="放大原文页">+</button>
+      </div>
       <button type="button" class="doc-pages-follow" data-page-follow aria-pressed="true" title="滚动正文时，原文页跟着翻到正在看的那一页">跟随</button>
       <button type="button" class="doc-pages-hide" data-doc-pages-hide aria-label="收起原文页">收起</button>
     </div>
+    <div class="doc-pages-location fos-sub" data-page-location role="status" hidden></div>
     <div class="doc-pages-scroll" data-page-scroll tabindex="0" aria-label="原文页，可用左右方向键翻页">
       <div class="doc-pages-stage" data-page-stage>
         <img class="doc-pages-img" data-page-image alt="原文页" decoding="async">
@@ -35,20 +96,27 @@
       <div class="doc-pages-note" data-page-note>正在打开原文页…</div>
     </div>
   </aside>
+  {% endif %}
 </div>
-{% else %}
-<div class="doc-viewer" id="docViewer">{{ html_body|safe }}</div>
-{% endif %}
 {% else %}
 <div class="fos-tag" style="margin-top:18px">
   <div class="th warn">⚠ 暂无内容 NOTICE<span class="stamp">空</span></div>
-  <div class="tb"><p style="font-size:13px">该文档尚未生成可查看的正文（可能仍在 OCR 处理中）。</p></div>
+  <div class="tb"><p style="font-size:13px">{% if doc.status == 'failed' %}<span>处理失败</span> {{ doc.error_msg|truncatechars:160 }}{% else %}该文档尚未生成可查看的正文（可能仍在 OCR 处理中）。{% endif %}</p></div>
 </div>
 {% endif %}
 {% endblock %}
 
 {% block scripts %}
-{% if page_count %}<script src="{% static 'js/doc_pages.js' %}?v=20261127-docpages2" defer></script>{% endif %}
+{% if source_item %}<script>
+// Keep the selected filename visible in long records without moving the document or a citation.
+{
+  const files = document.querySelector('.record-files ul');
+  const current = files.querySelector('[aria-current="page"]');
+  if (current) files.scrollTop += Math.max(0, current.getBoundingClientRect().bottom - files.getBoundingClientRect().bottom + 3);
+}
+</script>{% endif %}
+{% if page_count %}<script src="{% static 'js/doc_pages.js' %}?v=20261129-outline" defer></script>{% endif %}
+{% if html_body %}<script src="{% static 'js/doc_reader.js' %}?v=20261129-outline" defer></script>{% endif %}
 {{ highlights|json_script:"hl-data" }}
 <script>
 /* 来源出处批量高亮：根据 ?h= 携带的多个文本片段，在正文里逐个做
@@ -133,10 +201,11 @@
     totalHits += hitThis;
   });
 
-  if (totalHits > 0 && firstHit){
+  if (totalHits > 0 && firstHit && !new URLSearchParams(window.location.search).has('passage')){
     firstHit.scrollIntoView({behavior:'smooth', block:'center'});
     // 兜底：部分 webview 的 smooth scrollIntoView 不生效，600ms 后校验并 instant 修正
     setTimeout(function(){
+      if (document.querySelector('[data-doc-find]')?.value) return;
       var r = firstHit.getBoundingClientRect();
       if (r.top < 0 || r.top > window.innerHeight * 0.9){
         window.scrollTo({top: Math.max(0, window.scrollY + r.top - window.innerHeight / 2),

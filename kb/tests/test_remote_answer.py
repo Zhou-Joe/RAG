@@ -124,13 +124,13 @@ class RemoteAnswerTests(TestCase):
         self.assertFalse(SiteConfig.get().llm_remote_enabled)
 
     def test_all_api_switch_permissions_and_revocation(self):
-        from kb.config import embedding_settings, rerank_settings, mineru_settings
+        from kb.config import embedding_settings, rerank_settings, ocr_settings
         c = SiteConfig.get()
         c.llm_remote_enabled = False
         c.llm_base_url = 'http://192.168.1.10:8080/v1'
         c.embedding_base_url = 'https://192.168.1.11:8081/v1'
         c.rerank_base_url = 'http://192.168.1.12:8766/rerank'
-        c.mineru_api_base = 'http://192.168.1.13:8083'
+        c.ocr_api_base = 'http://192.168.1.13:8083'
         c.save()
         admin = get_user_model().objects.create_user('all-api-admin', is_staff=True)
         self.client.force_login(admin)
@@ -139,7 +139,7 @@ class RemoteAnswerTests(TestCase):
         self.assertContains(response, '<span class="state-pill on">已开启</span>', html=True)
         self.assertContains(response, '由顶部总开关开启')
         self.assertTrue(llm_settings()['remote_enabled'])
-        for getter in (embedding_settings, rerank_settings, mineru_settings):
+        for getter in (embedding_settings, rerank_settings, ocr_settings):
             getter()
             for address in [('192.168.1.10',8080), ('192.168.1.11',8081), ('192.168.1.12',8766), ('192.168.1.13',8083)]:
                 check_connection(address)
@@ -151,7 +151,7 @@ class RemoteAnswerTests(TestCase):
             with self.assertRaises(PermissionError):
                 check_connection(address)
         c.refresh_from_db()
-        self.assertEqual(c.mineru_api_base, 'http://192.168.1.13:8083')
+        self.assertEqual(c.ocr_api_base, 'http://192.168.1.13:8083')
         self.assertFalse(c.llm_remote_enabled)
         self.assertEqual(self.client.post(reverse('kb:settings'), {'action': 'all_remote_toggle', 'enabled': 'oops'}).status_code, 400)
         self.client.logout()

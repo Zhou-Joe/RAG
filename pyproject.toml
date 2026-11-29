@@ -18,7 +18,7 @@ dependencies = [
     "chromadb==1.5.9",
     # OpenAI 兼容客户端
     "openai==2.42.0",
-    # HTTP 客户端（调 MinerU API / LLM / Embedding）
+    # HTTP 客户端（调 OvisOCR3 API / LLM / Embedding）
     "httpx==0.28.1",
     "cryptography==50.0.0",
     "playwright==1.65.2",
@@ -29,10 +29,10 @@ dependencies = [
     # CSV/XLSX structured-data imports
     "openpyxl==3.1.5",
     "olefile==0.47",
-    # Local PDF OCR service used by the one-click deployment script.
-    # 只通过 HTTP v1 接口调用；kb/pipeline.py 同时支持 4.0.x（File API）
-    # 与 4.1.x（Tasks API），按服务端 /v1/health 报的版本号自动选择。
-    "mineru[torch]==4.1.7",
+    # PDF pages and figure crops for the configured OvisOCR3 API.
+    "Pillow==12.3.0",
+    "pypdfium2==5.15.2",
+    "nh3==0.3.7",
 ]
 
 [tool.uv]

@@ -1,4 +1,4 @@
-# 与 requirements.txt 一致，仅去掉 mineru[torch]；
+# Web app dependencies; OvisOCR3 runs in a separate service;
 # operations_workbench 的依赖已拍平进来（Dockerfile 依赖层只拷本文件，-r 引用会找不到路径）
 Django==6.0.6
 daphne==4.2.2

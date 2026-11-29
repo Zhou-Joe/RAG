@@ -5,7 +5,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from operations_workbench.vendor import maximo_workbench as maximo
 
@@ -93,6 +93,7 @@ class ModuleLoadingTests(SimpleTestCase):
         self.assertIn("position: sticky", read("detail.css"))
 
 
+@override_settings(ROOT_URLCONF="fos_rag.archived_tool_test_urls")
 class PageTests(TestCase):
     def test_page_links_detail_styles_with_asset_version(self):
         self.client.force_login(get_user_model().objects.create_user(username="detail-reader", is_staff=True))

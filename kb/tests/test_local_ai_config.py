@@ -119,22 +119,21 @@ class LocalAIConfigurationTests(TransactionTestCase):
         self.assertIsNone(result["ok"])
         self.assertIn("actual-loaded-model",result["detail"])
 
-    @patch("kb.pipeline.mineru_probe", return_value={
-        "ok": True, "status": 200, "version": "4.1.7", "protocol": "tasks",
-        "detail": "MinerU 4.1.7 可达，PDF 将按 Tasks API（4.1） 解析。"})
-    def test_ocr_probe_reports_protocol(self, probe):
-        result=self.client.post(reverse("kb:settings_test"), {"target":"mineru"}).json()["results"]["mineru"]
+    @patch("kb.ocr_client.probe", return_value={
+        "ok": True, "status": 200, "model": "ovisocr3",
+        "detail": "OvisOCR3 已就绪。"})
+    def test_ocr_probe_reports_ready_model(self, probe):
+        result = self.client.post(reverse("kb:settings_test"), {"target": "ocr"}).json()["results"]["ocr"]
         self.assertTrue(result["ok"])
-        self.assertEqual(result["version"], "4.1.7")
-        self.assertIn("4.1.7", result["detail"])
+        self.assertEqual(result["model"], "ovisocr3")
         probe.assert_called_once()
 
-    @patch("kb.pipeline.mineru_probe", return_value={
-        "ok": False, "status": 200, "detail": "MinerU 3.1.5 不受支持：需要 4.0.x 或 4.1.x。"})
-    def test_ocr_probe_rejects_unsupported_version(self, probe):
-        result=self.client.post(reverse("kb:settings_test"), {"target":"mineru"}).json()["results"]["mineru"]
+    @patch("kb.ocr_client.probe", return_value={
+        "ok": False, "status": 503, "detail": "OvisOCR3 未就绪。"})
+    def test_ocr_probe_reports_unavailable_model(self, probe):
+        result = self.client.post(reverse("kb:settings_test"), {"target": "ocr"}).json()["results"]["ocr"]
         self.assertFalse(result["ok"])
-        self.assertIn("不受支持", result["detail"])
+        self.assertIn("未就绪", result["detail"])
 
     def test_all_button_and_invalid_target(self):
         self.assertContains(self.client.get(reverse("kb:settings")), 'data-test="all"')
@@ -154,6 +153,7 @@ class LocalAIConfigurationTests(TransactionTestCase):
     @patch('httpx.post')
     def test_complete_rerank_url_is_not_appended_twice(self, post, cfg):
         from kb.rerank import rerank
+        post.return_value.status_code=200
         post.return_value.json.return_value={'results':[{'index':0,'relevance_score':1.0}]}
         self.assertIsNotNone(rerank('q',['a']))
         self.assertEqual(post.call_args.args[0],'http://127.0.0.1:8766/rerank')
@@ -261,6 +261,7 @@ class StreamPersistenceTests(TransactionTestCase):
         self.assertEqual(self.client.post(reverse('kb:conv_stop',args=['private'])).status_code,404)
         self.assertEqual(self.client.get(reverse('kb:conv_messages',args=['private'])).status_code,404)
 
+    @override_settings(LLM_MAX_CONCURRENT_ANSWERS=1)
     def test_queue_serializes_model_work_and_queued_job_can_stop(self):
         import asyncio
         from kb.answer_tasks import _runs

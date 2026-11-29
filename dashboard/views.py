@@ -192,6 +192,30 @@ def _recent_activity(limit=8,user=None):
     )
 
 
+def _weekly_usage(today):
+    from math import ceil
+    from kb.models import SourceVisitDay
+
+    def participants(start, end):
+        readers = SourceVisitDay.objects.filter(day__gte=start.date(), day__lt=end.date()).values_list("user_id", flat=True)
+        uploads = (Document.objects.filter(created_at__gte=start, created_at__lt=end,
+                   kb__visibility="shared", uploaded_by__isnull=False).order_by()
+                   .values_list("uploaded_by_id", flat=True).distinct())
+        return set(readers).union(uploads)
+
+    end = today + timedelta(days=1)
+    start = end - timedelta(days=7)
+    current = participants(start, end)
+    previous = participants(start - timedelta(days=7), start)
+    times = Message.objects.filter(first_token_ms__isnull=False, created_at__gte=start,
+                                   created_at__lt=end).order_by("first_token_ms").values_list("first_token_ms", flat=True)
+    count = times.count()
+    p95 = times[ceil(count * .95) - 1:ceil(count * .95)] if count else ()
+    value = next(iter(p95), None)
+    return {"participants": len(current), "returning": len(current & previous),
+            "previous": len(previous), "timed": count, "p95": round(value / 1000, 1) if value is not None else None}
+
+
 def index(request):
     """运行日志看板主页（真实统计）。"""
     today = _today()
@@ -216,6 +240,7 @@ def index(request):
         "stat_convs": _conversations(request.user).count(),
         "stat_messages": Message.objects.filter(conversation__in=_conversations(request.user)).count(),
         "active_today": active_today,
+        "weekly": _weekly_usage(today),
         "trend": _trend_series(request.user),
         "doc_bars": _doc_status_bars(request.user),
         "kbs": _kb_table(request.user),

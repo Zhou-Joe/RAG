@@ -276,7 +276,7 @@ test('Knowledge Library navigation, actions and counters switch in both language
   const nav=fs.readFileSync(path.join(root,'kb/_base.html'),'utf8');
   const library=fs.readFileSync(path.join(root,'kb/manage_list.html'),'utf8');
   const lookup=fs.readFileSync(path.join(root,'kb/asset_lookup.html'),'utf8');
-  assert.match(nav,/class="nav-item" href="\/kb\/manage\/"[^\n]*知识库中心<\/span>/);
+  assert.match(nav,/class="nav-item" href="\{\{ APP_BASE_PATH \}\}\/kb\/manage\/"[^\n]*知识库中心<\/span>/);
   assert.match(library,/<h1>知识库中心<\/h1>/);
   assert.match(lookup,/>前往知识库中心<\/a>/);
   assert.doesNotMatch(nav+library+lookup,/资料上传中心|>资料上传<\/span>/);

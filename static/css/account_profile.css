@@ -12,3 +12,12 @@
 .profile-account dd{margin:0;color:var(--text);font-size:13px;overflow-wrap:anywhere}
 @media(max-width:760px){.profile-grid{grid-template-columns:1fr}.profile-grid .card{padding:20px}}
 @media(max-width:420px){.profile-name-fields{grid-template-columns:1fr;gap:0}}
+.service-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:16px;align-items:start}
+.service-list .card{padding:20px;margin:0;min-width:0}
+.service-heading,.service-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.service-heading span,.service-result{font-size:12px;color:var(--dim)}
+.service-list .profile-hint{margin:9px 0 16px}
+.service-list .field{margin-bottom:12px}
+.service-list output{display:block;overflow-wrap:anywhere;padding:9px 0}
+.service-actions{justify-content:flex-start;margin-top:16px}
+.service-result:not(:empty){margin-top:10px}

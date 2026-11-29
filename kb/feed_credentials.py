@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
 
 from .feed_protocol import validate_url
-from .models import FeedCredential
+from .models import FeedCredential, PersonalService
 from .credential_routing import MAX_CREDENTIAL_PROFILES, PROFILE_NAME, origin_url, scoped_headers
 
 LABELS = {'bearer':'Bearer Token','api_key':'API Key','basic':'Basic 用户名与密码','login':'网页登录账号与密码','headers':'自定义请求头','multiple':'多组访问凭据'}
@@ -31,7 +31,8 @@ def _cipher(*, create: bool = False) -> Fernet:
     """首次自动创建独立随机密钥，后续进程复用；丢失密钥时不静默替换。"""
     path = Path(settings.DATA_DIR)/'secrets'/'feed-credentials.key'
     if create and not path.exists():
-        if FeedCredential.objects.exists(): raise ValueError('凭据加密密钥不可用，请恢复部署备份中的密钥文件。')
+        if FeedCredential.objects.exists() or PersonalService.objects.exclude(encrypted_key="").exists():
+            raise ValueError('凭据加密密钥不可用，请恢复部署备份中的密钥文件。')
         path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
         try:
             descriptor = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)

@@ -50,7 +50,6 @@ class ApplicationSmokeTests(TestCase):
         urls = [
             reverse("kb:manage_list"),
             reverse("kb:search"),
-            reverse("kb:inspection"),
             reverse("kb:ask"),
             reverse("kb:settings"),
             reverse("dashboard:index"),
@@ -70,19 +69,18 @@ class ApplicationSmokeTests(TestCase):
         self.assertContains(response, "brake.md")
         self.assertContains(response, "手册原文 1")
 
-    def test_document_inspection_and_status_endpoints(self):
+    def test_inspection_tool_is_removed(self):
+        detail = self.client.get(reverse("kb:manage_detail", args=[self.folder.slug]))
+        self.assertNotContains(detail, "/kb/inspection/")
+        response = self.client.get("/kb/inspection/", {"doc": self.document.pk}, HTTP_ACCEPT="application/json")
+        self.assertEqual(response.status_code, 404)
+
+    def test_document_and_status_endpoints(self):
         document_page = self.client.get(
             reverse("kb:document_html", kwargs={"doc_id": self.document.id}),
         )
         self.assertEqual(document_page.status_code, 200)
         self.assertContains(document_page, "DWG-700")
-
-        inspection = self.client.get(
-            reverse("kb:inspection"), {"doc": str(self.document.id)},
-            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-        )
-        self.assertEqual(inspection.status_code, 200)
-        self.assertEqual(inspection.json()["doc_name"], "brake.md")
 
         status = self.client.get(
             reverse("kb:doc_status", kwargs={"slug": self.folder.slug}),

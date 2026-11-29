@@ -1,0 +1,129 @@
+"""User-selected sources for a chat. A thread keeps its original source."""
+from dataclasses import dataclass
+import json
+
+from django.db.models import Q
+from django.http import Http404
+from django.shortcuts import get_object_or_404
+
+from . import access
+from .active_fields import visible_fields
+from .models import Document, KnowledgeBase, TrackerRow
+from .tracker_items import visible_items
+
+
+def visible_record_rows(user):
+    docs = Document.objects.filter(access.visible_q(user, "kb__")).exclude(status=Document.Status.SUPERSEDED)
+    sources = Q(item__isnull=True, document__isnull=True) | Q(document__in=docs) | visible_items(docs)
+    return TrackerRow.objects.filter(sources, access.kb_q(user, "tracker__kb__")).filter(
+        Q(tracker__enabled=True) | access.managed_q(user, "tracker__kb__"))
+
+
+@dataclass
+class ChatScope:
+    kb: KnowledgeBase
+    row: TrackerRow | None = None
+
+    def public(self):
+        return {"kb": self.kb.slug, "kb_name": self.kb.name, "row": self.row.pk if self.row else None,
+                "name": self.row.record_name if self.row else self.kb.name}
+
+    def documents(self, user):
+        from .views import _scope_docs
+        docs = _scope_docs(self.kb, user)
+        if not self.row:
+            return docs
+        return docs.filter(tracker_item_id=self.row.item_id) if self.row.item_id else docs.filter(pk=self.row.document_id)
+
+    def slugs(self, user):
+        if self.row:
+            return {self.kb.slug, *self.documents(user).values_list("kb__slug", flat=True)}
+        if not self.kb.is_folder:
+            return {self.kb.slug}
+        children = self.kb.children.filter(is_folder=False).filter(access.visible_q(user))
+        return {self.kb.slug, *children.values_list("slug", flat=True)}
+
+
+def resolve(user, slug, row_id=None):
+    if not slug and row_id in (None, ""):
+        return None
+    kb = get_object_or_404(KnowledgeBase.objects.filter(access.kb_q(user)), slug=slug)
+    if row_id in (None, ""):
+        return ChatScope(kb)
+    if not str(row_id).isascii() or not str(row_id).isdigit() or len(str(row_id)) > 18:
+        raise Http404("记录不存在")
+    from .views import _editable_tracker_rows
+    tracker = getattr(kb, "tracker", None)
+    if not tracker or not (tracker.enabled or access.can_manage_kb(user, kb)):
+        raise Http404("记录不存在")
+    row = get_object_or_404(_editable_tracker_rows(tracker, kb, user).select_related("item", "document"), pk=row_id)
+    return ChatScope(kb, row)
+
+
+def contains_source(user, row_id, doc):
+    if type(row_id) is not int or row_id < 1:
+        return False
+    from .active_fields import field_selection_owner
+    from .spreadsheet_rows import is_table_query_kb
+    owner = field_selection_owner(doc.kb)
+    if is_table_query_kb(doc.kb) or (owner is not None and owner.active_fields is not None):
+        return False
+    source = Q(document_id=doc.pk)
+    if doc.tracker_item_id:
+        source |= Q(item_id=doc.tracker_item_id)
+    return visible_record_rows(user).filter(source, pk=row_id).exists()
+
+
+def record_tools(scope, actor, tracker_query, selection, document_allowed):
+    """Offer only row-filtered queries and exact reads of this record's source documents."""
+    def current():
+        return resolve(actor, scope["kb"], scope["row"])
+
+    def record_sources(offset: int = 0) -> str:
+        """List this record's visible fields and source documents. Offset pages the source list."""
+        if not 0 <= offset <= 1000000:
+            return "offset 无效"
+        bound = current()
+        docs = bound.documents(actor).select_related("kb__parent").order_by("created_at", "pk")
+        batch = list(docs.only("pk", "kb", "kb__slug", "kb__parent", "original_name", "status")[offset:offset+41])
+        return json.dumps({"record": bound.row.record_name, "status": bound.row.status,
+            "fields": visible_fields(bound.kb, bound.row.tracker),
+            "sources": [{"id": str(d.pk), "kb_slug": d.kb.slug, "name": d.original_name, "status": d.status} for d in batch[:40]
+                        if document_allowed(d.kb)],
+            "next_offset": offset + 40 if len(batch) > 40 else None}, ensure_ascii=False)
+
+    def read_record_fields(columns: list[str] | None = None) -> str:
+        """Read only this record's extracted values and status. Select fields from record_sources."""
+        bound = current()
+        return tracker_query.call("lookup", kb_slug=bound.kb.slug, status="all", columns=columns,
+                                  filters=[{"field": "$row_id", "op": "eq", "value": str(bound.row.pk)}], limit=1)
+
+    def read_record_source(document_id: str, contains: str = "", offset: int = 0) -> str:
+        """Find exact OCR/Markdown passages in one source from record_sources. Offset is a character position.
+        Read and cite returned candidates with kb_read_chunks and kb_select_evidence."""
+        from uuid import UUID
+        if len(contains) > 250 or not 0 <= offset <= 100000000:
+            return "检索参数无效"
+        try:
+            pk = UUID(document_id)
+        except (ValueError, TypeError):
+            return "找不到来源文件"
+        doc = current().documents(actor).select_related("kb__parent").filter(pk=pk, status=Document.Status.COMPLETED).first()
+        if not doc or not document_allowed(doc.kb):
+            return "此记录中没有可读取的该来源文件"
+        markdown = doc.md_content or ""
+        start = offset
+        if contains:
+            import re
+            hit = re.compile(re.escape(contains), re.IGNORECASE).search(markdown, offset)
+            if not hit:
+                return "来源文件中未找到该文本"
+            start = max(offset, hit.start() - 300)
+        end = min(len(markdown), start + 6000)
+        rows = [{"text": markdown[i:i + min(1500, end-i)], "doc_id": str(pk), "kb_slug": doc.kb.slug,
+                 "source": doc.original_name, "record_excerpt": scope["row"]} for i in range(start, end, 1500)]
+        result = json.loads(selection.discover(rows, [doc.kb.slug], query=contains, limit=4))
+        result["next_offset"] = end if end < len(markdown) else None
+        return json.dumps(result, ensure_ascii=False)
+
+    return [record_sources, read_record_fields, read_record_source]

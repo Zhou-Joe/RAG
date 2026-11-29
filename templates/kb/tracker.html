@@ -1,161 +1,37 @@
 {% extends "kb/_base.html" %}
+{% load static %}{% block extra_head %}<link rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=2">{% endblock %}
 {% block title %}{{ kb.name }} · 追踪表{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
     {% if show_analysis %}<a class="page-back" href="{% url 'kb:manage_list' %}">业务数据</a>{% else %}<a class="page-back" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/">{{ kb.name }}</a>{% endif %}
-    <h1>{{ kb.name }} <span class="dept-badge">{% if show_analysis %}业务数据{% else %}追踪表{% endif %}</span>{% if not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
-    {% if not can_manage %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
+    <h1>{{ kb.name }} <span class="dept-badge">{% if show_analysis %}业务数据{% else %}追踪表{% endif %}</span>{% if can_contribute %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
+    {% if not can_manage and not can_contribute %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
   </div>
+  <div class="page-actions">{% if can_submit %}<a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}#uploadForm">提交新记录</a>{% endif %}
+    <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a></div>
 </header>
 
 {% if show_analysis %}
 {% include "kb/_tracker_analysis.html" %}
-<details class="trk-raw" id="trkRawRecords">
-  <summary>原始记录 <span>全部 {{ total_rows }} 条采集记录 · 展开查看明细</span></summary>
+<details class="trk-raw" id="trkRawRecords"{% if focus_row or selected_status != "all" %} open{% endif %}>
+  <summary>原始记录 <span id="trkRawCount">全部 {{ total_rows }} 条采集记录 · 展开查看明细</span></summary>
 {% endif %}
-<div class="section-bar">
-  <div>
-    <h2>追踪记录</h2>
-    <p>{% if show_analysis %}<span>全量采集记录 · 分析筛选不改变原始数据</span>{% elif tracker.enabled %}<span>已启用 · 新文档入库后自动登记</span>{% else %}<span>未启用</span>{% endif %}
-       <span>{{ total_rows }} 条</span>
-       {% if missing_n %}<span>· {{ missing_n }} 份已完成文档待补录</span>{% endif %}</p>
-  </div>
-  <div class="section-actions">
-    {% if can_manage %}
-    {% if not tracker.enabled %}
-    <button type="button" class="btn primary" id="trkEnable">启用追踪表</button>
-    {% else %}
-    <button type="button" class="btn outline" id="trkDisable">停用</button>
-    <button type="button" class="btn outline" id="trkBackfill" title="为库里已完成但未登记的文档排队抽取">补录已有文档</button>
-    {% endif %}
-    {% endif %}
-    <a class="btn outline" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/?xlsx=1">导出 Excel</a>
-  </div>
+<div id="trkRecords" data-cursor="{{ tracker_cursor }}" data-processing="{{ processing|yesno:'true,false' }}">
+  {% include "kb/_tracker_records.html" %}
 </div>
-
-
-{% if rows %}
-{# 表格布局：fixed 列宽 + 单元格省略号（悬停提示全文），点击行展开完整值明细；#}
-{# 首列/表头冻结，列多时横向滚动——不再出现逐字竖排撑爆行高 #}
-<div class="trk-table-wrap">
-<table class="trk-table">
-  <thead>
-    <tr>
-      <th class="c-doc">文档</th>
-      {% for label in displayed_fields %}<th class="c-field" translate="no">{{ label }}</th>{% endfor %}
-      <th class="c-status">状态</th>
-      <th class="c-time">时间</th>
-    {% if can_manage %}<th class="c-acts">操作</th>{% endif %}
-    </tr>
-  </thead>
-  <tbody>
-    {% for r in rows %}
-    <tr class="trk-row" data-status="{{ r.status }}" title="点击展开 / 收起完整字段值">
-      <td class="c-doc" title="{{ r.doc_name }}">{% if can_manage and r.status != 'running' and r.status != 'pending' %}<input type="checkbox" class="trk-row-select" value="{{ r.id }}" aria-label="选择记录：{{ r.doc_name }}">{% endif %}{{ r.doc_name }}{% if show_analysis and r.is_feed and r.status == 'done' %}<button type="button" class="trk-analyze" data-row-id="{{ r.id }}">趋势分析 ↗</button>{% endif %}</td>
-      {% for p in r.pairs %}
-      <td class="c-val{% if p.changed %} chg{% endif %}" title="{{ p.label }}：{{ p.value }}">{{ p.value }}</td>
-      {% endfor %}
-      <td class="c-status">
-        {% if r.status == 'done' %}
-          <span class="doc-badge badge-completed">✓ 已完成</span>
-        {% elif r.status == 'proposed' %}
-          <span class="doc-badge badge-proposed">◆ 待确认</span>
-        {% elif r.status == 'running' %}
-          <span class="spinner"></span> 抽取中
-        {% elif r.status == 'pending' %}
-          <span class="doc-badge badge-pending">⏳ 待抽取</span>
-        {% else %}
-          <span class="doc-badge badge-failed" title="{{ r.error }}">✗ 失败</span>
-        {% endif %}
-        {% if r.stale %}<span class="doc-badge badge-stale"
-          title="追踪字段在该文档登记后有过变更，可点「重试」按新字段补齐">字段已变更</span>{% endif %}
-      </td>
-      <td class="c-time">{{ r.updated_at|date:"m-d H:i" }}</td>
-      {% if can_manage %}
-      <td class="c-acts">
-        {% if r.status == 'done' %}<button type="button" class="btn sm outline trk-edit" data-payload="{{ r.payload }}" data-updated-at="{{ r.updated_at.isoformat }}">编辑字段</button>{% endif %}
-        {% if r.status != 'running' and r.status != 'pending' %}<button type="button" class="btn sm danger trk-delete" data-row="{{ r.id }}" data-name="{{ r.doc_name }}">删除</button>{% endif %}
-        {% if tracker.enabled %}
-        {% if r.status == 'proposed' %}
-        <button type="button" class="btn sm primary trk-confirm" data-payload="{{ r.payload }}">确认变更</button>
-        {% endif %}
-        {% if r.is_feed %}
-        <a class="btn sm outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug }}">更新数据源</a>
-        {% elif r.status != 'running' and r.status != 'pending' %}
-        <button type="button" class="btn sm outline trk-retry" data-row="{{ r.id }}">重试</button>
-        {% endif %}
-        {% endif %}
-      </td>
-      {% endif %}
-    </tr>
-    <tr class="trk-detail" hidden>
-      <td colspan="{{ r.pairs|length|add:4 }}">
-        {% if r.error %}<div class="trk-err-full">✗ {{ r.error }}</div>{% endif %}
-        <dl>
-          {% for p in r.pairs %}
-          <div><dt>{{ p.label }}</dt><dd>{{ p.value|default:"—" }}</dd></div>
-          {% endfor %}
-        </dl>
-      </td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-</div>
-{% if can_manage %}
-<div class="trk-bulk" id="trkBulkActions">
-  <label><input type="checkbox" id="trkSelectPage"> 选择本页记录</label>
-  <span id="trkSelectedCount" aria-live="polite">已选 0 条</span>
-  <button type="button" class="btn sm danger" id="trkDeleteSelected" disabled>删除选中记录</button>
-</div>
-{% endif %}
-{% if paginator.num_pages > 1 %}
-{# 分页：默认每页 50 行，避开上千行整表渲染的卡顿；?per= 可改档位 #}
-<nav class="trk-pager" aria-label="追踪表分页">
-  {% if page_obj.has_previous %}
-  <a class="btn sm outline" href="?{{ page_query }}page={{ page_obj.previous_page_number }}" rel="prev">上一页</a>
-  {% else %}<span class="btn sm outline is-off" aria-disabled="true">上一页</span>{% endif %}
-  {% for n in page_numbers %}
-  {% if n == None %}<span class="trk-page-gap">…</span>
-  {% elif n == page_obj.number %}<span class="trk-page is-cur" aria-current="page">{{ n }}</span>
-  {% else %}<a class="trk-page" href="?{{ page_query }}page={{ n }}">{{ n }}</a>{% endif %}
-  {% endfor %}
-  {% if page_obj.has_next %}
-  <a class="btn sm outline" href="?{{ page_query }}page={{ page_obj.next_page_number }}" rel="next">下一页</a>
-  {% else %}<span class="btn sm outline is-off" aria-disabled="true">下一页</span>{% endif %}
-  <span class="trk-pager-meta">
-    <span>第 {{ page_obj.number }} 页</span>
-    <span>共 {{ total_rows }} 条</span>
-    <span class="trk-per">每页{% for p in per_page_choices %}{% if not forloop.first %} · {% endif %}{% if p == per_page %}<b>{{ p }}</b>{% else %}<a href="?{{ per_query }}per={{ p }}">{{ p }}</a>{% endif %}{% endfor %}</span>
-  </span>
-</nav>
-{% endif %}
-{% elif tracker.enabled %}
-<div class="empty">
-  {% if can_manage %}
-  还没有追踪记录。在下方配置字段后，
-  {% if completed_n %}点「补录已有文档」即可把库里 {{ completed_n }} 份已完成文档登记进来；{% endif %}
-  之后新上传的文档会在入库完成时自动登记。
-  {% else %}
-  还没有追踪记录。
-  {% endif %}
-</div>
-{% endif %}
-
 {% if show_analysis %}</details>{% endif %}
 {% if can_manage and tracker.enabled %}
-<div class="section-bar">
-  <div><h2>抽取配置</h2><p>字段即表格列名；抽取由站点 LLM 完成，失败可重试</p></div>
-</div>
-<div class="trk-config">
+<details id="trackerConfiguration"{% if not tracker.fields %} open{% endif %}>
+  <summary>抽取配置</summary>
+  <div class="trk-config">
   <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm">
     {% csrf_token %}
     <input type="hidden" name="action" value="config_save">
     <div class="trk-grid">
       <div class="trk-field">
-        <label>追踪字段（一行一个，最多 12 个，即表格列名）</label>
-        <textarea name="fields_text" rows="5">{{ fields_text }}</textarea>
+        <label for="trackerFields">追踪字段（每行一个字段名）</label>
+        <textarea id="trackerFields" name="fields_text" rows="5">{{ fields_text }}</textarea>
       </div>
       <div class="trk-field">
         <label>补充提示（可选，帮 AI 更准地抽取）</label>
@@ -167,10 +43,14 @@
       <button type="submit" class="btn primary">保存配置</button>
     </div>
   </form>
-</div>
+  </div>
+</details>
 {% endif %}
 
 <style>
+#trackerConfiguration{margin-block:18px}
+#trackerConfiguration>summary{width:fit-content;cursor:pointer;color:var(--brand);font-weight:600}
+#trackerConfiguration[open]>summary{margin-bottom:8px}
 /* 表格布局：fixed 列宽 + 省略号单元格，首列与表头冻结，横向滚动 */
 .trk-table-wrap{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-sm);
   overflow:auto;max-height:calc(100vh - 240px);min-height:120px}
@@ -196,10 +76,14 @@
   font:600 13px var(--fb)}
 .trk-table th.c-doc{z-index:3}
 .trk-table .c-field{width:120px}
-.trk-table .c-status{width:96px}
+.trk-table .c-status{width:116px;white-space:normal}
+.trk-table .c-status .btn{margin-top:3px}
+.trk-expand{max-width:calc(100% - 28px);padding:0;border:0;background:none;text-align:left;font:inherit;color:inherit;cursor:pointer;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;white-space:nowrap}
+@media(max-width:600px){.trk-table .c-doc{width:158px;min-width:158px}}
+.trk-table .trk-row:target td{background:var(--brand-soft)}
 .trk-table .c-time{width:64px;font:500 11px var(--fm);color:var(--mute)}
 .trk-table .c-acts{width:240px;white-space:nowrap}
-.trk-table .c-acts form{display:inline}
+.trk-row-actions{display:flex;flex-wrap:wrap;gap:4px}
 .trk-table .c-doc .trk-row-select{margin:0 9px 0 0;vertical-align:-2px;cursor:pointer}
 .trk-bulk{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:10px 0;color:var(--dim);font-size:12px}
 .trk-bulk label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
@@ -213,18 +97,7 @@
 .trk-detail dt{font:700 10px var(--fm);color:var(--mute)}
 .trk-detail dd{margin:2px 0 0;font:500 12px var(--fm);color:var(--text);word-break:break-all}
 .trk-err-full{font:500 12px var(--fm);color:var(--danger);margin-bottom:8px}
-.badge-proposed{background:var(--brand-soft);color:var(--brand);border-color:var(--brand)}
 .badge-stale{background:var(--warn-soft);color:#8a6300;border-color:var(--warn)}
-/* 确认变更弹窗：改前/改后逐字段对比 */
-.trk-diff{width:100%;border-collapse:collapse;font-size:12.5px;margin:4px 0 8px}
-.trk-diff th{font:600 12px var(--fd);color:var(--dim);
-  text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule)}
-.trk-diff td{padding:7px 8px;border-bottom:1px solid var(--rule-soft);vertical-align:top;word-break:break-all}
-.trk-diff tr:last-child td{border-bottom:0}
-.trk-diff td.chg{background:var(--warn-soft);color:var(--text)}
-.trk-diff .empty-v{color:var(--mute)}
-.trk-cf-hint{font-size:11px;color:var(--mute);margin:0 0 4px}  /* 表单内提示（.dialog-hint 的左右 padding 在此会双重缩进） */
-.trk-diff-bar{display:flex;gap:8px;justify-content:flex-end}
 .trk-config{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius-lg);padding:18px 20px;box-shadow:var(--shadow-sm)}
 .trk-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}
 .trk-field label{display:block;font-size:12px;font-weight:500;color:var(--dim);margin-bottom:6px}
@@ -232,97 +105,22 @@
 .trk-field textarea{width:100%;resize:vertical}
 @media(max-width:780px){.trk-grid{grid-template-columns:1fr}}
 </style>
-<dialog id="trkConfirmDialog" class="fos-dialog">
-  <form id="trkConfirmForm">
-    <div class="dialog-title">确认变更 · <span id="trkCfDoc"></span></div>
-    <div class="trk-cf-hint">重抽后与已登记值有差异，请逐字段确认；空值→新值默认采纳，旧值→不同新值默认保留旧值</div>
-    <table class="trk-diff">
-      <thead><tr><th>字段</th><th>当前值（改前）</th><th>新值（改后）</th><th style="width:70px">采纳新值</th></tr></thead>
-      <tbody id="trkCfBody"></tbody>
-    </table>
-    <div class="dialog-err" id="trkCfErr" hidden></div>
-    <div class="trk-actions dialog-actions">
-      <button type="button" class="btn outline" id="trkCfAllNew">全部采纳新值</button>
-      <span style="flex:1"></span>
-      <button type="button" class="btn outline" id="trkCfCancel">取消</button>
-      <button type="button" class="btn primary" id="trkCfOk">确认</button>
-    </div>
-  </form>
-</dialog>
+{% include "kb/_tracker_confirm.html" %}
 {% include "kb/_tracker_record_editor.html" %}
 {% load static %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>
-<script>
-/* 确认变更弹窗：从按钮 data-payload 读改前/改后值，逐字段勾选后 POST row_confirm */
-(function(){
-  const dlg = document.getElementById('trkConfirmDialog');
-  if (!dlg) return;
-  const body = document.getElementById('trkCfBody');
-  const err = document.getElementById('trkCfErr');
-  let current = null;
+<script src="{% static 'js/tracker_live.js' %}?v=3" defer></script>
+<script src="{% static 'js/tracker_review.js' %}?v=2-field-sources" defer></script>
 
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.trk-confirm');
-    if (!btn) return;
-    try { current = JSON.parse(btn.dataset.payload); }
-    catch (ex) { fosToast('记录数据解析失败，请刷新页面', 'err'); return; }
-    document.getElementById('trkCfDoc').textContent = current.doc;
-    err.hidden = true;
-    body.innerHTML = '';
-    current.fields.forEach((f, i) => {
-      const oldV = current.old[i] || '', newV = current.new[i] || '';
-      const changed = oldV !== newV;
-      // 默认：填空（旧空新有）→ 采纳；冲突（都有且不同）→ 保留旧值
-      const checked = changed && !oldV;
-      const tr = document.createElement('tr');
-      tr.innerHTML =
-        `<td>${esc(f)}</td>` +
-        `<td class="${changed ? 'chg' : ''}">${oldV ? esc(oldV) : '<span class="empty-v">（空）</span>'}</td>` +
-        `<td class="${changed ? 'chg' : ''}">${newV ? esc(newV) : '<span class="empty-v">（空）</span>'}</td>` +
-        `<td><input type="checkbox" data-k="${esc(f)}" ${checked ? 'checked' : ''} ${changed ? '' : 'disabled'}></td>`;
-      body.appendChild(tr);
-    });
-    dlg.showModal();
-  });
-
-  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
-
-  document.getElementById('trkCfCancel').addEventListener('click', () => dlg.close());
-  document.getElementById('trkCfAllNew').addEventListener('click', () => {
-    body.querySelectorAll('input[type=checkbox]').forEach(c => { if (!c.disabled) c.checked = true; });
-  });
-  document.getElementById('trkCfOk').addEventListener('click', async () => {
-    if (!current) return;
-    const choices = {};
-    body.querySelectorAll('input[type=checkbox]').forEach(c => {
-      if (c.checked) choices[c.dataset.k] = 'new';
-    });
-    err.hidden = true;
-    try {
-      const r = await fetch(location.pathname, {
-        method: 'POST',
-        body: new URLSearchParams({action: 'row_confirm', row_id: current.row,
-                                   choices: JSON.stringify(choices)}),
-        headers: {'X-CSRFToken': getCSRFToken(), 'X-Requested-With': 'XMLHttpRequest'},
-      });
-      const data = await r.json();
-      if (!data.ok) { err.textContent = data.message || '确认失败'; err.hidden = false; return; }
-      dlg.close();
-      fosToast(data.message, 'ok');
-      setTimeout(() => location.reload(), 500);
-    } catch(ex) {
-      err.textContent = '请求失败：' + ex; err.hidden = false;
-    }
-  });
-})();
-</script>
 <script>
 /* 点击行 → 展开/收起紧随的完整值明细行（按钮/表单点击不触发） */
 document.addEventListener('click', (e) => {
-  if (e.target.closest('button, a, form, input')) return;
+  if (!e.target.closest('.trk-expand') && e.target.closest('button, a, form, input')) return;
   const row = e.target.closest('tr.trk-row');
   if (!row) return;
   const detail = row.nextElementSibling;
-  if (detail && detail.classList.contains('trk-detail')) detail.hidden = !detail.hidden;
+  if (!detail?.classList.contains('trk-detail')) return;
+  detail.hidden = !detail.hidden;
+  row.querySelector('.trk-expand').setAttribute('aria-expanded', String(!detail.hidden));
 });
 /* 追踪表动作：补录 / 重试 / 编辑字段 / 单条及批量删除。 */
 function getCSRFToken(){
@@ -342,10 +140,17 @@ async function trkPost(params){
     data = {ok: false, message: '网络错误：' + ex};
   }
   fosToast(data.message || (data.ok ? '已提交' : '操作失败'), data.ok ? 'ok' : 'err');
-  if (data.ok) setTimeout(() => location.reload(), 600);
   return data;
 }
 document.addEventListener('click', async (e) => {
+  const config = e.target.closest('.tracker-manage a[href="#trkConfigForm"]');
+  if (config) {
+    e.preventDefault();
+    document.getElementById('trackerConfiguration').open = true;
+    config.closest('details').open = false;
+    document.getElementById('trackerFields').focus();
+    return;
+  }
   const edit = e.target.closest('.trk-edit');
   if (edit) {
     let payload;
@@ -353,14 +158,14 @@ document.addEventListener('click', async (e) => {
     catch (ex) { fosToast('记录数据解析失败，请刷新页面', 'err'); return; }
     const fields = payload.fields.map((name, index) => ({name, value: payload.old[index]}));
     const data = await window.trackerRecordEditor.open({rowId: payload.row, recordName: payload.doc, fields, expectedUpdatedAt: edit.dataset.updatedAt});
-    if (data) location.reload();
+    if (data) window.trackerLive.refresh(payload.row);
     return;
   }
   const remove = e.target.closest('.trk-delete');
   if (remove) {
     remove.disabled = true;
     const data = await window.trackerRecordEditor.remove([remove.dataset.row], remove.dataset.name);
-    if (data) location.reload();
+    if (data) window.trackerLive.refresh();
     else remove.disabled = false;
     return;
   }
@@ -368,14 +173,16 @@ document.addEventListener('click', async (e) => {
   if (tg) {
     tg.disabled = true;
     const d = await trkPost({action: tg.id === 'trkEnable' ? 'enable' : 'disable'});
-    if (!d.ok) tg.disabled = false;
+    if (d.ok) location.reload();
+    else tg.disabled = false;
     return;
   }
   if (e.target.closest('#trkBackfill')) {
     const bf = e.target.closest('#trkBackfill');
     bf.disabled = true;
     const d = await trkPost({action: 'backfill'});
-    if (!d.ok) bf.disabled = false;
+    bf.disabled = false;
+    if (d.ok) window.trackerLive.refresh();
     return;
   }
   const rt = e.target.closest('.trk-retry');
@@ -384,52 +191,34 @@ document.addEventListener('click', async (e) => {
     const d = await trkPost({action: 'row_retry', row_id: rt.dataset.row});
     if (!d.ok) { rt.disabled = false; return; }
     rt.textContent = '已排队…';
+    window.trackerLive.refresh(rt.dataset.row);
   }
 });
-const trkSelection = document.querySelectorAll('.trk-row-select');
-const trkSelectPage = document.getElementById('trkSelectPage');
-const trkSelectedCount = document.getElementById('trkSelectedCount');
-const trkDeleteSelected = document.getElementById('trkDeleteSelected');
+document.addEventListener('tracker:reviewed', event => window.trackerLive.refresh(event.detail));
 function trkUpdateSelection(){
-  if (!trkSelectPage) return;
-  const count = [...trkSelection].filter(item => item.checked).length;
-  trkSelectedCount.textContent = window.FOSI18n?.t(`已选 ${count} 条`) || `已选 ${count} 条`;
-  trkDeleteSelected.disabled = count === 0;
-  trkSelectPage.checked = count > 0 && count === trkSelection.length;
-  trkSelectPage.indeterminate = count > 0 && count < trkSelection.length;
+  const selectPage = document.getElementById('trkSelectPage');
+  if (!selectPage) return;
+  const items = document.querySelectorAll('.trk-row-select');
+  const count = [...items].filter(item => item.checked).length;
+  document.getElementById('trkSelectedCount').textContent = window.FOSI18n?.t(`已选 ${count} 条`) || `已选 ${count} 条`;
+  document.getElementById('trkDeleteSelected').disabled = count === 0;
+  selectPage.checked = count > 0 && count === items.length;
+  selectPage.indeterminate = count > 0 && count < items.length;
 }
-trkSelectPage?.addEventListener('change', () => {
-  trkSelection.forEach(item => { item.checked = trkSelectPage.checked; });
+document.addEventListener('change', event => {
+  if (event.target.id === 'trkSelectPage') {
+    document.querySelectorAll('.trk-row-select').forEach(item => { item.checked = event.target.checked; });
+  } else if (!event.target.matches('.trk-row-select')) return;
   trkUpdateSelection();
 });
-trkSelection.forEach(item => item.addEventListener('change', trkUpdateSelection));
-trkDeleteSelected?.addEventListener('click', async () => {
-  const ids = [...trkSelection].filter(item => item.checked).map(item => item.value);
-  trkDeleteSelected.disabled = true;
+document.addEventListener('click', async event => {
+  const button = event.target.closest('#trkDeleteSelected');
+  if (!button) return;
+  const ids = [...document.querySelectorAll('.trk-row-select:checked')].map(item => item.value);
+  button.disabled = true;
   const data = await window.trackerRecordEditor.remove(ids);
-  if (data) location.reload();
+  if (data) window.trackerLive.refresh();
   else trkUpdateSelection();
 });
-/* 有抽取中的行 → 轮询刷新直到出结果。
-   弹窗开着 / 正在编辑配置 / 标签页隐藏时跳过（防吃掉用户输入）；
-   最多刷 40 次（约 3 分钟）防卡死行造成无限刷新。 */
-(function(){
-  const busy = () => document.querySelector(
-    '.trk-table [data-status="pending"], .trk-table [data-status="running"]');
-  if (!busy()) { sessionStorage.setItem('trkReloads', '0'); return; }  // 空闲即复位计数器
-  let n = parseInt(sessionStorage.getItem('trkReloads') || '0', 10);
-  const tick = () => {
-    if (!busy()) { sessionStorage.setItem('trkReloads', '0'); return; }
-    if (document.querySelector('dialog[open]')) return setTimeout(tick, 2000);   // 确认/删除弹窗开着
-    const cfg = document.getElementById('trkConfigForm');
-    if (cfg && (document.activeElement && cfg.contains(document.activeElement))) // 正在编辑配置
-      return setTimeout(tick, 2000);
-    if (document.hidden) return setTimeout(tick, 2000);                          // 后台标签页
-    if (n >= 40) return;                                                          // 卡死保护
-    sessionStorage.setItem('trkReloads', String(n + 1));
-    location.reload();
-  };
-  setTimeout(tick, 4000);
-})();
 </script>
 {% endblock %}

@@ -13,6 +13,15 @@ from django.db import models, transaction
 DEPARTMENT_GENERAL = "通用"
 
 
+class DescriptionState(models.TextChoices):
+    WAITING = "waiting", "等待入库"
+    QUEUED = "queued", "等待生成"
+    RUNNING = "running", "正在生成"
+    DONE = "done", "已生成"
+    MANUAL = "manual", "手动保存"
+    FAILED = "failed", "生成失败"
+
+
 class KnowledgeBase(models.Model):
     """知识库节点。分两种：
     - 文件夹（is_folder=True, parent=None）：分组容器，不直接挂文档，无自身向量；
@@ -22,10 +31,17 @@ class KnowledgeBase(models.Model):
     顶层无 parent 的文档库（旧数据）视为独立文档库。
     """
 
+    class Purpose(models.TextChoices):
+        DOCUMENTS = "documents", "手册与参考文档"
+        RECORDS = "records", "记录追踪"
+        SHEETS = "spreadsheets", "电子表格"
+        GALLERY = "gallery", "照片图库"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField("名称", max_length=100)
     slug = models.SlugField("标识", max_length=100, unique=True, allow_unicode=True)
     description = models.TextField("描述", blank=True, default="")
+    description_state = models.CharField(max_length=8, choices=DescriptionState, default=DescriptionState.WAITING, db_index=True)
     parent = models.ForeignKey(
         "self", on_delete=models.CASCADE, null=True, blank=True,
         related_name="children", verbose_name="父知识库",
@@ -34,6 +50,8 @@ class KnowledgeBase(models.Model):
     category = models.CharField('资料分类', max_length=16,
         choices=[('manual','手册库'),('business','业务数据')], default='manual')
     table_query = models.BooleanField("主要用于表格查询", default=False)
+    purpose = models.CharField("建库用途", max_length=16, choices=Purpose.choices, default="", blank=True)
+    default_page_embed = models.BooleanField("默认整页视觉入库", default=False)
     # None follows the complete schema; an explicit list is presentation-only.
     active_fields = models.JSONField("展示字段", null=True, blank=True, default=None)
     # 部门可见性：「通用」= 所有部门可见；其它值 = 仅该部门可见。
@@ -47,6 +65,8 @@ class KnowledgeBase(models.Model):
         "accounts.Department", blank=True, related_name="shared_kbs",
         verbose_name="共享部门（多选）",
     )
+    featured_on_home = models.BooleanField("在团队首页置顶", default=False)
+    contributors = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="contribution_libraries")
     visibility = models.CharField('访问范围',max_length=16,choices=[('shared','通用/部门'),('individual','个人（仅本人）')],default='shared',db_index=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
@@ -96,14 +116,16 @@ class KnowledgeBase(models.Model):
                        if name_update and not self._state.adding else self.name)
         old=None
         scope_update=kwargs.get('update_fields') is None or bool(set(kwargs['update_fields'])&{'visibility','department'})
-        if self.is_folder and not self._state.adding and scope_update:
+        if not self._state.adding and scope_update:
             old=type(self).objects.filter(pk=self.pk).values_list('visibility','department').first()
         if self.parent_id:
             parent=self.parent;self.visibility=parent.visibility
             if parent.visibility=='individual':self.department=parent.department
             if kwargs.get('update_fields') is not None:kwargs['update_fields']=set(kwargs['update_fields'])|{'visibility'}|({'department'} if parent.visibility=='individual' else set())
         super().save(*args,**kwargs)
-        if old is not None and old!=(self.visibility,self.department):
+        if old and old[0] == "shared" and self.visibility == "individual":
+            self.contributors.clear()
+        if self.is_folder and old is not None and old!=(self.visibility,self.department):
             self.children.update(visibility=self.visibility,department=self.department)
         if previous_name!=self.name:
             from .feed_names import sync_related_names
@@ -114,9 +136,8 @@ class KnowledgeBase(models.Model):
         if not self.is_folder:
             return self.doc_count, self.chunk_count
         children = self.children.filter(is_folder=False)
-        docs = sum(c.doc_count for c in children)
-        chunks = sum(c.chunk_count for c in children)
-        return docs, chunks
+        totals = children.aggregate(docs=models.Sum("doc_count", default=0), chunks=models.Sum("chunk_count", default=0))
+        return totals["docs"], totals["chunks"]
 
     def effective_embedding_model(self) -> str:
         """该节点向量的 embedding 模型名。文档库=自身；文件夹=子库一致时该模型，
@@ -165,6 +186,26 @@ class KnowledgeBasePin(models.Model):
         constraints = [models.UniqueConstraint(fields=["user", "kb"], name="unique_user_kb_pin")]
 
 
+class SourceVisitDay(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    day = models.DateField(db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "day"], name="one_source_visit_per_day")]
+
+
+class LibraryStarter(models.Model):
+    kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="starter_questions")
+    position = models.PositiveSmallIntegerField()
+    question = models.CharField(max_length=300)
+    document = models.ForeignKey("Document", on_delete=models.CASCADE, related_name="starter_questions")
+    excerpt = models.CharField(max_length=160)
+
+    class Meta:
+        ordering = ["position"]
+        constraints = [models.UniqueConstraint(fields=["kb", "position"], name="unique_kb_starter_position")]
+
+
 class Document(models.Model):
     """用户上传到某个知识库的一份文档。"""
 
@@ -177,11 +218,17 @@ class Document(models.Model):
         SUPERSEDED = "superseded", "历史版本"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tracker_item = models.ForeignKey("TrackerItem", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="documents")
+    tracker_upload_key = models.UUIDField(null=True, blank=True, unique=True)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.SET_NULL, related_name="+")
     kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="documents")
     original_name = models.CharField("原始文件名", max_length=255)
     description = models.TextField(
         "描述", blank=True, default="",
         help_text="可选；会展示给 AI 帮其判断该文档与问题的相关性")
+    description_state = models.CharField(max_length=8, choices=DescriptionState, default=DescriptionState.WAITING, db_index=True)
     file = models.FileField("文件", upload_to="documents/")
     file_type = models.CharField("类型", max_length=10, default="pdf")
     md_content = models.TextField("OCR/提取的 Markdown", blank=True, default="")
@@ -202,8 +249,22 @@ class Document(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [models.Index(fields=["status", "created_at"], name="kb_doc_queue_idx")]
         verbose_name = "文档"
         verbose_name_plural = "文档"
+
+    @property
+    def gallery_preview_url(self):
+        from django.urls import reverse
+        import re
+        if self.status == self.Status.COMPLETED:
+            if self.file_type == "pdf":
+                return reverse("kb:document_page", args=[self.pk, 0])
+            if self.file_type == "image":
+                match = re.search(r"/([0-9a-f]{64}\.jpg)\)", self.md_content or "")
+                if match:
+                    return reverse("kb:doc_image", args=[self.pk, match[1]])
+        return ""
 
     def __str__(self):
         return f"{self.original_name} ({self.get_status_display()})"
@@ -230,7 +291,7 @@ class Document(models.Model):
 
 
 class ChunkProvenance(models.Model):
-    """chunk 溯源：入库时从 MinerU content_list 解析出的版面定位（页码 + bbox）。
+    """chunk 溯源：入库时从 OvisOCR3 content_list 解析出的版面定位（页码 + bbox）。
 
     每个向量块一行，chunk_id = Chroma 里的向量 id（文本块为 uuid，图片块为
     img-<doc_id>-<hash>）。引用点击后据此打开证据面板：渲染原 PDF 页并把
@@ -238,7 +299,7 @@ class ChunkProvenance(models.Model):
 
     blocks 结构：[{"page": 43, "bbox": [x0, y0, x1, y1], "kind": "text|table|image",
                    "rows": [起行, 止行]  (仅表格)}]
-    bbox 为 MinerU content_list 原生归一化坐标（0-1000，左上原点，整数），
+    bbox 为 OvisOCR3 content_list 原生归一化坐标（0-1000，左上原点，整数），
     前端按渲染尺寸等比缩放即可，无需知道 PDF 页面物理大小。
     文档重跑入库时 chunk_id 全部重新生成 → 先删该文档旧行再写新行。
     """
@@ -319,9 +380,19 @@ class KbTracker(models.Model):
     def __str__(self):
         return f"{self.kb.name} 追踪表（{len(self.fields)} 字段）"
 
+    @property
+    def has_fields_or_items(self):
+        return bool(self.fields) or self.items.exists()
+
+
+class TrackerItem(models.Model):
+    """A named set of original documents registered together on one tracksheet."""
+    tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="items")
+    name = models.CharField(max_length=200)
+
 
 class TrackerRow(models.Model):
-    """一行是一份文档的 AI 摘录，或手动表格的一条原始数据行。
+    """一行可登记一份文档、一组材料、表格中的一行或一条采集记录。
 
     AI 摘录同库同文档唯一；表格行按工作表与来源行号唯一，导入时整体原子替换。
 
@@ -340,6 +411,8 @@ class TrackerRow(models.Model):
     tracker = models.ForeignKey(
         KbTracker, on_delete=models.CASCADE, related_name="rows",
     )
+    item = models.OneToOneField(TrackerItem, null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="row")
     document = models.ForeignKey(
         Document, on_delete=models.CASCADE, related_name="tracker_rows", null=True, blank=True,
     )
@@ -350,6 +423,8 @@ class TrackerRow(models.Model):
     external_id = models.CharField(max_length=200,blank=True,default='')
     values = models.JSONField("抽取值", default=dict, blank=True)
     proposed_values = models.JSONField("待确认的新值", default=dict, blank=True)
+    field_sources = models.JSONField("已登记字段的来源", default=dict, blank=True)
+    proposed_sources = models.JSONField("待确认字段的来源", default=dict, blank=True)
     schema_version = models.PositiveIntegerField("抽取时的字段结构版本", default=0)
     status = models.CharField(
         "状态", max_length=12, choices=Status.choices, default=Status.PENDING,
@@ -374,9 +449,28 @@ class TrackerRow(models.Model):
 
     @property
     def record_name(self):
+        if self.item_id:
+            return self.item.name
         if self.document_id and self.source_row is not None:
             return f'{self.document.original_name} · {self.source_sheet}!{self.source_row}'
         return self.document.original_name if self.document_id else str(self.values.get('标题') or self.external_id or '数据记录')
+
+
+class PersonalService(models.Model):
+    class Kind(models.TextChoices):
+        OCR = "ocr", "OCR"
+        EMBEDDING = "embedding", "向量服务"
+        LLM = "llm", "回答模型"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    base_url = models.CharField(max_length=512)
+    model = models.CharField(max_length=200)
+    dimensions = models.PositiveIntegerField(null=True, blank=True)
+    encrypted_key = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "kind"], name="one_personal_service_per_kind")]
 
 
 class SiteConfig(models.Model):
@@ -386,6 +480,7 @@ class SiteConfig(models.Model):
     """
 
     # ---- LLM ----
+    llm_concurrency = models.PositiveIntegerField("同时回答数", null=True, blank=True)
     llm_base_url = models.CharField("LLM Base URL", max_length=255, blank=True, default="")
     llm_api_key = models.CharField("LLM API Key", max_length=255, blank=True, default="")
     llm_model = models.CharField("LLM 模型", max_length=120, blank=True, default="")
@@ -411,11 +506,10 @@ class SiteConfig(models.Model):
     kb_chunk_overlap = models.PositiveIntegerField("分块重叠", null=True, blank=True)
     kb_top_k = models.PositiveIntegerField("Top K", null=True, blank=True)
 
-    # ---- MinerU OCR ----
-    mineru_api_base = models.CharField("MinerU API Base", max_length=255, blank=True, default="")
-    mineru_api_key = models.CharField("MinerU API Key", max_length=255, blank=True, default="")
-    mineru_backend = models.CharField("MinerU Backend", max_length=60, blank=True, default="")
-    mineru_lang = models.CharField("MinerU 语言", max_length=30, blank=True, default="")
+    # ---- OvisOCR3 ----
+    ocr_api_base = models.CharField("OvisOCR3 API Base", max_length=255, blank=True, default="")
+    ocr_api_key = models.CharField("OvisOCR3 API Key", max_length=255, blank=True, default="")
+    ocr_model = models.CharField("OvisOCR3 模型", max_length=200, blank=True, default="")
 
     # ---- 重排序（混合召回后的精排，OpenAI/Jina 兼容 /v1/rerank 端点）----
     rerank_enabled = models.BooleanField("启用重排序", default=False)
@@ -428,7 +522,7 @@ class SiteConfig(models.Model):
     active_preset_llm = models.CharField(max_length=100, blank=True, default="")
     active_preset_embedding = models.CharField(max_length=100, blank=True, default="")
     active_preset_retrieval = models.CharField(max_length=100, blank=True, default="")
-    active_preset_mineru = models.CharField(max_length=100, blank=True, default="")
+    active_preset_ocr = models.CharField(max_length=100, blank=True, default="")
     active_preset_rerank = models.CharField(max_length=100, blank=True, default="")
 
     updated_at = models.DateTimeField("更新时间", auto_now=True)
@@ -468,18 +562,18 @@ class SiteConfig(models.Model):
 # SiteConfig 的 (字段名, 类型) 列表，供 snapshot/apply 与预设共用
 _SITECONFIG_FIELDS = [
     ("llm_remote_enabled", "bool"),
-    ("llm_base_url", "text"), ("llm_api_key", "text"), ("llm_model", "text"), ("llm_temperature", "float"),
+    ("llm_base_url", "text"), ("llm_api_key", "text"), ("llm_model", "text"), ("llm_temperature", "float"), ("llm_concurrency", "int"),
     ("embedding_base_url", "text"), ("embedding_api_key", "text"), ("embedding_model", "text"), ("embedding_dimensions", "int"),
     ("kb_chunk_size", "int"), ("kb_chunk_overlap", "int"), ("kb_top_k", "int"),
-    ("mineru_api_base", "text"), ("mineru_api_key", "text"), ("mineru_backend", "text"), ("mineru_lang", "text"),
+    ("ocr_api_base", "text"), ("ocr_api_key", "text"), ("ocr_model", "text"),
 ]
 
 # 分类 → 该分类包含的 SiteConfig 字段名。预设按分类独立保存/加载。
 PRESET_CATEGORIES = {
-    "llm": ["llm_remote_enabled", "llm_base_url", "llm_api_key", "llm_model", "llm_temperature", "llm_vision", "qa_enhance"],
+    "llm": ["llm_remote_enabled", "llm_base_url", "llm_api_key", "llm_model", "llm_temperature", "llm_concurrency", "llm_vision", "qa_enhance"],
     "embedding": ["embedding_base_url", "embedding_api_key", "embedding_model", "embedding_dimensions"],
     "retrieval": ["kb_chunk_size", "kb_chunk_overlap", "kb_top_k"],
-    "mineru": ["mineru_api_base", "mineru_api_key", "mineru_backend", "mineru_lang"],
+    "ocr": ["ocr_api_base", "ocr_api_key", "ocr_model"],
     "rerank": ["rerank_enabled", "rerank_base_url", "rerank_api_key", "rerank_model"],
 }
 
@@ -508,7 +602,7 @@ class EvalQuestion(models.Model):
 
 
 class ConfigPreset(models.Model):
-    """分类配置预设：按服务分类（LLM/Embedding/检索/MinerU）各自保存命名预设。
+    """分类配置预设：按服务分类（LLM/Embedding/检索/OvisOCR3）各自保存命名预设。
 
     加载预设时只覆盖该分类的字段，不影响其它服务。
     """
@@ -517,7 +611,7 @@ class ConfigPreset(models.Model):
         LLM = "llm", "LLM"
         EMBEDDING = "embedding", "向量模型"
         RETRIEVAL = "retrieval", "检索参数"
-        MINERU = "mineru", "MinerU OCR"
+        OCR = "ocr", "OvisOCR3"
         RERANK = "rerank", "重排序"
 
     name = models.CharField("名称", max_length=80)
@@ -546,8 +640,10 @@ class Conversation(models.Model):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="conversations",
     )
-    # Legacy access restriction only; new general chats leave this unset.
+    # Scoped chats and legacy restricted threads carry a KB. General chats leave it empty.
     kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="conversations",null=True,blank=True)
+    scope_kind = models.CharField(max_length=6, blank=True, default="", choices=[("kb", "知识库"), ("record", "记录")])
+    scope_row = models.ForeignKey(TrackerRow, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     title = models.CharField("标题", max_length=120, default="新对话")
     thread_id = models.CharField("会话线程", max_length=80, unique=True)
     last_read_answer_id = models.PositiveBigIntegerField(default=0)
@@ -579,8 +675,11 @@ class Message(models.Model):
     )
     role = models.CharField("角色", max_length=10, choices=Role.choices)
     content = models.TextField("内容")
+    memory_command = models.BooleanField("个人记忆操作", default=False)
+    personal_memory_refs = models.JSONField("回答使用的个人记忆版本", default=dict, blank=True)
     # AI 消息引用的来源出处（每条含 doc_id/source/highlights），供前端渲染可点击链接
     citations = models.JSONField("来源出处", default=list, blank=True)
+    first_token_ms = models.PositiveIntegerField(null=True, blank=True)
     verified = models.BooleanField("已核对发布", default=False)
     completion_status = models.CharField("回答状态", max_length=12, default="complete", choices=[("complete", "完整"), ("incomplete", "未完成"), ("queued", "排队中"), ("running", "生成中")])
     failure_reason = models.CharField("未完成原因", max_length=500, blank=True, default="")
@@ -594,6 +693,29 @@ class Message(models.Model):
 
     def __str__(self):
         return f"[{self.role}] {self.content[:30]}"
+
+
+class PersonalMemoryEntry(models.Model):
+    """用户 agent.md 中的一条当前记忆，由网页、桌面和聊天共同维护。"""
+
+    class Kind(models.TextChoices):
+        KNOWLEDGE = "knowledge", "个人知识"
+        PREFERENCE = "preference", "回答偏好"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="agent_memories")
+    kind = models.CharField("类别", max_length=12, choices=Kind, default=Kind.KNOWLEDGE)
+    text = models.TextField("内容")
+    key = models.CharField("记忆标识", max_length=64)
+    revision = models.UUIDField("版本", default=uuid.uuid4, editable=False)
+    embedding = models.BinaryField(null=True, editable=False)
+    embedding_stamp = models.CharField(max_length=64, blank=True, default="", editable=False)
+    source_message = models.ForeignKey(Message, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "key"], name="unique_personal_memory_key")]
+        ordering = ["-updated_at", "pk"]
 
 
 class ChatAttachment(models.Model):
@@ -1018,3 +1140,11 @@ class FeedReportDelivery(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['plan', 'request_key'], name='unique_feed_report_delivery')]
+
+
+class DesktopUpload(models.Model):
+    """Durable acknowledgement for one confirmed desktop drop, including ZIP members."""
+    id = models.UUIDField(primary_key=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE)
+    document_ids = models.JSONField(default=list)

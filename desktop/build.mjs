@@ -1,0 +1,70 @@
+import {packager} from '@electron/packager';
+import {copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const signed = process.argv.includes('--signed');
+const targets = process.argv.slice(2).filter(arg => arg !== '--signed');
+if (!targets.length) targets.push(process.platform + '-' + process.arch);
+const meta = JSON.parse(await readFile(path.join(root,'package.json'),'utf8'));
+for (const target of targets) {
+  if (!['darwin-arm64','darwin-x64','win32-x64','win32-arm64'].includes(target)) throw Error('Unsupported target: ' + target);
+  if (!signed) continue;
+  if (target.startsWith('darwin') && (process.platform !== 'darwin' ||
+      !process.env.ENGENIE_MAC_IDENTITY || !process.env.ENGENIE_NOTARY_PROFILE))
+    throw Error('Signed macOS builds require macOS, ENGENIE_MAC_IDENTITY and ENGENIE_NOTARY_PROFILE.');
+  if (target.startsWith('win32') && (process.platform !== 'win32' ||
+      !/^[0-9a-f]{40}$/i.test(process.env.ENGENIE_WINDOWS_CERT_SHA1 || '')))
+    throw Error('Signed Windows builds require Windows and ENGENIE_WINDOWS_CERT_SHA1.');
+}
+const stage = await mkdtemp(path.join(tmpdir(),'engenie-desktop-build-'));
+const out = path.resolve(process.env.ENGENIE_RELEASE_DIR || path.join(root, signed ? 'release/signed' : 'release'));
+try {
+  for (const f of ['main.cjs','preload.cjs','site-language.cjs','i18n.js','queue.cjs','server.cjs','dock.html','dock.js','dock.css'])
+    await copyFile(path.join(root,f), path.join(stage,f));
+  await mkdir(path.join(stage,'i18n'));
+  for (const file of ['kb.json','system.json'])
+    await copyFile(path.join(root,'../static/i18n',file),path.join(stage,'i18n',file));
+  await mkdir(path.join(stage,'assets'));
+  await cp(path.join(root,'assets/motions'),path.join(stage,'assets/motions'),{recursive:true});
+  await writeFile(path.join(stage,'package.json'),JSON.stringify({name:meta.name,productName:meta.productName,version:meta.version,main:meta.main}));
+  for (const target of targets) {
+    const [platform,arch] = target.split('-');
+    const windowsSign = signed && platform === 'win32' ? {
+      signWithParams: '/sha1 ' + process.env.ENGENIE_WINDOWS_CERT_SHA1 + ' /fd SHA256 /tr http://timestamp.digicert.com /td SHA256',
+      continueOnError: false,
+    } : undefined;
+    const [folder] = await packager({dir:stage,out,platform,arch,name:'EnGenie',appBundleId:'com.engenie.companion',
+      windowsSign,win32metadata:{CompanyName:'EnGenie',ProductName:'EnGenie'},
+      appVersion:meta.version,electronVersion:meta.devDependencies.electron,electronZipDir:process.env.ELECTRON_ZIP_DIR,
+      icon:path.join(root,'assets/companion'),asar:true,overwrite:true,prune:false});
+    const archive = path.join(out,'EnGenie-' + target + '.zip');
+    await rm(archive,{force:true});
+    if (platform === 'darwin') {
+      const bundle = path.join(folder,'EnGenie.app');
+      for (const notice of ['LICENSE','LICENSES.chromium.html'])
+        await copyFile(path.join(folder,notice),path.join(bundle,'Contents','Resources',notice));
+      if (signed) {
+        const {sign} = await import('@electron/osx-sign');
+        await sign({app:bundle,identity:process.env.ENGENIE_MAC_IDENTITY,platform:'darwin',type:'distribution'});
+        const {notarize} = await import('@electron/notarize');
+        await notarize({appPath:bundle,keychainProfile:process.env.ENGENIE_NOTARY_PROFILE});
+        execFileSync('xcrun',['stapler','validate',bundle]);
+      } else {
+        execFileSync('codesign',['--force','--deep','--sign','-',bundle]);
+      }
+      execFileSync('codesign',['--verify','--deep','--strict',bundle]);
+      execFileSync('ditto',['-c','-k','--keepParent',bundle,archive]);
+    } else if (process.platform === 'win32') {
+      if (signed) execFileSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
+        "$s = Get-AuthenticodeSignature -LiteralPath 'EnGenie.exe'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $env:ENGENIE_WINDOWS_CERT_SHA1) { exit 1 }"], {cwd:folder});
+      execFileSync('tar.exe',['-a','-cf',archive,'-C',folder,'.']);
+    } else {
+      execFileSync('zip',['-q','-r',archive,'.'],{cwd:folder});
+    }
+    console.log(archive);
+  }
+} finally { await rm(stage,{recursive:true,force:true}); }

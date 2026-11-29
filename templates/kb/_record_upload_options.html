@@ -1,0 +1,17 @@
+<fieldset class="record-upload-options" id="recordMode" data-has-fields="{{ tracker.fields|yesno:'true,false' }}" hidden>
+  <legend>登记方式</legend>
+  <div class="record-choices">
+    <label><input type="radio" name="record_mode" value="individual"{% if not append_row %} checked{% endif %}><span>分别上传</span></label>
+    <label><input type="radio" name="record_mode" value="group"><span>将所选文件合为一条记录</span></label>
+    {% if append_row %}<label><input type="radio" name="record_mode" value="append" checked><span>补充到现有记录</span></label>{% endif %}
+  </div>
+  <input type="hidden" name="tracker_upload_key" value="{{ upload_key }}">
+  {% if append_row %}<input type="hidden" name="target_row" value="{{ append_row.pk }}">
+    <strong id="appendTarget" translate="no">{{ append_row.record_name }}</strong>{% endif %}
+  <div id="itemNameField" hidden><label for="itemName">记录名称</label>
+    <input id="itemName" name="item_name" maxlength="200" autocomplete="off"></div>
+  <small id="groupUploadHelp" hidden>{% if tracker.fields %}所有材料入库后共同提取字段，追踪表只登记一条。可稍后补充材料。{% else %}记录会保留名称和所有来源文件。可稍后在追踪表中添加提取字段。{% endif %}</small>
+  <output id="recordPreview" aria-live="polite" hidden><span data-preview-files></span><span aria-hidden="true">→</span><span data-preview-records></span><span data-preview-name translate="no"></span></output>
+  <small id="separateUploadHelp" hidden>尚未配置提取字段。普通文件会保存到文档列表，也可以选择合为一条记录。</small>
+  <small id="archiveUploadHelp" hidden>默认每个 ZIP 登记为一条记录，以压缩包文件名命名。</small>
+</fieldset>

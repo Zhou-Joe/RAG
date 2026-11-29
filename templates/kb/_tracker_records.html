@@ -1,0 +1,77 @@
+<div class="section-bar">
+  <div>
+    <h2>追踪记录</h2>
+    <p>{% if show_analysis %}<span>全量采集记录 · 分析筛选不改变原始数据</span>{% elif tracker.enabled %}<span>已启用 · 新文档入库后自动登记</span>{% else %}<span>未启用</span>{% endif %}
+       <span>{{ total_rows }} 条</span>
+       <span id="trkMissing"{% if not missing_n %} hidden{% endif %}>· {{ missing_n }} 份已完成文档待补录</span></p>
+  </div>
+  <div class="section-actions">
+    {% if can_manage and not tracker.enabled %}<button type="button" class="btn primary" id="trkEnable">启用追踪表</button>{% endif %}
+    {% if can_manage and tracker.enabled %}
+    <details class="tracker-manage"><summary class="btn outline">管理追踪表</summary>
+      <div><a href="#trkConfigForm">抽取配置</a><button type="button" id="trkBackfill">补录已有文档</button><button type="button" id="trkDisable">停用</button></div>
+    </details>{% endif %}
+    <a class="btn outline" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/?xlsx=1">导出 Excel</a>
+  </div>
+</div>
+
+
+{% include "kb/_tracker_status_filters.html" %}
+{% if rows %}
+{# 表格布局：fixed 列宽 + 单元格省略号（悬停提示全文），点击行展开完整值明细；#}
+{# 首列/表头冻结，列多时横向滚动——不再出现逐字竖排撑爆行高 #}
+<div class="trk-table-wrap">
+<table class="trk-table">
+  <thead>
+    <tr>
+      <th class="c-doc">记录</th>
+      <th class="c-status">状态</th>
+      {% for label in displayed_fields %}<th class="c-field" translate="no">{{ label }}</th>{% endfor %}
+      <th class="c-time">时间</th>
+    {% if can_manage %}<th class="c-acts">操作</th>{% endif %}
+    </tr>
+  </thead>
+  <tbody>
+    {% include "kb/_tracker_rows.html" %}
+  </tbody>
+</table>
+</div>
+{% if can_manage %}
+<div class="trk-bulk" id="trkBulkActions">
+  <label><input type="checkbox" id="trkSelectPage"> 选择本页记录</label>
+  <span id="trkSelectedCount" aria-live="polite">已选 0 条</span>
+  <button type="button" class="btn sm danger" id="trkDeleteSelected" disabled>删除选中记录</button>
+</div>
+{% endif %}
+{% if paginator.num_pages > 1 %}
+{# 分页：默认每页 50 行，避开上千行整表渲染的卡顿；?per= 可改档位 #}
+<nav class="trk-pager" aria-label="追踪表分页">
+  {% if page_obj.has_previous %}
+  <a class="btn sm outline" href="?{{ page_query }}page={{ page_obj.previous_page_number }}" rel="prev">上一页</a>
+  {% else %}<span class="btn sm outline is-off" aria-disabled="true">上一页</span>{% endif %}
+  {% for n in page_numbers %}
+  {% if n == None %}<span class="trk-page-gap">…</span>
+  {% elif n == page_obj.number %}<span class="trk-page is-cur" aria-current="page">{{ n }}</span>
+  {% else %}<a class="trk-page" href="?{{ page_query }}page={{ n }}">{{ n }}</a>{% endif %}
+  {% endfor %}
+  {% if page_obj.has_next %}
+  <a class="btn sm outline" href="?{{ page_query }}page={{ page_obj.next_page_number }}" rel="next">下一页</a>
+  {% else %}<span class="btn sm outline is-off" aria-disabled="true">下一页</span>{% endif %}
+  <span class="trk-pager-meta">
+    <span>第 {{ page_obj.number }} 页</span>
+    <span>共 {{ total_rows }} 条</span>
+    <span class="trk-per">每页{% for p in per_page_choices %}{% if not forloop.first %} · {% endif %}{% if p == per_page %}<b>{{ p }}</b>{% else %}<a href="?{{ per_query }}per={{ p }}">{{ p }}</a>{% endif %}{% endfor %}</span>
+  </span>
+</nav>
+{% endif %}
+{% elif tracker.enabled %}
+<div class="empty">
+  {% if selected_status != "all" %}当前状态下没有记录。{% elif can_manage %}
+  还没有追踪记录。在下方配置字段后，
+  {% if completed_n %}点「补录已有文档」即可把库里 {{ completed_n }} 份已完成文档登记进来；{% endif %}
+  之后新上传的文档会在入库完成时自动登记。
+  {% else %}
+  还没有追踪记录。
+  {% endif %}
+</div>
+{% endif %}

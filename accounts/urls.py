@@ -1,7 +1,7 @@
 """accounts app: 登录/注册/登出/用户部门管理 URL"""
 from django.urls import path
 
-from . import views
+from . import memory, services, views
 
 app_name = "accounts"
 
@@ -11,7 +11,10 @@ urlpatterns = [
     # 登出必须 POST；MyID 开启时再到门口退出
     path("logout/", views.logout_view, name="logout"),
     path("register/", views.register_view, name="register"),
+    path("services/", services.services, name="services"),
     path("profile/", views.profile, name="profile"),
+    path("memory/", memory.manage, name="memory"),
+    path("memory/agent.md", memory.download, name="agent_md"),
     path("password/change/", views.password_change, name="password_change"),
     path("users/", views.user_list, name="user_list"),
 ]

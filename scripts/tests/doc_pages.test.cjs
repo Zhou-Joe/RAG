@@ -329,6 +329,35 @@ test('clicking a passage turns the source page to the page that passage is on an
   assert.equal(scrolled.parts.image.src, URL_ + '0.jpg');
 });
 
+test('an outstanding page lookup is shared and cannot overwrite a newer selection', async t => {
+  const site = page(t);
+  const [first] = site.root.querySelectorAll('.doc-pg');
+  delete first.dataset.bbox;
+  first.dataset.layoutBlock = '5';
+  site.root.dataset.layoutRevision = 'v2';
+  site.root.dataset.csrfToken = 'token';
+  let finish;
+  const fetch = t.mock.method(global, 'fetch', () => new Promise(resolve => { finish = resolve; }));
+  assert.equal(fetch.mock.callCount(), 0);
+  site.click(site.blocks[0]);
+  site.click(site.blocks[0]);
+  assert.equal(fetch.mock.callCount(), 1);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, URL_ + '0/boxes/');
+  assert.equal(options.method, 'POST');
+  assert.deepEqual(options.headers, {'X-CSRFToken': 'token', 'X-Layout-Revision': 'v2'});
+  site.click(site.blocks[1]);
+  finish({ok: true, json: async () => ({revision: 'v2', boxes: {'5': [30, 40, 110, 80]}})});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(site.parts.current.textContent, '3');
+  assert.equal(site.parts.box.style.top, '20%');
+  assert.equal(first.dataset.bbox, '30,40,110,80');
+  site.click(site.blocks[0]);
+  assert.equal(site.parts.box.hidden, false);
+  assert.equal(site.parts.box.style.top, '4%');
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('collapsing, expanding and follow are remembered for the next document', t => {
   const site = page(t);
   assert.deepEqual(site.store['doc-pages'], undefined);

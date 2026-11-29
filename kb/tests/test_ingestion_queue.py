@@ -19,6 +19,24 @@ class IngestionQueueTests(TestCase):
             self.assertTrue(run_next())
             self.assertFalse(run_next())
             self.assertEqual(process.call_count,2)
+    def test_transient_claim_lock_does_not_duplicate_processing(self):
+        from django.db import OperationalError
+        from django.db.models import QuerySet
+        update = QuerySet.update
+        locked = True
+
+        def lock_once(rows, **changes):
+            nonlocal locked
+            if locked and rows.model is Document and changes.get("status") == Document.Status.OCR:
+                locked = False
+                raise OperationalError("database table is locked: kb_document")
+            return update(rows, **changes)
+
+        with patch.object(QuerySet, "update", lock_once), patch("kb.pipeline.process_document") as process:
+            self.assertTrue(run_next())
+            self.assertFalse(run_next())
+        process.assert_called_once_with(str(self.doc.pk))
+
     def test_restart_requeues_only_interrupted_documents(self):
         self.doc.status = 'indexing'
         self.doc.md_content = 'saved text'
@@ -83,6 +101,27 @@ class IngestionQueueTests(TestCase):
         self.doc.refresh_from_db()
         self.assertEqual(self.doc.status,'failed')
         self.assertFalse(run_next())
+
+    def test_poll_cursor_sends_only_updates_and_removals(self):
+        self.client.force_login(self.user)
+        other = Document.objects.create(kb=self.kb, original_name='another.txt', status='completed')
+        url = reverse('kb:doc_status',args=[self.kb.slug])
+        initial = self.client.get(url, {'poll':1}).json()
+        self.assertFalse(initial['incremental'])
+        same = self.client.get(url, {'poll':1, 'cursor':initial['cursor']}).json()
+        self.assertTrue(same['incremental'])
+        self.assertEqual(same['docs'], [])
+        self.doc.status = 'completed'
+        self.doc.save()
+        removed = str(other.pk)
+        other.delete()
+        delta = self.client.get(url, {'poll':1, 'cursor':same['cursor']}).json()
+        self.assertEqual([d['id'] for d in delta['docs']], [str(self.doc.pk)])
+        self.assertEqual(delta['removed'], [removed])
+        self.assertFalse(delta['processing'])
+        restored = self.client.get(url, {'poll':1, 'cursor':'expired'}).json()
+        self.assertFalse(restored['incremental'])
+        self.assertEqual(restored['docs'], self.client.get(url).json()['docs'])
 
     def test_queue_health_counts_stages_without_login(self):
         Document.objects.create(kb=self.kb,original_name='a.txt',status='pending')
@@ -167,3 +206,52 @@ class HostQueueConcurrencyTests(TransactionTestCase):
             finally:
                 stop.set(); _wake.set(); worker.join(5)
         self.assertFalse(worker.is_alive())
+
+    def test_group_parse_overlaps_index_with_only_one_writer_and_recovers_from_failure(self):
+        from kb.models import KbTracker, TrackerItem
+        from kb.ingestion import _loop, _wake
+        kb = KnowledgeBase.objects.create(name='Group', slug='group-timing')
+        item = TrackerItem.objects.create(tracker=KbTracker.objects.create(kb=kb), name='Group')
+        docs = [Document.objects.create(kb=kb, tracker_item=item, original_name=f'{i}.txt',
+                                        file=f'documents/{i}.txt', file_type='txt') for i in range(3)]
+        first_writer, next_parsed, last_written, stop = (threading.Event() for _ in range(4))
+        writers = []
+        mutex = threading.Lock()
+
+        def parse(path, file_type, on_progress):
+            if path.name == '1.txt':
+                if not first_writer.wait(5):
+                    raise AssertionError('first index never started')
+                next_parsed.set()
+            return path.name, {}, None
+
+        def index(md, *args, **kwargs):
+            if not mutex.acquire(blocking=False):
+                raise AssertionError('concurrent vector writers')
+            try:
+                writers.append(md)
+                if md == '0.txt':
+                    first_writer.set()
+                    if not next_parsed.wait(5):
+                        raise AssertionError('no overlap')
+                if md == '1.txt':
+                    raise RuntimeError('index unavailable')
+                if md == '2.txt':
+                    last_written.set()
+                return 3
+            finally:
+                mutex.release()
+
+        with tempfile.TemporaryDirectory() as root, override_settings(DATA_DIR=Path(root)), \
+                patch('kb.pipeline.run_ocr_with_images', side_effect=parse), \
+                patch('kb.pipeline.run_indexing', side_effect=index), patch('kb.tracker.run_extraction_async'):
+            worker = threading.Thread(target=_loop, args=(stop,), daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(last_written.wait(10))
+            finally:
+                stop.set(); _wake.set(); worker.join(5)
+        self.assertEqual(writers, ['0.txt', '1.txt', '2.txt'], list(item.documents.values_list('error_msg',flat=True)))
+        self.assertEqual(list(item.documents.order_by('created_at').values_list('status', flat=True)),
+                         ['completed','failed','completed'])
+        self.assertEqual(Document.objects.get(pk=docs[1].pk).md_content, '1.txt')

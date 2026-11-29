@@ -33,7 +33,7 @@
 .fkd-table thead th:first-child{position:sticky;left:0;z-index:2;min-width:190px}
 .fkd-expand{display:block;max-width:100%;padding:0;border:0;background:none;color:var(--brand);font:inherit;text-align:left;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;cursor:pointer}
 .fkd-row-select{float:left;margin:2px 8px 0 0}
-.fkd-expand::before{content:'▸';display:inline-block;margin-right:7px;transition:transform .15s}
+.fkd-expand::before{content:'';display:inline-block;margin-right:7px;border-block:4px solid transparent;border-left:6px solid currentColor;vertical-align:1px;transition:transform .15s}
 .fkd-expand[aria-expanded="true"]::before{transform:rotate(90deg)}
 .fkd-detail td{max-width:none;white-space:normal;background:var(--surface-2)}
 .fkd-detail dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:0}

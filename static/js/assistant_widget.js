@@ -6,6 +6,7 @@
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')||{};}catch(_){}
  let opened=false,expanded=saved.expanded===true,busy=saved.busy===true,unread=saved.unread===true,frame=null,ready=false,pendingThread='',pendingNew=false,evidencePromise=null,pollTimer;
  let panelMotion=null,motionVersion=0;
+ let sourceEntry = root.dataset.autoOpen === 'true' ? new URL(location.href) : null;
  const mobile=()=>matchMedia('(max-width:620px)').matches,modal=()=>expanded||mobile();
  function store(){try{sessionStorage.setItem(key,JSON.stringify({open:opened,expanded,busy,unread}));}catch(_){}}
  function tell(data){if(frame&&ready)frame.contentWindow.postMessage(data,location.origin);}
@@ -17,6 +18,13 @@
   if(frame)return;
   frame=document.createElement('iframe');frame.title='EnGenie 工程助手对话';frame.id='ragChatFrame';frame.setAttribute('allow','clipboard-write');
   const url=new URL(root.dataset.chatUrl,location.origin);url.searchParams.set('embed','1');if(pendingThread){url.searchParams.set('conv',pendingThread);pendingThread='';}
+  if(sourceEntry?.searchParams.has('scope_kb')){
+   for(const key of ['scope_kb','scope_row']){
+    const value=sourceEntry.searchParams.get(key);if(value)url.searchParams.set(key,value);
+   }
+   url.searchParams.delete('conv');
+  }
+  sourceEntry=null;
   frame.src=url.href;body.append(frame);
   frame.addEventListener('load',()=>{
    try{if(!frame.contentDocument.getElementById('messages')){loading.hidden=false;loading.replaceChildren(document.createTextNode('对话暂时无法打开，请检查登录状态。'));return;}}catch(_){loading.hidden=false;loading.textContent='对话加载失败，请重新打开。';return;}
@@ -61,10 +69,13 @@
    ready=true;loading.hidden=true;theme();layout();if(pendingNew){tell({type:'rag-chat:new'});pendingNew=false;}if(pendingThread){tell({type:'rag-chat:thread',thread:pendingThread});pendingThread='';}if(opened&&!mobile())tell({type:'rag-chat:focus'});
   }else if(data.type==='rag-chat:state'){
    if(typeof data.busy!=='boolean')return;const was=busy;busy=data.busy;if(was&&!busy&&!opened){unread=true;live.textContent='EnGenie 已完成回答';}signal();
-  }else if(data.type==='rag-chat:history-cleared'){
+  }else if(data.type==='rag-chat:history-cleared'||data.type==='rag-chat:scope-cleared'){
    pendingThread='';root.dataset.thread='';busy=false;unread=false;live.textContent='';
    const url=new URL(location.href),chat=new URL(root.dataset.chatUrl,location.origin);
-   if(url.pathname===chat.pathname){url.searchParams.delete('conv');history.replaceState(null,'',url);}
+   if(url.pathname===chat.pathname){
+    for(const key of ['conv','scope_kb','scope_row'])url.searchParams.delete(key);
+    history.replaceState(null,'',url);
+   }
    signal();
   }else if(data.type==='rag-chat:close')setOpen(false);
   else if(data.type==='rag-chat:evidence')openEvidence(data);
@@ -79,7 +90,14 @@
   const trigger=event.target.closest('[data-rag-chat-open]');if(trigger){event.preventDefault();setOpen(true);return;}
   const link=event.target.closest('a[href]');if(!link||event.defaultPrevented||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||link.target==='_blank'||link.hasAttribute('download'))return;
   const url=new URL(link.href,location.origin),chat=new URL(root.dataset.chatUrl,location.origin);
-  if(url.origin===location.origin&&url.pathname===chat.pathname&&!url.searchParams.has('embed')){event.preventDefault();setOpen(true,url.searchParams.get('conv')||'');}
+  if(url.origin===location.origin&&url.pathname===chat.pathname&&!url.searchParams.has('embed')){
+   event.preventDefault();
+   if(url.searchParams.has('scope_kb')){
+    sourceEntry=url;pendingThread='';pendingNew=false;ready=false;
+    frame?.remove();frame=null;loading.hidden=false;
+   }
+   setOpen(true,url.searchParams.get('conv')||'');
+  }
  });
  document.addEventListener('keydown',event=>{
   if(!opened||document.querySelector('dialog[open]'))return;

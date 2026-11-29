@@ -91,7 +91,14 @@ def validate_sources(evidence, user_id):
     user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
     if user is None or not evidence:
         return False
+    personal = [ev for ev in evidence if ev.get('kind') == 'personal_memory']
+    if personal:
+        from .personal_memory import snapshots_current
+        if not snapshots_current(user_id, personal):
+            return False
     for ev in evidence:
+        if ev.get('kind') == 'personal_memory':
+            continue
         if ev.get('kind') == 'chat_attachment':
             from .chat_attachments import snapshot_current
             if not snapshot_current(ev, user.pk):
@@ -115,21 +122,32 @@ def validate_sources(evidence, user_id):
         doc = Document.objects.select_related('kb').filter(pk=ev['doc_id'], status=Document.Status.COMPLETED).first()
         if doc is None or not kb_accessible(user, doc.kb) or digest(doc.md_content) != ev.get('document_digest'):
             return False
+        if ev.get('outline_source'):
+            from .document_outline import passage_current
+            if (not _outline_visible(doc, user, ev) or ev.get('source') != doc.original_name
+                    or ev.get('kb_slug') != doc.kb.slug or digest(ev.get('text') or '') != ev.get('chunk_digest')
+                    or not passage_current(doc, ev['outline_source'], ev.get('text') or '')):
+                return False
+            from .value_cards import grounded_card_current
+            if any(not grounded_card_current(card, ev) for card in ev.get('value_cards', [])):
+                return False
+            continue
         if not ev.get('chunk_id'):
-            # Cron-generated source files intentionally have no keyword or
-            # vector chunks. Validate the exact selected text against the
-            # currently published file instead of bypassing verification.
+            # Exact passages from the selected record and cron-published files
+            # may have no index ID. Verify their current source and text.
             from .models import FeedRecord
+            from .chat_scope import contains_source
+            excerpt = ev.get("record_excerpt")
+            eligible = (contains_source(user, excerpt, doc) if excerpt is not None else
+                        FeedRecord.objects.filter(document=doc, deleted=False,
+                                                  feed__adapter_spec__ingest_mode="documents").exists())
             text = ev.get('text')
             if (not isinstance(text, str) or not text
                     or digest(text) != ev.get('chunk_digest')
                     or text not in (doc.md_content or '')
                     or ev.get('source') != doc.original_name
                     or ev.get('kb_slug') != doc.kb.slug
-                    or not FeedRecord.objects.filter(
-                        document=doc, deleted=False,
-                        feed__adapter_spec__ingest_mode='documents',
-                    ).exists()):
+                    or not eligible):
                 return False
             continue
         rows = get_chunks(doc.kb.slug, doc.original_name)
@@ -140,6 +158,16 @@ def validate_sources(evidence, user_id):
             if not isinstance(ev['value_cards'], list) or any(not grounded_card_current(card, ev) for card in ev['value_cards']):
                 return False
     return True
+
+
+def _outline_visible(doc, user, entry):
+    from .active_fields import field_selection_owner
+    from .chat_scope import contains_source
+    from .feeds import is_current_feed_document
+    from .spreadsheet_rows import is_table_query_kb
+    owner = field_selection_owner(doc.kb)
+    return (is_current_feed_document(doc) and not is_table_query_kb(doc.kb) and (owner is None or owner.active_fields is None)
+            and (not entry.get('record_excerpt') or contains_source(user, entry['record_excerpt'], doc)))
 
 
 def visible_citations(citations, user):
@@ -171,8 +199,20 @@ def visible_citations(citations, user):
             return False
         if doc is None or not kb_accessible(user, doc.kb):
             return False
+        if citation.get("record_excerpt"):
+            from .chat_scope import contains_source
+            if not contains_source(user, citation["record_excerpt"], doc):
+                return False
         if citation.get('document_digest') and digest(doc.md_content) != citation['document_digest']:
             return False
+        outline = None
+        if citation.get('page_sources'):
+            from .document_outline import document_index, passage_current
+            if not _outline_visible(doc, user, citation):
+                return False
+            outline = document_index(doc)
+            if any(not passage_current(doc, source, index=outline) for source in citation['page_sources']):
+                return False
         if 'value_cards' in citation:
             from .value_cards import grounded_card_current
             cards = citation['value_cards']
@@ -182,6 +222,16 @@ def visible_citations(citations, user):
             for card in cards:
                 if not isinstance(card, dict):
                     return False
+                if card.get('outline_source'):
+                    ref = card['outline_source']
+                    if (not outline or not any(all(s.get(k) == ref.get(k) for k in ('revision', 'unit', 'page'))
+                                               for s in citation['page_sources'])):
+                        return False
+                    text = outline['units'][ref['unit']]['text']
+                    if not grounded_card_current(card, {'kind': 'text', 'text': text, 'doc_id': str(doc.pk),
+                            'outline_source': ref, 'document_digest': digest(doc.md_content), 'chunk_digest': digest(text)}):
+                        return False
+                    continue
                 row = next((row for row in rows if row.get('chunk_id') == card.get('chunk_id')), None)
                 if row is None or not grounded_card_current(card, {'kind': 'text', 'doc_id': str(doc.pk),
                         'chunk_id': row['chunk_id'], 'document_digest': digest(doc.md_content),

@@ -23,6 +23,9 @@ def encode(value):
 
 
 def _association_key(row):
+    if row.get('outline_source'):
+        source = row['outline_source']
+        return 'outline:' + str(source['unit']) + ':' + source['revision']
     if not row.get('relation'):
         return ''
     return digest(encode({key: row.get(key) for key in (
@@ -30,8 +33,9 @@ def _association_key(row):
 
 
 class RagSelection:
-    def __init__(self, allowed, evidence, citations, state=None, image_reader=None, relationship_scope=None, saved=None):
+    def __init__(self, allowed, evidence, citations, state=None, image_reader=None, relationship_scope=None, saved=None, allowed_document=None):
         self.allowed = allowed
+        self.allowed_document = allowed_document
         self.evidence = evidence
         self.citations = citations
         self.state = state if state is not None else {}
@@ -46,6 +50,7 @@ class RagSelection:
         self.discovery_chars = 0
         self.read_chars = 0
         self.images_read = 0
+        self.value_cards = {}  # Cards explicitly requested in this turn, keyed by candidate.
         self.lock = threading.RLock()
         saved = saved or {}
         self.candidates = saved.get('candidates', {})
@@ -79,7 +84,8 @@ class RagSelection:
             docs = list(Document.objects.select_related('kb').filter(kb__slug__in=scope,
                 original_name=row.get('source',''),status='completed')[:2])
             doc = docs[0] if len(docs)==1 else None
-        return doc if doc and doc.kb.slug in scope and self.allowed(doc.kb) else None
+        return doc if (doc and doc.kb.slug in scope and self.allowed(doc.kb)
+                       and (self.allowed_document is None or self.allowed_document(doc))) else None
 
     def discover(self, results, scope, query='', limit=20):
         with self.lock:
@@ -109,6 +115,10 @@ class RagSelection:
                         'source':doc.original_name,'page':row.get('page_label',''),'text':text,
                         'chunk_id':row.get('chunk_id',''),'doc_id':str(doc.pk),'kb_slug':doc.kb.slug,
                         'document_digest':checksums[doc.pk],'chunk_digest':digest(text),'rag_selected':True}
+                    if row.get('outline_source'):
+                        snapshot['outline_source'] = row['outline_source']
+                    if row.get('record_excerpt'):
+                        snapshot['record_excerpt'] = row['record_excerpt']
                     if row.get('image_metadata_digest'):
                         snapshot['image_metadata_digest'] = row['image_metadata_digest']
                     self.candidates[cid] = {'row':dict(row,source=doc.original_name,doc_id=str(doc.pk),kb_slug=doc.kb.slug),
@@ -116,6 +126,8 @@ class RagSelection:
                     self.identities[identity] = cid
                     self.cached_chars += len(text)
                 found.append(cid)
+            from .descriptions import short_sentence
+            descriptions = {str(doc.pk): short_sentence(doc.description) for doc in docs.values() if doc and doc.description}
             documents = {}
             cards = []
             cap = min(MAX_RESPONSE_CHARS, MAX_DISCOVERY_CHARS-self.discovery_chars)-100
@@ -124,6 +136,8 @@ class RagSelection:
                 key = snap['doc_id']
                 group = documents.setdefault(key,{'doc_id':key,'source':snap['source'],'kb_slug':snap['kb_slug'],
                     'kb_name':item['kb_name'],'candidate_count':0,'candidate_ids':[]})
+                if key in descriptions:
+                    group['description'] = descriptions[key]
                 group['candidate_count'] += 1
                 group['candidate_ids'].append(cid)
                 text = snap['text']; pos = text.lower().find(query.lower()) if query else -1
@@ -165,10 +179,15 @@ class RagSelection:
     def _current(self, cid):
         snapshot = self.candidates[cid]['snapshot']
         doc = Document.objects.select_related('kb__parent').filter(pk=snapshot['doc_id'],status='completed').first()
-        if (not doc or not self.allowed(doc.kb) or doc.kb.slug!=snapshot['kb_slug']
+        if (not doc or not self.allowed(doc.kb) or (self.allowed_document and not self.allowed_document(doc))
+                or doc.kb.slug!=snapshot['kb_slug']
                 or digest(doc.md_content)!=snapshot['document_digest']):
             raise ValueError('文档权限或内容已变化，请重新检索后选择。')
         row = self.candidates[cid]['row']
+        if snapshot.get('outline_source'):
+            from .document_outline import passage_current
+            if not passage_current(doc, snapshot['outline_source'], snapshot['text']):
+                raise ValueError('章节来源已更新，请重新读取原页。')
         if row.get('image_metadata_digest'):
             from .chunk_images import image_metadata_current
             if not image_metadata_current(doc, row):
@@ -381,12 +400,12 @@ class RagSelection:
                 from .value_cards import grounded_value_card
                 snapshot = self.candidates[candidate_id]['snapshot']
                 card = grounded_value_card(snapshot, title=title, value=value, unit=unit, quote=quote)
-                cards = snapshot.setdefault('value_cards', [])
+                cards = self.value_cards.setdefault(candidate_id, [])
                 if card not in cards:
-                    if sum(len(item['snapshot'].get('value_cards', [])) for item in self.candidates.values()) >= 8:
+                    if sum(map(len, self.value_cards.values())) >= 8:
                         raise ValueError('At most eight source value cards can be displayed.')
                     cards.append(card)
-                chosen = json.loads(self.select(list(selected)))
+                chosen = json.loads(self.select(list(selected), {candidate_id: quote}))
                 if chosen.get('error'):
                     raise ValueError(chosen['error'])
                 return encode({'presentation': 'value_card', 'chart': card['chart'],
@@ -396,20 +415,41 @@ class RagSelection:
             except ValueError as exc:
                 return encode({'error': str(exc)})
 
-    def select(self, candidate_ids):
+    def select(self, candidate_ids, quotes=None):
         with self.lock:
             try:
                 ids = self._ids(candidate_ids,read=True)
-                for cid in ids:self._current(cid)
+                docs = {cid: self._current(cid) for cid in ids}
+                refs = {}
+                for cid, quote in (quotes or {}).items():
+                    if cid not in docs:
+                        raise ValueError('只能定位本次选择的片段。')
+                    snap = self.candidates[cid]['snapshot']
+                    ref = snap.get('outline_source')
+                    if ref:
+                        if not isinstance(quote, str) or not 0 < len(quote) <= 400 or quote not in snap['text']:
+                            raise ValueError('定位文字必须出现在所选原文中。')
+                        from .document_outline import document_index, passage_source
+                        refs[cid] = passage_source(document_index(docs[cid]), ref['unit'], quote) | {'quote': quote[:160]}
+                for cid, ref in refs.items():
+                    self.candidates[cid]['snapshot']['outline_source'] = ref
                 self._clear()
                 by_doc = {}
                 for cid in ids:
                     item = self.candidates[cid]; snap = item['snapshot']; row = item['row']
-                    self.evidence.append(dict(snap))
+                    snap = dict(snap)
+                    snap.pop('value_cards', None)  # Older candidate caches may contain cards from a prior answer.
+                    if self.value_cards.get(cid):
+                        snap['value_cards'] = self.value_cards[cid]
+                    self.evidence.append(snap)
                     entry = by_doc.setdefault(snap['doc_id'],{'doc_id':snap['doc_id'],'source':snap['source'],
                         'kb_slug':snap['kb_slug'],'document_digest':snap['document_digest'],
                         'highlights':[],'chunks':[],'images':[],'candidate_ids':[],
                         'selected_chunk_ids':[],'rag_selected':True})
+                    if snap.get('outline_source'):
+                        entry.setdefault('page_sources', []).append(snap['outline_source'])
+                    if snap.get('record_excerpt'):
+                        entry['record_excerpt'] = snap['record_excerpt']
                     entry['candidate_ids'].append(cid)
                     if snap.get('value_cards'):
                         entry.setdefault('value_cards', []).extend(snap['value_cards'])

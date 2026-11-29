@@ -6,11 +6,13 @@ import logging
 import re
 import shutil
 import unicodedata
+import uuid
 from pathlib import Path
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.db import transaction
+from django.db import OperationalError, transaction
+from django.db.models import Prefetch, Q
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
@@ -18,9 +20,9 @@ from django.views.decorators.http import require_http_methods, require_POST
 from django.views.decorators.csrf import csrf_exempt
 from django.shortcuts import get_object_or_404, redirect, render
 
-from .models import Conversation, Document, KnowledgeBase, Message
+from .models import Conversation, DescriptionState, Document, KnowledgeBase, Message
 from .active_fields import field_options, validate_selection, visible_fields
-from .db_retry import retry_on_db_lock
+from .db_retry import BUSY_MESSAGE, is_lock_error, retry_on_db_lock
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +46,9 @@ def _log_render_failure(what: str, exc: BaseException, **where) -> None:
 def queue_health(request):
     """入库队列体检（对外由平台网关的 Basic 挡着，应用侧免登录）：各阶段数量 + 现在在处理谁。
 
-    pending 堆积=队列线程没在跑；长期一份 ocr=卡在共享解析服务（它会重启丢任务）；
-    parser 段原样带回共享解析服务的 /health。排查「上传了一直排队/解析中」用。
+    pending 堆积表示队列线程未运行；解析进度可在 current.stage 中查看。
+    加 ?parser=1 可同时检查已配置的 OvisOCR3 API 与模型名称。
     """
-    import os
     from django.utils import timezone
     from .models import Document
     body = {}
@@ -59,9 +60,9 @@ def queue_health(request):
         body["current"] = {"name": current.original_name, "status": current.status,
                            "stage": current.stage_detail,
                            "stage_age_s": int((timezone.now() - current.updated_at).total_seconds())}
-    if (os.environ.get("MINERU_API_MODE") or "").strip().lower() == "aigame":
-        from .pipeline import parser_health
-        body["parser"] = parser_health()
+    if request.GET.get("parser") == "1":
+        from .ocr_client import probe
+        body["parser"] = probe()
     return JsonResponse(body)
 
 
@@ -80,12 +81,20 @@ def _derive_unique_slug(original_name: str) -> str:
         import hashlib
         base = "kb-" + hashlib.md5(original_name.encode("utf-8")).hexdigest()[:8]
     base = re.sub(r"-{2,}", "-", base).strip("-")[:60] or "kb"
-    used = set(KnowledgeBase.objects.values_list("slug", flat=True))
+    if not KnowledgeBase.objects.filter(slug=base).exists():
+        return base
+    used = set(KnowledgeBase.objects.filter(slug__startswith=base + "-").order_by().values_list("slug", flat=True))
+    used.add(base)
     slug, n = base, 2
     while slug in used:
         slug = f"{base}-{n}"
         n += 1
     return slug
+
+
+def _record_upload_options(tracker):
+    from django.template.loader import render_to_string
+    return render_to_string("kb/_record_upload_options.html", {"tracker": tracker, "upload_key": uuid.uuid4()})
 
 
 def _scope_docs(kb: KnowledgeBase,user=None):
@@ -96,7 +105,7 @@ def _scope_docs(kb: KnowledgeBase,user=None):
     （重命名/重试/删除等）各自走 can_manage_kb，不依赖这里。
     """
     if kb.is_folder:
-        child_ids = list(kb.children.filter(is_folder=False).values_list("id", flat=True))
+        child_ids = kb.children.filter(is_folder=False).order_by().values("id")
         docs = Document.objects.filter(kb_id__in=child_ids)
     else:
         docs = kb.documents.all()
@@ -180,7 +189,7 @@ def _recount(kb: KnowledgeBase) -> None:
 
 @retry_on_db_lock()
 def _create_manual_document(kb: KnowledgeBase, upload, user,
-                            page_embed: bool = False) -> Document:
+                            page_embed: bool | None = None) -> Document:
     """把文件上传到指定知识库；文件夹库自动创建隔离的子文档库。
 
     page_embed：视觉文档模式（图纸/扫描件）——PDF 每页渲染成图入多模态
@@ -192,16 +201,14 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     from .spreadsheet_rows import is_table_query_kb
     table_query = is_table_query_kb(kb)
+    if page_embed is None:
+        page_embed = kb.default_page_embed
     if table_query and ext not in {"csv", "tsv", "xlsx", "xlsm"}:
         raise ValueError("表格查询库仅支持 Excel（XLSX/XLSM）和 CSV/TSV；其他资料请上传到文档知识库。")
-    file_types = {
-        "pdf": "pdf", "md": "md", "markdown": "md", "txt": "txt",
-        "csv": "csv", "tsv": "tsv", "xlsx": "xlsx", "xlsm": "xlsm",
-        "docx": "docx", "eml": "eml", "msg": "msg",
-        # 照片直传：JPG/PNG/WebP 走多模态索引
-        "jpg": "image", "jpeg": "image", "png": "image", "webp": "image",
-    }
-    if ext not in file_types:
+    if kb.purpose == KnowledgeBase.Purpose.GALLERY and ext not in {"jpg", "jpeg", "png", "webp", "pdf"}:
+        raise ValueError("支持 JPG、PNG、WebP 照片和 PDF 图册。")
+    from .tracker_archives import MANUAL_FILE_TYPES
+    if ext not in MANUAL_FILE_TYPES:
         if ext == "doc":
             raise ValueError("请将旧版 Word .doc 文件另存为 .docx 后上传。")
         if ext == "xls":
@@ -213,22 +220,23 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
             target_kb = KnowledgeBase.objects.create(
                 name=fname[:80],
                 slug=_derive_unique_slug(fname),
-                description=f"自动创建：{fname}",
                 is_folder=False,
                 parent=kb,
                 category=kb.category,
-                table_query=table_query,
+                table_query=table_query, purpose=kb.purpose, default_page_embed=kb.default_page_embed,
                 department=kb.department,  # 子库继承父库部门，保持检索可见性一致
                 created_by=user,
             )
+            if kb.visibility == "shared":
+                target_kb.shared_departments.set(kb.shared_departments.all())
         else:
             target_kb = kb
         return Document.objects.create(
-            kb=target_kb,
+            kb=target_kb, uploaded_by=user,
             original_name=fname,
             file=upload,
-            file_type=file_types[ext],
-            page_embed=bool(page_embed) and file_types[ext] == "pdf",
+            file_type=MANUAL_FILE_TYPES[ext],
+            page_embed=bool(page_embed) and MANUAL_FILE_TYPES[ext] == "pdf",
             status=Document.Status.PENDING,
         )
 _is_staff = user_passes_test(lambda u: u.is_staff)
@@ -286,28 +294,34 @@ def manage_list(request):
         if action == "create_kb":
             name = request.POST.get("name", "").strip()
             department = (request.POST.get("department") or "").strip()
-            try:scope=kb_access.creation_fields(request.user,request.POST.get('access_level'),department)
+            from django.db import transaction
+            from .library_setup import library_settings
+            from .models import KbTracker
+            slug = ""
+            try:
+                scope = kb_access.creation_fields(request.user, request.POST.get("access_level"), department)
+                options, fields = library_settings(request.POST)
+                if not name or len(name) > 80:
+                    raise ValueError("请填写不超过 80 个字符的知识库名称。")
+                with transaction.atomic():
+                    description = (request.POST.get("description") or "").strip()[:200]
+                    kb_new = KnowledgeBase.objects.create(
+                        name=name, slug=_derive_unique_slug(name),
+                        description=description, description_state=DescriptionState.MANUAL if description else DescriptionState.WAITING,
+                        created_by=request.user, is_folder=True, **options, **scope,
+                    )
+                    shared_error = _apply_shared_departments(request, kb_new)
+                    if shared_error:
+                        raise ValueError(shared_error)
+                    if fields or kb_new.table_query:
+                        KbTracker.objects.create(kb=kb_new, enabled=True, fields=fields, schema_version=1 if fields else 0)
+                slug = kb_new.slug
+                ok, msg = True, "知识库已创建。"
             except ValueError as exc:
-                if request.headers.get('x-requested-with')=='XMLHttpRequest':return JsonResponse({'ok':False,'message':str(exc)},status=400)
-                messages.error(request,str(exc));return redirect('kb:manage_list')
-            if name:
-                from .models import DEPARTMENT_GENERAL
-                slug = _derive_unique_slug(name)
-                kb_new = KnowledgeBase.objects.create(
-                    name=name, slug=slug,
-                    description=(request.POST.get("description") or "").strip()[:200],
-                    created_by=request.user,
-                    is_folder=True, parent=None,
-                    table_query=request.POST.get("table_query") == "on",
-                    **scope,
-                )
-                _apply_shared_departments(request, kb_new)
-                ok, msg = True, f"手册库「{name}」已创建，可以上传手册了。"
-            else:
-                slug = ""
-                ok, msg = False, "请填写手册库名称。"
+                ok, msg = False, str(exc)
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
-                return JsonResponse({"ok": ok, "message": msg, "slug": slug})
+                return JsonResponse({"ok": ok, "message": msg, "slug": slug}, status=200 if ok else 400)
+            (messages.success if ok else messages.error)(request, msg)
 
         elif action == "upload_manual":
             kb = KnowledgeBase.objects.filter(
@@ -319,13 +333,17 @@ def manage_list(request):
                 messages.error(request, "请选择手册要归入的手册库。")
             elif not upload:
                 messages.error(request, "请选择要上传的手册文件。")
-            elif not kb_access.can_manage_kb(request.user, kb):
+            elif not kb_access.uploadable_kbs(request.user).filter(pk=kb.pk).exists():
                 messages.error(request, "没有权限向该知识库上传。")
             else:
                 try:
-                    doc = _create_manual_document(
-                        kb, upload, request.user,
-                        page_embed=request.POST.get("page_embed") == "on")
+                    from .tracker_archives import is_zip
+                    vision = request.POST["page_embed"] == "on" if "page_embed" in request.POST else None
+                    if is_zip(upload):
+                        from .tracker_items import upload as upload_items
+                        upload_items(kb, request.user, [upload], request.POST, vision)
+                        return redirect("kb:tracker", slug=kb.slug)
+                    doc = _create_manual_document(kb, upload, request.user, page_embed=vision)
                     from .pipeline import process_document_async
                     process_document_async(doc.id)
                     messages.success(request, f"已上传手册「{doc.original_name}」，正在后台处理。")
@@ -359,7 +377,7 @@ def manage_list(request):
     # 写入口一律不给（视图在写端点再卡一次 can_manage_kb）。
     _visible = kb_access.visible_kbs(request.user)
     _visible_pks = [kb.pk for kb in _visible]
-    _writable = {kb.pk for kb in _visible if kb.can_manage}
+    _uploadable = set(kb_access.uploadable_kbs(request.user).filter(pk__in=_visible_pks).values_list("pk", flat=True))
     from .models import KnowledgeBasePin, KnowledgeFeed
     _pinned_rank = {kb_id: rank for rank, kb_id in enumerate(
         KnowledgeBasePin.objects.filter(user=request.user, kb_id__in=_visible_pks)
@@ -372,13 +390,13 @@ def manage_list(request):
     _auto_kbs = set(KnowledgeFeed.objects.filter(kb_id__in=_visible_pks).values_list('kb_id', flat=True))
     pinned_kbs, kbs, business_kbs, read_kbs = [], [], [], []
     for kb in _visible:
-        kb.can_manage = kb.pk in _writable
+        kb.can_upload = kb.pk in _uploadable
         kb.business_row_count = _business_rows.get(kb.pk, 0)
         kb.auto_collected = kb.pk in _auto_kbs
         kb.is_pinned = kb.pk in _pinned_rank
         if kb.is_pinned:
             pinned_kbs.append(kb)
-        elif not kb.can_manage:
+        elif not kb.can_upload:
             read_kbs.append(kb)
         elif kb.category == 'business':
             business_kbs.append(kb)
@@ -390,7 +408,9 @@ def manage_list(request):
     datasets = datasets.filter(Q(kb__in=_visible_pks) | (Q(kb__isnull=True) if kb_access.is_manager(request.user) else Q(pk__in=[])))
     # 部门池（用户 ∪ 知识库；新部门唯一入口 = 用户管理页），表单只能从中选
     departments = kb_access.all_departments()
+    from .library_setup import PURPOSE_HINTS
     return render(request, "kb/manage_list.html", {
+        "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
         "kb_shared": [],
         "pinned_kbs": pinned_kbs,
         "kbs": kbs,
@@ -425,10 +445,12 @@ def manage_detail(request, slug):
     # 本视图的上传与各独立写端点仍逐个卡 can_manage_kb。
     can_manage = kb_access.can_manage_kb(request.user, kb)
 
+    can_upload = can_manage or kb_access.uploadable_kbs(request.user).filter(pk=kb.pk).exists()
+    from .tracker_items import TrackerUnavailable, accepts_items, appendable_rows, visible_items
     # ---------- 上传：所有文件保留在用户选择的知识库 ----------
     # 结构化业务数据导入保留独立入口，不再因文件扩展名自动切换流程。
     if request.method == "POST" and request.FILES.get("file"):
-        if not can_manage:
+        if not can_upload:
             denied = "该知识库为只读（通用库由全局管理员维护），无法上传。"
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
                 return JsonResponse({"ok": False, "message": denied}, status=403)
@@ -437,20 +459,55 @@ def manage_detail(request, slug):
         upload = request.FILES["file"]
         is_ajax = request.headers.get("x-requested-with") == "XMLHttpRequest"
         try:
+            from .tracker_archives import is_zip
+            files = request.FILES.getlist("file")
+            if request.POST.get("record_mode", "individual") != "individual" or any(is_zip(file) for file in files):
+                from .tracker_items import upload as upload_items
+                ids = upload_items(kb, request.user, files, request.POST,
+                                   request.POST["page_embed"] == "on" if "page_embed" in request.POST else None)
+                from django.urls import reverse
+                from .models import TrackerRow
+                target = reverse("kb:tracker", args=[slug])
+                if len(ids) == 1:
+                    row_id = TrackerRow.objects.filter(tracker__kb=kb, item_id=ids[0]).values_list("pk", flat=True).first()
+                    if row_id:
+                        target += f"?record={row_id}#record-{row_id}"
+                if is_ajax:
+                    return JsonResponse({"ok": True, "item_id": ids[0], "item_ids": ids, "record_url": target})
+                return redirect(target)
             doc = _create_manual_document(
                 kb, upload, request.user,
-                page_embed=request.POST.get("page_embed") == "on")
+                page_embed=request.POST["page_embed"] == "on" if "page_embed" in request.POST else None)
             from .pipeline import process_document_async
             process_document_async(doc.id)
             msg = f"已上传「{doc.original_name}」，正在后台处理…"
             if is_ajax:
                 return JsonResponse({"ok": True, "doc_id": str(doc.id), "message": msg})
             messages.success(request, msg)
-        except ValueError as exc:
+        except (ValueError, OperationalError) as exc:
+            busy = is_lock_error(exc) if isinstance(exc, OperationalError) else str(exc) == BUSY_MESSAGE
+            if isinstance(exc, OperationalError) and not busy:
+                raise
+            message = BUSY_MESSAGE if busy else str(exc)
             if is_ajax:
-                return JsonResponse({"ok": False, "message": str(exc)})
-            messages.error(request, str(exc))
+                result = {"ok": False, "message": message, "retryable": busy}
+                if isinstance(exc, TrackerUnavailable):
+                    result["group_records"] = False
+                return JsonResponse(result, status=503 if busy else 200)
+            messages.error(request, message)
         return redirect("kb:manage_detail", slug=slug)
+
+    # A staged upload can outlive a tracker change in another tab.
+    tracker = getattr(kb, "tracker", None)
+    item_upload = can_upload and accepts_items(kb, tracker)
+    if request.method == "GET" and request.GET.get("upload_options") == "1":
+        if item_upload == (request.GET.get("shown") == "1"):
+            response = HttpResponse(status=204)
+        else:
+            html = _record_upload_options(tracker) if item_upload else ""
+            response = JsonResponse({"record_options_html": html, "tracker_enabled": bool(tracker and tracker.enabled)})
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     # ---------- GET：渲染 ----------
     document_feed = (kb.feeds.filter(adapter_spec__ingest_mode='documents').exists()
@@ -458,8 +515,7 @@ def manage_detail(request, slug):
     # 自动采集库以结构化采集记录为主页；文档模式保留文件页。
     if (kb.category == "business" and kb.feeds.exists()
             and not document_feed):
-        from .models import KbTracker, TrackerRow
-        tracker = KbTracker.objects.filter(kb=kb).first()
+        from .models import TrackerRow
         return render(request, "kb/manage_feed_detail.html", {
         "kb_shared": kb.shared_department_names,
             "kb": kb,
@@ -478,27 +534,43 @@ def manage_detail(request, slug):
         })
     docs = _scope_docs(kb,request.user)
     feed_owned_child_ids = _feed_owned_child_ids(kb, request.user)
-    docs_total, chunks_total = kb.aggregate_counts()
-    from .models import KbTracker, TrackerRow
-    tracker = KbTracker.objects.filter(kb=kb).first()
-    show_tracker_data = bool(tracker and tracker.fields and (tracker.enabled or can_manage))
-    tracker_rows_count = (TrackerRow.objects.filter(tracker=tracker, feed__isnull=True,
-                          status=TrackerRow.Status.DONE, document__in=docs).count()
-                          if show_tracker_data else 0)
+    from .document_list import document_entries, entry_versions, list_needs_poll
+    entries = document_entries(kb, docs)
+    poll_cursor = ""
+    if list_needs_poll(kb, entries):
+        versions = entry_versions(entries, feed_owned_child_ids, can_manage)
+        snapshot, _ = _document_poll_delta(request, kb, versions, "list")
+        poll_cursor = snapshot["cursor"]
+    _, chunks_total = kb.aggregate_counts()
+    from .models import TrackerRow
+    show_tracker_data = bool(tracker and (tracker.enabled or can_manage) and tracker.has_fields_or_items)
+    from django.db.models import Q
+    append_row = None
+    if can_manage and item_upload and request.GET.get("append_to"):
+        if len(request.GET["append_to"]) > 19 or not request.GET["append_to"].isascii() or not request.GET["append_to"].isdigit():
+            raise Http404("找不到可以补充材料的记录。")
+        append_row = get_object_or_404(appendable_rows(tracker, docs), pk=request.GET["append_to"])
+    from .tracker_items import status_summary
+    counts, _ = status_summary(TrackerRow.objects.filter(Q(document__in=docs) | visible_items(docs),
+                                                       tracker=tracker, feed__isnull=True)) if show_tracker_data else ({}, "")
     return render(request, "kb/manage_detail.html", {
         "kb_shared": kb.shared_department_names,
         "kb": kb,
-        "docs": docs,
+        "document_entries": entries.values(),
+        "document_poll_cursor": poll_cursor,
         "feed_owned_child_ids": feed_owned_child_ids,
-        "docs_total": docs_total,
         "chunks_total": chunks_total,
         "show_tracker_data": show_tracker_data,
+        "can_upload": can_upload,
+        "tracker": tracker, "item_upload": item_upload, "append_row": append_row, "upload_key": uuid.uuid4(),
         "is_document_feed": document_feed,
         "tracker_fields": visible_fields(kb, tracker) if show_tracker_data else [],
         "active_field_options": field_options(kb, tracker),
         "active_fields_all": kb.active_fields is None,
-        "tracker_rows_count": tracker_rows_count,
-        "doc_list_count": docs.count() if show_tracker_data else None,
+        "tracker_rows_count": counts.get("done" if kb.table_query else "all", 0),
+        "status_counts": counts,
+        "selected_status": request.GET.get("status") if request.GET.get("status") in counts else "all",
+        "doc_list_count": len(entries),
         "is_global_admin": kb_access.is_global_admin(request.user),
         "shared_manager": kb_access.is_manager(request.user),
         "can_manage": can_manage,
@@ -590,16 +662,18 @@ def kb_rename(request, slug):
         kb.active_fields = selected_fields
         update_fields.append("active_fields")
     if "description" in request.POST:
-        kb.description = (request.POST.get("description") or "").strip()
-        update_fields.append("description")
+        kb.description = (request.POST.get("description") or "").strip()[:200]
+        kb.description_state = DescriptionState.MANUAL
+        update_fields.extend(["description", "description_state"])
     kb.save(update_fields=update_fields)
     # 可选：一并开关追踪表。取消勾选的 checkbox 不会发包，所以用隐藏的
     # tracker_present 标记识别"表单带了开关"（列表页改名弹窗不带，不动追踪表）。
+    saved_tracker = None
     if request.POST.get("tracker_present") == "1" and not kb.table_query:
         from .models import KbTracker
-        tr, _ = KbTracker.objects.get_or_create(kb=kb, defaults={"fields": []})
-        tr.enabled = request.POST.get("tracker_enabled") == "on"
-        tr.save(update_fields=["enabled", "updated_at"])
+        saved_tracker, _ = KbTracker.objects.get_or_create(kb=kb, defaults={"fields": []})
+        saved_tracker.enabled = request.POST.get("tracker_enabled") == "on"
+        saved_tracker.save(update_fields=["enabled", "updated_at"])
     # 可选：一并改部门（文件夹级联更新所有子库）；仅全局管理员可改归属，
     # 且只接受部门池内的值。
     if department and "access_level" not in request.POST and kb.visibility=="shared" and kb_access.is_global_admin(request.user):
@@ -608,22 +682,48 @@ def kb_rename(request, slug):
             set_kb_department(kb, department)
     shared_err = _apply_shared_departments(request, kb)
     if shared_err:
+        transaction.set_rollback(True)
         return JsonResponse({"ok": False, "message": shared_err}, status=400)
 
     is_ajax = (request.headers.get("x-requested-with") == "XMLHttpRequest"
                or "application/json" in (request.META.get("HTTP_ACCEPT") or ""))
     if is_ajax:
         kb.refresh_from_db()
-        return JsonResponse({"ok": True, "name": kb.name, "department": kb.department,
-                             "description": kb.description,"access_level":kb.access_level,"access_label":kb.access_label,
-                             "shared_departments": kb.shared_department_names,
-                             "active_fields": kb.active_fields})
+        result = {"ok": True, "name": kb.name, "department": kb.department,
+                  "description": kb.description, "access_level": kb.access_level, "access_label": kb.access_label,
+                  "shared_departments": kb.shared_department_names, "active_fields": kb.active_fields}
+        if saved_tracker is not None:
+            from .tracker_items import accepts_items
+            result["tracker_enabled"] = saved_tracker.enabled
+            result["record_options_html"] = _record_upload_options(saved_tracker) if accepts_items(kb, saved_tracker) else ""
+        return JsonResponse(result)
     messages.success(request, f"已更新「{kb.name}」。")
     return redirect("kb:manage_list")
 
 
+def _description_draft(library, document=None):
+    from .descriptions import generate, NoDescriptionSource
+    try:
+        return JsonResponse({"ok": True, "description": generate(library, document)})
+    except NoDescriptionSource as exc:
+        return JsonResponse({"ok": False, "message": str(exc)}, status=409)
+    except Exception as exc:
+        logger.warning("Description draft failed for %s (%s)", library.pk, type(exc).__name__)
+        return JsonResponse({"ok": False, "message": "生成描述失败，请稍后重试或手动填写。"}, status=503)
+
+
 @login_required
-@require_http_methods(["POST"])
+@require_POST
+def kb_description_draft(request, slug):
+    from . import access
+    kb = get_object_or_404(KnowledgeBase, slug=slug)
+    if not access.can_manage_kb(request.user, kb):
+        raise Http404("知识库不存在")
+    return _description_draft(kb)
+
+
+@login_required
+@require_POST
 def doc_desc_update(request, slug, doc_id):
     """更新文档描述（AJAX；描述会展示给 AI 帮其判断文档相关性）。
 
@@ -633,11 +733,15 @@ def doc_desc_update(request, slug, doc_id):
     kb = get_object_or_404(KnowledgeBase, slug=slug)
     if not kb_access.can_manage_kb(request.user, kb):
         raise Http404("知识库不存在")
-    doc = get_object_or_404(Document, id=doc_id, kb__in=_scope_kb_ids(kb,request.user))
+    doc = get_object_or_404(Document.objects.select_related("kb__parent").defer("md_content", "html_content"),
+                            id=doc_id, kb__in=_scope_kb_ids(kb, request.user))
     if _feed_owned_document(doc):
         return JsonResponse({'ok':False,'message':'自动更新文档由数据源管理，不能在此修改。'},status=409)
+    if request.POST.get("action") == "generate":
+        return _description_draft(doc.kb.parent if doc.kb.parent_id else doc.kb, doc)
     doc.description = (request.POST.get("description") or "").strip()[:200]
-    doc.save(update_fields=["description", "updated_at"])
+    doc.description_state = DescriptionState.MANUAL
+    doc.save(update_fields=["description", "description_state", "updated_at"])
     return JsonResponse({"ok": True, "description": doc.description})
 
 
@@ -789,9 +893,11 @@ def _editable_tracker_rows(tracker, kb, user):
     from django.db.models import Q
 
     document_ids = _scope_kb_ids(kb, user)
+    from .tracker_items import visible_items
     source = (Q(feed__kb=kb)
               | Q(feed__isnull=True, document__kb_id__in=document_ids)
-              | Q(feed__isnull=True, document__isnull=True))
+              | Q(feed__isnull=True, document__isnull=True, item__isnull=True)
+              | visible_items(_scope_docs(kb, user)))
     return tracker.rows.filter(source)
 
 
@@ -824,7 +930,7 @@ def tracker_view(request, slug):
             raise Http404("追踪表不存在")
     docs_qs = Document.objects.filter(kb_id__in=_scope_kb_ids(kb,request.user))
     displayed_fields = visible_fields(kb, tr)
-    _json_dumps = lambda obj: json.dumps(obj, ensure_ascii=False)  # noqa: E731
+    scoped_rows = _editable_tracker_rows(tr, kb, request.user)
 
     # 回收卡死的行：daemon 线程随进程退出被杀，行会永久停在 running。
     # LLM 超时 600s，给 20 分钟余量；updated_at 在每次状态写入时都会刷新。
@@ -832,12 +938,13 @@ def tracker_view(request, slug):
         from datetime import timedelta
         from django.utils import timezone as _tz
         from .models import TrackerRow as _TR
-        _TR.objects.filter(
+        expired = _TR.objects.filter(
             tracker=tr,  # 只回收本表（GET 不对其它库/部门的数据做写操作）
             status=_TR.Status.RUNNING,
             updated_at__lt=_tz.now() - timedelta(minutes=20),
-        ).update(status=_TR.Status.FAILED, error="进程重启导致抽取中断，请重试",
-                 updated_at=_tz.now())
+        )
+        if expired.exists():
+            expired.update(status=_TR.Status.FAILED, error="进程重启导致抽取中断，请重试", updated_at=_tz.now())
 
     if request.method == "POST":
         if not can_manage:
@@ -864,13 +971,10 @@ def tracker_view(request, slug):
             tr.save(update_fields=["enabled", "updated_at"])
             ok, msg = True, "追踪表已停用（已登记的记录保留，可随时重新启用）。"
         elif action == "config_save":
-            labels = []
-            for line in (request.POST.get("fields_text") or "").splitlines():
-                # 标签名会进确认弹窗的 innerHTML 与 LLM 提示词：剥掉尖括号防注入
-                s = line.strip().strip("：:").strip().replace("<", "").replace(">", "")
-                if s and s not in labels:
-                    labels.append(s[:40])
-            labels = labels[:12]
+            lines = (request.POST.get("fields_text") or "").splitlines()
+            cleaned = (line.strip().strip("：:").strip().replace("<", "").replace(">", "")[:40]
+                       for line in lines)
+            labels = list(dict.fromkeys(label for label in cleaned if label))
             old_labels = [f["label"] for f in tr.fields]
             tr.fields = [{"label": x} for x in labels]
             tr.instruction = (request.POST.get("instruction") or "").strip()[:500]
@@ -882,10 +986,11 @@ def tracker_view(request, slug):
             """人工确认：按弹窗勾选把新值逐字段合并进旧值（choices: {"字段": "new"|"old"}）。"""
             import json as _json
             from django.utils import timezone as _tz
-            row = tr.rows.filter(id=request.POST.get("row_id"),
+            row = scoped_rows.filter(id=request.POST.get("row_id"),
                                  status=TrackerRow.Status.PROPOSED).first()
-            if row is None:
-                ok, msg = False, "记录不存在或已不在待确认状态。"
+            if row is None or (request.POST.get("expected_updated_at") and
+                               request.POST["expected_updated_at"] != row.updated_at.isoformat()):
+                ok, msg = False, "记录不存在或待确认内容已变化，请刷新后重试。"
             else:
                 try:
                     choices = _json.loads(request.POST.get("choices") or "{}")
@@ -894,14 +999,21 @@ def tracker_view(request, slug):
                 if not isinstance(choices, dict):
                     choices = {}
                 merged = dict(row.values)
+                sources = dict(row.field_sources)
                 for f in tr.fields:
                     key = f["label"]
                     if choices.get(key) == "new":
                         merged[key] = row.proposed_values.get(key, "")
+                        sources.pop(key, None)
+                        if key in row.proposed_sources:
+                            sources[key] = row.proposed_sources[key]
+                    elif (key not in sources and merged.get(key) and merged[key] == row.proposed_values.get(key)
+                          and key in row.proposed_sources):
+                        sources[key] = row.proposed_sources[key]
                 # compare-and-set：期间被重试/他人确认则放弃，不覆盖新结果
                 n = TrackerRow.objects.filter(
-                    id=row.id, status=TrackerRow.Status.PROPOSED).update(
-                    values=merged, proposed_values={},
+                    id=row.id, status=TrackerRow.Status.PROPOSED, updated_at=row.updated_at).update(
+                    values=merged, field_sources=sources, proposed_values={}, proposed_sources={},
                     status=TrackerRow.Status.DONE,
                     schema_version=tr.schema_version, error="",
                     updated_at=_tz.now())
@@ -915,29 +1027,29 @@ def tracker_view(request, slug):
                 ok, msg = False, "请先启用追踪表并配置字段，再补录。"
             else:
                 n = tracker_svc.backfill_async(tr)
-                ok, msg = True, (f"已排队补录 {n} 份文档，抽取完成后自动刷新。"
+                ok, msg = True, (f"已排队补录 {n} 份文档，结果会逐行显示。"
                                  if n else "没有需要补录的文档（无已完成文档或均已登记）。")
         elif action == "row_retry":
             # 条件重置：抽取中（running）不允许重试——否则两个线程同时抽
             # 同一文档，终态写入互相覆盖
             from django.utils import timezone as _tz
             row_id = request.POST.get("row_id")
-            n = tr.rows.filter(
-                id=row_id,
-                document__isnull=False,
-                status__in=[TrackerRow.Status.FAILED, TrackerRow.Status.DONE,
-                            TrackerRow.Status.PROPOSED],
-            ).update(status=TrackerRow.Status.PENDING, error="",
-                     updated_at=_tz.now())
-            if not n:
-                ok, msg = False, "该记录不存在或正在抽取中，请稍候。"
-            else:
-                row = tr.rows.filter(id=row_id).first()
-                if row is None:
-                    ok, msg = False, "记录已被删除。"
+            with transaction.atomic():
+                row = scoped_rows.select_for_update().filter(pk=row_id).first()
+                if row and row.item_id:
+                    docs = row.item.documents
+                    ready = not docs.exclude(status=Document.Status.COMPLETED).exists()
+                    source_id = docs.order_by("pk").values_list("pk", flat=True).first() if ready else None
                 else:
-                    tracker_svc.run_extraction_async(row.document_id, tr.id)
-                    ok, msg = True, "已重新排队抽取。"
+                    source_id = row.document_id if row else None
+                n = scoped_rows.filter(pk=row_id, status__in=[TrackerRow.Status.FAILED, TrackerRow.Status.DONE,
+                                      TrackerRow.Status.PROPOSED]).update(status=TrackerRow.Status.PENDING,
+                                      error="", updated_at=_tz.now()) if source_id else 0
+            if n:
+                tracker_svc.run_extraction_async(source_id, tr.id)
+                ok, msg = True, "已重新排队抽取。"
+            else:
+                ok, msg = False, "请先确认记录存在、材料均已入库且记录未在抽取中。"
         elif action == "cell_edit":
             from .tracker_query import cell as tracker_cell
 
@@ -989,7 +1101,8 @@ def tracker_view(request, slug):
                         n = TrackerRow.objects.filter(
                             pk=row.pk, tracker=tr, status=TrackerRow.Status.DONE,
                             updated_at=row.updated_at, values=row.values,
-                        ).update(values=values)
+                        ).update(values=values, field_sources=(row.field_sources if current_cell == value else
+                                                              {**row.field_sources, field: None}))
                         if n:
                             ok, msg = True, "单元格已更新。"
                             response_data = {"row_id": row.pk, "field": field,
@@ -1087,7 +1200,7 @@ def tracker_view(request, slug):
 
         smap = dict(TrackerRow.Status.choices)
 
-        for r in tr.rows.select_related("document").order_by("-created_at","-pk"):
+        for r in scoped_rows.select_related("document", "item").order_by("-created_at","-pk"):
             if kb.table_query and any(isinstance(r.values.get(label), str) and len(r.values[label]) > 32767
                                       for label in displayed_fields):
                 return JsonResponse({"ok": False, "message": "单元格超过 Excel 的 32767 字符上限，无法完整导出为 XLSX；完整原值已保留，请下载原始文件。"}, status=400)
@@ -1118,24 +1231,22 @@ def tracker_view(request, slug):
         resp["Content-Disposition"] = f'attachment; filename="tracker-{slug}.xlsx"'
         return resp
 
-    done_doc_ids = list(tr.rows.filter(status=TrackerRow.Status.DONE)
-                        .values_list("document_id", flat=True))
-    field_labels = displayed_fields
-    # 追跟表可能上千行（每行还要渲染字段 chip、明细行与确认弹窗 JSON），
-    # 整表输出是几 MB 的 HTML，浏览器解析/展开/轮询刷新都卡 → 服务端分页。
-    # Excel 导出不受影响（上面那个分支本来就是全量）。
-    from django.core.paginator import Paginator
-    try:
-        per_page = int(request.GET.get("per") or _TRACKER_PER_PAGE)
-    except (TypeError, ValueError):
-        per_page = _TRACKER_PER_PAGE
-    if per_page not in _TRACKER_PER_PAGE_CHOICES:
-        per_page = _TRACKER_PER_PAGE
-    paginator = Paginator(tr.rows.select_related("document")
-                          .order_by("-created_at", "-pk"), per_page)
-    page_obj = paginator.get_page(request.GET.get("page"))
+    return _tracker_page(request, kb, tr, docs_qs, scoped_rows, displayed_fields, can_manage)
+
+
+def _tracker_stamp(status, updated_at):
+    return f"{status}/{updated_at.isoformat()}"
+
+
+def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
+    from .models import TrackerRow
+
     rows = []
-    for r in page_obj.object_list:
+    for r in records:
+        from .tracker_evidence import field_links
+        members = {str(d.pk): d for d in r.item.documents.all()} if r.item_id else {}
+        old_links = field_links(r.field_sources, members, field_labels)
+        new_links = field_links(r.proposed_sources, members, field_labels)
         cells = [r.values.get(k, "") for k in field_labels]
         proposed = [r.proposed_values.get(k, "") for k in field_labels]
         # 卡片式字段 chip：标签+值成对，跳过空值；待确认行里与登记值不同的
@@ -1144,43 +1255,182 @@ def tracker_view(request, slug):
         for k, v, pv in zip(field_labels, cells, proposed):
             changed = (r.status == TrackerRow.Status.PROPOSED
                        and pv and pv != v)
-            pairs.append({"label": k, "value": v or pv, "changed": changed})
+            pair = {"label": k, "value": v or pv, "changed": changed}
+            links = old_links.get(k) if v else new_links.get(k)
+            if links:
+                pair["links"] = links
+            pairs.append(pair)
         rows.append({
             "id": r.id,
+            "stamp": _tracker_stamp(r.status, r.updated_at),
             "doc_name": r.record_name,
+            "sources": r.item.documents.all() if r.item_id else [],
+            "can_append": bool(can_add_sources and not r.feed_id and not r.source_row
+                               and (r.item_id or (r.document_id and not r.document.tracker_item_id))),
             "is_feed": bool(r.feed_id),
             "status": r.status,
             "error": r.error,
             "updated_at": r.updated_at,
             "pairs": pairs,
-            "stale": not kb.table_query and r.schema_version < tr.schema_version,
+            "needs_sources": bool(r.item_id and r.values and not r.field_sources),
+            "stale": not kb.table_query and r.schema_version < tracker.schema_version,
             # 确认弹窗数据（HTML 属性内联 JSON，autoescape 处理引号）
-            "payload": _json_dumps({"row": r.id, "doc": r.record_name,
+            "payload": json.dumps({"row": r.id, "doc": r.record_name,
                                     "fields": field_labels,
-                                    "old": cells, "new": proposed}),
+                                    "old": cells, "new": proposed, "updated_at": r.updated_at.isoformat(), "old_sources": old_links,
+                                    "new_sources": new_links}, ensure_ascii=False),
         })
-    return render(request, "kb/tracker.html", {
-        "kb": kb,
-        "tracker": tr,
-        "displayed_fields": displayed_fields,
-        "rows": rows,
-        "can_manage": can_manage,
-        # 趋势分析不跑模型（只是表内已完成采集行的 DB 聚合），能看追跟表就能用；
-        # 判定不能采样 rows（分页后那只是当页），要直接问库。
-        "show_analysis": not kb.feeds.exists() and (kb.category == "business" or tr.rows.filter(feed__isnull=False).exists()),
-        "fields_text": "\n".join(f["label"] for f in tr.fields),
-        "total_rows": paginator.count,
-        "page_obj": page_obj,
-        "paginator": paginator,
-        "page_numbers": _page_numbers(page_obj),
-        "per_page": per_page,
-        "per_page_choices": _TRACKER_PER_PAGE_CHOICES,
-        # 其余额外参数（如 ?xlsx）在页码间原样保留；per 与 page 各自重建。
-        "page_query": _qs_without(request, "page"),
-        "per_query": _qs_without(request, "page", "per"),
-        "completed_n": docs_qs.filter(status=Document.Status.COMPLETED).count(),
-        "missing_n": docs_qs.filter(status=Document.Status.COMPLETED)
-                            .exclude(id__in=done_doc_ids).count(),
+    return rows
+
+
+def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
+    from hashlib import blake2s
+    from django.core.cache import cache
+    from django.core.paginator import Paginator
+    from django.template.loader import render_to_string
+    from . import access
+    from .models import TrackerRow
+    from .tracker_items import accepts_items
+
+    polling = request.GET.get("updates") == "1"
+    try:
+        per_page = int(request.GET.get("per") or _TRACKER_PER_PAGE)
+    except ValueError:
+        per_page = _TRACKER_PER_PAGE
+    if per_page not in _TRACKER_PER_PAGE_CHOICES:
+        per_page = _TRACKER_PER_PAGE
+    from .tracker_items import status_summary, status_filters
+
+    counts, _ = status_summary(scoped_rows)
+    selected = request.GET.get("status", "all")
+    if selected not in status_filters:
+        raise Http404("记录状态无效")
+    filtered = scoped_rows.filter(status__in=status_filters[selected]) if selected != "all" else scoped_rows
+    focus_id = request.GET.get("record", "")
+    if focus_id:
+        if not focus_id.isascii() or not focus_id.isdecimal() or len(focus_id) > 18:
+            raise Http404("记录不存在")
+        filtered = filtered.filter(pk=int(focus_id))
+        if not filtered.exists():
+            raise Http404("记录不存在")
+    ordered = filtered.order_by("-created_at", "-pk")
+    paginator = Paginator(ordered.values_list("pk", "status", "updated_at"), per_page)
+    page = paginator.get_page(request.GET.get("page"))
+    states = list(page.object_list)
+    versions = {str(pk): _tracker_stamp(status, stamp) for pk, status, stamp in states}
+    ids = list(versions)
+    processing = any(status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING) for _, status, _ in states)
+    processing = processing or bool(counts["processing"] and not focus_id)
+    if not processing and tracker.enabled and tracker.fields:
+        processing = docs.filter(status__in=[Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING]).exists()
+
+    has_feeds = kb.feeds.exists()
+    show_analysis = not has_feeds and (kb.category == "business" or tracker.rows.filter(feed__isnull=False).exists())
+    can_contribute = not can_manage and access.uploadable_kbs(request.user).filter(pk=kb.pk).exists()
+    has_upload_form = kb.category != "business" or not has_feeds or kb.feeds.filter(adapter_spec__ingest_mode="documents").exists()
+    can_submit = tracker.enabled and (can_manage or can_contribute) and has_upload_form
+    can_add_sources = can_manage and accepts_items(kb, tracker, has_feeds=has_feeds)
+    layout_fields = (ids, paginator.count, page.number, per_page, fields, tracker.schema_version,
+                     tracker.enabled, can_manage, can_contribute, can_add_sources, can_submit, show_analysis, selected, focus_id)
+    layout_key = blake2s(repr(layout_fields).encode(), digest_size=12).hexdigest()
+    state_key = blake2s(repr(versions).encode(), digest_size=12).hexdigest()
+    cursor = f"{layout_key}.{state_key}"
+    prior = request.GET.get("cursor", "")
+    cache_prefix = f"tracker-page:{request.user.pk}:{kb.pk}:"
+    cache.set(cache_prefix + cursor, versions, timeout=300)
+    layout = not polling or not re.fullmatch(layout_key + r"\.[0-9a-f]{24}", prior)
+    update = {"cursor": cursor, "processing": processing, "counts": counts}
+    # Manual cell edits preserve collection time for trend analysis. Re-read the
+    # committed row even when its extraction stamp is unchanged.
+    forced = set(request.GET.get("rows", "").split(",")) if polling else set()
+    wanted = ids
+    if not layout:
+        previous = versions if prior == cursor else cache.get(cache_prefix + prior)
+        if previous is None:
+            # Another worker or an expired cache: let the browser compare row stamps.
+            # It will request only the rows that differ from its own DOM.
+            update["versions"] = versions
+        wanted = [key for key in ids if key in forced or (previous is not None and previous.get(key) != versions[key])]
+        if not wanted:
+            return JsonResponse(update, headers={"Cache-Control": "private, no-store"})
+
+    sources = docs.only("pk", "tracker_item_id", "original_name", "status").order_by("created_at", "pk")
+    records = (ordered.filter(pk__in=wanted).select_related("document", "item")
+               .defer("document__md_content", "document__html_content")
+               .prefetch_related(Prefetch("item__documents", queryset=sources)))
+    rows = _tracker_row_data(records, kb, tracker, fields, can_add_sources)
+    done = scoped_rows.filter(status=TrackerRow.Status.DONE)
+    completed = docs.filter(status=Document.Status.COMPLETED)
+    done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)).values("id")
+    missing = completed.exclude(id__in=done_doc_ids).count()
+    context = {"kb": kb, "tracker": tracker, "displayed_fields": fields, "rows": rows,
+               "can_contribute": can_contribute, "can_manage": can_manage, "show_analysis": show_analysis,
+               "missing_n": missing, "total_rows": paginator.count, "can_submit": can_submit,
+               "status_counts": counts, "selected_status": selected, "focus_row": focus_id}
+    if layout:
+        context.update(page_obj=page, paginator=paginator, page_numbers=_page_numbers(page),
+                       per_page=per_page, per_page_choices=_TRACKER_PER_PAGE_CHOICES,
+                       page_query=_qs_without(request, "page", "updates", "cursor", "rows"),
+                       per_query=_qs_without(request, "page", "per", "updates", "cursor", "rows"),
+                       completed_n=completed.count())
+    if polling:
+        template = "kb/_tracker_records.html" if layout else "kb/_tracker_rows.html"
+        update["records_html" if layout else "rows_html"] = render_to_string(template, context, request=request)
+        update.update(changed=wanted, missing=missing, total=paginator.count)
+        if len(rows) != len(wanted):
+            update.update(cursor="", processing=True)
+        return JsonResponse(update, headers={"Cache-Control": "private, no-store"})
+    context.update(tracker_cursor=cursor, processing=processing,
+                   fields_text="\n".join(f["label"] for f in tracker.fields))
+    return render(request, "kb/tracker.html", context)
+
+
+
+def _document_poll_delta(request, kb, versions, kind):
+    from django.core.cache import cache
+    stream, _, revision = request.GET.get("cursor", "").partition(".")
+    if not re.fullmatch(r"[a-f0-9]{32}", stream):
+        stream = uuid.uuid4().hex
+    cache_key = f"doc-poll:{kind}:{request.user.pk}:{kb.pk}:{stream}"
+    previous = cache.get(cache_key)
+    incremental = bool(previous and previous[0] == revision)
+    old = previous[1] if incremental else {}
+    changed = [key for key, value in versions.items() if old.get(key) != value]
+    next_revision = uuid.uuid4().hex
+    cache.set(cache_key, (next_revision, versions), timeout=90)
+    delta = {"cursor": f"{stream}.{next_revision}", "incremental": incremental,
+             "removed": list(old.keys() - versions.keys())}
+    if kind == "list":
+        delta["order"] = list(versions) if not incremental or list(old) != list(versions) else []
+    return delta, changed
+
+
+def _document_list_status(request, kb, docs, feed_owned_child_ids):
+    from django.template.loader import render_to_string
+    from . import access
+    from .document_list import document_entries, entry_versions, list_needs_poll, load_updated_entries
+
+    entries = document_entries(kb, docs, metadata_only=True)
+    can_manage = access.can_manage_kb(request.user, kb)
+    versions = entry_versions(entries, feed_owned_child_ids, can_manage)
+    delta, changed = _document_poll_delta(request, kb, versions, "list")
+    rows = ""
+    needs_refresh = False
+    if changed:
+        updated = list(load_updated_entries(kb, docs, [entries[key] for key in changed]))
+        # A source can disappear between the status query and loading its row.
+        needs_refresh = len(updated) != len(changed)
+        if needs_refresh:
+            delta["cursor"] = ""
+        rows = render_to_string("kb/_document_rows.html", {
+            "kb": kb, "can_manage": can_manage, "feed_owned_child_ids": feed_owned_child_ids,
+            "document_entries": updated,
+        }, request=request)
+    _, chunks = kb.aggregate_counts()
+    return JsonResponse({
+        **delta, "rows_html": rows,
+        "processing": needs_refresh or list_needs_poll(kb, entries), "kb_description": kb.description,
+        "list_count": len(entries), "chunk_count": chunks,
     })
 
 
@@ -1192,21 +1442,25 @@ def doc_status_api(request, slug):
     文件夹则跨其所有子库扁平返回（用户只看到文档，不感知子库）。
     """
     from . import access as kb_access
-    # status → progress 百分比映射
-    PROGRESS_MAP = {
-        "pending": 0, "ocr": 25, "indexing": 75,
-        "completed": 100, "failed": 100,
-    }
+    from .ingestion import document_progress
     kb = get_object_or_404(KnowledgeBase, slug=slug)
     if not kb_access.kb_accessible(request.user, kb):
         raise Http404("知识库不存在")
-    def document_progress(doc):
-        if doc.status == "indexing":
-            match = re.search(r"正在向量化 (\d+)/(\d+)", doc.stage_detail or "")
-            if match and int(match[2]):
-                return min(95, 30 + int(65 * int(match[1]) / int(match[2])))
-        return PROGRESS_MAP.get(doc.status, 0)
     feed_owned_child_ids = _feed_owned_child_ids(kb, request.user)
+    docs = _scope_docs(kb, request.user)
+    if request.GET.get("listing") == "1":
+        return _document_list_status(request, kb, docs, feed_owned_child_ids)
+    docs = docs.defer("html_content")
+    if kb.purpose != KnowledgeBase.Purpose.GALLERY:
+        docs = docs.defer("md_content")
+    delta = {}
+    if request.GET.get("poll") == "1":
+        versions = {str(pk): (stamp, status, child_id in feed_owned_child_ids) for pk, stamp, status, child_id
+                    in docs.order_by().values_list("pk", "updated_at", "status", "kb_id")}
+        delta, changed = _document_poll_delta(request, kb, versions, "v1")
+        delta["processing"] = any(v[1] in ("pending", "ocr", "indexing") for v in versions.values())
+        if delta["incremental"]:
+            docs = docs.filter(pk__in=changed)
     docs_data = [
         {
             "id": str(d.id),
@@ -1220,13 +1474,13 @@ def doc_status_api(request, slug):
             "error": d.error_msg[:100] if d.error_msg else "",
             "desc": d.description or "",
             "feed_owned": d.kb_id in feed_owned_child_ids,
+            "preview_url": d.gallery_preview_url if kb.purpose == KnowledgeBase.Purpose.GALLERY else "",
         }
-        for d in _scope_docs(kb,request.user)
+        for d in docs
     ]
-    kb.refresh_from_db()
     docs_total, chunks_total = kb.aggregate_counts()
     return JsonResponse({
-        "docs": docs_data,
+        **delta, "docs": docs_data,
         "doc_count": docs_total,
         "chunk_count": chunks_total,
     })
@@ -1234,7 +1488,7 @@ def doc_status_api(request, slug):
 
 @login_required
 def doc_image(request, doc_id, name):
-    """文档图片（MinerU 提取的插图）。
+    """文档图片（OvisOCR3 提取的插图）。
 
     刻意不走 media/ 静态服务：这里做与查看页一致的部门级访问控制，
     防止跨部门文档图片被直接 URL 枚举。文件名是内容哈希，可长缓存。
@@ -1271,24 +1525,58 @@ def document_html(request, doc_id):
     - 部门过滤：所属库不可访问 → 404（不泄露存在性）。
     """
     from . import access as kb_access
-    doc = get_object_or_404(Document, id=doc_id)
+    doc = get_object_or_404(Document.objects.select_related("kb"), id=doc_id)
     if not kb_access.kb_accessible(request.user, doc.kb):
         raise Http404("文档不存在")
     if not doc.html_content and doc.md_content:
         from .pipeline import build_doc_html
         build_doc_html(doc)
-    doc.refresh_from_db()
+        doc.refresh_from_db()
+    reader_kb = doc.kb
+    source_item = None
+    source_documents = []
+    ask_record = None
+    if doc.tracker_item_id:
+        from .models import TrackerItem
+        from .tracker_items import library_items
+        item = TrackerItem.objects.select_related("tracker__kb").filter(pk=doc.tracker_item_id).first()
+        if item and kb_access.kb_accessible(request.user, item.tracker.kb):
+            scope = _scope_docs(item.tracker.kb, request.user)
+            allowed = library_items(item.tracker.kb, scope).filter(pk=item.pk)
+            sources = list(scope.filter(tracker_item_id__in=allowed.values("pk"))
+                           .only("original_name", "file_type", "status", "description").order_by("created_at", "pk"))
+            if any(source.pk == doc.pk for source in sources):
+                ask_record = getattr(item, "row", None)
+                if len(sources) > 1:
+                    reader_kb, source_item, source_documents = item.tracker.kb, item, sources
+    else:
+        ask_record = doc.tracker_rows.filter(source_row__isnull=True, feed__isnull=True,
+                                             tracker__enabled=True).select_related("tracker__kb").first()
+    if ask_record and not (kb_access.kb_accessible(request.user, ask_record.tracker.kb)
+                           and (ask_record.tracker.enabled or kb_access.can_manage_kb(request.user, ask_record.tracker.kb))):
+        ask_record = None
     # 支持多个 ?h= 参数：每个是待高亮的文本片段（来源出处点击后携带）。
     # 限量防滥用（≤12 个 × ≤160 字符，与前端 slice(0,12) 对齐）；
     # 模板用 |json_script 渲染（XSS 安全，勿改回 |safe + json.dumps）。
     highlights = [h.strip()[:160] for h in request.GET.getlist("h") if h.strip()][:12]
+    if highlights:
+        from .team import record_source_visit
+        record_source_visit(request.user, doc)
     from .pipeline import mount_doc_images, rewrite_img_srcs
     html_body = mount_doc_images(rewrite_img_srcs(doc.html_content or "", doc.id))
     # 原文对照（只有 PDF 有）：右侧渲染原页，正文里插页码锚点，点正文跳到所在页
     page_count = _pdf_page_count(doc)
+    layout_version = ""
     if page_count:
         from .doc_pages import annotate_document
-        html_body = annotate_document(doc, html_body)
+        from .ocr_geometry import layout_revision
+        layout_version = layout_revision(doc.id, doc.file.path)
+        html_body = annotate_document(doc, html_body, layout_version)
+    from .document_outline import document_index, reader_target
+    index = document_index(doc) if html_body else {"nodes": [], "units": [], "revision": ""}
+    target = reader_target(index, request.GET)
+    if target is not None:
+        highlights = [target["quote"]] if target.get("quote") else []
     feed_record=None
     if doc.kb.slug.startswith('syncitem-'):
         from .models import FeedRecord
@@ -1296,9 +1584,16 @@ def document_html(request, doc_id):
     return render(request, "kb/document_html.html", {
         'feed_record':feed_record,
         "doc": doc,
+        "reader_kb": reader_kb,
+        "source_item": source_item,
+        "source_documents": source_documents,
+        "ask_record": ask_record,
         "html_body": html_body,
+        "outline_nodes": index["nodes"],
+        "passage_target": target,
         "highlights": highlights,
         "page_count": page_count,
+        "layout_version": layout_version,
     })
 
 
@@ -1325,6 +1620,33 @@ def _pdf_page_count(doc):
     except (OSError, PdfError) as exc:
         _log_render_failure("读原文页数", exc, doc=doc.id)
         return None
+
+
+@login_required
+@require_POST
+def document_page_boxes(request, doc_id, number):
+    from . import access as kb_access
+    from .ocr_geometry import resolve_page_boxes
+    from .ovisocr import ParseError
+    from .pdf_pages import PdfError
+    doc = get_object_or_404(Document.objects.select_related("kb"), id=doc_id)
+    if not kb_access.kb_accessible(request.user, doc.kb):
+        raise Http404("文档不存在")
+    path = _pdf_file(doc)
+    if path is None:
+        raise Http404("原文不可用")
+    revision = request.headers.get("X-Layout-Revision", "")
+    try:
+        boxes = resolve_page_boxes(doc.id, path, number, revision)
+    except IndexError:
+        raise Http404("页码超出原文范围")
+    except ValueError:
+        return JsonResponse({"error": "source_changed"}, status=409)
+    except (OSError, PdfError, ParseError):
+        return JsonResponse({"error": "layout_unavailable"}, status=503)
+    response = JsonResponse({"revision": revision, "boxes": boxes})
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @login_required
@@ -1379,7 +1701,7 @@ def evidence_preview(request, chunk_id):
     """
     from . import access as kb_access
     from .models import ChunkProvenance
-    from .provenance import get_chunk_text
+    from .provenance import get_chunk_text, valid_bbox
 
     prov = (ChunkProvenance.objects.select_related("document", "document__kb")
             .filter(chunk_id=chunk_id).first())
@@ -1405,7 +1727,8 @@ def evidence_preview(request, chunk_id):
         "blocks": prov.blocks,
         "source_pages": sorted({b["page"] for b in prov.blocks
                                 if isinstance(b, dict) and type(b.get("page")) is int}),
-        "location_precision": "region",
+        "location_precision": "region" if any(valid_bbox(b.get("bbox")) for b in prov.blocks
+                                              if isinstance(b, dict)) else "page",
         "has_pdf": has_pdf,
         "quote": get_chunk_text(prov.kb_slug, prov.chunk_id)[:800],
     })
@@ -1528,6 +1851,8 @@ def document_slices(request, doc_id):
             "no": rank, "section": ch["section"] or "正文",
             "marked": marked, "snippet": snip, "hit_count": len(hits),
         })
+    from .team import record_source_visit
+    record_source_visit(request.user, doc)
     return render(request, "kb/slices.html", {
         "doc": doc,
         "slices": slices,
@@ -1556,11 +1881,13 @@ def ask(request):
     import re
     active=request.GET.get('conv','')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',active):active=''
+    from .chat_scope import resolve
+    scope = resolve(request.user, request.GET.get("scope_kb"), request.GET.get("scope_row"))
     embedded=request.GET.get('embed')=='1'
     response=render(request, "kb/ask.html" if embedded else "kb/assistant.html", {
         "pyodide_index_url": settings.PYODIDE_INDEX_URL,
         "conversations": conversations,
-        "active_thread": active,
+        "active_thread": active, "initial_scope": scope.public() if scope else None,
         "chat_embedded":embedded,"assistant_auto_open":not embedded,"assistant_thread":active,
     })
     response['X-Frame-Options']='SAMEORIGIN'
@@ -1648,7 +1975,10 @@ async def chat_stream(request):
     from .agent import run_agent_stream
     from .config import llm_settings, retrieval_settings
 
-    message = (request.POST.get("message") or "").strip()
+    import time
+    requested_at = time.monotonic()
+    typed_message = (request.POST.get("message") or "").strip()
+    message = typed_message
     thread_id = request.POST.get("thread_id") or ""
     uploads = request.FILES.getlist("files")
     if not message and uploads:
@@ -1660,6 +1990,13 @@ async def chat_stream(request):
         return HttpResponse("missing 'thread_id'", status=400)
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', thread_id):
         return JsonResponse({"message": "会话标识无效，请新建对话后重试。"}, status=400)
+
+    from .personal_memory import apply_teaching, parse_teaching, resolve_teaching
+    from .db_retry import retry_on_db_lock
+    candidate = parse_teaching(message)
+    if uploads and candidate and not candidate.alias_change and candidate.action not in ("address", "forget_address"):
+        candidate = None
+    english = getattr(request, "LANGUAGE_CODE", "").startswith("en")
 
     # 在同步上下文里一次性解析配置 + 取/建会话（避免在 async 生成器中访问数据库）
     from django.db import transaction, IntegrityError
@@ -1676,32 +2013,58 @@ async def chat_stream(request):
     def _prepare():
         from . import access as kb_access
 
+        from .chat_scope import ChatScope, resolve
+        requested_scope = resolve(request.user, request.POST.get("scope_kb"), request.POST.get("scope_row"))
         user_depts = kb_access.user_departments(request.user)
-        # A general chat has no assigned KB. Only an explicit manual overview
-        # may preload that named document; it never becomes a conversation default.
+        # Retrieval scope comes from an explicit choice when the thread is created.
         from .manual_overview import is_manual_overview
-        overview_kb=_route_kb_by_question(message,request.user) if is_manual_overview(message) else None
         # 首条消息 → 创建会话；标题取消息前 30 字
         conv, created = Conversation.objects.get_or_create(
             thread_id=thread_id,
             defaults={
                 "user": request.user,
-                "kb": None,
+                "kb": requested_scope.kb if requested_scope else None,
+                "scope_row": requested_scope.row if requested_scope else None,
+                "scope_kind": ("record" if requested_scope.row else "kb") if requested_scope else "",
                 "title": message[:30],
             },
         )
         # 安全：会话必须属于当前用户
         if conv.user_id != request.user.id:
             return None, None, False, "forbidden"
-        # Existing chats keep their old access guard, without using that KB
-        # as a search target or exposing it as a default in the model prompt.
+        # A legacy authorization-only KB never implicitly scopes retrieval.
         if not kb_access.conversation_accessible(request.user,conv):
             return None, None, False, "forbidden"
+        scope = ChatScope(conv.kb, conv.scope_row) if conv.scope_kind else None
+        if requested_scope and (not scope or scope.kb.pk != requested_scope.kb.pk or
+                                conv.scope_row_id != (requested_scope.row.pk if requested_scope.row else None)):
+            raise ValueError("请新建对话以切换查询范围。")
         from .answer_tasks import ACTIVE, reconcile
         reconcile(list(conv.messages.filter(completion_status__in=ACTIVE)))
         if conv.messages.filter(completion_status__in=ACTIVE).exists():
             return conv, None, False, "answer active"
-        from .publication import visible_citations
+        instruction = resolve_teaching(conv, candidate)
+        question = instruction.question if instruction and instruction.question else message
+        receipt = ""
+        if instruction:
+            user_message = Message.objects.create(conversation=conv, role=Message.Role.USER,
+                                                  content=message, memory_command=True)
+            receipt = apply_teaching(user_message, instruction, english=english)
+            if not instruction.question and not uploads:
+                Message.objects.create(conversation=conv, role=Message.Role.AI, content=receipt,
+                                       completion_status="complete")
+                conv.save(update_fields=["updated_at"])
+                return conv, {"memory_reply": receipt, "user_message_id": user_message.pk}, created, None
+            if uploads and not instruction.question:
+                question = "Please review the attached files."
+
+        overview_kb = None
+        if is_manual_overview(question):
+            if not scope:
+                overview_kb = _route_kb_by_question(question, request.user)
+            elif not scope.row:
+                overview_kb = scope.kb
+        from .answer_tasks import service_limits
         current_llm = llm_settings()
         from .chat_attachments import prepare_uploads, save_attachments, attachment_info, validate_conversation_context
         prepared_uploads = prepare_uploads(uploads, vision=bool(current_llm.get("vision"))) if uploads else []
@@ -1709,22 +2072,41 @@ async def chat_stream(request):
         from .history import conversation_history
         conversation_context, published_history = conversation_history(
             conv, request.user, enhanced=current_llm.get("qa_enhance", False))
-        # 记录用户消息
-        user_message = Message.objects.create(conversation=conv, role=Message.Role.USER, content=message)
+        if not instruction:
+            user_message = Message.objects.create(conversation=conv, role=Message.Role.USER, content=message)
         if prepared_uploads:
             saved_uploads.extend(save_attachments(user_message, prepared_uploads))
-        conv.save(update_fields=["updated_at"])  # 刷新排序
+        conv.save(update_fields=["updated_at"])
         answer = Message.objects.create(conversation=conv, role=Message.Role.AI, content="", completion_status="queued")
-        # All tools enforce the same current-user allowlist; no KB is preselected.
-        allowed_slugs = sorted(kb_access.accessible_doc_slugs(request.user))
+        # A scope is immutable for a thread. Discard old tool results if a
+        # supporting file left the selected record while the chat was closed.
+        allowed_slugs = sorted(scope.slugs(request.user) if scope else kb_access.accessible_doc_slugs(request.user))
+        record_members = []
+        if scope and scope.row:
+            record_members = sorted(str(pk) for pk in scope.documents(request.user).values_list("pk", flat=True))
+            previous = (conv.agent_context or {}).get("record_members", [])
+            if not set(previous).issubset(record_members):
+                conversation_context = {}
+        if scope and not conversation_context:
+            published_history = []
         cfg = {
+            "record_members": record_members,
             "conversation_id": str(conv.pk),
             "allowed_kb_slugs": allowed_slugs,
+            "search_scope": scope.public() if scope else None,
             "answer_id": answer.pk,
             "llm": current_llm,
+            "answer_services": service_limits(current_llm),
             "published_history": published_history,
             "conversation_context": conversation_context,
             "user_id": request.user.id,
+            "use_personal_memory": True,
+            "memory_input": question if typed_message and (not instruction or instruction.question) else "",
+            "memory_english": english,
+            "recent_memory_ids": (conv.agent_context.get("taught_alias_ids", []) +
+                                  conv.agent_context.get("recent_personal_memories", []) if isinstance(conv.agent_context, dict) else []),
+            "memory_receipt": receipt,
+            "question": question,
             "top_k": retrieval_settings()["top_k"],
             "department": user_depts,
             "overview_kb_slug":overview_kb.slug if overview_kb else "",
@@ -1735,7 +2117,8 @@ async def chat_stream(request):
         return conv, cfg, created, None
 
     try:
-        prepared = await sync_to_async(_prepare)()
+        prepare = retry_on_db_lock(base_delay=.04, message="个人记忆正在更新，请稍后重试。")(_prepare) if candidate and not uploads else _prepare
+        prepared = await sync_to_async(prepare)()
     except IntegrityError:
         cleanup_uploads()
         return JsonResponse({"message": "该会话已有回答任务，请等待或停止后再提问。"}, status=409)
@@ -1753,47 +2136,72 @@ async def chat_stream(request):
 
     full_thread = conv.thread_id  # 会话的稳定 thread_id（直接用作 checkpointer key）
 
+    async def memory_events():
+        yield "event: attachments\ndata: " + json.dumps({"message_id": agent_config["user_message_id"], "attachments": []}) + "\n\n"
+        yield "event: token\ndata: " + json.dumps({"text": agent_config["memory_reply"]}, ensure_ascii=False) + "\n\n"
+        yield 'event: citations\ndata: {"citations":[],"replace":true}\n\n'
+        yield "event: done\ndata: {}\n\n"
+
     async def event_stream():
         from .streaming import bounded_events
         ai_chunks = []
         turn_citations = []
         turn_verify = None
+        has_answer_text = False
         failed = False
         complete = False
         import asyncio
         import time
+        first_token_ms = None
         last_save = 0
         failure_reason = ""
         finalized = False
         async def save_snapshot():
             text = "".join(ai_chunks).strip()
+            if agent_config["memory_receipt"]:
+                text = (agent_config["memory_receipt"] + "\n\n" + text).rstrip()
+            @retry_on_db_lock(base_delay=.04, message="回答记录正在更新，请稍后重试。")
             @transaction.atomic
             def persist():
+                next_context = agent_config.get("next_context") or {}
+                if next_context and agent_config["record_members"]:
+                    next_context["record_members"] = agent_config["record_members"]
                 Message.objects.filter(pk=agent_config["answer_id"]).update(
-                    content=text, citations=turn_citations,
+                    content=text, citations=turn_citations, first_token_ms=first_token_ms,
                     failure_reason="" if complete else failure_reason[:500],
                     completion_status=("complete" if complete else "incomplete") if finalized else "running",
                     verified=bool(complete and agent_config["llm"].get("qa_enhance") and turn_verify and turn_verify.get("ok")),
+                    personal_memory_refs=({**next_context.get("personal_memory_refs", {}),
+                                           **agent_config.get("written_memory_refs", {}),
+                                           **agent_config.get("superseded_memory_refs", {})} if complete else {}),
                 )
-                if complete and agent_config.get("next_context"):
+                if complete and next_context:
                     Conversation.objects.filter(pk=conv.pk, user_id=request.user.pk).update(
-                        agent_context=agent_config["next_context"])
+                        agent_context=next_context)
             await sync_to_async(persist)()
         try:
             yield "event: attachments\ndata: " + json.dumps({
                 "message_id": agent_config["user_message_id"],
                 "attachments": agent_config["attachment_info"],
             }, ensure_ascii=False) + "\n\n"
+            if agent_config["memory_receipt"]:
+                receipt = agent_config["memory_receipt"] + "\n\n"
+                yield "event: token\ndata: " + json.dumps({"text": receipt}, ensure_ascii=False) + "\n\n"
             from contextlib import aclosing
             async with aclosing(bounded_events(run_agent_stream(
-                message, full_thread, "", agent_config,
+                agent_config["question"], full_thread, "", agent_config,
             ), timeout=settings.QA_TURN_TIMEOUT)) as events:
                 async for event_type, payload in events:
                     if event_type == "error":
                         failed = True
                         failure_reason = payload.get("message") or "问答服务返回错误。"
                     elif event_type == "token":
-                        ai_chunks.append(payload.get("text", ""))
+                        text = payload.get("text", "")
+                        if text.strip() and not payload.get("memory_receipt"):
+                            has_answer_text = True
+                        if first_token_ms is None and text.strip():
+                            first_token_ms = round((time.monotonic() - requested_at) * 1000)
+                        ai_chunks.append(text)
                     elif event_type == "citations":
                         from .publication import citation_key
                         merged = {} if payload.get('replace') else {citation_key(c): c for c in turn_citations}
@@ -1806,7 +2214,8 @@ async def chat_stream(request):
                         last_save = time.monotonic()
                     yield f"event: {event_type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
             finalized = True
-            complete = not failed and bool("".join(ai_chunks).strip())
+            saved_only = (agent_config.get("written_memory_refs") or agent_config.get("memory_maintained")) and agent_config.get("next_context")
+            complete = not failed and (has_answer_text or bool(saved_only))
             verification_failed = turn_verify is not None and not turn_verify.get("ok")
             # An explicit verified-export request can enable verification during
             # a normal turn. Its outcome matters even when the site flag is off.
@@ -1839,11 +2248,14 @@ async def chat_stream(request):
             import logging
             logging.getLogger(__name__).info("Answer ended thread=%s complete=%s chars=%s reason=%s", full_thread, complete, sum(map(len, ai_chunks)), failure_reason)
             await asyncio.shield(save_snapshot())
-        yield "event: done\ndata: {}\n\n"
 
     from .answer_tasks import start
-    run = start(agent_config["answer_id"], event_stream)
-    resp = StreamingHttpResponse(run.subscribe(), content_type="text/event-stream")
+    if "memory_reply" in agent_config:
+        events = memory_events()
+    else:
+        run = start(agent_config["answer_id"], event_stream, agent_config.pop("answer_services"))
+        events = run.subscribe()
+    resp = StreamingHttpResponse(events, content_type="text/event-stream")
     resp["Cache-Control"] = "no-cache"
     resp["X-Accel-Buffering"] = "no"
     return resp
@@ -1873,12 +2285,16 @@ def conversation_messages(request, thread_id):
         if msg["role"] == Message.Role.AI and msg["citations"] and not visible_citations(msg["citations"], request.user):
             msg["content"] = "此回答的来源已不可访问或已变化，请重新检索。"
             msg["citations"] = []
+    from .history import mark_legacy_visuals
+    mark_legacy_visuals(msgs, conv.agent_context)
     from .citation_numbers import annotate_citations, visible_kb_names
     citation_names = visible_kb_names([citation for msg in msgs for citation in msg['citations']], request.user)
     for msg in msgs:
         if msg['role'] == Message.Role.AI and msg['citations']:
             annotate_citations(msg['citations'], kb_names=citation_names, display_only=True)
-    return JsonResponse({"thread_id": conv.thread_id, "title": conv.title,
+    from .chat_scope import ChatScope
+    scope = ChatScope(conv.kb, conv.scope_row).public() if conv.scope_kind else None
+    return JsonResponse({"thread_id": conv.thread_id, "title": conv.title, "search_scope": scope,
                          "kb_slug": "", "messages": msgs,
                          "active_answer": ({"id": active.pk, **(state(active.pk) or {})} if active else None)})
 
@@ -2157,59 +2573,6 @@ def asset_lookup(request):
 
 
 # ------------------------------------------------------------------
-# 检查项提取（自动筛选文档中的检查内容）
-# ------------------------------------------------------------------
-@login_required
-def inspection_list(request):
-    """检查项总览页：列出所有已完成文档，可选择文档查看提取的检查项。
-
-    GET → 渲染文档列表（按用户部门过滤：通用 ∪ 本部门）。
-    GET ?doc=<uuid> → AJAX 返回该文档提取的检查项 JSON（同受部门过滤）。
-    """
-    from . import access as kb_access
-    from .models import Document
-
-    doc_id = request.GET.get("doc", "").strip()
-    is_ajax = (request.headers.get("x-requested-with") == "XMLHttpRequest"
-               or "application/json" in (request.META.get("HTTP_ACCEPT") or ""))
-    docs_qs = kb_access.accessible_docs(request.user)
-
-    # 指定文档 → 提取检查项并返回
-    if doc_id:
-        doc = get_object_or_404(docs_qs, id=doc_id)
-        from .inspection import extract_inspection_items
-        items = extract_inspection_items(doc.md_content or "", doc.original_name)
-        if is_ajax:
-            return JsonResponse({
-                "doc_id": str(doc.id),
-                "doc_name": doc.original_name,
-                "kb_name": doc.kb.name if doc.kb else "",
-                "items": items,
-                "total": len(items),
-            })
-        # 非 AJAX：渲染带数据的页面
-        return render(request, "kb/inspection.html", {
-            "doc": doc,
-            "items": items,
-            "total": len(items),
-            "docs": docs_qs.only("id", "original_name", "kb__name"),
-        })
-
-    # 无指定文档：渲染文档选择页
-    docs = (
-        docs_qs
-        .only("id", "original_name", "kb__name", "chunk_count")
-        .order_by("-updated_at")
-    )
-    return render(request, "kb/inspection.html", {
-        "docs": docs,
-        "doc": None,
-        "items": [],
-        "total": 0,
-    })
-
-
-# ------------------------------------------------------------------
 # 原骨架 index（保留，重定向到 ask）
 # ------------------------------------------------------------------
 @login_required
@@ -2227,6 +2590,7 @@ _CONFIG_FIELDS = [
     ("llm_api_key", "llm_api_key", "password", "LLM_API_KEY"),
     ("llm_model", "llm_model", "text", "LLM_MODEL"),
     ("llm_temperature", "llm_temperature", "float", "LLM_TEMPERATURE"),
+    ("llm_concurrency", "llm_concurrency", "int", "LLM_MAX_CONCURRENT_ANSWERS"),
     ("llm_vision", "llm_vision", "bool", "LLM_VISION"),
     ("qa_enhance", "qa_enhance", "bool", "QA_ENHANCE"),
     ("embedding_base_url", "embedding_base_url", "text", "EMBEDDING_BASE_URL"),
@@ -2236,10 +2600,9 @@ _CONFIG_FIELDS = [
     ("kb_chunk_size", "kb_chunk_size", "int", "KB_CHUNK_SIZE"),
     ("kb_chunk_overlap", "kb_chunk_overlap", "int", "KB_CHUNK_OVERLAP"),
     ("kb_top_k", "kb_top_k", "int", "KB_TOP_K"),
-    ("mineru_api_base", "mineru_api_base", "text", "MINERU_API_BASE"),
-    ("mineru_api_key", "mineru_api_key", "password", "MINERU_API_KEY"),
-    ("mineru_backend", "mineru_backend", "text", "MINERU_BACKEND"),
-    ("mineru_lang", "mineru_lang", "text", "MINERU_LANG"),
+    ("ocr_api_base", "ocr_api_base", "text", "OVISOCR_API_BASE"),
+    ("ocr_api_key", "ocr_api_key", "password", "OVISOCR_API_KEY"),
+    ("ocr_model", "ocr_model", "text", "OVISOCR_MODEL"),
     ("rerank_enabled", "rerank_enabled", "bool", ""),
     ("rerank_base_url", "rerank_base_url", "text", "RERANK_BASE_URL"),
     ("rerank_api_key", "rerank_api_key", "password", "RERANK_API_KEY"),
@@ -2328,12 +2691,23 @@ def site_settings(request):
             "llm": cfg_mod.llm_settings(),
             "embedding": cfg_mod.embedding_settings(),
             "retrieval": cfg_mod.retrieval_settings(),
-            "mineru": cfg_mod.mineru_settings(),
+            "ocr": cfg_mod.ocr_settings(),
             "rerank": cfg_mod.rerank_settings(),
         }
 
     if request.method == "POST":
         action = request.POST.get("action", "save")
+
+        if request.POST.get("llm_concurrency") and action in {"save", "preset_save"}:
+            try:
+                if not 1 <= int(request.POST["llm_concurrency"]) <= 2147483647:
+                    raise ValueError
+            except ValueError:
+                message = "同时回答数必须是有效的正整数。"
+                if is_ajax:
+                    return _json_response(False, message)
+                messages.error(request, message)
+                return redirect("kb:settings")
 
         if action == "all_remote_toggle":
             value = request.POST.get("enabled")
@@ -2406,6 +2780,8 @@ def site_settings(request):
                 messages.error(request, msg); return redirect("kb:settings")
             fields = PRESET_CATEGORIES.get(preset.category, [])
             cfg.apply(preset.data, fields)
+            if preset.category == "llm" and "llm_concurrency" not in preset.data:
+                cfg.llm_concurrency = None  # Older endpoint presets use the deployment default.
             setattr(cfg, f"active_preset_{preset.category}", preset.name)
             cfg.save()
             msg = f"已切换到配置「{preset.name}」（下一次请求即生效）。"
@@ -2454,7 +2830,7 @@ def site_settings(request):
         "llm": cfg_mod.llm_settings(),
         "embedding": cfg_mod.embedding_settings(),
         "retrieval": cfg_mod.retrieval_settings(),
-        "mineru": cfg_mod.mineru_settings(),
+        "ocr": cfg_mod.ocr_settings(),
         "rerank": cfg_mod.rerank_settings(),
     }
     placeholders = {env: getattr(dj_settings, env, "") for _f, _m, _t, env in _CONFIG_FIELDS}
@@ -2465,7 +2841,7 @@ def site_settings(request):
         presets_by_cat[p.category].append(p)
     # 每分类当前激活配置的 id（下拉切换 + 删除当前配置按钮用）
     active_pid = {}
-    for _cat in ("llm", "embedding", "retrieval", "mineru", "rerank"):
+    for _cat in ("llm", "embedding", "retrieval", "ocr", "rerank"):
         _name = getattr(cfg, f"active_preset_{_cat}")
         _p = (ConfigPreset.objects.filter(category=_cat, name=_name)
               .values_list("id", flat=True).first()) if _name else None
@@ -2480,7 +2856,7 @@ def site_settings(request):
                 "llm": cfg.active_preset_llm,
                 "embedding": cfg.active_preset_embedding,
                 "retrieval": cfg.active_preset_retrieval,
-                "mineru": cfg.active_preset_mineru,
+                "ocr": cfg.active_preset_ocr,
                 "rerank": cfg.active_preset_rerank,
             },
         },
@@ -2491,7 +2867,7 @@ def site_settings(request):
             "llm": cfg.active_preset_llm,
             "embedding": cfg.active_preset_embedding,
             "retrieval": cfg.active_preset_retrieval,
-            "mineru": cfg.active_preset_mineru,
+            "ocr": cfg.active_preset_ocr,
             "rerank": cfg.active_preset_rerank,
         },
         "active_pid": active_pid,
@@ -2512,6 +2888,8 @@ def _apply_form_to_cfg(cfg, post, category: str = ""):
     for form_name, model_field, ftype, _env in _CONFIG_FIELDS:
         if allowed is not None and model_field not in allowed:
             continue
+        if model_field == "llm_concurrency" and form_name not in post:
+            continue  # Clients predating the concurrency setting.
         if ftype == "bool":  # checkbox：勾选=任意真值，未勾选=缺省
             setattr(cfg, model_field, bool((post.get(form_name) or "").strip()))
             continue
@@ -2542,7 +2920,7 @@ def settings_test(request):
 
     target = (request.POST.get("target") or "").strip()
     results = {}
-    if target not in ("", "all", "llm", "embedding", "mineru", "rerank"):
+    if target not in ("", "all", "llm", "embedding", "ocr", "rerank"):
         return JsonResponse({"error": "未知测试目标"}, status=400)
 
     def _headers(api_key):
@@ -2620,15 +2998,13 @@ def settings_test(request):
             status = getattr(getattr(e, "response", None), "status_code", None)
             return {"ok": False, "status": status, "detail": "调用失败：" + str(e)[:160]}
 
-    def _ping_mineru(base_url, api_key):
-        # 只探根 /health 不够：3.x 也有 /health，却撑不起 4.x 的解析协议。
-        # 读服务端版本号，顺带把将要使用的协议（4.0 File API / 4.1 Tasks API）报出来。
-        from .pipeline import mineru_probe
-        return mineru_probe(base_url, api_key)
+    def _ping_ocr(base_url, api_key, model):
+        from .ocr_client import probe
+        return probe(base_url, api_key, model)
 
     llm = cfg_mod.llm_settings()
     emb = cfg_mod.embedding_settings()
-    mineru = cfg_mod.mineru_settings()
+    ocr = cfg_mod.ocr_settings()
 
     if target in ("", "all", "llm"):
         results["llm"] = _ping_llm(llm["base_url"], llm["api_key"], llm["model"])
@@ -2636,8 +3012,8 @@ def settings_test(request):
         results["embedding"] = _ping_embedding(
             emb["base_url"], emb["api_key"], emb["model"],
         )
-    if target in ("", "all", "mineru"):
-        results["mineru"] = _ping_mineru(mineru["api_base"], mineru["api_key"])
+    if target in ("", "all", "ocr"):
+        results["ocr"] = _ping_ocr(ocr["api_base"], ocr["api_key"], ocr["model"])
     if target in ("", "all", "rerank"):
         # 用已保存配置做「相关 vs 无关」对照测试（sanity_check 只读配置）
         from .rerank import sanity_check
@@ -2657,8 +3033,10 @@ def home(request):
 
     from .models import Document, KnowledgeBase
     from . import access
+    from .team import home_libraries
     visible=KnowledgeBase.objects.filter(access.kb_q(request.user) if request.user.is_authenticated else access.shared_q())
     return render(request, "home.html", {
+        "home_libraries": home_libraries(request.user),
         "kb_count": visible.filter(is_folder=True).count(),
         "doc_count": Document.objects.filter(kb__in=visible,status=Document.Status.COMPLETED).count(),
         "chunk_count": visible.filter(is_folder=False)

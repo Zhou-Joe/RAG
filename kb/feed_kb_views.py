@@ -19,6 +19,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
+from .tracker_items import item_name_expression, visible_items, accepts_items
 from . import access
 from .active_fields import visible_fields
 from .models import Document, FeedRun, KbTracker, KnowledgeBase, KnowledgeFeed, TrackerRow
@@ -99,16 +100,17 @@ def feed_data(request, slug):
 @login_required
 @require_GET
 def tracker_data(request, slug):
-    """Browse approved manual tracksheet rows visible in this knowledge base."""
+    """Browse visible tracker rows. Clients can opt into status filters and progress updates."""
     from .views import _scope_docs
 
     kb = get_object_or_404(KnowledgeBase, slug=slug)
     if not access.kb_accessible(request.user, kb):
         raise Http404("知识库不存在")
     tracker = KbTracker.objects.filter(kb=kb).first()
-    if tracker is None or not tracker.fields or not (tracker.enabled or access.can_manage_kb(request.user, kb)):
+    if not (tracker and (tracker.enabled or access.can_manage_kb(request.user, kb)) and tracker.has_fields_or_items):
         raise Http404("追踪表不存在")
-    scope = Q(tracker=tracker, feed__isnull=True, document__in=_scope_docs(kb, request.user))
+    docs = _scope_docs(kb, request.user)
+    scope = Q(tracker=tracker, feed__isnull=True) & (Q(document__in=docs) | visible_items(docs))
     # Append-mode document feeds retain completed old versions as superseded
     # documents. Only the trend needs their past snapshots; the record list
     # and ordinary aggregation continue to show current documents.
@@ -120,8 +122,22 @@ def tracker_data(request, slug):
           document__kb__feed_record__feed__adapter_spec__ingest_mode="documents")
         & access.visible_q(request.user, "document__kb__")
     )
-    return _record_data(request, kb, tracker, scope, scope, {"scope": "history"},
-                        trend_scope=scope | historical)
+    common = {"scope": "history"}
+    if not kb.table_query and request.GET.get("kind") == "progress":
+        from .tracker_items import status_summary
+        counts, revision = status_summary(TrackerRow.objects.filter(scope))
+        return JsonResponse({"status_counts": counts, "status_revision": revision},
+                            headers={"Cache-Control": "private, no-store"})
+    if not kb.table_query and request.GET.get("kind", "rows") in ("rows", "record") and "status" in request.GET:
+        from .tracker_items import status_summary, status_filters
+        status = request.GET["status"]
+        if status not in status_filters:
+            return JsonResponse({"ok": False, "message": "记录状态无效"}, status=400)
+        common["record_status"] = status
+        if request.GET.get("kind", "rows") == "rows":
+            common["status_counts"], common["status_revision"] = status_summary(TrackerRow.objects.filter(scope))
+    return _record_data(request, kb, tracker, scope, scope, common,
+                        trend_scope=scope | historical, include_records_without_fields=not tracker.fields)
 
 
 def _analysis_zone(name):
@@ -204,7 +220,7 @@ def _analysis_options(request, tracker, scope, fields, first, last, zone, data_s
     values = []
     if object_field:
         expression = (Cast(F("external_id"), TextField()) if object_field == "$source_id" else
-                      Cast(F("document__original_name"), TextField()) if object_field == "$document_name" else
+                      item_name_expression() if object_field == "$document_name" else
                       Cast(TrackerText(object_field, "values"), TextField()))
         choices = rows.order_by().annotate(option_value=expression).annotate(
             option_length=Length("option_value"),
@@ -229,7 +245,7 @@ def _analysis_options(request, tracker, scope, fields, first, last, zone, data_s
 
 
 def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend_timezone=None,
-                 trend_scope=None):
+                 trend_scope=None, include_records_without_fields=False):
     """Shared read-only paging and aggregation for feed and manual tracksheets."""
     slug = kb.slug
     zone = _analysis_zone(trend_timezone or settings.TIME_ZONE)
@@ -283,9 +299,28 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
                 raise ValueError
         except (TypeError, ValueError):
             return JsonResponse({"ok": False, "message": "记录编号无效。"}, status=400)
-        row = get_object_or_404(TrackerRow.objects.filter(record_scope), pk=row_id,
-                                tracker=tracker, status=TrackerRow.Status.DONE)
-        response = JsonResponse({"ok": True, "row_id": row.pk, "source_id": row.external_id,
+        from .tracker_items import status_filters
+        row = get_object_or_404(TrackerRow.objects.filter(record_scope), pk=row_id, tracker=tracker,
+                                status__in=status_filters[common.get("record_status", "done")])
+        from django.urls import reverse
+        from .tracker_evidence import field_links
+        members = ({str(d.pk): d for d in row.item.documents.only("pk", "original_name").order_by("created_at", "pk")}
+                   if row.item_id else {})
+        sources = [{"name": d.original_name, "url": reverse("kb:document_html", args=[d.pk])} for d in members.values()]
+        field_sources = field_links(row.field_sources, members, fields)
+        append_url = ""
+        if (not row.feed_id and row.source_row is None and access.can_manage_kb(request.user, kb)
+                and accepts_items(kb, tracker) and (row.item_id or (row.document_id and not row.document.tracker_item_id))):
+            append_url = reverse("kb:manage_detail", args=[kb.slug]) + f"?append_to={row.pk}#uploadForm"
+        review = None
+        if row.status == TrackerRow.Status.PROPOSED and access.can_manage_kb(request.user, kb):
+            review = {"row": row.pk, "doc": row.record_name, "fields": fields,
+                      "old": [row.values.get(key, "") for key in fields],
+                      "new": [row.proposed_values.get(key, "") for key in fields], "updated_at": row.updated_at.isoformat(),
+                      "old_sources": field_sources,
+                      "new_sources": field_links(row.proposed_sources, members, fields)}
+        response = JsonResponse({"ok": True, "row_id": row.pk, "source_id": row.external_id, "review": review,
+                                 "sources": sources, "field_sources": field_sources, "append_url": append_url,
                                  "source_sheet": row.source_sheet, "source_row": row.source_row,
                                  "values": {key: cell(row.values[key], 2000) for key in fields if key in row.values}})
         response["Cache-Control"] = "private, no-store"
@@ -306,11 +341,15 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         "range_from": first.isoformat() if first else None,
         "range_to": last.isoformat() if last else None,
     }
-    if not fields:
+    if not fields and not include_records_without_fields:
         common.update({"kind": "tracker_summary" if kind == "summary" else kind,
                        "total_matched": 0, "total_groups": 0, "rows": [], "groups": [], "has_more": False})
         return _analysis_response(request, kb, common)
 
+    record_status = common.get("record_status", "done")
+    if record_status == "processing":
+        row_scope &= Q(status__in=[TrackerRow.Status.RUNNING, TrackerRow.Status.PENDING])
+        record_status = "all"
     query = TrackerQuery(lambda library: library.pk == kb.pk,
                          row_scope=analysis_scope if kind == "summary" and request.GET.get("scope") == "history"
                          else row_scope)
@@ -324,7 +363,7 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         if kind == "rows":
             result = query.lookup(kb_slug=slug, query=search, filters=filters,
                                   columns=fields[column_offset:column_offset + 12], limit=25, offset=offset,
-                                  cell_chars=2000, cap=250000)
+                                  cell_chars=2000, cap=250000, status=record_status)
         else:
             group = request.GET.get("group", "")
             operation = request.GET.get("op", "count")
@@ -534,8 +573,7 @@ def _trend_data(request, tracker, record_scope, fields, first, last, timezone_na
         rows = rows.filter(external_id__in=objects).annotate(
             trend_object=Cast(F("external_id"), TextField()))
     elif object_field == "$document_name":
-        rows = rows.filter(document__original_name__in=objects).annotate(
-            trend_object=Cast(F("document__original_name"), TextField()))
+        rows = rows.annotate(trend_object=item_name_expression()).filter(trend_object__in=objects)
     else:
         rows = rows.annotate(trend_object=Cast(TrackerText(object_field, "values"), TextField()))
         rows = rows.filter(trend_object__in=objects)

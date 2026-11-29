@@ -30,6 +30,9 @@
     font-size:13px;font-weight:500;border-radius:8px;padding:9px 16px;flex-shrink:0}
   .home-alt{margin-top:14px;font-size:13px;color:var(--mute)}
   .home-alt a{color:var(--brand);font-weight:500}
+  .home-libraries{display:grid;gap:10px;margin:18px 0}
+  .home-library{padding:10px 14px;background:var(--surface);border:1px solid var(--rule);border-radius:10px}
+  .home-library a{color:var(--brand)}.home-library ul{margin:6px 0 0;padding-inline-start:20px}
   /* 真实数据统计条 */
   .home-stats{display:flex;gap:0;margin-top:40px;border-top:1px solid var(--rule-soft)}
   .home-stats .st{flex:1;padding:18px 4px 0;min-width:0}
@@ -145,6 +148,14 @@
           <input id="homeQ" type="text" maxlength="500" aria-label="问题">
           <button class="go" type="submit">提问</button>
         </form>
+        {% if home_libraries %}<nav class="home-libraries" aria-label="团队知识库">
+          {% for library in home_libraries %}<div class="home-library">
+            <a href="{% url 'kb:manage_detail' library.slug %}" translate="no"><strong>{{ library.name }}</strong></a>
+            {% if library.home_questions %}<ul>{% for starter in library.home_questions %}<li>
+              <a translate="no" href="{% url 'kb:document_html' starter.document_id %}?h={{ starter.excerpt|urlencode:"" }}">{{ starter.question }}</a>
+            </li>{% endfor %}</ul>{% endif %}
+          </div>{% endfor %}
+        </nav>{% endif %}
         <div class="home-alt">完整会话与历史，去 <a href="{{ APP_BASE_PATH }}/kb/ask/">检索</a> · 管理文档，去 <a href="{{ APP_BASE_PATH }}/kb/manage/">知识库中心</a></div>
       </div>
       <div class="home-stats">
@@ -188,7 +199,8 @@
 (function(){
   const input = document.getElementById('homeQ');
   if (!input) return;
-  const TIPS = ['无损检测国标对焊缝超声检测有哪些要求？', '今天上海迪士尼乐园各项目几点开放？',
+  const teamQuestions = Array.from(document.querySelectorAll('.home-library li a'), link => link.textContent.trim());
+  const TIPS = teamQuestions.length ? teamQuestions : ['无损检测国标对焊缝超声检测有哪些要求？', '今天上海迪士尼乐园各项目几点开放？',
     '未来三天的天气适合户外项目运营吗？', 'maintenance manual 里液压系统多久保养一次？'];
   const STILL = '输入问题，回车即问';
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) { input.placeholder = FOSI18n.t(TIPS[0]); return; }
@@ -241,7 +253,7 @@
         row.appendChild(bubble); log.appendChild(row);
       });
       if (busy) {
-        const status = document.createElement('div'); status.textContent = (data.active_answer.stage || '后台生成中') + '…'; log.appendChild(status);
+        const status = document.createElement('div'); status.textContent = FOSI18n.t(data.active_answer.stage || '后台生成中') + '…'; log.appendChild(status);
         const stop = document.createElement('button'); stop.type = 'button'; stop.textContent = '停止回答';
         stop.onclick = async () => { stop.disabled = true; try { await FosAnswerRecovery.stop(threadId, csrf()); } catch(error) { status.textContent = error.message; stop.disabled = false; } };
         log.appendChild(stop);
@@ -348,7 +360,7 @@
               progress.className = 'tool-status';
               toolArea.appendChild(progress); toolRows.progress = progress;
             }
-            toolRows.progress.textContent = (payload.stage || '处理中') + ' · ' + (payload.elapsed || 0) + ' 秒';
+            toolRows.progress.textContent = FOSI18n.t(payload.stage || '处理中') + ' · ' + (payload.elapsed || 0) + ' 秒';
           } else if (etype === 'token') {
             if (firstToken) { firstToken = false; answerEl.classList.remove('thinking');
               Object.values(toolRows).forEach(markDone); }
@@ -373,7 +385,7 @@
           } else if (etype === 'tool_end') {
             markDone(toolRows[payload.run_id]);
           } else if (etype === 'citations') {
-            cites = cites.concat(payload.citations || []);
+            cites = (payload.replace ? [] : cites).concat(payload.citations || []);
           }
           log.scrollTop = log.scrollHeight;
       }});
@@ -400,7 +412,7 @@
           let name = (c.source || '文档').replace(/\.[^.]+$/, '');
           a.textContent = name.slice(0, 22);
           row.appendChild(a);
-          (c.images || []).forEach((u, idx) => {
+          (c.show_visuals === false ? [] : c.images || []).forEach((u, idx) => {
             const ia = document.createElement('a');
             ia.className = 'cite-img-link';
             ia.href = u;

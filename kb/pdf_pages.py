@@ -15,6 +15,7 @@ import math
 from pathlib import Path
 import re
 import threading
+import unicodedata
 
 import pypdfium2 as pdfium
 
@@ -97,6 +98,18 @@ class PdfPages:
         with _PDFIUM_LOCK:
             return len(self._pdf)
 
+    @_pdfium_errors
+    @_locked
+    def bookmarks(self) -> list[tuple[int, int, str]]:
+        """Return physical (one-based) pages and levels while the PDFium lock is held."""
+        entries = []
+        for mark in self._pdf.get_toc():
+            dest = mark.get_dest()
+            index = dest.get_index() if dest else None
+            if index is not None and 0 <= index < len(self._pdf):
+                entries.append((index + 1, mark.level + 1, mark.get_title()))
+        return entries
+
     def _page(self, number: int):
         with _PDFIUM_LOCK:
             if not 0 <= number < len(self._pdf):
@@ -137,6 +150,41 @@ class PdfPages:
             textpage = page.get_textpage()
             try:
                 return _NONCHARACTER.sub("", _NEWLINE.sub("\n", textpage.get_text_range()))
+            finally:
+                textpage.close()
+        finally:
+            page.close()
+
+    @_pdfium_errors
+    @_locked
+    def text_boxes(self, number: int, labels: list[str]) -> list[list[float] | None]:
+        """Locate unique literal text on the visible PDF page. Coordinates follow render()."""
+        page = self._page(number)
+        try:
+            textpage = page.get_textpage()
+            try:
+                chars, indices = [], []
+                for index in range(textpage.count_chars()):
+                    char = chr(pdfium.raw.FPDFText_GetUnicode(textpage, index))
+                    key = _box_text(char)
+                    chars.extend(key)
+                    indices.extend([index] * len(key))
+                stream = "".join(chars)
+                crop, rotation, size = page.get_cropbox(), page.get_rotation(), page.get_size()
+                result = []
+                for label in labels:
+                    key = _box_text(label)
+                    start = stream.find(key)
+                    if len(key) < 2 or start < 0 or stream.find(key, start + 1) >= 0:
+                        result.append(None)
+                        continue
+                    boxes = [textpage.get_charbox(i) for i in dict.fromkeys(indices[start:start + len(key)])]
+                    left = min(b[0] for b in boxes) - 1
+                    bottom = min(b[1] for b in boxes) - 1
+                    right = max(b[2] for b in boxes) + 1
+                    top = max(b[3] for b in boxes) + 1
+                    result.append(_normalize((left, bottom, right, top), crop, rotation, size))
+                return result
             finally:
                 textpage.close()
         finally:
@@ -193,6 +241,12 @@ class _Char:
 
 
 _SPACE = _Char(" ", (0, 0, 0, 0), (0, 0, 0, 0), 0.0)
+
+
+def _box_text(text: str) -> str:
+    # Keep decimal points, signs and measurement units significant. PDFium can
+    # insert spaces and newlines between glyphs that OCR reads as one line.
+    return "".join(unicodedata.normalize("NFKC", ch).casefold() for ch in text if not ch.isspace())
 
 
 def _compact_text(textpage) -> tuple[list[int], str]:

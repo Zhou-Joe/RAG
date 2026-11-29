@@ -2,6 +2,7 @@
 (function (root) {
   'use strict';
   const toolNames = {
+    search_personal_memory:'Search personal memory',save_personal_memory:'Update personal memory',
     list_knowledge_bases:'List knowledge bases',kb_relationships:'Inspect knowledge base connections',kb_graph_search:'Search verified facts',
     kb_search:'Search knowledge bases',kb_read_chunks:'Read source passages',kb_select_evidence:'Select supporting evidence',kb_show_value:'Display answer card',kb_image_search:'Find images',
     kb_fetch_doc:'Read document content',kb_neighbor_chunk:'Read adjacent passages',tracker_preview:'Preview tracker',tracker_lookup:'Search tracker records',tracker_show_value:'Display answer card',

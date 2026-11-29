@@ -108,8 +108,15 @@ def visible_kb_names(citations, user):
 def numbered_evidence(evidence, citations):
     """Only the verifier copy gets numbers; provenance snapshots remain untouched."""
     numbers = {source_key(item): item.get('citation_number') for item in citations if source_key(item)}
-    return [dict(item, citation_number=numbers[source_key(item)])
-            if source_key(item) in numbers else item for item in evidence]
+    hidden = {(source_key(c), c.get('result_digest')) for c in citations if c.get('show_visuals') is False}
+    result = []
+    for item in evidence:
+        key = source_key(item)
+        entry = dict(item, citation_number=numbers[key]) if key in numbers else item
+        if (item.get('chart') or item.get('value_cards')) and (key, item.get('result_digest')) in hidden:
+            entry = dict(entry, show_visuals=False)
+        result.append(entry)
+    return result
 
 
 def citation_marker_issues(answer, citations):

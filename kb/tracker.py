@@ -15,12 +15,24 @@ import logging
 import re
 import threading
 
+from django.db import transaction
+
+from .db_retry import retry_on_db_lock
+
 log = logging.getLogger(__name__)
 
 # 送入 LLM 的正文上限：定检/财务类报告的关键信息集中在头部与表格，
 # 12k 字符足够覆盖；超出部分截断（也可在字段提示里要求只看某章节）。
 _MAX_CONTENT_CHARS = 24000
 _MAX_CELL_CHARS = 2000
+
+
+_OMISSION = "\n\n……（中间内容过长已省略）……\n\n"
+
+
+def _excerpt_lengths(limit):
+    head = int(limit * 0.58)
+    return head, limit - head
 
 
 def _md_head_tail(md: str, limit: int = _MAX_CONTENT_CHARS) -> str:
@@ -34,15 +46,14 @@ def _md_head_tail(md: str, limit: int = _MAX_CONTENT_CHARS) -> str:
     md = md or ""
     if len(md) <= limit:
         return md
-    head = int(limit * 0.58)
-    tail = limit - head
-    return md[:head] + "\n\n……（中间内容过长已省略）……\n\n" + md[-tail:]
+    head, tail = _excerpt_lengths(limit)
+    return md[:head] + _OMISSION + md[-tail:]
 _LLM_TIMEOUT = 600  # 本地 LLM（LM Studio）prefill 慢，超时给足
 
 
 def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
                             instruction: str = "",
-                            prior_values: dict | None = None) -> str:
+                            prior_values: dict | None = None, *, sourced: bool = False) -> str:
     """构建抽取提示词（模块函数，便于单测）。
 
     prior_values：该文档此前已登记的旧值（重试时传入）。LLM 被要求
@@ -51,7 +62,7 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
     """
     field_lines = "\n".join(f"- {f['label']}：{f.get('hint', '')}".rstrip("：")
                             for f in fields)
-    tpl = f"""你是资料登记助手。下面是知识库「{kb_name}」中新入库的一份文档全文。
+    tpl = f"""你是资料登记助手。请根据以下材料为知识库「{kb_name}」登记一条记录。
 请从文档中提取以下追踪字段，并只输出一个 JSON 对象（不要输出任何其它文字）：
 
 {field_lines}
@@ -70,6 +81,8 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
                 "支持不同值时才改动，不确定时一律沿用旧值。\n")
     if instruction.strip():
         tpl += f"5. 补充要求：{instruction.strip()}\n"
+    if sourced:
+        return tpl + "\n所选原文片段：\n" + md_content
     tpl += f"""
 
 只输出 JSON，形如：{json.dumps({f["label"]: "" for f in fields}, ensure_ascii=False)}
@@ -102,11 +115,13 @@ def _llm_invoke(prompt: str) -> str:
         from langchain_openai import ChatOpenAI
         from .config import llm_settings
 
+        from .personal_chat import chat_clients, routing_active
         cfg = llm_settings()
         llm = ChatOpenAI(
             model=cfg["model"],
             api_key=cfg["api_key"] or "local-no-key",
             base_url=cfg["base_url"],
+            **(chat_clients() if routing_active() else {}),
             temperature=0,
             timeout=_LLM_TIMEOUT,
             max_retries=0,  # 默认 2 次重试会把最坏时长拖到 3×600s，超过卡死回收的 20 分钟窗
@@ -119,6 +134,30 @@ _LLM_SEMAPHORE = threading.Semaphore(2)
 
 
 def run_extraction(doc_id, tracker_id=None) -> bool:
+    from .personal_services import document_routes, has_scope, snapshot, use_routes
+    from .models import Document
+    routes = snapshot() if has_scope() else document_routes(doc_id)
+    if routes:
+        item_id = Document.objects.filter(pk=doc_id).values_list("tracker_item_id", flat=True).first()
+        if item_id and len(set(Document.objects.filter(tracker_item_id=item_id)
+                               .order_by().values_list("uploaded_by_id", flat=True).distinct()[:2])) > 1:
+            routes = {}
+    with use_routes(routes):
+        return _run_extraction(doc_id, tracker_id)
+
+
+_retry_tracker_write = retry_on_db_lock(base_delay=0.1, message="追踪表写入繁忙，请重试此记录。")
+
+
+@_retry_tracker_write
+def _mark_extraction_failed(rows, error):
+    from django.utils import timezone
+    from .models import TrackerRow
+    rows.update(status=TrackerRow.Status.FAILED, error=str(error)[:280], updated_at=timezone.now())
+
+
+@_retry_tracker_write
+def _run_extraction(doc_id, tracker_id=None) -> bool:
     """对一份文档执行抽取（幂等入口）。返回是否成功改到 done。
 
     条件 UPDATE 认领：仅当行处于 pending/failed 时置 running，
@@ -139,7 +178,7 @@ def run_extraction(doc_id, tracker_id=None) -> bool:
         return (current_doc.status == Document.Status.SUPERSEDED
                 and record.feed.write_mode == "append")
 
-    doc = Document.objects.select_related("kb", "kb__parent").filter(id=doc_id).first()
+    doc = Document.objects.select_related("kb", "kb__parent").defer("md_content", "html_content").filter(id=doc_id).first()
     if doc is None:
         return False
     from .spreadsheet_rows import is_table_query_kb
@@ -148,41 +187,69 @@ def run_extraction(doc_id, tracker_id=None) -> bool:
     record = FeedRecord.objects.select_related("feed").filter(kb_id=doc.kb_id).first()
     if not extraction_allowed(doc, record):
         return False
-    if tracker_id is not None:
-        tracker = KbTracker.objects.filter(id=tracker_id).first()
-    else:
-        # 自动钩子：按“就近且启用”解析归属表——子库启用中的 tracker 优先，
-        # 停用的不遮蔽（父文件夹表可覆盖其文档），与补录的过滤语义一致
-        tracker = None
-        for cand in (getattr(doc.kb, "tracker", None),
-                     getattr(doc.kb.parent, "tracker", None)):
-            if cand is not None and cand.enabled and cand.fields:
-                tracker = cand
-                break
-    if tracker is None:
-        return False
+    if not doc.tracker_item_id:
+        if tracker_id is not None:
+            tracker = KbTracker.objects.filter(id=tracker_id).first()
+        else:
+            # Individual documents use the nearest enabled tracker with extraction fields.
+            candidates = (getattr(doc.kb, "tracker", None), getattr(doc.kb.parent, "tracker", None))
+            tracker = next((t for t in candidates if t and t.enabled and t.fields), None)
+        if tracker is None:
+            return False
 
-    row, _created = TrackerRow.objects.get_or_create(
-        tracker=tracker, document=doc,
-        defaults={"status": TrackerRow.Status.PENDING},
-    )
+    from django.db import transaction
     from django.utils import timezone as _tz
-    # updated_at 必须随认领刷新：否则补录翻出的旧失败行（updated_at 可能是
-    # 几天前）会被页面 GET 的 20 分钟回收逻辑当场误杀（在抽却被标"中断"）
-    claimed = TrackerRow.objects.filter(
-        id=row.id, status__in=[TrackerRow.Status.PENDING, TrackerRow.Status.FAILED],
-    ).update(status=TrackerRow.Status.RUNNING, error="", updated_at=_tz.now())
-    if not claimed:
-        return False  # 已有进行中的抽取
-
+    with transaction.atomic():
+        # A single-file row may have been promoted while the hook was waiting.
+        if not Document.objects.filter(pk=doc.pk, tracker_item_id=doc.tracker_item_id).exists():
+            return False
+        if doc.tracker_item_id:
+            tracker = KbTracker.objects.select_for_update().filter(items__pk=doc.tracker_item_id, enabled=True).first()
+            if tracker is None or (tracker_id is not None and tracker.pk != tracker_id):
+                return False
+            members = Document.objects.filter(tracker_item_id=doc.tracker_item_id)
+            if members.exclude(status=Document.Status.COMPLETED).exists():
+                failed = members.filter(status=Document.Status.FAILED).only("tracker_item_id", "original_name").first()
+                if failed:
+                    from .tracker_items import source_failed
+                    source_failed(failed)
+                return False
+            identity = {"item_id": doc.tracker_item_id}
+        else:
+            identity = {"document": doc}
+        row, _ = TrackerRow.objects.get_or_create(tracker=tracker, **identity)
+        started = _tz.now()
+        pending = TrackerRow.objects.filter(
+            pk=row.pk, status__in=[TrackerRow.Status.PENDING, TrackerRow.Status.FAILED],
+        )
+        if doc.tracker_item_id and not tracker.fields:
+            # The record already contains its name and sources. Nothing needs model extraction.
+            return bool(pending.update(status=TrackerRow.Status.DONE, schema_version=tracker.schema_version,
+                                       proposed_values={}, proposed_sources={}, error="", updated_at=started))
+        claimed = pending.update(status=TrackerRow.Status.RUNNING, error="", updated_at=started)
+        if not claimed:
+            return False
+    active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, item_id=doc.tracker_item_id)
+    if doc.tracker_item_id:
+        active = active.filter(updated_at=started)
     # 重试场景：把旧值带进提示词（保旧优先），差异走人工确认
     prior = dict(row.values) if row.values else None
 
     try:
-        prompt = build_extraction_prompt(
-            doc.kb.name, tracker.fields, doc.md_content or "",
-            tracker.instruction, prior_values=prior)
-        data = parse_llm_json(_llm_invoke(prompt))
+        name, instruction = doc.kb.name, tracker.instruction
+        field_sources = {}
+        if doc.tracker_item_id:
+            from .tracker_evidence import extract_cells, extraction_instructions, select_passages
+            item = doc.tracker_item
+            selected = select_passages(item, tracker.fields, _MAX_CONTENT_CHARS,
+                                       lambda request: parse_llm_json(_llm_invoke(request)))
+            content = "".join(p.render() for p in selected.values())
+            instruction += " " + extraction_instructions(item.name)
+            prompt = build_extraction_prompt(tracker.kb.name, tracker.fields, content, instruction, prior, sourced=True)
+            data, field_sources = extract_cells(parse_llm_json(_llm_invoke(prompt)), tracker.fields, selected, prior)
+        else:
+            prompt = build_extraction_prompt(name, tracker.fields, doc.md_content or "", instruction, prior)
+            data = parse_llm_json(_llm_invoke(prompt))
         values = {}
         for f in tracker.fields:
             v = data.get(f["label"])
@@ -196,49 +263,106 @@ def run_extraction(doc_id, tracker_id=None) -> bool:
 
         # 终态写入均为 compare-and-set：仅当行仍处于 running（本次认领未被
         # 抢走）才落库，防止并发写入方互相覆盖（输家静默放弃）。
-        from django.db import transaction
-        from django.utils import timezone as _tz
-        with transaction.atomic():
+        # A transient lock here retries only this transaction, using the same model result.
+        @_retry_tracker_write
+        @transaction.atomic
+        def save_result():
             # Serialize the terminal write with document-version publication.
             # Otherwise an old AI call can recreate an upsert row after its
             # document was replaced while the model was still responding.
-            current_doc = Document.objects.get(pk=doc.pk)
+            current_doc = Document.objects.only("pk", "status").get(pk=doc.pk)
             record = (FeedRecord.objects.select_for_update().select_related("feed")
                       .filter(kb_id=doc.kb_id).first())
             if not extraction_allowed(current_doc, record):
-                TrackerRow.objects.filter(id=row.id, status=TrackerRow.Status.RUNNING).delete()
+                active.delete()
                 return False
+            # A retained manual correction has no machine-attributed source. Preserve
+            # that distinction across retries, even if a model repeats the same value.
+            for key, value in values.items():
+                if prior and value == prior.get(key) and key in row.field_sources:
+                    if row.field_sources[key] is None or key not in field_sources:
+                        field_sources[key] = row.field_sources[key]
             if prior and any(values[k] != (prior.get(k) or "") for k in values):
-                n = TrackerRow.objects.filter(id=row.id, status=TrackerRow.Status.RUNNING).update(
-                    proposed_values=values, status=TrackerRow.Status.PROPOSED,
+                n = active.update(
+                    proposed_values=values, proposed_sources=field_sources, status=TrackerRow.Status.PROPOSED,
                     error="", updated_at=_tz.now())
                 return bool(n)
-            n = TrackerRow.objects.filter(id=row.id, status=TrackerRow.Status.RUNNING).update(
-                values=values, proposed_values={},
+            n = active.update(
+                values=values, field_sources=field_sources, proposed_values={}, proposed_sources={},
                 status=TrackerRow.Status.DONE,
                 schema_version=tracker.schema_version,
                 error="", updated_at=_tz.now())
             return bool(n)
+
+        return save_result()
     except Exception as e:  # noqa: BLE001 —— 失败要落到行上可见可重试
-        from django.utils import timezone as _tz
-        TrackerRow.objects.filter(
-            id=row.id, status=TrackerRow.Status.RUNNING).update(
-            status=TrackerRow.Status.FAILED, error=str(e)[:280],
-            updated_at=_tz.now())
+        _mark_extraction_failed(active, e)
         log.warning("追踪表抽取失败 doc=%s tracker=%s: %s",
                     doc_id, tracker.id, str(e)[:160])
         return False
-    finally:
-        # 后台线程用独立的 DB 连接，跑完即还（长驻会占 fd / 潜在锁）
-        from django.db import connection
-        connection.close()
 
 
 def run_extraction_async(doc_id, tracker_id=None) -> None:
     """后台线程执行抽取（与 process_document_async 同款模式）。"""
-    t = threading.Thread(target=run_extraction, args=(doc_id, tracker_id),
-                         daemon=True)
-    t.start()
+    from django.db import connection
+    from .personal_services import has_scope, scoped_worker
+    worker = scoped_worker(run_extraction) if has_scope() else run_extraction
+
+    def run():
+        try:
+            worker(doc_id, tracker_id)
+        finally:
+            connection.close()
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+@retry_on_db_lock()
+@transaction.atomic
+def _queue_backfill(tracker_id):
+    from django.db.models import F, Min, Q
+    from django.utils import timezone
+    from .models import Document, KbTracker, TrackerRow
+
+    tracker = KbTracker.objects.select_for_update().filter(pk=tracker_id, enabled=True).first()
+    if not tracker or not tracker.fields:
+        return []
+    # 遮蔽规则与自动钩子一致：子库 tracker 仅在「启用且已配置字段」时接管
+    # 自己的文档（停用/空字段的子库 tracker 不遮蔽，父文件夹表可覆盖）
+    shadowed_kb_ids = set(
+        KbTracker.objects.filter(enabled=True)
+        .exclude(fields=[]).exclude(id=tracker.id)
+        .values_list("kb_id", flat=True))
+    scope = Document.objects.filter(
+        Q(kb__feed_record__isnull=True) | Q(kb__feed_record__deleted=False, pk=F("kb__feed_record__document_id")),
+        kb__in=[tracker.kb_id, *tracker.kb.children.values_list("id", flat=True)],
+        status=Document.Status.COMPLETED, kb__table_query=False,
+    ).exclude(kb__parent__table_query=True)
+    finished = [TrackerRow.Status.DONE, TrackerRow.Status.PROPOSED]
+    doc_ids = list(scope.filter(tracker_item__isnull=True).exclude(kb_id__in=shadowed_kb_ids)
+                   .exclude(pk__in=tracker.rows.filter(status__in=finished, document__isnull=False).values("document_id"))
+                   .values_list("id", flat=True))
+    # An explicit backfill can populate named records created before the tracker had fields.
+    tracker.rows.filter(item__isnull=False, status=TrackerRow.Status.DONE, values={},
+                        schema_version__lt=tracker.schema_version).update(
+        status=TrackerRow.Status.PENDING, updated_at=timezone.now())
+    grouped = (scope.filter(tracker_item__tracker=tracker)
+               .exclude(tracker_item__row__status__in=finished)
+               .exclude(tracker_item__documents__status__in=[
+                   Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING, Document.Status.FAILED])
+               .order_by().values("tracker_item").annotate(first_id=Min("id")))
+    groups = list(grouped.values_list("tracker_item", "first_id"))
+    # Persist the queue before starting inference so even the last record in a slow
+    # batch is visible. Unique source constraints also cover concurrent ingestion.
+    TrackerRow.objects.bulk_create(
+        [TrackerRow(tracker=tracker, document_id=pk) for pk in doc_ids] +
+        [TrackerRow(tracker=tracker, item_id=item_id) for item_id, _ in groups],
+        ignore_conflicts=True, batch_size=200)
+    tracker.rows.filter(Q(document_id__in=doc_ids, source_row__isnull=True) |
+                        Q(item_id__in=[item_id for item_id, _ in groups]),
+                        status=TrackerRow.Status.FAILED).update(
+                            status=TrackerRow.Status.PENDING, error="", updated_at=timezone.now())
+    return doc_ids + [pk for _, pk in groups]
 
 
 def backfill_async(tracker: "KbTracker") -> int:
@@ -251,26 +375,7 @@ def backfill_async(tracker: "KbTracker") -> int:
     import django
     django.setup()
     from django.db import connection
-    from .models import Document, KbTracker, TrackerRow
-
-    # 遮蔽规则与自动钩子一致：子库 tracker 仅在「启用且已配置字段」时接管
-    # 自己的文档（停用/空字段的子库 tracker 不遮蔽，父文件夹表可覆盖）
-    shadowed_kb_ids = set(
-        KbTracker.objects.filter(enabled=True)
-        .exclude(fields=[]).exclude(id=tracker.id)
-        .values_list("kb_id", flat=True))
-    doc_ids = [
-        did for did, kb_id in
-        Document.objects.filter(
-            kb__in=[tracker.kb_id] + list(
-                tracker.kb.children.values_list("id", flat=True)),
-            status=Document.Status.COMPLETED,
-        ).exclude(tracker_rows__tracker=tracker,
-                  tracker_rows__status__in=[TrackerRow.Status.DONE,
-                                            TrackerRow.Status.PROPOSED],
-        ).values_list("id", "kb_id")
-        if kb_id not in shadowed_kb_ids
-    ]
+    doc_ids = _queue_backfill(tracker.pk)
 
     def _worker():
         try:
@@ -284,5 +389,6 @@ def backfill_async(tracker: "KbTracker") -> int:
             connection.close()  # 后台线程独立连接，跑完即还
 
     if doc_ids:
-        threading.Thread(target=_worker, daemon=True).start()
+        from .personal_services import scoped_worker
+        threading.Thread(target=scoped_worker(_worker), daemon=True).start()
     return len(doc_ids)

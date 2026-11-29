@@ -4,12 +4,16 @@ Document.status is the queue; Chroma IDs are the embedding checkpoints.
 A host file lock prevents two web workers from processing it concurrently
 （Linux/macOS 用 fcntl，Windows 用 msvcrt）.
 """
+import re
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
+
+from .db_retry import retry_on_db_lock
 
 try:
     import fcntl
@@ -37,6 +41,21 @@ _wake = threading.Event()
 logger = logging.getLogger(__name__)
 
 
+# status → progress 百分比映射
+_PROGRESS = {
+    "pending": 0, "ocr": 25, "indexing": 75,
+    "completed": 100, "failed": 100,
+}
+
+
+def document_progress(doc):
+    if doc.status == "indexing":
+        match = re.search(r"正在向量化 (\d+)/(\d+)", doc.stage_detail or "")
+        if match and int(match[2]):
+            return min(95, 30 + int(65 * int(match[1]) / int(match[2])))
+    return _PROGRESS.get(doc.status, 0)
+
+
 def recover_interrupted():
     from .models import Document
     return Document.objects.filter(status__in=[Document.Status.OCR, Document.Status.INDEXING]).update(
@@ -47,28 +66,69 @@ def _recover_logged():
     """退回处理中断的文档。这一步抛异常会让线程整个退出：队列从此停摆，
     处理中的文件永远停在原阶段，直到有人再上传一份才会把线程重新拉起。"""
     try:
+        from .tracker_items import resume_ready_items
+        from .descriptions import recover_descriptions
         recovered = recover_interrupted()
+        recover_descriptions()
         if recovered:
             logger.warning("服务重启，%d 份处理中的文档退回队列继续", recovered)
+        resume_ready_items()
     except Exception:
         logger.exception("重启恢复失败，直接开始处理队列")
 
 
-def run_next():
+class _IndexLane:
+    """One writer, and at most one parsed group member waiting for it."""
+    def __init__(self, executor):
+        self.executor = executor
+        self.pending = None
+
+    def wait(self):
+        if self.pending is not None:
+            future, self.pending = self.pending, None
+            future.result()
+
+    def submit(self, work):
+        self.wait()
+        def run():
+            from django.db import connections
+            try:
+                work()
+            finally:
+                connections.close_all()
+        self.pending = self.executor.submit(run)
+
+
+@retry_on_db_lock(base_delay=0.1, message="文档队列繁忙，稍后重试。")
+def _claim_document(doc_id):
+    from .models import Document
+    return Document.objects.filter(pk=doc_id, status=Document.Status.PENDING).update(
+        status=Document.Status.OCR, stage_detail="开始处理", updated_at=timezone.now())
+
+
+def run_next(index_lane=None):
     from .models import Document
     from .pipeline import process_document
-    doc = Document.objects.filter(status=Document.Status.PENDING).order_by('created_at').first()
+    doc = (Document.objects.filter(status=Document.Status.PENDING).only("pk", "tracker_item_id", "updated_at")
+           .order_by("created_at").first())
     if doc is None:
         return False
-    claimed = Document.objects.filter(id=doc.id, status=Document.Status.PENDING).update(
-        status=Document.Status.OCR, stage_detail="开始处理", updated_at=timezone.now())
-    if claimed:
+    if index_lane is not None and not doc.tracker_item_id:
+        index_lane.wait()
+    if _claim_document(doc.pk):
         try:
-            process_document(str(doc.id))
+            logging.getLogger("kb.ingestion.timing").info("doc=%s queue_s=%.3f", doc.pk,
+                                                        (timezone.now() - doc.updated_at).total_seconds())
+            if index_lane is not None and doc.tracker_item_id:
+                process_document(str(doc.id), index_lane=index_lane)
+            else:
+                process_document(str(doc.id))
         except Exception:
             logger.exception("文档任务异常 doc=%s", doc.id)
             Document.objects.filter(id=doc.id).update(status=Document.Status.FAILED,
                 error_msg="文档处理异常，可点击重试继续", stage_detail="处理失败", updated_at=timezone.now())
+            from .tracker_items import source_failed
+            source_failed(doc)
     return True
 
 
@@ -86,17 +146,24 @@ def _loop(stop=None):
             return
         close_old_connections()
         _recover_logged()
-        while stop is None or not stop.is_set():
-            try:
-                close_old_connections()
-                if run_next():
-                    continue
-            except Exception:
-                logger.exception("文档队列异常，稍后重试")
-            finally:
-                close_old_connections()
-            _wake.wait(3)
-            _wake.clear()
+        from .descriptions import drain_descriptions
+        with (ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-index") as executor,
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-descriptions") as descriptions):
+            index_lane = _IndexLane(executor)
+            background = None
+            while stop is None or not stop.is_set():
+                try:
+                    close_old_connections()
+                    if background is None or background.done():
+                        background = descriptions.submit(drain_descriptions)
+                    if run_next(index_lane):
+                        continue
+                except Exception:
+                    logger.exception("文档队列异常，稍后重试")
+                finally:
+                    close_old_connections()
+                _wake.wait(3)
+                _wake.clear()
 
 
 def start():

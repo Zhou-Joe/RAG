@@ -16,7 +16,7 @@
  function notify(){const busy=!stop.hidden&&stop.style.display!=='none';if(previous!==busy){previous=busy;post({type:'rag-chat:state',busy});}}
  new MutationObserver(notify).observe(stop,{attributes:true,attributeFilter:['hidden','style']});notify();
  const localEvidence=window.fosEvidencePanel;
- window.fosEvidencePanel=(chunkId,options={})=>post({type:'rag-chat:evidence',chunkId:String(chunkId),chunks:(options.chunks||[]).map(row=>({chunk_id:String(row.chunk_id),page:String(row.page||'')}))});
+ if (parent !== window) window.fosEvidencePanel=(chunkId,options={})=>post({type:'rag-chat:evidence',chunkId:String(chunkId),chunks:(options.chunks||[]).map(row=>({chunk_id:String(row.chunk_id),page:String(row.page||'')}))});
  document.addEventListener('click',event=>{
   const prompt=event.target.closest('[data-rag-prompt]');if(prompt){input.value=prompt.dataset.ragPrompt;input.dispatchEvent(new Event('input'));input.focus();return;}
   const link=event.target.closest('a[href]');if(!link||event.defaultPrevented||link.hasAttribute('download')||link.getAttribute('href').startsWith('#')||link.href.startsWith('blob:'))return;

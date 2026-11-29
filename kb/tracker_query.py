@@ -7,11 +7,11 @@ import math
 import threading
 from datetime import date
 
-from django.db.models import Avg, Case, Count, F, FloatField, Max, Min, Q, Sum, TextField, Value, When
+from django.db.models import Avg, Case, Count, Exists, F, FloatField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Substr
 
-from .models import KbTracker, KnowledgeBase, TrackerRow
+from .models import KbTracker, KnowledgeBase, TrackerItem, TrackerRow
 from .active_fields import visible_fields
 
 RESPONSE_CHARS = 24000
@@ -52,7 +52,7 @@ def integer(value, name, low, high):
 
 
 class TrackerQuery:
-    def __init__(self, allowed, evidence=None, relationship_scope=None, row_scope=None):
+    def __init__(self, allowed, evidence=None, relationship_scope=None, row_scope=None, on_snapshot=None, source_libraries=None):
         self.allowed = allowed
         self.evidence = evidence if evidence is not None else []
         self.remaining = TURN_CHARS
@@ -61,6 +61,14 @@ class TrackerQuery:
         from .kb_links import RelationshipScope
         self.relationship_scope = relationship_scope or RelationshipScope(allowed)
         self.row_scope = row_scope
+        self.source_libraries = source_libraries
+        self.on_snapshot = on_snapshot
+
+    def record_snapshot(self, snapshot):
+        if snapshot not in self.evidence:
+            self.evidence.append(snapshot)
+        if self.on_snapshot:
+            self.on_snapshot(snapshot)
 
     def call(self, method, **params):
         """并行工具调用共用同一字符预算；不截断 JSON 或假装返回完整表格。"""
@@ -79,8 +87,6 @@ class TrackerQuery:
                                 'query': params, 'response_chars': cap, 'result_digest': digest(text)}
                     if result.get('chart'):
                         snapshot['chart'] = result['chart']
-                    if snapshot not in self.evidence:
-                        self.evidence.append(snapshot)
                     # Reference metadata stays outside the factual payload, so
                     # its digest is stable and cannot refer to itself.
                     tagged = {**result, 'result_id': snapshot['result_digest']}
@@ -95,6 +101,8 @@ class TrackerQuery:
                 # 导航说明不进入事实快照：修改关联不会使已经核实的表格数据失效。
                 text = encode(self.relationship_scope.attach(result, [table.kb for table in tables], cap=cap,
                     establish=method == 'lookup' and result.get('total_matched', 0) > 0))
+                if method == 'lookup':
+                    self.record_snapshot(snapshot)
             except ValueError as exc:
                 text = encode({'error': str(exc)[:400]})
             self.remaining -= len(text)
@@ -125,7 +133,7 @@ class TrackerQuery:
                     'response_chars': source['response_chars'], 'text': text, 'result_digest': digest(text),
                     'presentation_query': {'source_result_digest': source['result_digest'], **selection},
                     'chart': presented['chart']}
-                if snapshot not in self.evidence:self.evidence.append(snapshot)
+                self.record_snapshot(snapshot)
             except (ValueError, TypeError, OverflowError) as exc:
                 text = encode({'error': str(exc)[:400]})
             if len(text) > self.presentation_remaining:
@@ -161,7 +169,8 @@ class TrackerQuery:
     def tables(self, kb_slug):
         if not isinstance(kb_slug, str) or len(kb_slug) > 200:
             raise ValueError('kb_slug 格式无效。')
-        tables = KbTracker.objects.exclude(fields=[]).select_related('kb__parent').order_by('pk')
+        items = TrackerItem.objects.filter(tracker_id=OuterRef('pk'))
+        tables = KbTracker.objects.filter(~Q(fields=[]) | Exists(items)).select_related('kb__parent').order_by('pk')
         if kb_slug:
             kb = KnowledgeBase.objects.select_related('parent').filter(slug=kb_slug).first()
             if kb is None or not self.allowed(kb):
@@ -171,7 +180,22 @@ class TrackerQuery:
                 tables = own
             else:
                 tables = tables.filter(Q(kb__parent=kb) | Q(kb_id=kb.parent_id))
-        return [table for table in tables if self.allowed(table.kb) and table.fields]
+        return [table for table in tables if self.allowed(table.kb)]
+
+    def _rows(self, tables):
+        from .models import Document
+        rows = TrackerRow.objects.filter(tracker__in=tables)
+        if self.row_scope is not None:
+            return rows.filter(self.row_scope)
+        if self.source_libraries is not None:
+            from .tracker_items import rows_in_libraries
+            return rows_in_libraries(rows, self.source_libraries)
+        members = Document.objects.filter(tracker_item__tracker__in=tables)
+        libraries = KnowledgeBase.objects.filter(pk__in=members.values("kb_id")).select_related("parent")
+        hidden = [kb.pk for kb in libraries if not self.allowed(kb)]
+        if hidden:
+            rows = rows.exclude(item_id__in=members.filter(kb_id__in=hidden).values("tracker_item_id"))
+        return rows
 
     def preview(self, kb_slug='', offset=0, field_offset=0, cap=RESPONSE_CHARS):
         integer(offset, 'offset', 0, 1000000)
@@ -180,7 +204,7 @@ class TrackerQuery:
         result = {'kind': 'tracker_preview', 'total_tables': len(tables), 'tables': [], 'next_offset': None,
                   'notice': '样例仅帮助理解字段，不代表全量数据。正式查询请使用 tracker_lookup；默认只查已完成记录。'}
         for table in tables[offset:offset+3]:
-            rows = TrackerRow.objects.filter(tracker=table)
+            rows = self._rows([table])
             stats = rows.aggregate(total=Count('pk'), completed=Count('pk', filter=Q(status='done')),
                                    data_from=Min('updated_at', filter=Q(status='done')),
                                    data_to=Max('updated_at', filter=Q(status='done')))
@@ -251,9 +275,8 @@ class TrackerQuery:
         labels = list(dict.fromkeys(label for table in tables for label in visible_fields(table.kb, table)))
         if not tables:
             raise ValueError('范围内没有追踪表，请先调用 tracker_preview。')
-        rows = TrackerRow.objects.filter(tracker__in=tables)
-        if self.row_scope is not None:
-            rows = rows.filter(self.row_scope)
+        from .tracker_items import item_name_expression
+        rows = self._rows(tables).annotate(record_title=item_name_expression())
         if status != 'all':
             rows = rows.filter(status=status)
         aliases = {}
@@ -261,7 +284,7 @@ class TrackerQuery:
         def expression(field, kind='text'):
             nonlocal rows
             metadata = {'$row_id':'id', '$source_id':'external_id', '$updated_at':'updated_at',
-                        '$status':'status', '$document_name':'document__original_name',
+                        '$status':'status', '$document_name':'record_title',
                         '$source_sheet':'source_sheet', '$source_row':'source_row'}
             if not isinstance(field,str) or field not in labels and field not in metadata:
                 raise ValueError(f'未知字段「{str(field)[:100]}」，请先用 tracker_preview 查看实际字段。')
@@ -310,7 +333,7 @@ class TrackerQuery:
         if query.strip():
             if len(labels)>80:
                 raise ValueError('跨库关键词查询涉及过多字段，请指定更小的 kb_slug 或使用 filters 精确筛选。')
-            condition = Q(document__original_name__icontains=query) | Q(external_id__icontains=query)
+            condition = Q(record_title__icontains=query) | Q(external_id__icontains=query)
             for label in labels:
                 condition |= Q(**{expression(label)+'__icontains': query})
             rows = rows.filter(condition)
@@ -356,7 +379,8 @@ class TrackerQuery:
             columns = labels[:6]
             if '采集日期' in labels and '采集日期' not in columns:
                 columns = columns+['采集日期']
-        if not isinstance(columns, list) or not 1<=len(columns)<=12 or any(not isinstance(c,str) or c not in labels for c in columns):
+        if (not isinstance(columns, list) or len(columns) > 12 or (labels and not columns)
+                or any(not isinstance(c,str) or c not in labels for c in columns)):
             raise ValueError('columns 必须选择1至12个实际字段。')
         if order_by is not None and (not isinstance(order_by, list) or len(order_by)>3):
             raise ValueError('order_by 最多3个排序字段。')
@@ -370,10 +394,10 @@ class TrackerQuery:
         result = {'kind':'tracker_rows', 'applied_query':applied, 'total_matched':total, 'columns':columns, 'unselected_columns':len(set(labels)-set(columns)),
                   'offset':offset, 'rows':[], 'has_more':False, 'next_offset':None,
                   'notice':'只返回本页；truncated 标记表示单元格省略，不能据此声称拿到完整内容。待确认记录不是已批准事实。'}
-        for row in rows.values('id','tracker_id','tracker__kb__slug','status','updated_at','external_id','document__original_name','source_sheet','source_row','values')[offset:offset+limit]:
+        for row in rows.values('id','tracker_id','tracker__kb__slug','status','updated_at','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
             record = {'row_id':row['id'], 'kb_slug':row['tracker__kb__slug'], 'status':row['status'],
                       'updated_at':row['updated_at'].isoformat(), 'source_id':cell(row['external_id'],200),
-                      'document_name':cell(row['document__original_name'] or '',200),
+                      'document_name':cell(row['record_title'] or '',200),
                       'source_sheet':row['source_sheet'], 'source_row':row['source_row'],
                       'values':{column:cell(row['values'].get(column), cell_chars) for column in columns
                                 if column in table_fields[row['tracker_id']]}}
@@ -474,7 +498,10 @@ def validate_snapshot(snapshot, user):
             not isinstance(text,str) or len(text)>cap or digest(text)!=snapshot.get('result_digest')):
         return False
     try:
-        result = TrackerQuery(lambda kb:kb_accessible(user,kb)).lookup(cap=cap, **params)
+        from .access import kb_q
+        service = TrackerQuery(lambda kb: kb_accessible(user, kb),
+                               source_libraries=KnowledgeBase.objects.filter(kb_q(user)))
+        result = service.lookup(cap=cap, **params)
         return (digest(encode(result))==snapshot['result_digest']
                 and snapshot.get('chart') == result.get('chart'))
     except (ValueError, TypeError, OverflowError):

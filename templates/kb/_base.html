@@ -23,10 +23,10 @@
 </script>
 <link rel="icon" href="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" type="image/svg+xml">
 <title>{% block title %}SHDR RAG{% endblock %}</title>
-<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261127-docpages">
-<link rel="stylesheet" href="{% static 'css/fos_shell.css' %}?v=20261102-logo">
-<link rel="stylesheet" href="{% static 'css/fos_fx.css' %}?v=20261108-circle-reveal">
-<script src="{% static 'js/fos_vibe.js' %}?v=1" defer></script>
+<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261129-outline">
+<link rel="stylesheet" href="{% static 'css/fos_shell.css' %}?v=20261129-sidebar">
+<link rel="stylesheet" href="{% static 'css/fos_fx.css' %}?v=20261129-sidebar">
+<script src="{% static 'js/fos_vibe.js' %}?v=20261129-sidebar" defer></script>
 <style>
   /* Back-compat aliases so existing child templates keep working.
      Child pages use the old variable names; we map them to the new tokens. */
@@ -43,6 +43,7 @@
 </head>
 <body{% if chat_embedded %} class="rag-chat-embedded"{% endif %}>
 <div class="fx-aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+{% if not chat_embedded %}
 <aside class="fos-sidebar" id="sidebar" aria-label="侧边栏">
   <span class="side-stars" aria-hidden="true"><i></i></span>
   <a class="side-brand" href="{{ APP_BASE_PATH }}/">
@@ -52,12 +53,10 @@
   <nav id="nav" aria-label="主导航">
     <div class="nav-group" data-group="工作台">
       <div class="nav-label">工作台</div>
-      {% if user.is_authenticated %}<a class="nav-item" href="{{ APP_BASE_PATH }}/kb/manage/" data-tone="blue" data-nav-also="/kb/inspection/ /kb/doc/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 15.5v-5M9.8 12.6 12 10.4l2.2 2.2"/></svg><span>知识库中心</span></a>
+      {% if user.is_authenticated %}<a class="nav-item" href="{{ APP_BASE_PATH }}/kb/manage/" data-tone="blue" data-nav-also="/kb/doc/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 15.5v-5M9.8 12.6 12 10.4l2.2 2.2"/></svg><span>知识库中心</span></a>
       <a class="nav-item" href="{% url 'kb:feeds' %}" data-tone="teal"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9"/></svg><span>自主数据引擎</span></a>{% endif %}
       <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/search/" data-tone="cyan" data-nav-also="/kb/assets/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>综合搜索</span></a>
       <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/graph/" data-tone="violet"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.4 7.6 15.6 6.4M7.2 9.2l3.6 6.6M16.9 8.3l-3.7 7.5"/></svg><span>知识图谱</span></a>
-      {% include "vehicle_tracker/_nav.html" %}
-      {% include "operations_workbench/_nav.html" %}
       <button type="button" class="nav-item rag-chat-nav" data-tone="indigo" data-rag-chat-open>{% include 'kb/_assistant_avatar.html' with avatar_class='ni' %}<span>EnGenie</span></button>
     </div>
     <div class="nav-group" data-group="运营">
@@ -98,6 +97,7 @@
   <button class="fos-nav-toggle" id="navToggle" aria-label="菜单" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="{{ APP_BASE_PATH }}/" translate="no"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="30" height="30" alt="" aria-hidden="true">SHDR<span class="dot">·</span>EnGenie</a>
 </header>
+{% endif %}
 <div class="fos-container">
   {% block content %}{% endblock %}
 </div>
@@ -265,8 +265,9 @@ window.fosToast = function(text, type, opts){
   var base=window.APP_BASE||'';   // /uc<NN>/ 部署下剥前缀再比对
   var path=location.pathname.slice(base.length),best=null,bestLen=0;
   document.querySelectorAll('#nav a[href]').forEach(function(a){
-    var prefixes=[a.getAttribute('href')].concat((a.dataset.navAlso||'').split(' ').filter(Boolean));
-    prefixes.forEach(function(p){p=p.slice(base.length);if(p!=='/'&&path.indexOf(p)===0&&p.length>bestLen){best=a;bestLen=p.length;}});
+    var href=a.getAttribute('href');
+    var prefixes=[base && href.startsWith(base+'/') ? href.slice(base.length) : href].concat((a.dataset.navAlso||'').split(' ').filter(Boolean));
+    prefixes.forEach(function(p){if(p!=='/'&&path.indexOf(p)===0&&p.length>bestLen){best=a;bestLen=p.length;}});
   });
   if(best){best.classList.add('active');best.setAttribute('aria-current','page');}
   var main=document.querySelector('.fos-container .page-head .page-head-main');

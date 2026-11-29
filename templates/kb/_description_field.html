@@ -1,0 +1,6 @@
+<div class="field" data-description-field data-url="{{ draft_url }}">
+  <label for="{{ input_id }}">描述（可选）</label>
+  <textarea id="{{ input_id }}" name="description" maxlength="200" rows="2" translate="no">{{ value }}</textarea>
+  {% if can_manage %}<div><button type="button" class="btn sm outline" data-description-generate>AI 生成一句话</button>
+    <small role="status" aria-live="polite" data-description-status></small></div>{% endif %}
+</div>

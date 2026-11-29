@@ -796,7 +796,9 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
         digest={}
         if spec.get('digest',{}).get('enabled'):
             from .report_digest import generate_digest
-            digest=generate_digest(spec,headers,rows,as_of=as_of,audit=audit)
+            from .personal_services import load_routes, use_routes
+            with use_routes(load_routes(plan.created_by_id)):
+                digest=generate_digest(spec,headers,rows,as_of=as_of,audit=audit)
             if not isinstance(digest,dict) or not isinstance(digest.get('text'),str) or not digest['text'].strip():
                 raise ValueError('EnGenie 摘要生成失败，本次未发送。')
             digest={**digest,'language':spec['digest']['language'],'settings':spec['digest']}

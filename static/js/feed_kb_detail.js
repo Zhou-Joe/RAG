@@ -8,6 +8,9 @@
     visibleRows: [], selectedRows: new Set(), objects: [], trendSeries: [], trendMeta: {},
     hiddenObjects: new Set(), numericFields: [], objectChoices: [], objectOffset: 0,
     optionsToken: 0, optionsLoading: false, analysisLoading: false, optionsError: false};
+  const statusNav = panel.querySelector('.tracker-status-filters');
+  let selectedStatus = statusNav?.querySelector('[aria-current]')?.dataset.statusFilter || 'all';
+  let queueRevision = '', queueTimer, queueHasWork = false, queueDelay = 2200, rowQuery = '';
   const MAX_SERIES = 8;
   const SERIES_COLORS = ['#2f6f9f', '#c2410c', '#3d7a3f', '#7b3fa0', '#a16207', '#0f766e', '#b91c1c', '#334155'];
   const editable = Boolean($('feedKbRecordActions') && window.trackerRecordEditor);
@@ -110,6 +113,7 @@
       field: $('feedKbFilterField').value, value: $('feedKbFilterValue').value.trim(),
       from: $('feedKbFrom').value, to: $('feedKbTo').value,
     });
+    if (kind === 'rows' && statusNav) q.set('status', selectedStatus);
     if (['summary', 'trend', 'options'].includes(kind)) {
       q.set('scope', 'history'); q.delete('q'); q.delete('field'); q.delete('value'); q.delete('column_offset');
       q.set('from', $('feedKbAnalysisFrom').value); q.set('to', $('feedKbAnalysisTo').value);
@@ -177,7 +181,7 @@
     return name;
   }
 
-  function detailFields(record, values, list, fullRecord = false) {
+  function detailFields(record, values, list, fullRecord = false, sources = {}) {
     clear(list);
     Object.entries(values || {}).forEach(([label, value]) => {
       const pair = element('div');
@@ -188,7 +192,7 @@
       const completeValue = !(value && typeof value === 'object' && value.truncated);
       const editText = value === null || value === undefined ? ''
         : typeof value === 'object' ? JSON.stringify(value) : String(value);
-      if (editable && fullRecord && completeValue && editText.length <= 2000 && state.fields.includes(label)) {
+      if (editable && record.status === 'done' && fullRecord && completeValue && editText.length <= 2000 && state.fields.includes(label)) {
         const edit = element('button', 'fkd-field-edit', '编辑');
         edit.type = 'button'; edit.setAttribute('aria-label', uiText(`编辑字段：${label}`));
         edit.addEventListener('click', async () => {
@@ -201,7 +205,13 @@
         });
         head.append(edit);
       }
-      pair.append(head, element('dd', 'notranslate', valueText(value)));
+      const description = element('dd', 'notranslate', valueText(value));
+      for (const source of Array.isArray(sources[label]) ? sources[label] : []) {
+        const link = element('a', 'trk-field-source', source.name + (source.page ? ' · P' + source.page : ''));
+        link.href = source.url; link.title = source.quote || ''; link.target = '_blank'; link.rel = 'noopener';
+        description.append(link);
+      }
+      pair.append(head, description);
       list.append(pair);
     });
   }
@@ -213,7 +223,14 @@
     const list = element('dl');
     detailFields(record, record.values, list);
     cell.append(list);
-    if (editable) {
+    if (panel.dataset.askUrl) {
+      const url = new URL(panel.dataset.askUrl, location.origin);
+      url.search = new URLSearchParams({scope_kb: panel.dataset.kb, scope_row: record.row_id});
+      const ask = element('a', 'btn sm outline', '询问此记录');
+      ask.href = url.href;
+      cell.append(ask);
+    }
+    if (editable && !['running', 'pending'].includes(record.status)) {
       const actions = element('div', 'fkd-detail-actions');
       const remove = element('button', 'btn sm danger', '删除记录');
       remove.type = 'button';
@@ -381,7 +398,58 @@
     $('feedKbAnalysisTo').value = to;
   }
 
+  function recordUrl(rowId) {
+    const query = new URLSearchParams({kind: 'record', row: rowId});
+    if (statusNav) query.set('status', 'all');
+    return endpoint + '?' + query;
+  }
+
+  function setQueueCounts(counts) {
+    statusNav.querySelectorAll('[data-status-filter]').forEach(link => {
+      link.querySelector('b').textContent = counts[link.dataset.statusFilter];
+    });
+  }
+
+  function scheduleQueue() {
+    clearTimeout(queueTimer);
+    if (queueHasWork && !document.hidden && navigator.onLine) queueTimer = setTimeout(checkQueue, queueDelay);
+  }
+
+  async function checkQueue() {
+    const token = state.rowToken;
+    try {
+      const response = await fetch(endpoint + '?kind=progress', {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+      if (token !== state.rowToken) return;
+      if (response.redirected || [403, 404].includes(response.status)) { queueHasWork = false; return; }
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (token !== state.rowToken) return;
+      queueHasWork = data.status_counts.processing > 0;
+      setQueueCounts(data.status_counts);
+      const changed = queueRevision !== data.status_revision;
+      queueDelay = changed ? 2200 : Math.min(6500, queueDelay * 1.5);
+      if (changed) {
+        const inUse = state.selectedRows.size || state.visibleRows.length > 25 || window.getSelection()?.isCollapsed === false
+          || panel.querySelector('button[aria-expanded="true"]') || document.querySelector('dialog[open]')
+          || rowQuery !== params('rows', 0).toString();
+        if (inUse) $('refreshTrackerRows').hidden = false;
+        else await loadRows();
+      }
+    } catch { queueDelay = Math.min(30000, queueDelay * 2); }
+    finally { scheduleQueue(); }
+  }
+
   function renderRows(data, append) {
+    if (statusNav && data.status_counts) {
+      setQueueCounts(data.status_counts);
+      queueHasWork = data.status_counts.processing > 0;
+      if (!append) {
+        queueRevision = data.status_revision;
+        rowQuery = params('rows', 0).toString();
+        $('refreshTrackerRows').hidden = true;
+      }
+      scheduleQueue();
+    }
     const body = $('feedKbRowsBody');
     if (!append) { clear(body); renderRowHead(data.columns || data.fields || []); state.selectedRows.clear(); }
     state.visibleRows = append ? [...state.visibleRows, ...(data.rows || [])] : (data.rows || []);
@@ -389,7 +457,7 @@
       const line = element('tr');
       const title = recordName(record);
       const nameCell = element('td', 'fkd-name-cell');
-      if (editable) {
+      if (editable && !['running', 'pending'].includes(record.status)) {
         const select = element('input', 'fkd-row-select');
         select.type = 'checkbox'; select.value = String(record.row_id);
         select.setAttribute('aria-label', uiText(`选择记录：${valueText(title)}`));
@@ -403,6 +471,37 @@
       const toggle = element('button', 'fkd-expand notranslate', valueText(title));
       toggle.type = 'button'; toggle.setAttribute('aria-expanded', 'false');
       nameCell.append(toggle); line.append(nameCell);
+      if (statusNav) {
+        const statuses = {done: ['completed','已完成'], failed: ['failed','失败'], proposed: ['proposed','待确认'],
+          pending: ['pending','待抽取'], running: ['pending','抽取中']};
+        const [style, label] = statuses[record.status];
+        const status = element('div', 'tracker-row-state');
+        status.append(element('span', 'doc-badge badge-' + style, uiText(label)));
+        const dialog = $('trkConfirmDialog');
+        if (dialog && record.status === 'proposed') {
+          const review = element('button', 'btn sm outline trk-confirm', uiText('确认变更'));
+          review.type = 'button';
+          review.dataset.reviewUrl = recordUrl(record.row_id);
+          status.append(review);
+        } else if (dialog && record.status === 'failed') {
+          const retry = element('button', 'btn sm outline', uiText('重试'));
+          retry.type = 'button';
+          retry.addEventListener('click', async () => {
+            retry.disabled = true;
+            try {
+              const response = await fetch(dialog.dataset.endpoint, {method: 'POST',
+                headers: {'X-CSRFToken': getCSRFToken(), 'X-Requested-With': 'XMLHttpRequest'},
+                body: new URLSearchParams({action: 'row_retry', row_id: record.row_id})});
+              const data = await response.json();
+              if (!response.ok || !data.ok) throw new Error(data.message || uiText('操作失败'));
+              window.fosToast?.(data.message, 'ok');
+              await loadRows();
+            } catch (error) { window.fosToast?.(error.message, 'err'); retry.disabled = false; }
+          });
+          status.append(retry);
+        }
+        nameCell.append(status);
+      }
       for (const field of data.columns || []) line.append(element('td', 'notranslate', valueText(record.values?.[field])));
       line.append(element('td', 'fkd-time', formatTime(record.updated_at)));
       const detail = rowDetail(record, (data.columns || []).length + 2);
@@ -412,11 +511,26 @@
         if (detail.hidden || detail.dataset.loaded) return;
         detail.dataset.loaded = 'loading';
         try {
-          const response = await fetch(`${endpoint}?${new URLSearchParams({kind: 'record', row: String(record.row_id)})}`);
+          const response = await fetch(recordUrl(record.row_id));
           const full = await response.json();
           if (!response.ok || !full.ok) throw new Error(full.message || `HTTP ${response.status}`);
           const list = detail.querySelector('dl');
-          detailFields(record, full.values, list, true);
+          detailFields(record, full.values, list, true, full.field_sources);
+          if (full.sources?.length) {
+            const files = element('div');
+            files.append(element('dt', '', '来源文件'));
+            for (const source of full.sources) {
+              const link = element('a', 'notranslate', source.name);
+              link.href = source.url; link.target = '_blank'; link.rel = 'noopener';
+              const item = element('dd'); item.append(link); files.append(item);
+            }
+            list.append(files);
+          }
+          if (full.append_url) {
+            const link = element('a', 'btn sm outline', '补充材料');
+            link.href = full.append_url;
+            detail.querySelector('td').append(link);
+          }
           detail.dataset.loaded = 'true';
         } catch (error) {
           delete detail.dataset.loaded;
@@ -889,6 +1003,27 @@
     }
   }
   initCompactAnalysis();
+  if (statusNav) {
+    $('refreshTrackerRows').addEventListener('click', () => void loadRows());
+    document.addEventListener('visibilitychange', scheduleQueue);
+    window.addEventListener('online', scheduleQueue);
+    window.addEventListener('offline', scheduleQueue);
+    window.addEventListener('pagehide', () => clearTimeout(queueTimer));
+    window.addEventListener('pageshow', scheduleQueue);
+  }
+  statusNav?.addEventListener('click', event => {
+    const link = event.target.closest('[data-status-filter]');
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    selectedStatus = link.dataset.statusFilter;
+    statusNav.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    link.setAttribute('aria-current', 'true');
+    const url = new URL(location.href);
+    url.searchParams.set('status', selectedStatus);
+    history.replaceState(null, '', url);
+    void loadRows();
+  });
+  document.addEventListener('tracker:reviewed', () => void reload());
   $('feedKbFilters').addEventListener('submit', event => { event.preventDefault(); void loadRows(); });
   $('feedKbReset').addEventListener('click', () => {
     const previousFeed = $('feedKbFeed').value;
@@ -1004,14 +1139,19 @@
   const edit = $('feedKbEdit');
   if (edit) {
     const dialog = $('feedKbEditDialog'), form = $('feedKbEditForm');
-    edit.addEventListener('click', () => dialog.showModal());
+    edit.addEventListener('click', () => {
+      form.description.value = form.description.defaultValue;
+      dialog.showModal();
+    });
     $('feedKbEditCancel').addEventListener('click', () => dialog.close());
     form.addEventListener('submit', async event => {
       event.preventDefault();
       const save = $('feedKbEditSave'); save.disabled = true; $('feedKbEditError').hidden = true;
       try {
+        const body = new FormData(form);
+        if (form.description.value === form.description.defaultValue) body.delete('description');
         const response = await fetch(endpoint.replace('feed-data/', 'rename/'), {
-          method: 'POST', body: new FormData(form),
+          method: 'POST', body,
           headers: {'X-Requested-With': 'XMLHttpRequest'},
         });
         const data = await response.json();
@@ -1020,6 +1160,7 @@
         if (data.description) $('feedKbDescription').setAttribute('translate', 'no');
         else $('feedKbDescription').removeAttribute('translate');
         $('feedKbDescription').textContent = data.description || '自动采集的数据会在这里持续更新。';
+        form.description.defaultValue = form.description.value = data.description;
         $('feedKbAccess').textContent = data.access_label || data.department;
         [...$('feedKbFeed').options].filter(option => option.value).forEach(option => { option.textContent = data.name; });
         document.title = `${data.name} · 自动采集知识库`;

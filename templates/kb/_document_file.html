@@ -1,0 +1,45 @@
+<div class="{% if nested %}record-source-row{% else %}doc-item{% endif %}" {% if not nested %}data-entry-id="{{ entry.key }}" {% endif %}data-doc-id="{{ doc.id }}" data-status="{{ doc.status }}">
+  {% if kb.purpose == "gallery" and not nested %}{% with preview=doc.gallery_preview_url %}{% if preview %}<a class="gallery-preview" href="{% url 'kb:document_html' doc.id %}" target="_blank" rel="noopener"><img src="{{ preview }}" alt="{{ doc.original_name }}" loading="lazy"></a>{% endif %}{% endwith %}{% endif %}
+  <div class="doc-main">
+    <div class="doc-name">
+      <span class="ftype ftype-{{ doc.badge_kind }}" title="文件类型">{{ doc.badge_label }}</span>
+      {% if doc.status == 'completed' %}
+      <span class="doc-name-text" translate="no"><a href="{% url 'kb:document_html' doc.id %}" target="_blank" rel="noopener"
+         title="查看文档（含插图）">{{ doc.original_name }}</a></span>
+      {% else %}<span class="doc-name-text" translate="no">{{ doc.original_name }}</span>{% endif %}
+    </div>
+    <p class="doc-summary"><span data-doc-desc data-doc-description="{{ doc.description }}" translate="no">{{ doc.description }}</span>{% if not nested and entry.tracker_description %}<span class="doc-summary-fallback" translate="no">{{ entry.tracker_description }}</span>{% else %}<span class="doc-summary-fallback doc-summary-status">{% if doc.description_state == 'queued' or doc.description_state == 'running' or not nested and entry.tracker_pending %}正在生成描述…{% else %}暂无描述{% endif %}</span>{% endif %}</p>
+    <div class="doc-detail" data-detail>
+      {% if doc.status == 'completed' %}
+        <span class="doc-badge badge-completed"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-check"></use></svg>已完成</span> · {% if kb.table_query %}表格记录已导入{% elif doc.kb_id in feed_owned_child_ids %}AI 提炼源文档{% else %}{{ doc.chunk_count }} 个片段{% endif %}
+        {% if doc.file_type == 'pdf' and doc.page_embed %}<span class="doc-badge badge-vis" title="整页视觉入库：每页渲染成图入多模态向量库">视觉模式</span>{% endif %}
+      {% elif doc.status == 'failed' %}
+        <span class="doc-badge badge-failed"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-x"></use></svg>失败</span> {{ doc.error_msg|truncatechars:80 }}
+      {% elif doc.status == 'pending' %}
+        <span class="doc-badge badge-pending"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-clock"></use></svg>排队中</span>
+      {% else %}
+        <span class="spinner"></span> {{ doc.stage_detail|default:doc.get_status_display }}
+      {% endif %}
+    </div>
+    {% if doc.status != 'completed' and doc.status != 'failed' %}
+    <div class="progress-bar"><div class="progress-fill" style="width:{{ doc.list_progress }}%"></div></div>
+    {% endif %}
+  </div>
+  {% if can_manage and doc.kb_id not in feed_owned_child_ids %}<div class="doc-actions">
+    <form method="post" action="{% url 'kb:doc_retry' kb.slug doc.id %}" class="doc-retry-form" {% if doc.status != 'failed' %}hidden{% endif %}>
+      {% csrf_token %}<button type="submit" class="btn sm primary">重试（继续进度）</button>
+    </form>
+    {% if doc.status == 'completed' %}
+    <button type="button" class="btn sm outline desc-edit-btn" data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}"
+            data-description-url="{% url 'kb:doc_desc_update' kb.slug doc.pk %}"
+            title="更新文档描述（会展示给 AI 帮其判断文档相关性）">更新描述</button>
+    {% if doc.file_type == 'pdf' %}
+    <button type="button" class="btn sm outline page-embed-btn" data-doc-id="{{ doc.id }}"{% if doc.page_embed %} data-on="1"{% endif %}
+            data-name="{{ doc.original_name }}"
+            title="图纸/扫描件类 PDF 开启：每页渲染成图 + 页面文本锚定入多模态向量库，自然语言可搜到图纸页">{% if doc.page_embed %}关闭视觉模式{% else %}开启视觉模式{% endif %}</button>
+    {% endif %}
+    {% endif %}
+    <button type="button" class="btn sm danger doc-del-btn" title="删除此文档及其向量"
+            data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}">删除</button>
+  </div>{% endif %}
+</div>

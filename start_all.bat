@@ -6,18 +6,15 @@ REM 自动使用脚本所在目录作为项目根目录，可在任意机器双�
 set "PROJECT_DIR=%~dp0"
 set "VENV_DIR=%PROJECT_DIR%.venv"
 set "PYTHON_EXE=%VENV_DIR%\Scripts\python.exe"
-set "MINERU_EXE=%VENV_DIR%\Scripts\mineru-api.exe"
 set "REQUIREMENTS=%PROJECT_DIR%requirements.txt"
 
-set "MINERU_MODEL_SOURCE=modelscope"
-set "MODELSCOPE_CACHE=%USERPROFILE%\.cache\modelscope"
 set "HF_HOME=%USERPROFILE%\.cache\huggingface"
 set "PIP_CACHE_DIR=%USERPROFILE%\.cache\pip"
 
 echo ============================================================
 echo   FOS-RAG Local Deployment
 echo   RAG:     http://127.0.0.1:8000/
-echo   MinerU:  http://127.0.0.1:8888/v1/health
+echo   OCR:     OvisOCR3 API configured in Site Settings
 echo ============================================================
 echo.
 
@@ -40,19 +37,14 @@ if not exist "%PYTHON_EXE%" (
   if errorlevel 1 goto :failed
 )
 
-echo [2/6] Checking project dependencies and MinerU...
-"%PYTHON_EXE%" -c "import django,daphne,dotenv,httpx,langchain,langchain_openai,langchain_chroma,langgraph,chromadb,aiosqlite,openai,openpyxl,mineru" >nul 2>&1
+echo [2/6] Checking project dependencies...
+"%PYTHON_EXE%" -c "import django,daphne,dotenv,httpx,langchain,langchain_openai,langchain_chroma,langgraph,chromadb,aiosqlite,openai,openpyxl,PIL,pypdfium2,nh3" >nul 2>&1
 if errorlevel 1 (
   echo       Missing dependencies. Installing now; the first run can take a while...
   "%PYTHON_EXE%" -m pip install --disable-pip-version-check -r "%REQUIREMENTS%"
   if errorlevel 1 goto :failed
 ) else (
   echo       Dependencies are ready.
-)
-
-if not exist "%MINERU_EXE%" (
-  echo [ERROR] MinerU command was not created. Run this script again to repair dependencies.
-  goto :failed
 )
 
 echo [3/6] Applying database migrations and collecting static files...
@@ -63,29 +55,9 @@ if errorlevel 1 goto :failed
 "%PYTHON_EXE%" manage.py check
 if errorlevel 1 goto :failed
 
-echo [4/6] Starting MinerU OCR on 127.0.0.1:8888...
-netstat -ano | findstr /R /C:":8888 .*LISTENING" >nul 2>&1
-if errorlevel 1 (
-  start "MinerU OCR - 8888" /min "%ComSpec%" /k ""%MINERU_EXE%" --host 127.0.0.1 --port 8888"
-) else (
-  echo       Port 8888 is already listening. Skipping duplicate start.
-)
-
-set /a MINERU_TRIES=0
-:wait_mineru
-curl.exe -fsS "http://127.0.0.1:8888/v1/health" >nul 2>&1
-if not errorlevel 1 goto :mineru_ready
-set /a MINERU_TRIES+=1
-if %MINERU_TRIES% GEQ 45 goto :mineru_timeout
-timeout /t 2 /nobreak >nul
-goto :wait_mineru
-
-:mineru_timeout
-echo       [WARN] MinerU is still loading. FOS-RAG will start anyway.
-goto :start_rag
-
-:mineru_ready
-echo       MinerU is ready.
+echo [4/6] Checking the configured OvisOCR3 API...
+"%PYTHON_EXE%" manage.py shell -c "from kb.ocr_client import probe; print(probe()['detail'])"
+echo       Manage the model service separately; see docs/ovisocr3.md.
 
 :start_rag
 echo [5/6] Starting FOS-RAG on 127.0.0.1:8000...
@@ -116,7 +88,7 @@ echo.
 echo ============================================================
 echo   Deployment succeeded
 echo   FOS-RAG:  http://127.0.0.1:8000/
-echo   MinerU:   http://127.0.0.1:8888/v1/health
+echo   OCR:      OvisOCR3 API configured in Site Settings
 echo.
 echo   Service windows are minimized. Keep them open while using FOS-RAG.
 echo ============================================================

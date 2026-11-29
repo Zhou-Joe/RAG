@@ -1,6 +1,6 @@
 """文档查看页的左右对照：在正文 HTML 里标出每个版面块所在的原文页。
 
-数据是入库时落盘的 MinerU content_list（每块带 page_idx + 0-1000 归一化 bbox）。
+数据来自入库时保存的 content_list，每块带 page_idx，已有的 bbox 按 0–1000 归一化。
 定位办法和 chunk 溯源（kb/provenance.py）一样：块的文字只留字母数字和汉字，
 在 HTML 的可见文字里按文档顺序查找。命中处插一个空的 <span class="doc-pg">，
 data-page 是 0 基页码、data-bbox 是版面框；文字块放在所在段落/单元格的开头，
@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 _HEAD = 48  # 每块只拿开头这么多签名字符去找：够区分，又不会被块内后段的识别差异带偏
 _SHORT_REACH = 120  # 太短的块（「目录」「范围」）只在上一块结尾前后这么多字符内找
+_ANCHOR_FORMAT = 3
 # 这些元素里的文字不是正文
 _SKIP_TAGS = {"script", "style", "noscript", "template", "textarea", "select", "title"}
 _VOID_TAGS = {"img", "br", "hr", "input", "meta", "link", "col", "wbr", "source", "area", "base", "embed", "param", "track"}
@@ -47,7 +48,8 @@ class _VisibleText(HTMLParser):
     """
 
     def __init__(self, source: str):
-        super().__init__(convert_charrefs=True)
+        # 单独记录字符实体，使同段第二个锚点也能插到原始 HTML 的字符边界上。
+        super().__init__(convert_charrefs=False)
         self._starts = [0] + [match.end() for match in re.finditer("\n", source)]
         # (文字起点, 文字, 所在块起始标签之后的下标, 所在表格起始标签之后的下标，没有表格是 -1)
         self.runs: list[tuple[int, str, int, int]] = []
@@ -88,6 +90,12 @@ class _VisibleText(HTMLParser):
         block = next((start for tag, start in reversed(self._open) if tag in _BLOCK_TAGS), here)
         table = next((start for tag, start in reversed(self._open) if tag == "table"), -1)
         self.runs.append((here, data, block, table))
+
+    def handle_entityref(self, name):
+        self.handle_data(html_mod.unescape(f"&{name};"))
+
+    def handle_charref(self, name):
+        self.handle_data(html_mod.unescape(f"&#{name};"))
 
 
 def _run_signature(text: str) -> tuple[str, list[int]]:
@@ -147,7 +155,7 @@ def _table_heads(block: dict) -> list[tuple[str, int]]:
 def _block_heads(block: dict) -> list[tuple[str, str, int]]:
     """一个版面块的定位候选：[(开头的签名, 类别, 剩余字数)]，依次尝试。"""
     kind = block.get("type") or ""
-    if kind in _SKIP_TYPES or kind in ("image", "chart"):
+    if (kind in _SKIP_TYPES and not block.get("in_markdown")) or kind in ("image", "chart"):
         return []
     if kind == "table":
         return [(head, "table", rest) for head, rest in _table_heads(block)]
@@ -164,14 +172,18 @@ def _text_anchors(content_list: list, runs: list[tuple[int, str, int, int]], sou
     for offset, text, block, table in runs:
         run_signature, run_positions = _run_signature(text)
         signature.append(run_signature)
-        positions.extend(offset + position for position in run_positions)
+        if source.startswith(text, offset):
+            positions.extend(offset + position for position in run_positions)
+        else:
+            positions.extend([offset] * len(run_positions))  # 解码后的字符同属一个 HTML 实体
         blocks.extend([block] * len(run_positions))
         tables.extend([table] * len(run_positions))
     stream = "".join(signature)
     anchors: list[dict] = []
+    used_text_blocks = set()
     cursor = 0   # 上一个命中的块在签名流里读到哪儿
     tail = 0     # 那个块开头之后还剩多少字：下一块理应从这里开始
-    for block in content_list:
+    for index, block in enumerate(content_list):
         if not isinstance(block, dict):
             continue
         page = block.get("page_idx")
@@ -192,12 +204,17 @@ def _text_anchors(content_list: list, runs: list[tuple[int, str, int, int]], sou
                 continue
             cursor, tail = found + len(head), rest
             offset = blocks[found]
+            if kind == "text":
+                if offset in used_text_blocks:
+                    offset = positions[found]
+                used_text_blocks.add(blocks[found])
             if kind == "table" and tables[found] >= 0:
                 # 整张表共用一个锚点，放在第一个单元格的开头：点哪一行都算点到这张表
                 cell = _CELL_TAG.search(source, tables[found])
                 if cell:
                     offset = cell.end()
-            anchors.append({"offset": offset, "page": page, "bbox": bbox, "kind": kind})
+            anchors.append({"offset": offset, "page": page, "bbox": bbox, "kind": kind,
+                            "block_index": index if block.get("type") in ("text", "table", "equation") else None})
             break
     return anchors
 
@@ -206,7 +223,7 @@ def page_anchors(doc_id, source: str, content_list) -> list[dict]:
     """正文 HTML 里每个版面块的页码锚点，按出现在正文里的顺序。
 
     返回 [{"offset", "page", "bbox", "kind"}]；offset 是插入锚点的位置。
-    同一位置只留第一个（例如一个单元格里连着几行被识别成了几块，页码相同）。
+    同一段落内的多个文字块分别定位到其文字开头。
     """
     parser = _VisibleText(source)
     parser.feed(source)
@@ -233,7 +250,7 @@ def _cache_path(doc_id):
     return _meta_dir(doc_id) / "page_anchors.json"
 
 
-def annotate(doc_id, source: str, content_list, revision: str = "") -> str:
+def annotate(doc_id, source: str, content_list, revision: str = "", *, pdf_path=None) -> str:
     """把页码锚点插进正文 HTML。没有 content_list 或任何一步出错都原样返回。
 
     结果按（正文内容, revision）缓存；revision 是 content_list 的版本标记，重新识别后变了就重算。
@@ -245,52 +262,78 @@ def annotate(doc_id, source: str, content_list, revision: str = "") -> str:
     path = _cache_path(doc_id)
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
-        if (isinstance(saved, dict) and saved.get("html") == digest and saved.get("revision") == revision
+        if (isinstance(saved, dict) and saved.get("format") == _ANCHOR_FORMAT
+                and saved.get("html") == digest and saved.get("revision") == revision
                 and isinstance(saved.get("anchors"), list)):
             cached = saved["anchors"]
     except (OSError, ValueError):
         pass
     if cached:
-        anchors = [{"offset": row[0], "page": row[1], "bbox": row[2], "kind": row[3]}
-                   for row in cached if isinstance(row, list) and len(row) == 4]
+        anchors = [{"offset": row[0], "page": row[1], "bbox": row[2], "kind": row[3], "block_index": row[4]}
+                   for row in cached if isinstance(row, list) and len(row) == 5]
     else:
         try:
+            if pdf_path:
+                from .ocr_geometry import fill_pdf_boxes, pages_missing_boxes
+                from .pdf_pages import PdfError, PdfPages
+                missing = pages_missing_boxes(content_list)
+                if missing:
+                    try:
+                        with PdfPages(pdf_path) as pdf:
+                            for page, blocks in missing.items():
+                                fill_pdf_boxes(pdf, page, blocks)
+                    except (PdfError, OSError):
+                        pass
             anchors = page_anchors(doc_id, source, content_list)
         except Exception:
             logger.warning("正文页码锚点计算失败（不影响查看）doc=%s", doc_id, exc_info=True)
             return source
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"html": digest, "revision": revision, "anchors": [
-                [anchor["offset"], anchor["page"], anchor["bbox"], anchor["kind"]] for anchor in anchors]}),
+            path.write_text(json.dumps({"format": _ANCHOR_FORMAT, "html": digest, "revision": revision, "anchors": [
+                [a["offset"], a["page"], a["bbox"], a["kind"], a.get("block_index")] for a in anchors]}),
                 encoding="utf-8")
         except OSError:
             logger.warning("正文页码锚点缓存写入失败 doc=%s", doc_id)
     parts: list[str] = []
+    page_boxes = {}
     last = 0
     for anchor in anchors:
         offset = anchor["offset"]
         if not 0 <= offset <= len(source):
             continue
+        box = anchor["bbox"]
+        block_index = anchor.get("block_index")
+        lazy = ""
+        if not box and pdf_path and revision and block_index is not None:
+            from .ocr_geometry import cached_boxes
+            page = anchor["page"]
+            if page not in page_boxes:
+                page_boxes[page] = cached_boxes(doc_id, page, revision)
+            known = page_boxes[page]
+            if known is None:
+                lazy = f' data-layout-block="{block_index}"'
+            else:
+                box = known.get(str(block_index))
         parts.append(source[last:offset])
-        parts.append('<span class="doc-pg" data-page="%d"%s data-kind="%s"></span>' % (
-            anchor["page"], ' data-bbox="%s"' % ",".join(str(round(value)) for value in anchor["bbox"])
-            if anchor["bbox"] else "", anchor["kind"]))
+        source_attr = f' data-source-block="{block_index}"' if pdf_path and block_index is not None else ""
+        parts.append('<span%s class="doc-pg" data-page="%d"%s data-kind="%s"></span>' % (
+            source_attr, anchor["page"], ' data-bbox="%s"' % ",".join(str(round(value, 2)) for value in box)
+            if box else lazy, anchor["kind"]))
         last = offset
     parts.append(source[last:])
     return "".join(parts)
 
 
-def annotate_document(doc, source: str) -> str:
+def annotate_document(doc, source: str, revision=None) -> str:
     """文档查看页用：按该文档落盘的 content_list 给正文 HTML 打页码锚点。"""
     from .provenance import load_content_list
     try:
-        try:
-            stat = (_meta_dir(doc.id) / "content_list.json").stat()
-            revision = "%s:%s" % (stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            revision = ""
-        return annotate(str(doc.id), source, load_content_list(doc.id), revision)
+        pdf_path = doc.file.path if doc.file else None
+        if revision is None:
+            from .ocr_geometry import layout_revision
+            revision = layout_revision(doc.id, pdf_path) if pdf_path else ""
+        return annotate(str(doc.id), source, load_content_list(doc.id), revision, pdf_path=pdf_path)
     except Exception:
         logger.warning("正文页码锚点读取失败（不影响查看）doc=%s", doc.id, exc_info=True)
         return source

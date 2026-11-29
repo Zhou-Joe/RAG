@@ -1,0 +1,22 @@
+.tracker-status-filters{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.tracker-status-filters a{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--rule);border-radius:999px;color:var(--dim);background:var(--surface);font-size:12px;text-decoration:none}
+.tracker-status-filters b{font-variant-numeric:tabular-nums}
+.tracker-status-filters a:hover,.tracker-status-filters a[aria-current]{background:var(--brand-soft);color:var(--brand);border-color:var(--brand)}
+.tracker-manage{position:relative}
+.tracker-manage summary{cursor:pointer;list-style:none}
+.tracker-manage summary::after{content:"▾";margin-inline-start:5px}
+.tracker-manage>div{position:absolute;inset-inline-end:0;z-index:8;min-width:max-content;display:grid;gap:2px;padding:5px;background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
+.tracker-manage>div>*{padding:7px 12px;text-align:start;color:var(--text);font:inherit;background:transparent;border:0;cursor:pointer;text-decoration:none}
+.tracker-manage>div>*:hover{background:var(--brand-soft)}
+.badge-proposed{background:var(--brand-soft);color:var(--brand);border-color:var(--brand)}
+.tracker-row-state{display:flex;align-items:center;gap:5px;margin-top:4px;flex-wrap:wrap}
+/* 确认变更弹窗：改前/改后逐字段对比 */
+.trk-diff{width:100%;border-collapse:collapse;font-size:12.5px;margin:4px 0 8px}
+.trk-diff th{font:600 12px var(--fd);color:var(--dim);
+  text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule)}
+.trk-diff td{padding:7px 8px;border-bottom:1px solid var(--rule-soft);vertical-align:top;word-break:break-all}
+.trk-diff tr:last-child td{border-bottom:0}
+.trk-diff td.chg{background:var(--warn-soft);color:var(--text)}
+.trk-diff .empty-v{color:var(--mute)}
+.trk-cf-hint{font-size:11px;color:var(--mute);margin:0 0 4px}  /* 表单内提示（.dialog-hint 的左右 padding 在此会双重缩进） */
+.trk-diff-bar{display:flex;gap:8px;justify-content:flex-end}

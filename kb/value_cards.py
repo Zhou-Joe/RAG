@@ -142,7 +142,7 @@ def _attached(result, chart, cap, *, legacy=False):
 
 def grounded_value_card(snapshot, *, title, value, unit, quote):
     """A document card repeats an exact source quantity, without unit conversion."""
-    if snapshot.get('kind') != 'text' or not snapshot.get('chunk_id'):
+    if snapshot.get('kind') != 'text' or not (snapshot.get('chunk_id') or snapshot.get('outline_source')):
         raise ValueError('Choose a selected text passage for this value.')
     if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 160
             or not isinstance(unit, str) or len(unit) > 40
@@ -168,8 +168,10 @@ def grounded_value_card(snapshot, *, title, value, unit, quote):
     chart = {'type': 'metric', 'title': title.strip(), 'value': number}
     if unit:
         chart['unit'] = unit
-    return {key: snapshot.get(key, '') for key in ('doc_id', 'chunk_id', 'document_digest', 'chunk_digest')} | {
-        'chart': chart, 'quote': quote}
+    card = {key: snapshot.get(key, '') for key in ('doc_id', 'chunk_id', 'document_digest', 'chunk_digest')}
+    if snapshot.get('outline_source'):
+        card['outline_source'] = {k: snapshot['outline_source'][k] for k in ('revision', 'unit', 'page')}
+    return {**card, 'chart': chart, 'quote': quote}
 
 
 def grounded_card_current(card, snapshot):

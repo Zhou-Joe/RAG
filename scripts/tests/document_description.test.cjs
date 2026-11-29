@@ -4,8 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const template = fs.readFileSync(path.join(__dirname, '../../templates/kb/manage_detail.html'), 'utf8');
-const editor = template.slice(template.indexOf('// ── 文档描述编辑'), template.indexOf('// ── 视觉文档模式切换'));
+const editor = fs.readFileSync(path.join(__dirname, '../../static/js/kb_descriptions.js'), 'utf8');
 const translations = {FOS_I18N_CATALOG: {messages: {'业务数据': 'Business data', '保存': 'Save'}}, module: {exports: {}}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../static/js/interface_language.js'), 'utf8'), translations);
 
@@ -13,21 +12,39 @@ function setup(original, answer = config => config.value) {
   // Exercise a translated display as well as the source value, so a future editor
   // cannot accidentally start treating the translated DOM as authoritative again.
   const span = {dataset: {docDescription: original}, textContent: translations.module.exports.translate(original, 'en')};
-  let onClick;
+  let onClick, onSubmit;
   const prompts = [], posts = [];
-  const button = {dataset: {docId: '42'}, closest: () => ({querySelector: () => span})};
+  const row = {querySelector: () => span};
+  const url = '/kb/manage/fixture/doc/42/desc/';
+  const button = {dataset: {docId: '42', descriptionUrl: url}, closest: () => row};
+  const input = {value: '', focus() {}};
+  const form = {dataset: {}, elements: {description: input}, querySelector: () => ({}),
+    addEventListener: (_, handler) => { onSubmit = handler; }};
+  const field = {dataset: {}, querySelector: () => ({})};
+  const dialog = {
+    querySelector(selector) {
+      if (selector === 'form') return form;
+      if (selector === '[data-description-field]') return field;
+      return {addEventListener() {}};
+    },
+    showModal() { prompts.push({value: input.value}); }, close() {},
+  };
+  const list = {querySelector: () => row, addEventListener: (_, handler) => { onClick = handler; }};
   vm.runInNewContext(editor, {
-    document: {getElementById: () => ({addEventListener: (_event, handler) => { onClick = handler; }})},
-    KB_SLUG: 'fixture', getCSRFToken: () => 'fixture', URLSearchParams,
+    document: {querySelectorAll: () => [], getElementById: id => id === 'docList' ? list : dialog},
+    FormData: class { constructor(source) { this.source = source; } get(key) { return this.source.elements[key].value; } },
     window: {},
-    fosPrompt: async config => { prompts.push(config); return answer(config); },
     fetch: async (url, options) => {
       const description = options.body.get('description');
       posts.push({url, description});
-      return {json: async () => ({ok: true, description})};
+      return {ok: true, json: async () => ({ok: true, description})};
     },
   });
-  return {span, prompts, posts, click: () => onClick({target: {closest: () => button}})};
+  return {span, prompts, posts, click: async () => {
+    onClick({target: {closest: () => button}});
+    input.value = answer(prompts.at(-1));
+    await onSubmit({preventDefault() {}});
+  }};
 }
 
 test('unchanged description saves its original Chinese text in English mode', async () => {

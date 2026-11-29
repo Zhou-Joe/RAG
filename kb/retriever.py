@@ -16,7 +16,7 @@ from typing import Any
 from django.conf import settings
 from langchain_chroma import Chroma
 
-from .config import embedding_settings, retrieval_settings
+from .config import config_read_scope, embedding_settings, retrieval_settings
 from .pipeline import (
     _chroma_collection_name,
     _embeddings,
@@ -97,7 +97,7 @@ def get_kb_vectorstore(kb_slug: str) -> Chroma:
         # 否则旧客户端持旧 key → 401 → 静默降级纯关键词
         import hashlib
         key_h = hashlib.sha256((e["api_key"] or "").encode()).hexdigest()[:8]
-        fp = f"{e['base_url']}|{e['model']}|{key_h}"
+        fp = f"{e['base_url']}|{e['model']}|{e.get('dimensions')}|{key_h}"
         close: list = []
         if fp != _EMB_FINGERPRINT:
             _EMB_FINGERPRINT = fp
@@ -111,7 +111,7 @@ def get_kb_vectorstore(kb_slug: str) -> Chroma:
         if cached is None:
             cached = _CachedStore(Chroma(
                 collection_name=_chroma_collection_name(kb_slug),
-                embedding_function=_embeddings(),
+                embedding_function=_embeddings(cached=True),
                 persist_directory=str(_kb_persist_dir(kb_slug)),
                 client_settings=chroma_settings(),
             ))
@@ -332,9 +332,66 @@ def _without_generated_feed_documents(slugs: list[str]) -> list[str]:
     return [slug for slug in slugs if slug not in generated or slug in manual]
 
 
+class _FolderSources:
+    """Source names, publication pointers, and graph-bearing children in this search scope."""
+    def __init__(self, slugs, *, include_graph=True):
+        from .models import Document, FeedRecord, GraphEntity, KnowledgeAssertion
+        from .feeds import _is_managed_feed_document
+
+        self.ids = {slug: {} for slug in slugs}
+        self.published = {slug: {} for slug in slugs if slug.startswith("syncitem-")}
+        self.manual = {}
+        pointers = {}
+        for slug, mode, current, pending, deleted in FeedRecord.objects.filter(kb__slug__in=slugs).values_list(
+                "kb__slug", "feed__adapter_spec__ingest_mode", "document_id", "pending_document_id", "deleted"):
+            if mode == "documents":
+                self.manual[slug] = set()
+                self.published.pop(slug, None)
+            pointers[slug] = (current, pending, deleted)
+        docs = Document.objects.filter(kb__slug__in=slugs).select_related("kb").only(
+            "pk", "kb_id", "kb__slug", "original_name", "status")
+        for doc in docs.iterator(chunk_size=500):
+            slug, name = doc.kb.slug, doc.original_name
+            self.ids[slug][name] = str(doc.pk)
+            if doc.status != Document.Status.COMPLETED or slug not in pointers:
+                continue
+            current, pending, deleted = pointers[slug]
+            if slug in self.manual and doc.pk not in (current, pending) and not _is_managed_feed_document(doc):
+                self.manual[slug].add(name)
+            elif slug in self.published and doc.pk == current and not deleted:
+                self.published[slug][name] = str(doc.pk)
+        self.graphs = set()
+        if include_graph:
+            self.graphs = set(GraphEntity.objects.filter(kb__slug__in=slugs).order_by()
+                              .values_list("kb__slug", flat=True).distinct())
+            self.graphs.update(KnowledgeAssertion.objects.filter(document__kb__slug__in=slugs, status="verified")
+                               .order_by().values_list("document__kb__slug", flat=True).distinct())
+
+    def searchable(self, slug):
+        return bool(self.manual.get(slug, True) and self.published.get(slug, True))
+
+    def still_published(self, results):
+        # A sync may replace or delete a source while vector search or reranking is underway.
+        scoped = (self.manual.keys() | self.published.keys()) & {r.get("kb_slug") for r in results}
+        if not scoped:
+            return results
+        current = _FolderSources(scoped, include_graph=False)
+        return [r for r in results if r.get("kb_slug") not in scoped or
+                (current.published.get(r["kb_slug"]) == self.published.get(r["kb_slug"])
+                 and r.get("source") in current.manual.get(r["kb_slug"], current.published.get(r["kb_slug"], {}))
+                 and current.ids[r["kb_slug"]].get(r["source"]) == r.get("doc_id"))]
+
+
+def _warm_first(slugs):
+    # Consume current leases before a cold open can evict the next library in the scan.
+    with _VS_LOCK:
+        warm = set(_VS_CACHE)
+    return sorted(slugs, key=lambda slug: slug not in warm)
+
+
 def search(kb_slug: str, query: str, k: int | None = None,
            query_embedding: list[float] | None = None,
-           rerank_enabled: bool = True) -> list[dict[str, Any]]:
+           rerank_enabled: bool = True, *, skip_vector=False, folder=None) -> list[dict[str, Any]]:
     """混合检索：向量（语义）+ 关键词（精确编号/术语）双路召回，RRF 融合。
 
     - 向量路：Chroma 相似度（当前配置的 embedding 模型）
@@ -345,41 +402,45 @@ def search(kb_slug: str, query: str, k: int | None = None,
     - rerank_enabled=False：跳过精排（search_folder 合并后做一次全局 rerank，
       替代此前每库各一次）
     """
-    feed_scope = _feed_document_search_scope(kb_slug)
-    if feed_scope is not None and not feed_scope[0]:
+    if folder is None:
+        feed_scope = _feed_document_search_scope(kb_slug)
+        manual_sources = feed_scope[0] if feed_scope is not None else None
+        published = _feed_current_sources(kb_slug)
+    else:
+        manual_sources = folder.manual.get(kb_slug)
+        published = folder.published.get(kb_slug)
+    if manual_sources == set() or published == {}:
         return []
-    manual_sources = feed_scope[0] if feed_scope is not None else None
     k = k or retrieval_settings()["top_k"]
     recall = max(k * 3, 15)
-    published=_feed_current_sources(kb_slug)
-    if published is not None and not published:return []
 
     # ---- 向量路 ----
     vec_docs: list[tuple[Any, dict]] = []
-    try:
-        # 租用：嵌入是远程调用，期间别的检索不能把这个库的客户端淘汰关掉
-        with kb_vectorstore(kb_slug) as vs:
-            if query_embedding is None:
-                query_embedding = vs.embeddings.embed_query(query)
-            if query_embedding is not None:
-                # include 不收 "ids"（chromadb 校验拒绝），但 query 结果恒带 ids
-                res = vs._collection.query(  # noqa: SLF001 同 fetch_doc 的原生查询模式
-                    query_embeddings=[query_embedding], n_results=recall,
-                    **({'where': {'source': next(iter(published))}} if published is not None
-                       else {'where': {'source': {'$in': sorted(manual_sources)}}}
-                       if manual_sources is not None else {}),
-                    include=["documents", "metadatas"])
-                from langchain_core.documents import Document as _Doc
-                for d, m, cid in zip((res.get("documents") or [[]])[0] or [],
-                                     (res.get("metadatas") or [[]])[0] or [],
-                                     (res.get("ids") or [[]])[0] or []):
-                    meta = dict(m or {})
-                    meta["chunk_id"] = cid  # 溯源表按向量 id 关联（页码/证据面板）
-                    vec_docs.append((_Doc(page_content=d, metadata=meta), meta))
-    except Exception as e:
-        # 降级为纯关键词检索，但必须留痕——embedding 端点挂掉时运维要能发现
-        logging.getLogger(__name__).warning("向量检索失败（降级纯关键词）kb=%s: %s", kb_slug, e)
-        vec_docs = []
+    if not skip_vector:
+        try:
+            # 租用：嵌入是远程调用，期间别的检索不能把这个库的客户端淘汰关掉
+            with kb_vectorstore(kb_slug) as vs:
+                if query_embedding is None:
+                    query_embedding = vs.embeddings.embed_query(query)
+                if query_embedding is not None:
+                    # include 不收 "ids"（chromadb 校验拒绝），但 query 结果恒带 ids
+                    res = vs._collection.query(  # noqa: SLF001 同 fetch_doc 的原生查询模式
+                        query_embeddings=[query_embedding], n_results=recall,
+                        **({'where': {'source': next(iter(published))}} if published is not None
+                           else {'where': {'source': {'$in': sorted(manual_sources)}}}
+                           if manual_sources is not None else {}),
+                        include=["documents", "metadatas"])
+                    from langchain_core.documents import Document as _Doc
+                    for d, m, cid in zip((res.get("documents") or [[]])[0] or [],
+                                         (res.get("metadatas") or [[]])[0] or [],
+                                         (res.get("ids") or [[]])[0] or []):
+                        meta = dict(m or {})
+                        meta["chunk_id"] = cid  # 溯源表按向量 id 关联（页码/证据面板）
+                        vec_docs.append((_Doc(page_content=d, metadata=meta), meta))
+        except Exception as e:
+            # 降级为纯关键词检索，但必须留痕——embedding 端点挂掉时运维要能发现
+            logging.getLogger(__name__).warning("向量检索失败（降级纯关键词）kb=%s: %s", kb_slug, e)
+            vec_docs = []
 
     # ---- 关键词路 ----
     from . import keyword_index
@@ -428,7 +489,8 @@ def search(kb_slug: str, query: str, k: int | None = None,
         item["score"] += 1.0 / (RRF_K + rank)
         item["via"].add("kw")
 
-    _merge_graph(fused, [kb_slug], [kb_slug], query, recall)
+    if folder is None or kb_slug in folder.graphs:
+        _merge_graph(fused, [kb_slug], [kb_slug], query, recall)
     if manual_sources is not None:
         fused = {key: row for key, row in fused.items()
                  if row.get('source') in manual_sources}
@@ -437,8 +499,7 @@ def search(kb_slug: str, query: str, k: int | None = None,
     # ---- 重排序（可选）：RRF 融合序取前若干 → cross-encoder 精排 → 取 top_k。
     # 失败/未启用自动降级用融合序，不阻断。----
     from . import rerank as rerank_mod
-    rr_cfg = rerank_mod.rerank_settings()
-    if rerank_enabled and rr_cfg["enabled"] and len(results) > 1:
+    if rerank_enabled and rerank_mod.rerank_settings()["enabled"] and len(results) > 1:
         candidates = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:max(k * 2, 8)]
         rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
         if rr:
@@ -461,17 +522,20 @@ def search(kb_slug: str, query: str, k: int | None = None,
             r["via"] = "+".join(sorted(r["via"]))
 
     # 文件名 → doc_id 映射（来源出处链接需要 doc_id 指向查看页）。
-    name_to_id: dict[str, str] = {}
-    try:
-        from .models import Document
-        for d in Document.objects.filter(kb__slug=kb_slug).values("original_name", "id"):
-            name_to_id[d["original_name"]] = str(d["id"])
-    except Exception:
-        pass
+    if folder is not None:
+        name_to_id = folder.ids[kb_slug]
+    else:
+        name_to_id = {}
+        try:
+            from .models import Document
+            for name, pk in Document.objects.filter(kb__slug=kb_slug).values_list("original_name", "pk"):
+                name_to_id[name] = str(pk)
+        except Exception:
+            pass
 
     for r in results:
         r["doc_id"] = (published.get(r['source'],'') if published is not None else r.get("doc_id") or name_to_id.get(r["source"], ""))
-    if published is not None and _feed_current_sources(kb_slug)!=published:return []
+    if folder is None and published is not None and _feed_current_sources(kb_slug)!=published:return []
     return results
 
 
@@ -499,7 +563,7 @@ def _image_distance(value, max_distance: float = IMAGE_MAX_DISTANCE) -> float | 
 
 
 def _image_lane(slugs: list[str], query_embedding: list[float] | None,
-                limit: int = IMAGE_RESULT_LIMIT, max_distance: float = IMAGE_MAX_DISTANCE) -> list[dict[str, Any]]:
+                limit: int = IMAGE_RESULT_LIMIT, max_distance: float = IMAGE_MAX_DISTANCE, *, folder=None) -> list[dict[str, Any]]:
     """图片块专用召回道（WeMM 多模态块，type=image）。
 
     实测多模态块与文本查询存在固有模态鸿沟（同查询下文本块余弦≈0.5、
@@ -514,11 +578,16 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
     """
     if query_embedding is None:
         return []
-    slugs = _without_generated_feed_documents(slugs)
+    if folder is None:
+        slugs = _without_generated_feed_documents(slugs)
+    order = {slug: i for i, slug in enumerate(slugs)}
     ranked: list[tuple[float, dict[str, Any]]] = []
-    for slug in slugs:
-        feed_scope = _feed_document_search_scope(slug)
-        manual_sources = feed_scope[0] if feed_scope is not None else None
+    for slug in _warm_first(slugs):
+        if folder is not None:
+            manual_sources = folder.manual.get(slug, folder.published.get(slug))
+        else:
+            feed_scope = _feed_document_search_scope(slug)
+            manual_sources = feed_scope[0] if feed_scope is not None else None
         try:
             image_where: dict = {'type': 'image'}
             if manual_sources is not None:
@@ -558,7 +627,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
         except Exception:
             logging.getLogger(__name__).warning(
                 "图片召回道失败（跳过该库）kb=%s", slug, exc_info=True)
-    ranked.sort(key=lambda t: t[0])
+    ranked.sort(key=lambda t: (t[0], order[t[1]["kb_slug"]]))
     out = []
     seen = set()
     for _distance, item in ranked:
@@ -573,13 +642,14 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
     if out:
         try:
             from .models import Document
-            name_to_id = {
+            name_to_id = {} if folder is not None else {
                 (d["kb__slug"], d["original_name"]): str(d["id"])
                 for d in Document.objects.filter(
                     kb__slug__in=slugs).values("kb__slug", "original_name", "id")
             }
             for r in out:
-                r["doc_id"] = name_to_id.get((r['kb_slug'], r["source"]), "")
+                r["doc_id"] = (folder.ids[r["kb_slug"]].get(r["source"], "") if folder is not None
+                               else name_to_id.get((r["kb_slug"], r["source"]), ""))
                 # 图片块 id 规则 img-<doc_id>-<hash>（入库时生成）；老向量库
                 # 查询未带 id 的在这里按同一规则补
                 if r.get("type") == "image" and not r.get("chunk_id"):
@@ -591,6 +661,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
     return out
 
 
+@config_read_scope()
 def search_folder(child_slugs: list[str], query: str, k: int | None = None,
                   include_images: bool = False,
                   graph_scope_slugs: list[str] | None = None) -> list[dict[str, Any]]:
@@ -604,7 +675,10 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     include_images=True：额外跑图片专用召回道并把图片块并入结果尾部
     （文本 rerank 只看占位文本「文档插图」必弃图片，故在精排后并入）。
     """
-    child_slugs = _without_generated_feed_documents(child_slugs)
+    child_slugs = list(dict.fromkeys(child_slugs))
+    folder = _FolderSources(child_slugs) if len(child_slugs) > 1 else None
+    child_slugs = ([s for s in child_slugs if folder.searchable(s)] if folder is not None
+                   else _without_generated_feed_documents(child_slugs))
     k = k or retrieval_settings()["top_k"]
     if not child_slugs:
         return []
@@ -616,14 +690,15 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
         logging.getLogger(__name__).warning(
             "跨库查询嵌入失败（各库降级纯关键词）: %s", str(e)[:120])
 
-    all_results: list[dict[str, Any]] = []
-    for slug in child_slugs:
+    per_child = {}
+    for slug in _warm_first(child_slugs):
         try:
-            all_results.extend(
-                search(slug, query, k=k, query_embedding=q_emb, rerank_enabled=False))
+            per_child[slug] = search(slug, query, k=k, query_embedding=q_emb, rerank_enabled=False,
+                                     skip_vector=q_emb is None, folder=folder)
         except Exception:
             logging.getLogger(__name__).exception("子库检索失败（跳过）kb=%s", slug)
-            continue
+    # Merge in the original scope order so cache state never breaks ranking ties.
+    all_results = [row for slug in child_slugs for row in per_child.get(slug, ())]
 
     if include_images:
         # The image panel has a separate distance-scored lane. Generic vector
@@ -668,8 +743,9 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
 
     # ---- 图片专用召回道（精排后并入：rerank 只看文本，图片必被弃）----
     if include_images:
-        results.extend(_image_lane(child_slugs, q_emb))
-    return results
+        results.extend(_image_lane(child_slugs, q_emb, folder=folder) if folder is not None
+                       else _image_lane(child_slugs, q_emb))
+    return folder.still_published(results) if folder is not None else results
 
 
 def fetch_doc(

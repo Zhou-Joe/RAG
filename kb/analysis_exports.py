@@ -477,8 +477,7 @@ def agent_analysis(user, allowed, service, slug, params, output):
                         'data_digest': digest(encode(data)), 'result_digest': digest(source_text)}
             if chart is not None:
                 snapshot['chart'] = chart
-            if snapshot not in service.evidence:
-                service.evidence.append(snapshot)
+            service.record_snapshot(snapshot)
         setattr(service, budget, getattr(service, budget) - len(text))
         return text
 

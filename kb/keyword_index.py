@@ -145,7 +145,7 @@ def delete_kb(kb_slug: str) -> None:
 # ------------------------------------------------------------------
 # 检索
 # ------------------------------------------------------------------
-def _terms(query: str) -> list[str]:
+def query_terms(query: str) -> list[str]:
     """切词：字母数字词原样保留；CJK 连续串切成二元组（中文标准做法，
     完整短语会命中全部 bigram，散词只命中部分，天然带区分度）。"""
     out: list[str] = []
@@ -174,7 +174,7 @@ def search(kb_slug: str, query: str, limit: int = 20, *, source: str | None = No
     返回 [{"text","source","section","score"}]（按分数降序，≤ limit）。
     任何异常返回 []（降级纯向量）。
     """
-    terms = _terms(query)
+    terms = query_terms(query)
     if not terms:
         return []
     if sources is not None and not sources:

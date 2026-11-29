@@ -45,11 +45,15 @@ class RagFixture:
 
 class RagSelectionTests(RagFixture, TestCase):
     def test_discovery_summarizes_documents_and_does_not_publish_full_text_or_citations(self):
+        self.docs[0].description = "说明设备点检。额外细节。"
+        self.docs[0].save(update_fields=["description"])
         result = self.discover()
         self.assertEqual(result['candidate_count'],2)
         self.assertIsNone(result['total_matching_chunks'])
         self.assertEqual({d['kb_slug'] for d in result['documents']},{kb.slug for kb in self.kbs})
         self.assertEqual([d['candidate_count'] for d in result['documents']],[1,1])
+        self.assertEqual(next(d for d in result['documents'] if d['doc_id'] == str(self.docs[0].pk))['description'], '说明设备点检。')
+        self.assertFalse(any('description' in card for card in result['candidates']))
         self.assertNotIn('ONLY_FULL_TEXT',json.dumps(result))
         self.assertEqual(self.evidence,[])
         self.assertEqual(self.citations,[])

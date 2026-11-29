@@ -42,9 +42,11 @@ class ImageEvidenceFlowTests(TransactionTestCase):
         self.text={'type':'text','text':'TEXT_CANDIDATE_NOT_READ','source':self.doc.original_name,'doc_id':str(self.doc.pk),
             'kb_slug':self.kb.slug,'chunk_id':'text-chunk'}
 
-    def execute(self,responses,*,vision=False,enhanced=False,images=None,review=None):
+    def execute(self,responses,*,vision=False,enhanced=False,images=None,review=None,context=None):
         model=ConversationModel(responses=responses)
         config={'llm':{'vision':vision,'qa_enhance':enhanced},'top_k':5,'user_id':self.user.pk}
+        if context is not None:
+            config['conversation_context'] = context
         async def consume():
             return [event async for event in run_agent_stream('Find a bearing diagram.','image-flow','',config)]
         # 给了 review 就不替换 _judge_candidate：让审图模型真跑一遍，它是工具里嵌套的另一次模型调用。
@@ -76,6 +78,24 @@ class ImageEvidenceFlowTests(TransactionTestCase):
         self.assertTrue(config['next_context']['evidence'][0]['visual_confirmed'])
         tokens=''.join(data['text'] for kind,data in events if kind=='token')
         self.assertEqual(tokens,'The matched bearing diagram is attached.')
+
+    def test_picture_is_shown_again_only_after_reselection_in_a_later_turn(self):
+        select = call('kb_select_evidence', {'candidate_ids': ['C1']}, 'select-image')
+        events, first, *_ = self.execute([
+            call('kb_image_search', {'query':'bearing', 'kb_slug':self.kb.slug}, 'find-image'),
+            select, AIMessage(content='Diagram attached.')], vision=True)
+        self.assertFalse(any(kind == 'error' for kind, _ in events), events)
+        original = first['next_context']
+        self.assertTrue(original['citations'][0]['images'])
+        events, second, *_ = self.execute([AIMessage(content='Understood.')], vision=True, context=original)
+        snapshots = [data['citations'] for kind, data in events if kind == 'citations']
+        self.assertTrue(snapshots)
+        self.assertTrue(all(rows and rows[0]['show_visuals'] is False for rows in snapshots))
+        events, third, *_ = self.execute([select, AIMessage(content='Diagram again.')],
+                                         vision=True, context=second['next_context'])
+        self.assertFalse(any(kind == 'error' for kind, _ in events), events)
+        self.assertTrue(third['next_context']['citations'][0]['show_visuals'])
+        self.assertTrue(original['citations'][0]['show_visuals'])
 
     def test_mixed_text_preview_and_image_search_recovers_a_skipped_selection(self):
         events,config,model,_,_=self.execute([

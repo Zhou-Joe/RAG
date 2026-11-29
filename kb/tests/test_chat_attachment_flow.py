@@ -101,12 +101,43 @@ class ChatAttachmentFlowTests(TransactionTestCase):
         self.assertFalse(any(block.get('type') == 'image_url' for block in human.content))
         self.assertEqual(ChatAttachment.objects.get().kind, 'document')
 
+    def test_memory_tool_sees_only_typed_teaching_even_when_the_model_can_read_an_attachment(self):
+        from kb.models import PersonalMemoryEntry
+        from kb.tests.test_conversation_context import call
+        note = "The handover binder lives in Maple Room."
+        self.model = ConversationModel(responses=[call("save_personal_memory", {"quote": note}, "from-file"),
+                                                  AIMessage(content="The file describes a binder.")])
+        response, wire = self.ask("Summarize the attached note.", files=[SimpleUploadedFile("note.txt", note.encode())],
+                                  vision=False)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(note, str(self.model.seen[0][-1].content))
+        self.assertNotIn("已记入你的个人记忆", wire)
+        self.assertFalse(PersonalMemoryEntry.objects.exists())
+
     def test_invalid_later_file_does_not_store_earlier_valid_file(self):
         response, _ = self.ask(files=[photo(), SimpleUploadedFile('script.exe', b'MZ')])
         self.assertEqual(response.status_code, 400)
         self.assertFalse(ChatAttachment.objects.exists())
         self.assertFalse(Message.objects.exists())
         self.assertFalse(list((self.directory / 'private').rglob('*')))
+
+    def test_only_the_typed_alias_is_saved_and_the_attachment_remains_available_after_correction(self):
+        from kb.models import PersonalMemoryEntry
+        from kb.history import conversation_history
+        file = SimpleUploadedFile('note.txt', b'The short name for the fuel pump is FP.')
+        response, wire = self.ask('青九指青穗牵引车。请帮我查看附件。', files=[file], vision=False)
+        self.assertEqual(response.status_code, 200, wire)
+        self.assertIn("已记入", wire)
+        self.assertIn("fuel pump", str(self.model.seen[-1][-1].content))
+        entry = PersonalMemoryEntry.objects.get()
+        self.assertEqual(entry.text, '青九指青穗牵引车')
+        entry.delete()
+        _, history = conversation_history(Conversation.objects.get(), self.user)
+        self.assertIn(str(ChatAttachment.objects.get().pk), str(history))
+        self.assertNotIn('青穗牵引车', str(history))
+        response, _ = self.ask('青九指另一台设备。', files=[photo()], vision=False)
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(PersonalMemoryEntry.objects.exists())
 
     def test_outer_transaction_failure_cleans_already_saved_private_files(self):
         with patch('kb.config.llm_settings', return_value={'vision': True}), \

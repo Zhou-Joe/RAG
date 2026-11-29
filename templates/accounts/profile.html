@@ -37,6 +37,8 @@
       <div><dt>注册时间</dt><dd><time datetime="{{ user.date_joined|date:'c' }}">{{ user.date_joined|date:"Y-m-d H:i" }}</time></dd></div>
       <div><dt>上次登录</dt><dd>{% if user.last_login %}<time datetime="{{ user.last_login|date:'c' }}">{{ user.last_login|date:"Y-m-d H:i" }}</time>{% else %}未记录{% endif %}</dd></div>
     </dl>
+    <a class="btn outline" href="{% url 'accounts:services' %}">个人 AI 服务</a>
+    <a class="btn outline" href="{% url 'accounts:memory' %}">我的记忆</a>
     <a class="btn outline" href="{% url 'kb:manage_list' %}">管理我的知识库</a>
   </section>
 </div>

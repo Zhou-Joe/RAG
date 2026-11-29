@@ -198,4 +198,6 @@ def import_spreadsheet_document(document):
         kb.doc_count = complete.count()
         kb.chunk_count = complete.aggregate(total=Sum('chunk_count'))['total'] or 0
         kb.save(update_fields=['doc_count', 'chunk_count', 'updated_at'])
+        from .descriptions import enqueue_import
+        enqueue_import(current)
     return total

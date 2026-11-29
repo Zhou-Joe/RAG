@@ -47,3 +47,31 @@ class IsolatedModelEncodingTests(SimpleTestCase):
             call_model(config, [{'role':'user','content':'中文问题'}])
         self.assertEqual(caught.exception.status, 503)
         self.assertIn('未能从当前回答模型', str(caught.exception))
+
+
+class SiteNavigationTests(SimpleTestCase):
+    def test_archived_tools_have_no_public_routes(self):
+        from django.urls import Resolver404, resolve
+
+        for url in (
+            '/tools/operations/', '/tools/operations/api/query/',
+            '/tools/equipment-models/', '/tools/equipment-models/api/catalog/',
+            '/tools/equipment-models/sdmt/', '/tools/vehicle-tracker', '/tools/vehicle-tracker/',
+            '/tools/vehicle-tracker/api/ai/analyze',
+        ):
+            with self.subTest(url=url), self.assertRaises(Resolver404):
+                resolve(url)
+
+    def test_sidebar_keeps_active_tools_only(self):
+        from django.template.loader import render_to_string
+
+        page = render_to_string('kb/_base.html', {'user_is_staff': True, 'user': {'is_authenticated': True}})
+        self.assertIn('class="fos-sidebar"', page)
+        self.assertIn('id="navToggle"', page)
+        self.assertIn('data-rag-chat-open', page)
+        for entry in ('/kb/manage/', '/kb/search/', '/kb/graph/', '/kb/settings/'):
+            self.assertIn(f'href="{entry}"', page)
+        for entry in ('id="siteMenu"', '/tools/operations/', '/tools/equipment-models/', '/tools/vehicle-tracker'):
+            self.assertNotIn(entry, page)
+        embedded = render_to_string('kb/_base.html', {'chat_embedded': True})
+        self.assertNotIn('class="fos-sidebar"', embedded)

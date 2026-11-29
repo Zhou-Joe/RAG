@@ -36,10 +36,14 @@ services:
       - RERANK_BASE_URL=${AIGAME_RERANK_BASE:-http://w-cnkc-sdr4041d.apac.wdpr.disney.com:18083/v1}
       - RERANK_API_KEY=${AIGAME_KEY:-}
       - RERANK_MODEL=qwen3-reranker-0.6b
-      # 文档解析走平台共享 MinerU（协议不同，见 kb/pipeline.py 适配层）
-      - MINERU_API_MODE=aigame
-      - MINERU_API_BASE=${AIGAME_PARSE_BASE:-http://w-cnkc-sdr4041d.apac.wdpr.disney.com:18084/v1}
+      # User-managed OpenAI-compatible OvisOCR3 API.
+      - OVISOCR_API_BASE=${OVISOCR_API_BASE:-http://host.docker.internal:8889/v1}
+      - OVISOCR_API_KEY=${OVISOCR_API_KEY:-}
+      - OVISOCR_MODEL=${OVISOCR_MODEL:-ATH-MaaS/OvisOCR3}
       - DJANGO_ALLOWED_HOSTS=*
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
     volumes:
       - ${UC_DATA_DIR:-./data}:/data

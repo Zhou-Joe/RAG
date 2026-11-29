@@ -174,6 +174,30 @@ class TrackerServiceTests(TestCase):
         self.assertFalse(run_extraction(doc.id))  # 未启用
         self.assertEqual(TrackerRow.objects.count(), 0)
 
+    def test_transient_locks_during_claim_and_save_do_not_repeat_the_model_call(self):
+        from django.db import OperationalError
+        from django.db.models import QuerySet
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "Result"}])
+        doc = Document.objects.create(kb=self.kb, original_name="inspection.txt", status="completed",
+                                      md_content="Result: checked")
+        row = TrackerRow.objects.create(tracker=tracker, document=doc)
+        held = {"running", "done"}
+        original_update = QuerySet.update
+
+        def update(rows, **changes):
+            status = changes.get("status")
+            if rows.model is TrackerRow and status in held:
+                held.remove(status)
+                raise OperationalError("database table is locked: kb_trackerrow")
+            return original_update(rows, **changes)
+
+        with patch.object(QuerySet, "update", update), patch("kb.tracker._llm_invoke", return_value='{"Result":"checked"}') as model:
+            self.assertTrue(run_extraction(doc.pk))
+        model.assert_called_once()
+        self.assertFalse(held)
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.values), ("done", {"Result": "checked"}))
+
     def test_running_row_not_reclaimed(self):
         """running 中的行不能被二次认领（防钩子与补录并发双跑）。"""
         tr = KbTracker.objects.create(

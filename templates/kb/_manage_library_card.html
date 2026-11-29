@@ -4,7 +4,7 @@
   <div class="kb-list-card-head">
     <span class="kb-list-glyph{% if kb.auto_collected %} kb-auto-glyph{% endif %}" aria-hidden="true">{% if not kb.auto_collected %}{{ kb.name|first|upper }}{% endif %}</span>
     <div class="kb-list-identity">
-      <small>{% if kb.auto_collected %}{% include "kb/_auto_collection_badge.html" %}{% else %}<span>{% if kb.category == 'business' %}业务数据{% else %}手册库{% endif %}</span>{% endif %} · <span>{{ kb.access_label }}</span>{% if not kb.can_manage %} · <span>只读</span>{% endif %}</small>
+      <small>{% if kb.auto_collected %}{% include "kb/_auto_collection_badge.html" %}{% else %}<span>{% if kb.category == 'business' %}业务数据{% elif kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}手册库{% endif %}</span>{% endif %} · <span>{{ kb.access_label }}</span>{% if kb.can_upload and not kb.can_manage %} · <span>贡献者</span>{% elif not kb.can_manage %} · <span>只读</span>{% endif %}</small>
       <strong title="{{ kb.name }}" translate="no">{{ kb.name }}</strong>
     </div>
     <button type="button" class="kb-pin-toggle{% if kb.is_pinned %} is-active{% endif %}"

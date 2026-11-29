@@ -1,6 +1,6 @@
 # Quality and streaming reliability upgrade
 
-This change retains Django, MinerU and Chroma, without introducing a new model or vector backend.
+This change retains Django, OvisOCR3 and Chroma, without introducing a new model or vector backend.
 
 ## Apply
 
@@ -13,7 +13,7 @@ No automatic corpus reparse or destructive index rebuild is performed. Existing 
 | Variable | Default | Purpose |
 |---|---|---|
 | `EMBEDDING_BATCH_SIZE` | `16` | Between 1 and 32 texts per embedding call |
-| `LLM_MAX_OUTPUT_TOKENS` | `2048` (this deployment: `16384`) | Output budget shared by the QA agent and the report-analysis worker; truncated results are explicitly incomplete. Reasoning models spend part of it on the chain of thought, so 2048 cuts long answers. The isolated worker accepts 256-32768 and answers are capped at 24,000 characters |
+| `LLM_MAX_OUTPUT_TOKENS` | `8192` | Per-call output budget for chat answers and report analysis, including reasoning tokens. The report worker accepts 256–32,768 tokens and limits the returned answer to 24,000 characters. |
 | `LLM_EXTRA_BODY` | `{}` | Optional engine-specific JSON request fields |
 | `QA_TURN_TIMEOUT` | `240` (this deployment: `600`) | Whole-turn timeout in seconds; raise it together with the output budget |
 | `FOS_LOCAL_ONLY` | `0` | Opt-in Python outbound restriction and browser CSP |
@@ -28,7 +28,7 @@ The browser terminates on `done`, provides a stop button, and enforces a 45-seco
 - “Show a table” requests use Markdown; explicit exports and analysis can still use the existing analysis tool in ordinary mode.
 - QueryPlan validates structured intent and preserves original identifiers, but retrieval is still executed by the existing Agent rather than a deterministic subquestion scheduler.
 - Enhancement remains opt-in. It buffers drafts until source checks and semantic verification succeed. This does not constitute a guarantee of factual correctness.
-- MinerU tests validate health only. Embedding inference and index compatibility are reported separately. A successful test is a point-in-time result, not continuous monitoring.
+- OvisOCR3 tests validate health only. Embedding inference and index compatibility are reported separately. A successful test is a point-in-time result, not continuous monitoring.
 - Citation fixes reject unsupported page coordinates rather than falling back to an invented first-page location.
 
 ## Validation

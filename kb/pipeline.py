@@ -3,7 +3,7 @@ OCR + 向量化流水线引擎。
 
 处理一份普通上传的 Document：
   1. MD/TXT → 直接读取
-  2. PDF    → 调 MinerU API（submit→poll→fetch）→ Markdown
+  2. PDF    → 调 OvisOCR3 API（支持批量解析）→ Markdown
   3. 切块   → section-aware 分块（复用父项目逻辑）
   4. 向量化 → embedding → 写入该 KB 的 Chroma collection
 
@@ -18,13 +18,14 @@ import html
 import io
 import json
 import logging
+from time import monotonic
+
+from .db_retry import retry_on_db_lock
 import hashlib
 import os
 import re
 import sys
 import threading
-import time
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -44,612 +45,18 @@ from django.conf import settings  # noqa: E402
 
 from .config import (  # noqa: E402
     embedding_settings,
-    mineru_settings,
     retrieval_settings,
 )
 from .md2html import md_to_html  # noqa: E402
 
 
 # ------------------------------------------------------------------
-# MinerU OCR（PDF → Markdown）
+# OvisOCR3 PDF parsing (independent gateway + model service)
 # ------------------------------------------------------------------
-def _mineru_headers() -> dict[str, str]:
-    h: dict[str, str] = {"Accept": "application/json"}
-    key = mineru_settings()["api_key"]
-    if key:
-        h["Authorization"] = f"Bearer {key}"
-    return h
-
-
-# MinerU 要求文件名只含 [a-zA-Z0-9._-]，3–512 字符，且以合法字符开头。
-# 上传文件名常含中文/空格/特殊符号（如 "大型游乐设施…报告.pdf"），会被拒绝。
-def _mineru_safe_name(raw: str) -> str:
-    """把任意文件名转成 MinerU 可接受的 ASCII 名称，保留扩展名并保证唯一。"""
-    stem = Path(raw).stem
-    ext = Path(raw).suffix.lower() or ".pdf"
-    # 非法字符 → 下划线，再去掉开头不合法字符
-    safe = re.sub(r"[^a-zA-Z0-9._-]", "_", stem)
-    safe = re.sub(r"^[^a-zA-Z0-9]+", "", safe)
-    # 压缩连续下划线/点
-    safe = re.sub(r"[_\-.]{2,}", "_", safe).strip("._-") or "doc"
-    # 加短后缀保证唯一 & 最小长度 ≥3
-    suffix = "_" + os.urandom(3).hex()
-    # 截断到给扩展名留出空间（512 上限）
-    max_stem = 512 - len(ext) - len(suffix)
-    safe = safe[:max_stem]
-    return f"{safe}{suffix}{ext}"
-
-
-# MinerU 4.x 的 markdown 把插图内联为 data URL；此处匹配 ![alt](data:...)
-_DATAURL_IMG_RE = re.compile(r"!\[([^\]]*)\]\(data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)\)")
-
-
-def _image_name(mime: str, b64: str) -> str:
-    """图片 data URL → 内容哈希文件名（与直传照片/旧版 MinerU 约定一致，幂等）。"""
-    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(mime, "jpg")
-    return hashlib.sha256(_base64.b64decode(b64)).hexdigest() + "." + ext
-
-
-def _mineru_upload(client: httpx.Client, api_base: str, raw: bytes, safe_name: str) -> str:
-    """大文件走 uploads 三步流程（inline 限 1MB）：登记 → 传内容 → 完成拿 file_id。
-
-    同内容（sha256）重复上传时，服务端直接返回已完成状态（后续 PUT/complete
-    报 409），此时回查 upload 拿其 file 复用。
-    """
-    r = client.post(f"{api_base}/v1/uploads", json={
-        "filename": safe_name, "bytes": len(raw), "mime_type": "application/pdf",
-        "purpose": "parse", "sha256sum": hashlib.sha256(raw).hexdigest(),
-    }, headers=_mineru_headers(), timeout=120)
-    r.raise_for_status()
-    up = r.json()
-    if not (up.get("file") or {}).get("id"):
-        uid = up["id"]
-        rc = client.put(f"{api_base}/v1/uploads/{uid}/content", content=raw,
-                        headers={**_mineru_headers(), "Content-Type": "application/octet-stream"},
-                        timeout=1800)
-        if rc.status_code == 200:
-            r2 = client.post(f"{api_base}/v1/uploads/{uid}/complete", json={},
-                             headers=_mineru_headers(), timeout=120)
-            r2.raise_for_status()
-            up = r2.json()
-        elif rc.status_code != 409:  # 409=同内容已传完，走回查
-            rc.raise_for_status()
-        if not (up.get("file") or {}).get("id"):
-            up = client.get(f"{api_base}/v1/uploads/{uid}",
-                            headers=_mineru_headers(), timeout=30).json()
-    fid = (up.get("file") or {}).get("id")
-    if not fid:
-        raise RuntimeError(f"MinerU 上传未返回 file: {str(up)[:200]}")
-    return fid
-
-
-# ------------------------------------------------------------------
-# MinerU 协议适配：4.0.x File API 与 4.1.x Tasks API
-# ------------------------------------------------------------------
-# 4.0.12 与 4.1.x 的 v1 接口互不兼容（4.1.0 删掉了 /v1/file_parse、/v1/uploads*
-# 和 /v1/tasks/{id}/result，output_formats 也从 markdown|middle_json|
-# structured_content|zip 改成 default|docx|html|latex），但 4.1 的 "default"
-# 产物包里仍然是 markdown.md + structured_content.json，内容结构一模一样。
-# 因此只在「传输层」分叉，探测一次版本后各走各的，产物统一交给
-# _mineru_finalize，落盘/溯源/红圈定位的下游完全不变。
-#   4.0.x：inline(≤1MB) 或 /v1/uploads 换 file_id → POST /v1/file_parse
-#          → GET /v1/tasks/{id} 轮询 → GET /v1/tasks/{id}/result（JSON 内联产物）
-#   4.1.x：POST /v1/tasks 声明文件 → PUT 响应里的 upload.url 传字节
-#          → GET /v1/tasks/{id} 轮询 → GET files[0].result_url 下载 result.zip
-_MINERU_TIMEOUT = 7200            # 单次请求的兜底超时（大 PDF 解析很慢）
-_MINERU_POLL_SECONDS = 6          # 轮询间隔（测试里改成 0 免等待）
-_MINERU_MAX_WAIT = 7200           # 一份 PDF 的 OCR 等待上限
-_MINERU_INLINE_MAX = 900_000      # 4.0 的 inline 上限是 1048576 字节，留点余量
-_MINERU_LEASE_HEADER = "X-MinerU-Task-Lease-Seconds"
-_MINERU_LEASE_SECONDS = 3600      # 4.1 结果租约：排队久/下载慢时别被服务端清掉
-_MINERU_PENDING = {"waiting-file", "pending", "queued", "running"}
-_MINERU_DONE = {"completed", "partial"}
-_MINERU_BAD = {"failed", "canceled", "expired"}
-# 测试注入点：替换成 httpx.MockTransport 即可离线跑完整 OCR 协议
-_MINERU_TRANSPORT: Any = None
-# api_base → (探测时刻, 版本元组, 版本原文)：换服务后最多 5 分钟自动跟上
-_MINERU_VERSION_TTL = 300
-_MINERU_VERSION_CACHE: dict[str, tuple[float, tuple[int, int], str]] = {}
-
-
-def _mineru_client(timeout: float = _MINERU_TIMEOUT) -> httpx.Client:
-    return httpx.Client(timeout=timeout, transport=_MINERU_TRANSPORT)
-
-
-def _mineru_version_tuple(raw: str) -> tuple[int, int] | None:
-    """'4.1.7' / 'mineru-4.1' → (4, 1)；读不到版本号返回 None。"""
-    m = re.search(r"(\d+)\.(\d+)", raw or "")
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
-def _mineru_protocol(client: httpx.Client, api_base: str,
-                     headers: dict | None = None, *, cache: bool = True) -> tuple[str, str]:
-    """探测服务端版本 → ("tasks"|"file", 版本原文)。
-
-    /v1/health 在 4.0/4.1 都返回 {"status":"ok","version":"x.y.z"}；
-    4.1 的 /v1/models 还广告 mineru-<version> 虚拟模型，可作为第二信号。
-    拿不到版本号时按 4.0 File API 处理（沿用旧实现「只看连通性、不校验响应体」
-    的宽容行为）；明确低于 4.0 的服务直接报错，免得在 404 上绕一圈。
-    """
-    hit = _MINERU_VERSION_CACHE.get(api_base)
-    if cache and hit and time.time() - hit[0] < _MINERU_VERSION_TTL:
-        return ("tasks" if hit[1] >= (4, 1) else "file"), hit[2]
-
-    h = headers or _mineru_headers()
-    raw = ""
-    first_error: Exception | None = None
-    denied: int | None = None
-    for path in ("/v1/health", "/v1/models"):
-        try:
-            r = client.get(f"{api_base}{path}", headers=h, timeout=10)
-        except Exception as e:                       # 连不上：原样抛给调用方
-            first_error = first_error or e
-            continue
-        if r.status_code in (401, 403):
-            denied = denied or r.status_code
-            continue
-        if r.status_code >= 400:
-            continue
-        try:
-            d = r.json()
-        except Exception:
-            continue
-        raw = str(d.get("version") or "")
-        if not _mineru_version_tuple(raw):
-            data = d.get("data") or [{}]
-            raw = str((data[0] or {}).get("id") or "")   # mineru-4.1.7
-        if _mineru_version_tuple(raw):
-            break
-    ver = _mineru_version_tuple(raw)
-    if ver is None:
-        if first_error is not None:
-            raise RuntimeError(f"无法连接 MinerU ({api_base}): {first_error}")
-        if denied is not None:
-            raise RuntimeError(
-                f"MinerU 拒绝访问（HTTP {denied}）：请在站点配置里填写该服务的 API Key。")
-        # 没任一个 /v1 端点报版本：很可能是 3.x（只有根 /health）。确认一下就明说，
-        # 否则到 /v1/file_parse 上只拿得到一句没头没脑的 404。
-        try:
-            legacy = client.get(f"{api_base}/health", headers=h, timeout=8)
-            legacy_raw = str((legacy.json() or {}).get("version") or "") if legacy.status_code < 400 else ""
-            legacy_ver = _mineru_version_tuple(legacy_raw)
-        except Exception:
-            legacy_ver, legacy_raw = None, ""
-        if legacy_ver is None:
-            return "file", ""
-        ver, raw = legacy_ver, legacy_raw
-    if ver < (4, 0):
-        raise RuntimeError(
-            f"MinerU {raw} 不受支持：需要 4.0.x（File API）或 4.1.x（Tasks API）。"
-            " 3.x 的 POST /tasks 表单接口已移除，请升级到 4.0.12 或 4.1.x。")
-    if cache:
-        _MINERU_VERSION_CACHE[api_base] = (time.time(), ver, raw)
-    return ("tasks" if ver >= (4, 1) else "file"), raw
-
-
-def mineru_probe(api_base: str = "", api_key: str = "") -> dict:
-    """设置页「测试」：判定可达性与将使用的协议，并把版本报给界面。
-
-    探测成功同时写入版本缓存，下一次 OCR 直接复用。版本号读不到时算连通但给
-    warning：4.x 才会在 /v1/health 里报 version，老服务能连通却解不了 PDF。
-    """
-    base = (api_base or mineru_settings()["api_base"]).rstrip("/")
-    h: dict[str, str] = {"Accept": "application/json"}
-    if api_key:
-        h["Authorization"] = f"Bearer {api_key}"
-    try:
-        with _mineru_client(timeout=15) as client:
-            protocol, raw = _mineru_protocol(client, base, h)
-    except Exception as e:
-        msg = str(e)
-        if "不受支持" in msg:
-            return {"ok": False, "status": 200, "detail": msg[:200]}
-        return {"ok": False, "status": None, "detail": "连接失败：" + msg[:160]}
-    if not raw:
-        return {"ok": True, "warning": True, "status": 200,
-                "detail": "已连通，但未报告版本号，将按 4.0 File API 解析。"
-                          "建议部署 MinerU 4.0.12 或 4.1.7。"}
-    label = "Tasks API（4.1）" if protocol == "tasks" else "File API（4.0）"
-    return {"ok": True, "status": 200, "version": raw, "protocol": protocol,
-            "detail": f"MinerU {raw} 可达，PDF 将按 {label} 解析。"}
-
-
-def _mineru_tier(client: httpx.Client, api_base: str, tier: str,
-                 headers: dict | None = None) -> str:
-    """4.1 服务端按 --tier 发布可用档位（auto 时未必开了 standard）。"""
-    try:
-        r = client.get(f"{api_base}/v1/tiers", headers=headers or _mineru_headers(), timeout=10)
-        if r.status_code >= 400:
-            return tier
-        ids = {str((t or {}).get("id") or "") for t in (r.json().get("data") or [])}
-    except Exception:
-        return tier
-    if not ids or tier in ids:
-        return tier
-    for cand in ("standard", "basic", "flash", "advanced"):
-        if cand in ids:
-            return cand
-    return tier
-
-
-def _mineru_wait(client: httpx.Client, api_base: str, task_id: str, d: dict,
-                 headers: dict, on_progress=None) -> dict:
-    """轮询到终态。4.0 用 queued/running，4.1 多了 waiting-file/pending，判定共用。"""
-    waited = 0
-    while (d.get("status") or "").lower() in _MINERU_PENDING and waited < _MINERU_MAX_WAIT:
-        if on_progress and waited % 12 == 0:
-            # 排队还是识别、服务侧任务号：显卡上没动静时，凭这行对到 MinerU 的日志
-            queued = (d.get("status") or "").lower() != "running"
-            on_progress(f"OCR {'排队' if queued else '识别'}中…"
-                        f"（已等待 {waited}s · 服务任务 {task_id[:8] or '?'}）")
-        time.sleep(_MINERU_POLL_SECONDS)
-        waited += max(_MINERU_POLL_SECONDS, 1)
-        rp = client.get(f"{api_base}/v1/tasks/{task_id}", headers=headers, timeout=30)
-        rp.raise_for_status()
-        d = rp.json()
-    status = (d.get("status") or "unknown").lower()
-    if status in _MINERU_BAD:
-        raise RuntimeError(f"MinerU 任务失败: {d.get('error') or status}")
-    if status not in _MINERU_DONE:
-        raise RuntimeError(f"MinerU 任务状态异常: {status}")
-    return d
-
-
-def _mineru_fetch_file_api(client: httpx.Client, api_base: str, raw: bytes, safe_name: str,
-                           tier: str, on_progress=None) -> tuple[str, dict | None, dict[str, bytes]]:
-    """MinerU 4.0.x：/v1/file_parse 提交，/v1/tasks/{id}/result 取 JSON 内联产物。"""
-    # 提交任务（小文件直接 200 完成，大文件 202 排队）。
-    # ≤1MB 走 inline；超过走 uploads 流程（服务端 inline 上限 1048576 字节）。
-    if len(raw) <= _MINERU_INLINE_MAX:
-        source = {"type": "inline", "name": safe_name,
-                  "data": _base64.b64encode(raw).decode()}
-    else:
-        source = {"type": "file_id",
-                  "file_id": _mineru_upload(client, api_base, raw, safe_name)}
-        # 上传完成即视为进入 OCR 阶段：大文件的解析在 POST 内同步进行，
-        # 可能耗时数分钟，不能让阶段一直停在「正在提交」
-        if on_progress:
-            on_progress("OCR 识别中…（大文件解析可能需要几分钟）")
-    body = {
-        "files": [{"source": source}],
-        "tier": tier,
-        "output_formats": ["markdown", "structured_content"],
-    }
-    r = client.post(f"{api_base}/v1/file_parse", json=body, headers=_mineru_headers(), timeout=7200)
-    if r.status_code >= 400:
-        # 带上服务端错误详情（如 inline 超限/文件损坏），而非干巴巴的 400
-        raise RuntimeError(f"MinerU 提交失败 HTTP {r.status_code}: {r.text[:300]}")
-    d = r.json()
-    task_id = d.get("task_id") or ""
-    if not task_id:
-        raise RuntimeError(f"MinerU 未返回 task_id: {d}")
-
-    d = _mineru_wait(client, api_base, task_id, d, _mineru_headers(), on_progress)
-
-    if on_progress:
-        on_progress("正在获取 OCR 结果…")
-    # 轮询响应的 files[].content 是空壳（同步小文件除外），完整产物在 /result
-    if not ((d.get("files") or [{}])[0].get("content") or {}).get("markdown"):
-        r3 = client.get(f"{api_base}/v1/tasks/{task_id}/result",
-                        headers=_mineru_headers(), timeout=1800)
-        if r3.status_code >= 400:
-            raise RuntimeError(f"MinerU 取结果失败 HTTP {r3.status_code}: {r3.text[:300]}")
-        d = r3.json()
-    files = d.get("files") or []
-    fentry = files[0] if files else {}
-    if fentry.get("status") == "failed":
-        raise RuntimeError(f"MinerU 解析失败: {fentry.get('error')}")
-    content = fentry.get("content") or {}
-    md = content.get("markdown") or ""
-    sc = content.get("structured_content") or None
-    if not md and not sc:
-        raise RuntimeError("MinerU 结果中无 markdown")
-    return md, sc, {}
-
-
-def _mineru_zip_member(z: "zipfile.ZipFile", target: str) -> bytes | None:
-    """按文件名（忽略所在目录）取 zip 成员。"""
-    low = target.lower()
-    for n in z.namelist():
-        if not n.endswith("/") and n.lower().rsplit("/", 1)[-1] == low:
-            return z.read(n)
-    return None
-
-
-def _mineru_read_result_zip(blob: bytes) -> tuple[str, dict | None, dict[str, bytes]]:
-    """解开 4.1 的 result.zip → (markdown, structured_content, 插图字节)。
-
-    output_formats=["default"] 时服务端打包 markdown.md / middle_json.json /
-    structured_content.json，插图既可能仍内联成 data URL，也可能落成 images/*
-    成员——后者由 _mineru_finalize 兜底改写成 ![](images/<内容哈希>.jpg)。
-    """
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(blob))
-    except zipfile.BadZipFile as e:
-        raise RuntimeError(f"MinerU 结果不是可解压的产物包（{len(blob)} 字节）: {e}")
-    md, sc, assets = "", None, {}
-    named = {"markdown.md", "middle_json.json", "structured_content.json"}
-    with zf:
-        b = _mineru_zip_member(zf, "markdown.md")
-        if b:
-            md = b.decode("utf-8", errors="replace")
-        b = _mineru_zip_member(zf, "structured_content.json")
-        if b:
-            try:
-                sc = json.loads(b.decode("utf-8", errors="replace"))
-            except Exception:
-                sc = None
-        for n in zf.namelist():
-            if n.endswith("/"):
-                continue
-            base = n.lower().rsplit("/", 1)[-1]
-            if base in named or not base.endswith((".jpg", ".jpeg", ".png", ".webp")):
-                continue
-            assets.setdefault(base, zf.read(n))
-    return md, sc, assets
-
-
-def _mineru_fetch_tasks_api(client: httpx.Client, api_base: str, raw: bytes, safe_name: str,
-                            tier: str, on_progress=None) -> tuple[str, dict | None, dict[str, bytes]]:
-    """MinerU 4.1.x：POST /v1/tasks 声明 → 上传链接传字节 → 轮询 → 下载 result.zip。"""
-    headers = {**_mineru_headers(), _MINERU_LEASE_HEADER: str(_MINERU_LEASE_SECONDS)}
-    body = {
-        # 4.1 取消了 inline：文件只能走任务自带的上传链接
-        "files": [{"file_name": safe_name, "bytes": len(raw),
-                   "sha256sum": hashlib.sha256(raw).hexdigest()}],
-        "tier": tier,
-        # markdown / structured_content 在 4.1 已不是合法档位，"default" 才会
-        # 同时打包 markdown.md 与 structured_content.json
-        "output_formats": ["default"],
-    }
-    r = client.post(f"{api_base}/v1/tasks", json=body, headers=headers, timeout=120)
-    if r.status_code >= 400:
-        raise RuntimeError(f"MinerU 建任务失败 HTTP {r.status_code}: {r.text[:300]}")
-    d = r.json()
-    task_id = d.get("task_id") or ""
-    if not task_id:
-        raise RuntimeError(f"MinerU 未返回 task_id: {d}")
-
-    entry = (d.get("files") or [{}])[0]
-    upload = entry.get("upload") or {}
-    if upload.get("url"):
-        if on_progress:
-            on_progress("正在上传到 MinerU…")
-        uh = {**_mineru_headers(), **(upload.get("headers") or {})}
-        # 服务端会校验 Content-Length 与声明的 bytes 一致，httpx 自动带上
-        rc = client.put(upload["url"], content=raw, headers=uh, timeout=1800)
-        if rc.status_code >= 400:
-            # 410=上传链接过期，409=任务已被取消/该文件已终态
-            raise RuntimeError(f"MinerU 上传失败 HTTP {rc.status_code}: {rc.text[:300]}")
-        rp = client.get(f"{api_base}/v1/tasks/{task_id}", headers=headers, timeout=30)
-        rp.raise_for_status()
-        d = rp.json()
-
-    if on_progress:
-        on_progress("OCR 识别中…")
-    d = _mineru_wait(client, api_base, task_id, d, headers, on_progress)
-
-    if on_progress:
-        on_progress("正在获取 OCR 结果…")
-    entry = ((d.get("files") or [{}])[0])
-    if entry.get("status") == "failed":
-        raise RuntimeError(f"MinerU 解析失败: {entry.get('error')}")
-    url = entry.get("result_url") or ""
-    if not url:
-        raise RuntimeError(f"MinerU 未返回 result_url: {str(d)[:200]}")
-    r3 = client.get(url, headers=_mineru_headers(), timeout=1800)
-    if r3.status_code >= 400:
-        raise RuntimeError(f"MinerU 取结果失败 HTTP {r3.status_code}: {r3.text[:300]}")
-    md, sc, assets = _mineru_read_result_zip(r3.content)
-    if not md and not sc:
-        raise RuntimeError("MinerU 结果包中没有 markdown.md / structured_content.json")
-    return md, sc, assets
-
-
-def _mineru_finalize(md: str, sc: dict | None,
-                     assets: dict[str, bytes] | None = None) -> tuple[str, dict[str, str], list | None]:
-    """两种协议的产物 → 统一的 (md, images, content_list)。
-
-    - 插图：data URL 或 4.1 zip 里的 images/* 成员，一律改写成
-      ![](images/<内容哈希>.jpg) 并收集 images dict——与直传照片/旧版 MinerU
-      的产物形状一致，落盘/溯源/权限视图全链路复用；
-    - content_list 由 structured_content（pages→blocks）摊平而来，每条带
-      page_idx + 0-1000 归一化 bbox，供 chunk 溯源与红圈定位。
-    """
-    images: dict[str, str] = {}
-
-    # 4.1 的 zip 插图：按文件名备用（md 里是相对引用时才有用）
-    asset_urls: dict[str, str] = {}
-    for name, data in (assets or {}).items():
-        mime = {"png": "image/png", "webp": "image/webp"}.get(
-            name.rsplit(".", 1)[-1].lower(), "image/jpeg")
-        asset_urls[name.lower()] = f"data:{mime};base64," + _base64.b64encode(data).decode()
-
-    def _register(data_url: str) -> str:
-        """data URL → images/<内容哈希>.<ext>，并登记到 images。"""
-        m = re.match(r"data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)", data_url)
-        if not m:
-            return ""
-        name = _image_name(m.group(1), m.group(2))
-        images.setdefault(name, data_url)
-        return name
-
-    # 插图：md 内联 data URL → images/<哈希> 引用，并收集 images dict
-    def _to_hash_ref(m: "re.Match") -> str:
-        mime, data = m.group(2), m.group(3)
-        name = _image_name(mime, data)
-        images.setdefault(name, f"data:{mime};base64,{data}")
-        return f"![{m.group(1)}](images/{name})"
-
-    md = _DATAURL_IMG_RE.sub(_to_hash_ref, md)
-
-    # 4.1 未内联时的相对引用：![..](images/xxx.jpg) → 内容哈希名
-    if asset_urls:
-        def _rel_ref(m: "re.Match") -> str:
-            alt, tgt = m.group(1), m.group(2).strip().strip("<>").split()[0]
-            if tgt.startswith("data:") or tgt.startswith("http"):
-                return m.group(0)
-            url = asset_urls.get(tgt.lower().rsplit("/", 1)[-1])
-            name = _register(url) if url else ""
-            return f"![{alt}](images/{name})" if name else m.group(0)
-
-        md = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _rel_ref, md)
-
-    # structured_content → 旧版 content_list 形状（provenance._locate_blocks 消费）。
-    # 4.x 的 bbox 是 0-1 归一化，旧版为 0-1000：统一放大保持红圈定位比例。
-    content_list: list = []
-    for page in (sc or {}).get("pages") or []:
-        pidx = page.get("page_idx")
-        for blk in page.get("blocks") or []:
-            if not isinstance(blk, dict):
-                continue
-            btype = blk.get("type") or "text"
-            bbox = blk.get("bbox")
-            if isinstance(bbox, (list, tuple)) and bbox and all(
-                isinstance(v, (int, float)) and v <= 1.0001 for v in bbox
-            ):
-                bbox = [round(float(v) * 1000, 2) for v in bbox]
-            entry: dict = {"type": btype, "page_idx": pidx, "bbox": bbox}
-            if btype in ("image", "chart"):
-                src = blk.get("image_source") or ""
-                if src not in ("", None) and not src.startswith("data:"):
-                    src = asset_urls.get(str(src).lower().rsplit("/", 1)[-1], "") or src
-                name = _register(src) if src.startswith("data:") else ""
-                if name:
-                    entry["img_path"] = f"images/{name}"
-                content_list.append(entry)
-                continue
-            c = blk.get("content")
-            if isinstance(c, str):
-                entry["text"] = c
-            elif isinstance(c, dict):
-                # 表格等结构化 content：html → 旧版 table_body，caption 列表透传
-                if c.get("html"):
-                    entry["table_body"] = c["html"]
-                cap = c.get("caption") or c.get("table_caption")
-                if isinstance(cap, list) and cap:
-                    entry["table_caption"] = cap
-                elif isinstance(cap, str) and cap:
-                    entry["table_caption"] = [cap]
-            else:
-                for k in ("text", "table_body"):
-                    if blk.get(k):
-                        entry[k] = blk[k]
-            content_list.append(entry)
-
-    return md, images, content_list or None
-
-
-def parser_health() -> dict:
-    """平台共享解析服务的 /health 原样带回（它的 base 带 /v1，体检在根路径）。
-
-    排查「解析中」卡住要看它：device 是不是 cpu、queued 有没有堆、
-    server_restarts 是否在涨——一涨就是在跑的任务丢了。
-    """
-    base = (os.environ.get("AIGAME_PARSE_BASE") or "").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[:-3]
-    if not base:
-        return {"error": "AIGAME_PARSE_BASE 未配置"}
-    try:
-        with _mineru_client(timeout=5) as client:
-            return client.get(f"{base}/health", timeout=5).json()
-    except Exception as exc:  # noqa: BLE001 - 体检对任何异常都给结论，而不是把调用方带崩
-        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
-
-_AIGAME_POLL_SECONDS = 5    # 平台契约：5 秒轮一次，不要 1 秒
-_AIGAME_MAX_BLIPS = 24      # 连续 24 次（约 2 分钟）轮不上就当解析服务没回来
-
-
-def _ocr_pdf_aigame(pdf_path: Path, on_progress=None) -> tuple[str, dict[str, str], list | None]:
-    """比赛工作站共享文档解析 API（AIGAME_PARSE_BASE）适配层。
-
-    协议与 MinerU 4.x 任务 API 不同：POST /parse（multipart）→ {"id"}；
-    GET /jobs/{id} 每 5 秒轮询（平台契约要求）；done 后 GET /jobs/{id}/markdown
-    取全文。平台只回 Markdown 文本——无图片/结构化产物，插图与页级溯源
-    按缺省降级（chunk 正常入库，证据面板无红圈定位）。
-    这个共享服务全比赛共用、跑在 CPU 上，且常因内存超限被重启（实测 /health 里
-    server_restarts=48）：服务一重启任务就没了，之后查任务是 404——立刻报错让重试，
-    不能拿着丢掉的任务号白轮满 60 分钟（2026-11-27 的「解析中」卡住就是这么来的）。
-    """
-    base = (os.environ.get("AIGAME_PARSE_BASE") or "").rstrip("/")
-    key = os.environ.get("AIGAME_KEY") or mineru_settings().get("api_key") or ""
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    raw = pdf_path.read_bytes()
-    with _mineru_client() as client:
-        if on_progress:
-            on_progress("正在提交到文档解析服务…")
-        r = client.post(
-            f"{base}/parse", headers=headers,
-            files={"file": (pdf_path.name, raw, "application/pdf")},
-            timeout=600,
-        )
-        if r.status_code >= 400:
-            raise RuntimeError(f"文档解析提交失败 HTTP {r.status_code}: {r.text[:300]}")
-        job = (r.json() or {}).get("id") or ""
-        if not job:
-            raise RuntimeError(f"文档解析未返回任务 id: {r.text[:200]}")
-        deadline = time.monotonic() + 3600
-        blips = 0
-        while time.monotonic() < deadline:
-            time.sleep(_AIGAME_POLL_SECONDS)  # 契约：5 秒轮一次，不要 1 秒
-            if on_progress:
-                on_progress("解析中…（长文档排队可能需要几分钟）")
-            try:
-                jp = client.get(f"{base}/jobs/{job}", headers=headers, timeout=60)
-            except httpx.HTTPError:
-                jp = None
-            if jp is not None and jp.status_code == 404:
-                raise RuntimeError(f"解析服务已重启、任务 {job[:8]} 丢失，可点重试重新提交")
-            if jp is None or jp.status_code >= 500:
-                blips += 1   # 服务正在重启：给它一会儿回来的时间，回来前轮不到结果
-                if blips > _AIGAME_MAX_BLIPS:
-                    raise RuntimeError("解析服务连续不可访问（可能在重启），可稍后点重试")
-                continue
-            jp.raise_for_status()
-            blips = 0
-            status = ((jp.json() or {}).get("status") or "").lower()
-            if status in ("done", "succeeded", "success"):
-                break
-            if status in ("failed", "error", "cancelled"):
-                raise RuntimeError(f"文档解析失败: {jp.text[:300]}")
-        else:
-            raise RuntimeError("文档解析超时（60 分钟）")
-        md = client.get(f"{base}/jobs/{job}/markdown", headers=headers, timeout=300).text
-    return md, {}, None
-
-
 def _ocr_pdf(pdf_path: Path, on_progress=None) -> tuple[str, dict[str, str], list | None]:
-    """调 MinerU 把 PDF 转为 Markdown，自动适配 4.0.x / 4.1.x 两套 v1 协议。
-
-    返回 (md, images, content_list)，形状与协议无关，见 _mineru_finalize。
-    on_progress: 可选回调 fn(str) → None，在上传与轮询时调用以更新进度描述。
-    """
-    if (os.environ.get("MINERU_API_MODE") or "").strip().lower() == "aigame":
-        return _ocr_pdf_aigame(pdf_path, on_progress)
-    api_base = mineru_settings()["api_base"].rstrip("/")
-    # 旧 backend 取值映射到 4.x 的 tier：pipeline→standard、vlm→flash；
-    # 也允许直接配置 flash/basic/standard/advanced。
-    backend = (mineru_settings()["backend"] or "").strip().lower()
-    tier = {"vlm": "flash", "pipeline": "standard"}.get(backend, backend or "standard")
-    if tier not in {"flash", "basic", "standard", "advanced"}:
-        tier = "standard"
-
-    raw = pdf_path.read_bytes()
-    safe_name = _mineru_safe_name(pdf_path.name)
-
-    with _mineru_client() as client:
-        protocol, ver = _mineru_protocol(client, api_base)
-        if on_progress:
-            on_progress(f"正在提交到 MinerU {ver or ''}…".rstrip())
-        if protocol == "tasks":
-            tier = _mineru_tier(client, api_base, tier)
-            md, sc, assets = _mineru_fetch_tasks_api(client, api_base, raw, safe_name, tier, on_progress)
-        else:
-            md, sc, assets = _mineru_fetch_file_api(client, api_base, raw, safe_name, tier, on_progress)
-
-    return _mineru_finalize(md, sc, assets)
+    """Return Markdown, content-hashed figures, and page-grounded regions."""
+    from .ocr_client import parse_pdf
+    return parse_pdf(pdf_path, on_progress=on_progress)
 
 
 def run_ocr(file_path: Path, file_type: str, on_progress=None) -> str:
@@ -660,7 +67,7 @@ def run_ocr(file_path: Path, file_type: str, on_progress=None) -> str:
 def run_ocr_with_images(file_path: Path, file_type: str, on_progress=None) -> tuple[str, dict[str, str], list | None]:
     """提取 Markdown + 文档图片 + 版面条目。
 
-    MD/TXT → 直接读取（无图片）；PDF → 调 MinerU（return_images + content_list）；
+    MD/TXT → 直接读取（无图片）；PDF → 调 OvisOCR3 API（正文 + 裁剪插图 + content_list）；
     IMAGE → 直传照片标准化（EXIF 转正 + 缩放）后包装成单图文档。
     返回 (md, images, content_list)；images = {文件名: data:image/...;base64,...}，
     content_list 仅 PDF 有（chunk 溯源用；服务端未返回时为 None）。
@@ -696,11 +103,11 @@ _PHOTO_MAX_SIDE = 1568
 
 
 def _process_photo(file_path: Path, on_progress=None) -> tuple[str, dict[str, str]]:
-    """直传照片 → (md, images)，结构与 MinerU 的 PDF 输出一致，
+    """直传照片 → (md, images)，结构与 OvisOCR3 的 PDF 输出一致，
     落盘/图片块索引/引用缩略图全部复用 PDF 插图链路。
 
     EXIF 转正（手机竖拍）→ 超 1568px 缩边 → JPEG 重编码 →
-    以内容哈希命名（sha256，与 MinerU 约定相同，保证幂等）。
+    以内容哈希命名（sha256，与 OvisOCR3 约定相同，保证幂等）。
     md 里 caption 与图片同行：_image_chunks 剥掉图片语法后，
     剩余文本即该图片块的检索上下文。
     """
@@ -736,7 +143,7 @@ def _process_photo(file_path: Path, on_progress=None) -> tuple[str, dict[str, st
 # ------------------------------------------------------------------
 # （_base64 已在模块顶部导入）
 
-# MinerU 图片名 = 内容哈希（sha256，64 位 hex）；兼容 32 位（md5）
+# OvisOCR3 图片名 = 内容哈希（sha256，64 位 hex）；兼容 32 位（md5）
 _DOC_IMG_NAME_RE = re.compile(r"^[0-9a-f]{32}(?:[0-9a-f]{32})?\.(jpg|jpeg|png|webp)$", re.IGNORECASE)
 
 
@@ -746,7 +153,7 @@ def doc_image_dir(doc_id) -> Path:
 
 
 def save_doc_images(doc_id, images: dict[str, str]) -> int:
-    """把 MinerU 返回的 base64 图片落盘。返回新写入的数量（已存在则跳过）。"""
+    """把 OvisOCR3 返回的 base64 图片落盘。返回新写入的数量（已存在则跳过）。"""
     if not images:
         return 0
     d = doc_image_dir(doc_id)
@@ -809,7 +216,7 @@ def mount_doc_images(html: str) -> str:
 
 
 # ------------------------------------------------------------------
-# 嵌入前清洗：把 MinerU 的原始 HTML（表格等）转成结构化纯文本。
+# 嵌入前清洗：把 OvisOCR3 的原始 HTML（表格等）转成结构化纯文本。
 # 仅用于嵌入路径（run_indexing）；查看页（md_to_html）仍用原始 md_content。
 # ------------------------------------------------------------------
 # HTML cell parsing is delegated to table_structure; tag syntax may vary.
@@ -879,7 +286,7 @@ def _section_aware_chunk(text: str, source_name: str) -> list[LCDocument]:
     """按 ## 标题分节切块，每块携带所属节名（section）。
 
     切块器保留 chunk_overlap（默认 150 字），让相邻块共享一段重叠内容，
-    避免表格/段落被硬切断后丢失上下文。MinerU 的原始 HTML（表格/图片）原样保留。
+    避免表格/段落被硬切断后丢失上下文。OvisOCR3 的原始 HTML（表格/图片）原样保留。
     """
     rs = retrieval_settings()
     splitter = RecursiveCharacterTextSplitter(
@@ -976,6 +383,11 @@ class WeMMEmbeddings:
         if not 1 <= self._BATCH <= 32 or self._TIMEOUT <= 0:
             raise ValueError("WeMM 批次必须为 1–32，超时必须为正数")
 
+    def _post_batch(self, payload):
+        if getattr(self, "_http_client", None) is not None:
+            return self._http_client.post(self.base_url + "/embed", json=payload)
+        return httpx.post(self.base_url + "/embed", json=payload, timeout=self._TIMEOUT)
+
     def _embed_raw(self, items: list[dict]) -> list[list[float]]:
         """按原生 EmbedItem 列表批量嵌入（text/image_b64/... 任选）。"""
         out: list[list[float]] = []
@@ -984,7 +396,7 @@ class WeMMEmbeddings:
             payload: dict[str, Any] = {"inputs": batch}
             if self.dimensions:
                 payload["dimension"] = self.dimensions
-            r = httpx.post(self.base_url + "/embed", json=payload, timeout=self._TIMEOUT)
+            r = self._post_batch(payload)
             r.raise_for_status()
             vecs = (r.json() or {}).get("embeddings")
             if not vecs or len(vecs) != len(batch):
@@ -1020,7 +432,7 @@ class WeMMEmbeddings:
             payload: dict[str, Any] = {"inputs": [{"content": c} for c in batch]}
             if self.dimensions:
                 payload["dimension"] = self.dimensions
-            r = httpx.post(self.base_url + "/embed", json=payload, timeout=self._TIMEOUT)
+            r = self._post_batch(payload)
             r.raise_for_status()
             vecs = (r.json() or {}).get("embeddings")
             if not vecs or len(vecs) != len(batch):
@@ -1177,13 +589,22 @@ def _native_embedding_class(model: str, base_url: str):
     return None
 
 
-def _embeddings():
+def _embeddings(*, cached=False):
+    from .personal_embedding import AccountEmbeddings
+    from .personal_services import current
     e = embedding_settings()
+    default = _build_embeddings(e)
+    return AccountEmbeddings(default, e) if cached or current("embedding") else default
+
+
+def _build_embeddings(e, http_client=None, *, timeout=None):
     native_class = _native_embedding_class(e["model"], e["base_url"])
     if native_class is not None:
         if not e["base_url"]:
             raise ValueError("向量服务未配置 Base URL。")
-        return native_class(base_url=e["base_url"], dimensions=e["dimensions"])
+        native = native_class(base_url=e["base_url"], dimensions=e["dimensions"])
+        native._http_client = http_client
+        return native
 
     from langchain_openai import OpenAIEmbeddings
 
@@ -1203,6 +624,7 @@ def _embeddings():
         # 说明是 OpenAI 协议服务，用它自带的 /v1/embeddings 图片条目嵌入图片。
         klass = openai_gemma_vision_class()
     return klass(
+        **({"http_client": http_client} if http_client is not None else {}),
         model=e["model"],
         dimensions=e["dimensions"],
         # Ollama's OpenAI-compatible API does not need authentication, but the
@@ -1211,7 +633,7 @@ def _embeddings():
         base_url=e["base_url"],
         check_embedding_ctx_length=False,
         chunk_size=batch_size,
-        request_timeout=request_timeout,
+        request_timeout=request_timeout if timeout is None else timeout,
         max_retries=0,
     )
 
@@ -1300,7 +722,7 @@ def _image_ctx_text(lines: list[str], idx: int) -> str:
     """图片引用行 caption 为空时，取前后邻近的文本行做语义锚定。
 
     图纸类 PDF 的插图常独占一行（行内无图注），但图名/标题栏文字就在
-    上下几行（MinerU 把图注渲染为图片上/下方段落）。无文本锚定的裸图
+    上下几行（OvisOCR3 把图注渲染为图片上/下方段落）。无文本锚定的裸图
     嵌入与文本查询距离实测 1.3+，带锚定 0.6 左右——caption 质量直接
     决定图片可检索性。跳过标题行（已由 section 承载）与其它图片引用行。
     """
@@ -1334,7 +756,7 @@ def _image_chunks(md_content: str, source_name: str, doc_id,
                   content_list: list | None = None) -> list[tuple[Any, Path]]:
     """提取文档图片 → (chunk, 图片文件路径) 列表。
 
-    图片来源 = md 引用 ∪ content_list 的 image/chart 条目：MinerU 对表格
+    图片来源 = md 引用 ∪ content_list 的 image/chart 条目：OvisOCR3 对表格
     截图/图例类插图只在 content_list 给 img_path（md 里用 HTML 表格代替，
     不放 ![]() 引用）——只扫 md 会漏掉这类图。
     caption 优先级：md 行内 → content_list 的 image_caption（图内标题，
@@ -1513,13 +935,16 @@ def page_texts(content_list: list | None) -> dict[int, str]:
     return {p: (" ".join(parts))[:_PAGE_TEXT_CHARS] for p, parts in out.items()}
 
 
-def _page_chunks(source_name: str, content_list: list) -> list[tuple[Any, int]]:
+def _page_chunks(source_name: str, content_list: list, page_count: int | None = None) -> list[tuple[Any, int]]:
     """整页块：page_content = 【第N页】+ 页面文本（锚定），metadata 带
     type=image（图片召回道可召回）与 page=N（消费端区分页面块与插图块）。"""
     from langchain_core.documents import Document as _Doc
     input_version = _embed_input_version("media")
     out: list[tuple[Any, int]] = []
-    for page, text in sorted(page_texts(content_list).items()):
+    texts = page_texts(content_list)
+    pages = range(page_count) if page_count is not None else sorted(texts)
+    for page in pages:
+        text = texts.get(page, "")
         content = f"【第{page + 1}页】{text or '页面图像'}"
         out.append((_Doc(page_content=content, metadata={
             "source": source_name, "section": f"第{page + 1}页",
@@ -1529,7 +954,7 @@ def _page_chunks(source_name: str, content_list: list) -> list[tuple[Any, int]]:
     return out
 
 
-def _index_page_chunks(vs, doc, kb_slug: str, content_list: list) -> int:
+def _index_page_chunks(vs, doc, kb_slug: str, content_list: list, *, page_count=None) -> int:
     """整页块入库：渲染 → WeMM content 图文交错嵌入 → 写 Chroma + 溯源行。
 
     chunk_id 确定性（page-<doc_id>-<N>），溯源行 blocks 不带 bbox（证据面板
@@ -1543,7 +968,7 @@ def _index_page_chunks(vs, doc, kb_slug: str, content_list: list) -> int:
         pdf_path = Path(doc.file.path)
     except (NotImplementedError, ValueError, AttributeError):
         return 0
-    items = _page_chunks(doc.original_name, content_list)
+    items = _page_chunks(doc.original_name, content_list, page_count)
     if not items:
         return 0
     ef = _embeddings()
@@ -1616,14 +1041,25 @@ def _remove_page_chunks(kb_slug: str, doc_id) -> int:
     return n
 
 
+def _index_all_document_pages(vs, doc, kb_slug, content_list):
+    """Include pages without OCR text when full-page visual search was selected."""
+    from .pdf_pages import PdfPages
+    with PdfPages(doc.file.path) as pdf:
+        count = len(pdf)
+    indexed = _index_page_chunks(vs, doc, kb_slug, content_list or [], page_count=count)
+    if indexed != count:
+        raise ValueError("整页视觉索引未完成。请检查站点的多模态向量服务后重试。")
+    return indexed
+
+
 def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                  content_list=None, on_progress=None) -> int:
     """切块 + 向量化 → 写入该 KB 的 Chroma。返回 chunk 数。
 
-    嵌入前先清洗：把 MinerU 的原始 HTML 表格转成结构化纯文本（仅此路径清洗；
+    嵌入前先清洗：把 OvisOCR3 的原始 HTML 表格转成结构化纯文本（仅此路径清洗；
     查看页 md_to_html 仍用原始 md_content 渲染真表格）。
     doc_id 提供时，PDF 图片作为独立多模态块入同一向量库（需 WeMM），
-    且 content_list（MinerU 版面条目）提供时为每个 chunk 写页码/坐标溯源
+    且 content_list（OvisOCR3 版面条目）提供时为每个 chunk 写页码/坐标溯源
     （ChunkProvenance，证据面板与「第 N 页」引用的数据源）。
     """
     if doc_id:
@@ -1663,6 +1099,7 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
         n_img = 0
         img_names: list[str] = []
         if doc_id:
+            cl = None
             try:
                 from .provenance import parse_content_list as _parse_cl
                 cl = _parse_cl(content_list) if content_list is not None else None
@@ -1676,33 +1113,27 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                     "图片块索引失败（不影响文本块）doc=%s", doc_id)
             # chunk 溯源（页码 + 版面 bbox）：content_list 为空 → 清掉旧行即可
             # （无溯源，引用退化到原文切片页）
-            if doc_id:
-                try:
-                    from . import provenance as _prov
-                    _prov.persist_content_list(doc_id, content_list)
-                    if content_list:
-                        from .models import Document
-                        _doc = Document.objects.get(id=doc_id)
-                        _prov.save_provenance(
-                            _doc, kb_slug, chunk_ids, chunks, clean_md,
-                            content_list, image_names=img_names)
-                    else:
-                        from .models import ChunkProvenance
-                        ChunkProvenance.objects.filter(document_id=doc_id).delete()
-                    # 视觉文档模式（用户按文档勾选，图纸/扫描件用）：整页渲染 +
-                    # 页文本锚定的多模态块——文本查询可命中纯 CAD 图纸页
-                    if cl:
-                        from .models import Document
-                        _doc = Document.objects.get(id=doc_id)
-                        if getattr(_doc, "page_embed", False) and _doc.file_type == "pdf":
-                            try:
-                                n_img += _index_page_chunks(vs, _doc, kb_slug, cl)
-                            except Exception:
-                                logging.getLogger(__name__).exception(
-                                    "整页块索引失败（不影响文本块）doc=%s", doc_id)
-                except Exception:
-                    logging.getLogger(__name__).exception(
-                        "chunk 溯源写入失败（不影响向量入库）doc=%s", doc_id)
+            try:
+                from . import provenance as _prov
+                _prov.persist_content_list(doc_id, content_list)
+                if content_list and source_doc:
+                    _prov.save_provenance(source_doc, kb_slug, chunk_ids, chunks, clean_md,
+                                          content_list, image_names=img_names)
+                else:
+                    from .models import ChunkProvenance
+                    ChunkProvenance.objects.filter(document_id=doc_id).delete()
+            except Exception:
+                logging.getLogger(__name__).exception("chunk 溯源写入失败（不影响向量入库）doc=%s", doc_id)
+            if source_doc and source_doc.file_type == "image" and source_doc.kb.purpose == "gallery" and not n_img:
+                raise ValueError("图片向量未写入。请检查站点的多模态向量服务后重试。")
+            if source_doc and source_doc.page_embed and source_doc.file_type == "pdf":
+                if source_doc.kb.purpose:
+                    n_img += _index_all_document_pages(vs, source_doc, kb_slug, cl)
+                elif cl:
+                    try:
+                        n_img += _index_page_chunks(vs, source_doc, kb_slug, cl)
+                    except Exception:
+                        logging.getLogger(__name__).exception("整页块索引失败 doc=%s", doc_id)
         _stamp_embedding_model(kb_slug)
         return len(chunks) + n_img
 
@@ -1737,7 +1168,7 @@ def build_doc_html(doc) -> None:
 def _process_nonembedded_feed_document(doc) -> None:
     """Store fetched Markdown for tracksheet AI without creating search vectors."""
     from django.utils import timezone
-    from .feeds import finalize_feed_document, _delete_vectors
+    from .feeds import _delete_vectors
     from .models import Document
 
     if doc.md_content:
@@ -1756,15 +1187,8 @@ def _process_nonembedded_feed_document(doc) -> None:
     doc.status = Document.Status.COMPLETED
     doc.stage_detail = "已保存采集原文 · 未向量化"
     doc.error_msg = ""
-    doc.save(update_fields=["md_content", "html_content", "html_built_at", "chunk_count",
-                            "status", "stage_detail", "error_msg", "updated_at"])
-
-    kb = doc.kb
-    kb.doc_count = kb.documents.filter(status=Document.Status.COMPLETED).count()
-    kb.chunk_count = sum(kb.documents.filter(status=Document.Status.COMPLETED)
-                         .values_list("chunk_count", flat=True))
-    kb.save(update_fields=["doc_count", "chunk_count", "updated_at"])
-    if not finalize_feed_document(doc):
+    if not _publish_document(doc, "md_content", "html_content", "html_built_at", "chunk_count",
+                             "status", "stage_detail", "error_msg"):
         return
     try:
         from .tracker import run_extraction_async
@@ -1774,7 +1198,45 @@ def _process_nonembedded_feed_document(doc) -> None:
             "追踪表抽取调度失败（不影响采集文档入库）doc=%s", doc.id)
 
 
-def process_document(doc_id: str) -> None:
+def process_document(doc_id: str, *, index_lane=None) -> None:
+    from .personal_services import document_routes, use_routes
+    with use_routes(document_routes(doc_id)):
+        _process_document(doc_id, index_lane=index_lane)
+
+
+@retry_on_db_lock(base_delay=0.05)
+def _save_stage(doc, *fields):
+    doc.save(update_fields=[*fields, "updated_at"])
+
+
+@retry_on_db_lock(base_delay=0.05)
+def _refresh_ingestion_counts(kb):
+    from django.db import transaction
+    from django.db.models import Count, Sum
+    from .models import Document, KnowledgeBase
+    from django.utils import timezone
+    with transaction.atomic():
+        totals = kb.documents.filter(status=Document.Status.COMPLETED).aggregate(
+            count=Count("pk"), chunks=Sum("chunk_count", default=0))
+        KnowledgeBase.objects.filter(pk=kb.pk).update(doc_count=totals["count"], chunk_count=totals["chunks"],
+                                                      updated_at=timezone.now())
+
+
+@retry_on_db_lock(base_delay=0.05)
+def _publish_document(doc, *fields):
+    from django.db import transaction
+    from .descriptions import enqueue_import
+    from .feeds import finalize_feed_document
+    with transaction.atomic():
+        doc.save(update_fields=[*fields, "updated_at"])
+        _refresh_ingestion_counts(doc.kb)
+        if not finalize_feed_document(doc):
+            return False
+        enqueue_import(doc)
+        return True
+
+
+def _process_document(doc_id: str, *, index_lane=None) -> None:
     """处理一份 Document 的完整流水线（OCR → 切块 → 向量化）。
 
     设计为在后台线程中执行；内部捕获所有异常并更新 Document.status。
@@ -1782,32 +1244,37 @@ def process_document(doc_id: str) -> None:
     # 延迟 import 避免 AppRegistryNotReady
     import django
     django.setup()
-    from .models import Document, KnowledgeBase
+    from .models import Document
 
     try:
-        doc = Document.objects.get(id=doc_id)
+        doc = Document.objects.select_related("kb", "kb__parent").defer("html_content").get(id=doc_id)
         from .spreadsheet_rows import is_table_query_kb, import_spreadsheet_document
         if is_table_query_kb(doc.kb):
+            if index_lane is not None:
+                index_lane.wait()
             import_spreadsheet_document(doc)
             return
         from .feeds import is_current_feed_document, is_nonembedded_feed_document
         if not is_current_feed_document(doc):
             doc.status = Document.Status.SUPERSEDED
             doc.stage_detail = "已由更新版本替代"
-            doc.save(update_fields=["status", "stage_detail", "updated_at"])
+            _save_stage(doc, "status", "stage_detail")
             return
         if is_nonembedded_feed_document(doc):
+            if index_lane is not None:
+                index_lane.wait()
             _process_nonembedded_feed_document(doc)
             return
+        started = monotonic()
         file_path = Path(doc.file.path)
 
         # 进度回调：更新 stage_detail
         def update_stage(detail: str):
             doc.stage_detail = detail
-            doc.save(update_fields=["stage_detail", "updated_at"])
+            _save_stage(doc, "stage_detail")
 
         doc.error_msg = ""
-        doc.save(update_fields=["error_msg"])
+        _save_stage(doc, "error_msg")
         if doc.md_content:
             # Resume indexing without another OCR request or overwriting edits.
             from .provenance import load_content_list
@@ -1816,7 +1283,7 @@ def process_document(doc_id: str) -> None:
             # 阶段 1: OCR（PDF 同时取回图片并落盘）
             doc.status = Document.Status.OCR
             doc.stage_detail = "开始 OCR…"
-            doc.save(update_fields=["status", "stage_detail", "updated_at"])
+            _save_stage(doc, "status", "stage_detail")
             md, images, content_list = run_ocr_with_images(file_path, doc.file_type, on_progress=update_stage)
             # 在模型调用前保存版面数据，嵌入失败后仍可恢复原文定位。
             from .provenance import persist_content_list
@@ -1830,32 +1297,56 @@ def process_document(doc_id: str) -> None:
             doc.html_content = rewrite_img_srcs(md_to_html(md), doc.id)
             from django.utils import timezone
             doc.html_built_at = timezone.now()
-            doc.save(update_fields=["md_content", "html_content", "html_built_at", "updated_at"])
-        # 阶段 2: 向量化（文本块 + WeMM 多模态图片块）
+            _save_stage(doc, "md_content", "html_content", "html_built_at")
+        parsed = monotonic()
         doc.status = Document.Status.INDEXING
         doc.stage_detail = "正在切块 + 向量化…"
-        doc.save(update_fields=["status", "stage_detail", "updated_at"])
+        _save_stage(doc, "status", "stage_detail")
+        if index_lane is None:
+            _finish_document(doc, md, content_list, started, parsed)
+        else:
+            from functools import partial
+            from .personal_services import scoped_worker
+            work = partial(_finish_document, doc, md, content_list, started, parsed)
+            index_lane.submit(scoped_worker(work))
+    except Exception as exc:
+        _document_failed(doc_id, exc)
+
+
+@retry_on_db_lock(base_delay=0.05)
+def _document_failed(doc_id, exc):
+    from .models import Document
+    from .tracker_items import source_failed
+    from django.utils import timezone
+    doc = Document.objects.only("pk", "tracker_item_id", "original_name").filter(pk=doc_id).first()
+    if doc:
+        Document.objects.filter(pk=doc_id).update(status=Document.Status.FAILED, error_msg=str(exc)[:2000],
+                                                  stage_detail="处理失败", updated_at=timezone.now())
+        source_failed(doc)
+
+
+def _finish_document(doc, md, content_list, started, parsed):
+    from .models import Document
+    doc_id = doc.pk
+    index_start = monotonic()
+    try:
         def index_progress(done, total):
-            update_stage(f"正在向量化 {done}/{total} 个片段；已完成片段可续传")
+            doc.stage_detail = f"正在向量化 {done}/{total} 个片段；已完成片段可续传"
+            _save_stage(doc, "stage_detail")
         n_chunks = run_indexing(md, doc.kb.slug, doc.original_name, doc_id=doc.id,
                                 content_list=content_list, on_progress=index_progress)
         doc.chunk_count = n_chunks
 
+        from .document_outline import document_index
+        try:
+            document_index(doc, blocks=content_list)
+        except Exception:
+            logging.getLogger(__name__).exception("章节目录暂未生成，读取时重建 doc=%s", doc_id)
+
         # 阶段 3: 完成
         doc.status = Document.Status.COMPLETED
         doc.stage_detail = f"已完成 · {n_chunks} 个片段"
-        doc.save(update_fields=["status", "stage_detail", "chunk_count", "updated_at"])
-
-        # 更新 KB 缓存
-        kb = doc.kb
-        kb.doc_count = kb.documents.filter(status=Document.Status.COMPLETED).count()
-        kb.chunk_count = sum(d.chunk_count for d in kb.documents.filter(status=Document.Status.COMPLETED))
-        kb.save(update_fields=["doc_count", "chunk_count", "updated_at"])
-
-        # Feed documents become active only after processing succeeds. A
-        # superseded in-flight version must not start AI extraction.
-        from .feeds import finalize_feed_document
-        if not finalize_feed_document(doc):
+        if not _publish_document(doc, "status", "stage_detail", "chunk_count"):
             return
 
         # 追踪表：库（或其父文件夹）启用了追踪 → 后台抽取关键信息登记
@@ -1867,16 +1358,12 @@ def process_document(doc_id: str) -> None:
             logging.getLogger(__name__).exception(
                 "追踪表抽取调度失败（不影响文档入库）doc=%s", doc_id)
 
-    except Exception as e:
-        # 标记失败
-        try:
-            doc = Document.objects.get(id=doc_id)
-            doc.status = Document.Status.FAILED
-            doc.error_msg = str(e)[:2000]
-            doc.stage_detail = "处理失败"
-            doc.save(update_fields=["status", "error_msg", "stage_detail", "updated_at"])
-        except Exception:
-            pass
+    except Exception as exc:
+        _document_failed(doc_id, exc)
+    finally:
+        logging.getLogger("kb.ingestion.timing").info(
+            "doc=%s parse_s=%.3f index_wait_s=%.3f index_s=%.3f",
+            doc_id, parsed - started, index_start - parsed, monotonic() - index_start)
 
 
 def _page_embed_async(doc_id: str) -> None:
@@ -1891,14 +1378,17 @@ def _page_embed_async(doc_id: str) -> None:
             if not doc.page_embed or doc.file_type != "pdf":
                 return
             cl = load_content_list(doc.id)
-            if not cl:
+            if not cl and not doc.kb.purpose:
                 doc.page_embed = False
                 doc.save(update_fields=["page_embed", "updated_at"])
                 logging.getLogger(__name__).warning(
                     "视觉模式需版面数据（content_list）——旧入库文档请重新上传，doc=%s", doc_id)
                 return
             with _chroma_writer(doc.kb.slug) as vs:
-                n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
+                if doc.kb.purpose:
+                    n = _index_all_document_pages(vs, doc, doc.kb.slug, cl)
+                else:
+                    n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
             if n:
                 doc.chunk_count = doc.chunk_count + n
                 doc.save(update_fields=["chunk_count", "updated_at"])
@@ -1909,7 +1399,8 @@ def _page_embed_async(doc_id: str) -> None:
         except Exception:
             logging.getLogger(__name__).exception("视觉模式页面向量生成失败 doc=%s", doc_id)
 
-    threading.Thread(target=_run, daemon=True).start()
+    from .personal_services import scoped_worker
+    threading.Thread(target=scoped_worker(_run), daemon=True).start()
 
 
 def process_document_async(doc_id: str) -> None:

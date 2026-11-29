@@ -77,6 +77,16 @@ class PageAnchorTests(SimpleTestCase):
         content_list = [{"type": "text", "text": "只出现在脚本里的唯一文字", "page_idx": 9}] + _CONTENT_LIST
         self.assertNotIn('data-page="9"', annotate(DOC_ID, html, content_list))
 
+    def test_separate_source_lines_in_one_paragraph_get_their_own_boxes(self):
+        body = "<p>First line &amp; note &#65; second line</p>"
+        layout = [
+            {"type": "text", "text": "First line & note", "page_idx": 0, "bbox": [20, 10, 80, 25]},
+            {"type": "text", "text": "A second line", "page_idx": 0, "bbox": [20, 40, 90, 55]},
+        ]
+        marked = annotate(DOC_ID, body, layout)
+        self.assertIn('data-bbox="20,10,80,25" data-kind="text"></span>First line &amp; note ', marked)
+        self.assertIn('data-bbox="20,40,90,55" data-kind="text"></span>&#65; second line', marked)
+
     def test_tables_are_anchored_at_their_first_cell(self):
         html = _html(md=(
             "<p>表1 检验数量</p>\n\n"
@@ -198,6 +208,54 @@ class DocumentPageViewTests(TestCase):
         word.file.save("notes.docx", ContentFile(b"PK"), save=True)
         response = self.client.get(f"/kb/doc/{word.id}/html/")
         self.assertNotContains(response, "data-doc-pages")
+
+    def test_missing_batch_boxes_use_pdf_glyphs_and_preserve_existing_highlights(self):
+        from kb.tests.pdf_samples import build_pdf
+        self.attach(build_pdf([{"rotate": 90, "crop": (20, 30, 550, 800),
+                                "text": [(110, 180, "Pressure +12.5", 14)]}]))
+        self.doc.html_content = "<p>Pressure +12.5</p><p>Second passage</p>"
+        self.doc.save(update_fields=["html_content"])
+        persist_content_list(self.doc.id, [
+            {"type":"text", "page_idx":0, "text":"Pressure +12.5"},
+            {"type":"text", "page_idx":0, "text":"Second passage", "bbox":[1,2,30,40]}])
+        with patch("kb.ocr_client.page_regions", side_effect=AssertionError("Opening the viewer must stay local")):
+            response = self.client.get(f"/kb/doc/{self.doc.id}/html/")
+        self.assertRegex(response.content.decode(), r'data-page="0" data-bbox="[0-9.,]+" data-kind="text"></span>Pressure')
+        self.assertContains(response, 'data-bbox="1,2,30,40" data-kind="text"></span>Second')
+
+    def test_scanned_page_positions_are_private_versioned_and_cached_without_reingestion(self):
+        from kb.ocr_geometry import layout_revision
+        from kb.tests.pdf_samples import build_pdf
+        self.attach(build_pdf([{"image": [(32,60,200,100)]}]))
+        self.doc.html_content = "<p>Scanned pressure range</p><p>Unverified wording</p>"
+        self.doc.save(update_fields=["html_content"])
+        layout = [{"type":"text", "page_idx":0, "text":"Scanned pressure range"},
+                  {"type":"text", "page_idx":0, "text":"Unverified wording"}]
+        persist_content_list(self.doc.id, layout)
+        url = f"/kb/doc/{self.doc.id}/page/0/boxes/"
+        view = f"/kb/doc/{self.doc.id}/html/"
+        revision = layout_revision(self.doc.id, self.doc.file.path)
+        headers = {"HTTP_X_LAYOUT_REVISION":revision}
+        regions = [{"category":"text", "content":"Scanned pressure range", "bbox":[50,60,500,100]}]
+        outsider = Client()
+        outsider.force_login(self.outsider)
+        with patch("kb.ocr_client.page_regions", return_value=regions) as ocr:
+            self.assertContains(self.client.get(view), 'data-layout-block="0"')
+            self.assertEqual(self.client.get(url).status_code, 405)
+            self.assertEqual(Client().post(url, **headers).status_code, 302)
+            self.assertEqual(outsider.post(url, **headers).status_code, 404)
+            self.assertEqual(self.client.post(url.replace("/0/", "/2/"), **headers).status_code, 404)
+            self.assertEqual(self.client.post(url, HTTP_X_LAYOUT_REVISION="stale").status_code, 409)
+            ocr.assert_not_called()
+            for _ in range(2):
+                response = self.client.post(url, **headers)
+                self.assertEqual(response.json(), {"revision":revision,"boxes":{"0":[50,60,500,100]}})
+            ocr.assert_called_once()
+            self.assertContains(self.client.get(view), 'data-bbox="50,60,500,100" data-kind="text"></span>Scanned')
+            persist_content_list(self.doc.id, layout + [{"type":"text","page_idx":0,"text":"New text"}])
+            self.assertEqual(self.client.post(url, **headers).status_code, 409)
+        self.doc.refresh_from_db()
+        self.assertEqual(self.doc.html_content, "<p>Scanned pressure range</p><p>Unverified wording</p>")
 
     def test_unreadable_pdf_keeps_the_page_and_hides_the_pane(self):
         self.attach(b"this is not a pdf")

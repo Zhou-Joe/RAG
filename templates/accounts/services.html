@@ -1,0 +1,53 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}个人 AI 服务 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/account_profile.css' %}?v=2">{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-main">
+  <a class="page-back" href="{% url 'accounts:profile' %}">个人信息</a>
+  <h1>个人 AI 服务</h1>
+  <p class="page-desc">你可以为每项服务指定自己的地址。未设置或请求失败时，EnGenie 会自动使用管理员配置的系统服务。</p>
+</div></header>
+<div class="service-list">
+{% for s in services %}
+<section class="card"><form method="post">
+  {% csrf_token %}<input type="hidden" name="kind" value="{{ s.kind }}">
+  <div class="service-heading"><h2 class="card-title">{{ s.title }}</h2>
+    <span>{% if s.saved and not s.issue %}个人服务优先{% else %}系统默认{% endif %}</span></div>
+  <p class="profile-hint">{% if s.kind == 'ocr' %}用于文档识别。可连接 OvisOCR3 任务 API 或兼容的推理服务。{% elif s.kind == 'embedding' %}用于入库和检索。请部署与系统相同的向量模型、维度和接口格式。{% else %}用于对话和字段提取。请填写兼容 OpenAI 的聊天服务地址。{% endif %}</p>
+  {% if s.issue %}<p class="service-result">{{ s.issue }}</p>{% endif %}
+  <div class="field"><label for="{{ s.kind }}-url">服务地址</label>
+    <input id="{{ s.kind }}-url" name="base_url" value="{{ s.base }}" required maxlength="512" type="text" inputmode="url" autocomplete="off"></div>
+  <div class="field"><label for="{{ s.kind }}-model">模型名称</label>
+    {% if s.kind == 'embedding' %}<output id="{{ s.kind }}-model" translate="no">{{ s.default_model }} · {{ s.dimensions }}D</output>
+    {% else %}<input id="{{ s.kind }}-model" name="model" value="{{ s.model }}" maxlength="200" required>{% endif %}</div>
+  <div class="field"><label for="{{ s.kind }}-key">API 密钥（可选）</label>
+    <input id="{{ s.kind }}-key" name="api_key" type="password" autocomplete="new-password" maxlength="8000">
+    {% if s.has_key %}<small>已保存密钥。地址相同时，留空保留现有密钥。</small>
+      <label><input type="checkbox" name="clear_key"> 清除已保存的密钥</label>{% endif %}</div>
+  <div class="service-actions"><button class="btn primary" name="action" value="save">保存</button>
+    <button class="btn outline" name="action" value="test">测试个人服务</button>
+    {% if s.saved %}<button class="btn outline" name="action" value="reset" formnovalidate>使用系统默认</button>{% endif %}</div>
+  <p class="service-result" role="status" aria-live="polite"></p>
+</form></section>
+{% endfor %}
+</div>
+<p class="profile-hint">远程服务遵循站点网络设置。内网地址可使用管理员在对应服务下保存的预设地址。</p>
+{% endblock %}
+{% block scripts %}<script>
+document.querySelectorAll('.service-list form').forEach(form => form.addEventListener('submit', async event => {
+  const button = event.submitter;
+  if (button?.value !== 'test') return;
+  event.preventDefault();
+  const t = s => window.FOSI18n?.t(s) || s;
+  const result = form.querySelector('[role=status]');
+  const data = new FormData(form);
+  data.set('action', 'test');
+  button.disabled = true;
+  result.textContent = t('正在测试个人服务…');
+  try {
+    const response = await fetch(location.href, {method:'POST', body:data, headers:{'X-Requested-With':'XMLHttpRequest'}});
+    result.textContent = t((await response.json()).message);
+  } catch { result.textContent = t('测试请求失败，请重试。'); }
+  finally { button.disabled = false; }
+}));
+</script>{% endblock %}

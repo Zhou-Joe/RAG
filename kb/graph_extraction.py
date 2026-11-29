@@ -709,5 +709,7 @@ def schedule_document(document: Document, retry: bool = False, focus: str = "", 
     job.done, job.created_relations, job.rejected, job.error = 0, 0, 0, ""
     job.total = 1
     job.save(update_fields=["source_digest", "status", "done", "total", "created_relations", "rejected", "error", "updated_at"])
-    transaction.on_commit(lambda: _worker.submit(run_extraction, job.pk))
+    from .personal_services import scoped_worker
+    worker = scoped_worker(run_extraction)
+    transaction.on_commit(lambda: _worker.submit(worker, job.pk))
     return True

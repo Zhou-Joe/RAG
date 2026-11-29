@@ -46,6 +46,15 @@
   </div>
 </div>
 
+<section class="card dash-chart-card" style="margin-top:16px">
+  <h2>近七天团队使用情况</h2>
+  <div class="stat-cards">
+    <div class="stat-card"><div class="label">打开出处或向共享库提交资料的人数</div><div class="num">{{ weekly.participants }}</div></div>
+    <div class="stat-card"><div class="label">上周使用且本周再次使用</div><div class="num">{{ weekly.returning }} / {{ weekly.previous }}</div></div>
+    <div class="stat-card"><div class="label">首段回答耗时 P95（秒，含排队）</div><div class="num">{{ weekly.p95|default_if_none:"—" }}</div></div>
+  </div>
+</section>
+
 <!-- 14 天问答趋势 -->
 <div class="card dash-chart-card" style="margin-top:16px">
   <div class="dash-card-title">

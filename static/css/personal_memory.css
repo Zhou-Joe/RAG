@@ -1,0 +1,19 @@
+.memory-page{max-width:850px;display:grid;gap:18px}
+.memory-page .card{margin:0;padding:22px}
+.memory-entry,.memory-clear{border-top:1px solid var(--rule-soft)}
+.memory-entry summary,.memory-clear summary{cursor:pointer;padding:12px 0}
+.memory-entry summary::marker,.memory-clear summary::marker{color:var(--mute)}
+.memory-kind{color:var(--mute);font-size:12px;margin-inline-end:12px}
+.memory-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.memory-page form{display:grid;gap:12px;margin-top:12px;justify-items:start}
+.memory-page .field{display:grid;gap:5px;width:100%;margin:0}
+.memory-page textarea{resize:vertical;min-height:4.5em;width:100%;box-sizing:border-box}
+.memory-page select{width:fit-content;min-width:9em}
+.memory-entry form,.memory-clear form{padding-bottom:16px}
+.memory-actions{display:flex;flex-wrap:wrap;gap:8px}
+.memory-clear{margin-top:12px;color:var(--mute);font-size:13px}
+.memory-clear p,.memory-empty{margin:8px 0;color:var(--mute)}
+.memory-feedback{font-size:13px;color:var(--dim)}
+.memory-feedback [hidden]{display:none}
+.memory-feedback output{white-space:pre-line;overflow-wrap:anywhere}
+#memoryTidy{margin:8px 0 12px}

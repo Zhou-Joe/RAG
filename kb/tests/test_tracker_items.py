@@ -1,0 +1,434 @@
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRow
+from kb.tracker import backfill_async, run_extraction
+from kb.tracker_items import source_failed
+
+
+class GroupedRecordTests(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(override_settings(MEDIA_ROOT=self.root, DATA_DIR=self.root))
+        self.user = get_user_model().objects.create_user('parts-owner')
+        self.reader = get_user_model().objects.create_user('second-user')
+        self.client.force_login(self.user)
+        self.kb = KnowledgeBase.objects.create(name='Parts', slug='parts-items', is_folder=True,
+                                               visibility='individual', created_by=self.user)
+        self.tr = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{'label':'材质'}, {'label':'强度'}])
+        self.page = reverse('kb:manage_detail',args=[self.kb.slug])
+        self.data = reverse('kb:tracker_kb_data',args=[self.kb.slug])
+        self.tracker = reverse('kb:tracker',args=[self.kb.slug])
+
+    def upload(self, names, **options):
+        body = {'record_mode':'group', 'item_name':'轴承 B-17', 'tracker_upload_key':str(uuid4()),
+                'file':[SimpleUploadedFile(name, name.encode()) for name in names], **options}
+        with patch('kb.pipeline.process_document_async'), self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(self.page, body, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+
+    def complete(self, doc, text):
+        Document.objects.filter(pk=doc.pk).update(status='completed', md_content=text)
+
+    def test_document_list_groups_existing_files_and_updates_as_members_change(self):
+        from kb.views import _create_manual_document
+        loose = _create_manual_document(self.kb, SimpleUploadedFile("manual.txt", b"manual"), self.user)
+        original = _create_manual_document(self.kb, SimpleUploadedFile("request.txt", b"request"), self.user)
+        row = TrackerRow.objects.create(tracker=self.tr, document=original)
+        status = reverse("kb:doc_status", args=[self.kb.slug])
+
+        def poll(cursor=""):
+            return self.client.get(status, {"listing": "1", "cursor": cursor}).json()
+
+        first = poll()
+        self.assertEqual(first["list_count"], 2)
+        self.assertTrue(self.upload(["approval.txt"], record_mode="append", target_row=str(row.pk)).json()["ok"])
+        row.refresh_from_db()
+        item = row.item
+        key = f"record-{item.pk}"
+        added = item.documents.exclude(pk=original.pk).get()
+        self.complete(added, "approved")
+        update = poll(first["cursor"])
+        self.assertTrue(update["incremental"])
+        self.assertEqual(update["removed"], [str(original.pk)])
+        self.assertEqual(update["order"], [key, str(loose.pk)])
+        self.assertEqual(update["rows_html"].count('data-entry-id="'), 1)
+        self.assertIn(f'data-entry-id="{key}"', update["rows_html"])
+        self.assertTrue(update["processing"])
+        unchanged = poll(update["cursor"])
+        self.assertEqual(unchanged["rows_html"], "")
+
+        self.tr.enabled = False
+        self.tr.save(update_fields=["enabled"])
+        listing = self.client.get(self.page)
+        entries = list(listing.context["document_entries"])
+        self.assertEqual([entry.key for entry in entries], [key, str(loose.pk)])
+        self.assertEqual(entries[0].opening_source, added)
+        self.assertEqual(listing.context["doc_list_count"], 2)
+        self.assertContains(listing, 'id="kbDocCount">2</span>')
+        original_url = reverse("kb:document_html", args=[original.pk])
+        self.assertEqual(list(self.client.get(original_url).context["source_documents"]), [original, added])
+        self.assertNotContains(self.client.get(reverse("kb:document_html", args=[loose.pk])), 'id="recordFilesLabel"')
+
+        added.delete()
+        removal = poll(unchanged["cursor"])
+        self.assertEqual(removal["removed"], [key])
+        self.assertEqual(removal["list_count"], 2)
+        self.assertIn(f'data-entry-id="{original.pk}"', removal["rows_html"])
+        self.assertNotContains(self.client.get(original_url), 'id="recordFilesLabel"')
+
+    def test_record_card_shows_saved_summary_or_file_descriptions_to_readers(self):
+        self.tr.fields = [{"label": "记录摘要"}]
+        self.tr.save(update_fields=["fields"])
+        self.assertTrue(self.upload(["检验.txt", "批准.txt"]).json()["ok"])
+        row = self.tr.rows.get()
+        row.item.documents.update(status="completed")
+        row.status, row.values = TrackerRow.Status.DONE, {"记录摘要": "轴承 B-17 的验收资料。"}
+        row.save()
+        self.kb.visibility = "shared"
+        self.kb.save(update_fields=["visibility"])
+        self.client.force_login(self.reader)
+        url = reverse("kb:doc_status", args=[self.kb.slug])
+        initial = self.client.get(url, {"listing": 1}).json()
+        self.assertIn("轴承 B-17 的验收资料。", initial["rows_html"])
+        self.assertNotIn("record-controls", initial["rows_html"])
+        row.values, row.proposed_values, row.status = {}, {"记录摘要": "待确认的修改。"}, TrackerRow.Status.PROPOSED
+        row.save()
+        fallback = self.client.get(url, {"listing": 1, "cursor": initial["cursor"]}).json()
+        self.assertIn("来源文件", fallback["rows_html"])
+        self.assertNotIn("待确认的修改", fallback["rows_html"])
+        doc = row.item.documents.get(original_name="检验.txt")
+        doc.description = "B-17 的材质检验报告。"
+        doc.save(update_fields=["description", "updated_at"])
+        updated = self.client.get(url, {"listing": 1, "cursor": fallback["cursor"]}).json()
+        self.assertIn("B-17 的材质检验报告。", updated["rows_html"])
+        self.assertContains(self.client.get(self.page), "B-17 的材质检验报告。")
+        self.assertEqual(updated["list_count"], 1)
+
+    def test_named_record_without_fields_is_searchable_and_can_be_backfilled_later(self):
+        self.tr.fields = []
+        self.tr.save(update_fields=['fields'])
+        self.assertTrue(self.upload(['application.txt', 'approval.txt']).json()['ok'])
+        row = self.tr.rows.get()
+        first, second = row.item.documents.order_by('created_at')
+        with patch('kb.tracker._llm_invoke') as model:
+            self.complete(first, 'Part A submitted')
+            self.assertFalse(run_extraction(first.pk))
+            self.complete(second, 'Part B approved')
+            self.assertTrue(run_extraction(second.pk))
+            self.assertFalse(run_extraction(first.pk))
+            model.assert_not_called()
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.values), ('done', {}))
+        listed = self.client.get(self.data, {'q': row.item.name}).json()
+        self.assertEqual([(entry['row_id'], entry['document_name']) for entry in listed['rows']],
+                         [(row.pk, row.item.name)])
+        detail = self.client.get(self.data, {'kind': 'record', 'row': row.pk}).json()
+        self.assertEqual([source['name'] for source in detail['sources']], ['application.txt', 'approval.txt'])
+        self.assertContains(self.client.get(self.page), 'id="feedKbData"')
+        self.client.post(self.tracker, {'action': 'config_save', 'fields_text': 'Status'})
+        self.tr.refresh_from_db()
+        with patch('kb.tracker.threading.Thread'):
+            self.assertEqual(backfill_async(self.tr), 1)
+        with patch('kb.tracker._llm_invoke', return_value='{"Status":"Approved"}') as model:
+            self.assertTrue(run_extraction(first.pk))
+            model.assert_called_once()
+            for evidence in ('Part A submitted', 'Part B approved'):
+                self.assertIn(evidence, model.call_args.args[0])
+        row.refresh_from_db()
+        self.assertEqual(row.values, {'Status': 'Approved'})
+        self.assertEqual(self.tr.rows.count(), 1)
+        self.assertEqual(backfill_async(self.tr), 0)
+
+    def test_upload_cannot_enable_or_reenable_a_tracker(self):
+        self.tr.delete()
+        names = ['request.txt', 'decision.txt']
+        self.assertFalse(self.upload(names).json()['ok'])
+        response = self.upload(names, enable_tracker='1').json()
+        self.assertFalse(response['ok'])
+        self.assertFalse(response['group_records'])
+        self.assertFalse(KbTracker.objects.filter(kb=self.kb).exists())
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        key = str(uuid4())
+        options = {'enable_tracker': '1', 'tracker_upload_key': key}
+        self.assertTrue(self.upload(names, **options).json()['ok'])
+        tracker.enabled = False
+        tracker.save(update_fields=['enabled'])
+        self.assertFalse(self.upload(names, **options).json()['ok'])
+        self.assertFalse(self.upload(names, enable_tracker='1').json()['ok'])
+        tracker.refresh_from_db()
+        self.assertFalse(tracker.enabled)
+        self.assertEqual(tracker.rows.get().item.documents.count(), 2)
+        self.kb.table_query = True
+        self.kb.save(update_fields=['table_query'])
+        self.assertFalse(self.upload(names, enable_tracker='1').json()['ok'])
+        tracker.refresh_from_db()
+        self.assertFalse(tracker.enabled)
+
+    def test_three_sources_become_one_searchable_record_with_links_and_one_summary_count(self):
+        key = str(uuid4())
+        names = ['材质报告.txt','强度报告.txt','合格证.txt']
+        self.assertTrue(self.upload(names, tracker_upload_key=key).json()['ok'])
+        self.assertTrue(self.upload(names, tracker_upload_key=key).json()['ok'])
+        row = self.tr.rows.get()
+        docs = list(row.item.documents.order_by('created_at'))
+        self.assertEqual(len(docs), 3)
+        with patch('kb.tracker._llm_invoke', return_value='{"材质":"Q355","强度":"470 MPa"}') as llm:
+            self.complete(docs[0], '材料为 Q355')
+            self.assertFalse(run_extraction(docs[0].pk))
+            llm.assert_not_called()
+            self.complete(docs[1], '强度 470 MPa')
+            self.complete(docs[2], '合格证编号 C-88')
+            self.assertTrue(run_extraction(docs[2].pk))
+            self.assertFalse(run_extraction(docs[1].pk))
+            prompt = llm.call_args.args[0]
+            self.assertIn(f'知识库「{self.kb.name}」', prompt)
+            self.assertIn(f'记录「{row.item.name}」', prompt)
+            for label in names + ['Q355','470 MPa','C-88']:
+                self.assertIn(label, prompt)
+            llm.assert_called_once()
+        result = self.client.get(self.data,{'q':'B-17'}).json()
+        self.assertEqual(result['total_matched'], 1)
+        self.assertEqual(result['rows'][0]['document_name'], '轴承 B-17')
+        full = self.client.get(self.data,{'kind':'record','row':row.pk}).json()
+        self.assertEqual({source['name'] for source in full['sources']}, set(names))
+        self.assertContains(self.client.get(full['append_url'].split('#')[0]), '轴承 B-17')
+        self.assertEqual(self.client.get(self.data,{'kind':'summary','op':'count'}).json()['total_matched'], 1)
+        self.assertEqual(backfill_async(self.tr), 0)
+        self.assertContains(self.client.get(self.tracker), '合格证.txt')
+        self.client.force_login(self.reader)
+        self.assertEqual(self.client.get(self.data).status_code, 404)
+        self.assertEqual(self.client.get(full['sources'][0]['url']).status_code, 404)
+
+    def test_supplement_an_existing_single_row_preserves_identity_and_review(self):
+        from kb.views import _create_manual_document
+        doc = _create_manual_document(self.kb, SimpleUploadedFile('original.pdf', b'source'), self.user)
+        self.complete(doc, '材料为 Q355')
+        row = TrackerRow.objects.create(tracker=self.tr, document=doc, status='done',values={'材质':'Q355','强度':''})
+        response = self.upload(['合格证.txt'], record_mode='append', target_row=str(row.pk))
+        self.assertTrue(response.json()['ok'])
+        row.refresh_from_db(); doc.refresh_from_db()
+        self.assertIsNone(row.document_id)
+        self.assertEqual(doc.tracker_item_id, row.item_id)
+        added = row.item.documents.exclude(pk=doc.pk).get()
+        self.complete(added, '强度 470')
+        with patch('kb.tracker._llm_invoke',return_value='{"材质":"Q355","强度":"470"}'):
+            self.assertTrue(run_extraction(added.pk))
+        row.refresh_from_db()
+        self.assertEqual(row.status,'proposed')
+        self.assertEqual(row.values['强度'],'')
+        self.client.post(self.tracker,{'action':'row_confirm','row_id':row.pk,'choices':'{"强度":"new"}'})
+        row.refresh_from_db()
+        self.assertEqual((self.tr.rows.count(),row.status,row.values['强度']),(1,'done','470'))
+
+    def test_failed_or_foreign_group_does_not_leave_partial_uploads(self):
+        self.assertFalse(self.upload(['valid.txt','bad.exe']).json()['ok'])
+        self.assertFalse(TrackerItem.objects.exists())
+        self.assertFalse(Document.objects.exists())
+        self.assertFalse(any(p.is_file() for p in self.root.rglob('*')))
+        other = KnowledgeBase.objects.create(name='Elsewhere',slug='elsewhere',is_folder=True,created_by=self.reader)
+        other_tr = KbTracker.objects.create(kb=other,enabled=True)
+        other_row = TrackerRow.objects.create(tracker=other_tr)
+        self.assertFalse(self.upload(['certificate.txt'], record_mode='append',target_row=other_row.pk).json()['ok'])
+        self.upload(['material.txt','certificate.txt'])
+        row=self.tr.rows.get()
+        first,second = row.item.documents.all()
+        self.complete(first,'material')
+        Document.objects.filter(pk=second.pk).update(status='failed')
+        source_failed(second)
+        row.refresh_from_db()
+        self.assertEqual(row.status,'failed')
+        self.assertTrue(self.upload(['additional.txt'], record_mode='append', target_row=row.pk).json()['ok'])
+        added = row.item.documents.get(original_name='additional.txt')
+        self.complete(added, 'extra material')
+        with patch('kb.tracker._llm_invoke') as llm:
+            self.assertFalse(run_extraction(added.pk))
+            row.refresh_from_db()
+            self.assertEqual(row.status, 'failed')
+            self.assertIn(second.original_name, row.error)
+            self.assertFalse(run_extraction(first.pk))
+            llm.assert_not_called()
+        self.complete(second,'certificate')
+        with patch('kb.tracker._llm_invoke',return_value='{}'):
+            self.assertTrue(run_extraction(second.pk))
+        with patch('kb.tracker.run_extraction_async'), self.captureOnCommitCallbacks(execute=True):
+            second.delete()
+            added.delete()
+        row.refresh_from_db()
+        self.assertEqual(row.status,'pending')
+        first.delete()
+        self.assertFalse(self.tr.rows.exists())
+
+    def test_append_during_extraction_discards_earlier_result(self):
+        self.upload(['first.txt'])
+        row = self.tr.rows.get()
+        doc = row.item.documents.get()
+        self.complete(doc, 'first')
+        def change_sources(prompt):
+            self.upload(['second.txt'],record_mode='append',target_row=row.pk)
+            return '{"材质":"old"}'
+        with patch('kb.tracker._llm_invoke',side_effect=change_sources):
+            self.assertFalse(run_extraction(doc.pk))
+        row.refresh_from_db()
+        self.assertEqual((row.status,row.values),('pending',{}))
+        self.assertEqual(self.tr.rows.count(), 1)
+
+    def test_restart_and_backfill_schedule_one_extraction_per_ready_item(self):
+        from kb.tracker_items import resume_ready_items
+        self.upload(['material.txt', 'strength.txt'])
+        row = self.tr.rows.get()
+        first, second = row.item.documents.order_by('created_at')
+        self.complete(first, 'alloy')
+        with patch('kb.tracker.run_extraction_async') as enqueue:
+            resume_ready_items()
+            enqueue.assert_not_called()
+            self.complete(second, '470 MPa')
+            resume_ready_items()
+            enqueue.assert_called_once()
+            self.assertIn(enqueue.call_args.args[0], {first.pk, second.pk})
+        # Deleting just the extracted summary preserves the original group.
+        row.delete()
+        with patch('kb.tracker.threading.Thread') as worker:
+            self.assertEqual(backfill_async(self.tr), 1)
+            worker.return_value.start.assert_called_once()
+        with patch('kb.tracker._llm_invoke', return_value='{}'):
+            self.assertTrue(run_extraction(first.pk))
+        self.assertEqual(self.tr.rows.get().item.documents.count(), 2)
+
+    def test_restricted_source_hides_whole_summary_from_page_export_and_agent(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from kb import access
+        from kb.tracker_query import TrackerQuery
+        self.upload(['open.txt', 'second-open.txt', 'internal.txt'])
+        row = self.tr.rows.get()
+        self.tr.fields += [{'label': '摘要'}]
+        self.tr.save(update_fields=['fields'])
+        row.status, row.values = TrackerRow.Status.DONE, {'材质': 'restricted-value', '摘要': '整组的受限摘要。'}
+        row.save()
+        self.kb.visibility = 'shared'
+        self.kb.save(update_fields=['visibility'])
+        self.client.force_login(self.reader)
+        self.assertEqual(self.client.get(self.data).json()['total_matched'], 1)
+        self.assertFalse(self.client.get(self.data, {'kind':'record','row':row.pk}).json()['append_url'])
+        open_url = reverse('kb:document_html', args=[row.item.documents.get(original_name='open.txt').pk])
+        status_url = reverse('kb:doc_status', args=[self.kb.slug])
+        snapshot = self.client.get(status_url, {'listing': '1'}).json()
+        self.assertEqual(snapshot['list_count'], 1)
+        self.assertIn('整组的受限摘要。', snapshot['rows_html'])
+        self.assertNotIn('class="record-controls"', snapshot['rows_html'])
+        self.assertContains(self.client.get(open_url), 'internal.txt')
+        hidden = row.item.documents.get(original_name='internal.txt').kb
+        hidden.department = 'RSE'
+        hidden.save(update_fields=['department'])
+        documents = self.client.get(self.page)
+        self.assertEqual(documents.context['doc_list_count'], 2)
+        self.assertTrue(all(entry.record_name is None for entry in documents.context['document_entries']))
+        delta = self.client.get(status_url, {'listing': '1', 'cursor': snapshot['cursor']}).json()
+        self.assertEqual(delta['removed'], [f'record-{row.item_id}'])
+        self.assertNotIn('internal.txt', delta['rows_html'])
+        self.assertNotIn('整组的受限摘要。', delta['rows_html'])
+        reader = self.client.get(open_url)
+        self.assertNotContains(reader, row.item.name)
+        self.assertNotContains(reader, 'internal.txt')
+        self.assertNotContains(reader, 'id="recordFilesLabel"')
+        self.assertEqual(self.client.get(self.data).json()['total_matched'], 0)
+        self.assertEqual(self.client.get(self.data, {'kind':'record','row':row.pk}).status_code, 404)
+        self.assertNotContains(self.client.get(self.tracker), 'restricted-value')
+        result = self.client.get(self.tracker, {'xlsx':1})
+        sheet = load_workbook(BytesIO(result.content), read_only=True).active
+        self.assertEqual(sheet.max_row, 1)
+        query = TrackerQuery(lambda library: access.kb_accessible(self.reader, library))
+        self.assertEqual(query.preview(self.kb.slug)['tables'][0]['row_count'], 0)
+        self.assertEqual(query.lookup(kb_slug=self.kb.slug)['total_matched'], 0)
+
+    @staticmethod
+    def archive(name, members):
+        stream = BytesIO()
+        with ZipFile(stream, 'w', compression=ZIP_DEFLATED) as package:
+            for path, content in members:
+                package.writestr(path, content)
+        return SimpleUploadedFile(name, stream.getvalue(), content_type='application/zip')
+
+    def post_files(self, files, **fields):
+        with patch('kb.pipeline.process_document_async'), self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(self.page, {'file': files, **fields}, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+
+    def test_archives_default_to_separate_named_records_and_retries_are_idempotent(self):
+        token = str(uuid4())
+        def packages():
+            return [
+                self.archive('春季活动.ZIP', [('方案/说明.txt', '初稿'), ('现场/说明.txt', '实录'),
+                                         ('__MACOSX/._说明.txt', 'metadata'), ('.DS_Store', 'metadata')]),
+                self.archive('项目复盘.zip', [('会议纪要.md', '决议')]),
+            ]
+        result = self.post_files(packages(), tracker_upload_key=token).json()
+        self.assertTrue(result['ok'])
+        self.assertEqual(self.post_files(packages(), tracker_upload_key=token).json(), result)
+        self.assertEqual(self.tr.rows.count(), 2)
+        sources = self.tr.items.get(name='春季活动').documents.all()
+        self.assertEqual({d.original_name: Path(d.file.path).read_text() for d in sources},
+                         {'方案 — 说明.txt': '初稿', '现场 — 说明.txt': '实录'})
+        self.assertEqual(self.tr.items.get(name='项目复盘').documents.get().original_name, '会议纪要.md')
+
+    def test_zip_can_supplement_or_be_grouped_with_loose_files(self):
+        result = self.post_files([self.archive('申请.zip', [('说明.txt', '用途')]),
+                                  SimpleUploadedFile('预算.txt', b'cost')],
+                                 record_mode='group', item_name='培训申请', tracker_upload_key=str(uuid4())).json()
+        self.assertTrue(result['ok'])
+        row = self.tr.rows.get()
+        result = self.post_files([self.archive('后补材料.zip', [('回执.md', '已批准')])],
+                                 record_mode='append', target_row=row.pk, tracker_upload_key=str(uuid4())).json()
+        self.assertEqual(result['item_id'], row.item_id)
+        self.assertEqual(row.item.name, '培训申请')
+        self.assertEqual(row.item.documents.count(), 3)
+        self.assertEqual(self.tr.rows.count(), 1)
+
+    def test_invalid_archive_has_no_partial_sources_or_rows(self):
+        for package in [self.archive('空.zip', [('.DS_Store', '')]),
+                        SimpleUploadedFile('损坏.zip', b'unreadable'),
+                        self.archive('不支持.zip', [('说明.txt', '材料'), ('附件.xyz', '附件')])]:
+            with self.subTest(package=package.name):
+                result = self.post_files([self.archive('第一个.zip', [('日程.txt', '日程')]), package]).json()
+                self.assertFalse(result['ok'])
+                self.assertFalse(self.tr.items.exists())
+                self.assertFalse(Document.objects.exists())
+        with patch('kb.tracker_archives.MAX_BYTES', 1024):
+            self.assertFalse(self.post_files([self.archive('过大.zip', [('资料.txt', 'a' * 1025)])]).json()['ok'])
+        self.assertFalse(any(path.is_file() for path in self.root.rglob('*')))
+
+    def test_archive_requires_tracker_and_write_access(self):
+        self.client.force_login(self.reader)
+        self.assertEqual(self.post_files([self.archive('私有.zip', [('说明.txt', '内容')])]).status_code, 404)
+        self.client.force_login(self.user)
+        self.tr.enabled = False
+        self.tr.save(update_fields=['enabled'])
+        self.assertFalse(self.post_files([self.archive('普通库.zip', [('说明.txt', '内容')])]).json()['ok'])
+        self.assertFalse(self.tr.items.exists())
+
+    def test_group_excerpt_matches_python_with_unequal_unicode_documents(self):
+        from kb.tracker import _MAX_CONTENT_CHARS, _md_head_tail
+        from kb.tracker_items import group_text
+        self.upload(['short.txt', 'middle.txt', 'long.txt', 'longer.txt'])
+        item = self.tr.items.get()
+        bodies = ['摘要🙂', '中段😀' * 900 + '\x00' + '合约' * 300, '甲🌱乙🙂丙' * 9000, '𝄞結尾' * 24000]
+        docs = list(item.documents.order_by('created_at', 'pk'))
+        for doc, text in zip(docs, bodies):
+            self.complete(doc, text)
+        headers = [f'\n【来源 {i}：{doc.original_name}】\n' for i, doc in enumerate(docs, 1)]
+        remaining = _MAX_CONTENT_CHARS - sum(map(len, headers))
+        parts = [''] * len(docs)
+        for pos, i in enumerate(sorted(range(len(bodies)), key=lambda k: len(bodies[k]))):
+            share = remaining // (len(docs) - pos)
+            body = bodies[i] if len(bodies[i]) <= share else _md_head_tail(bodies[i], share - 24)
+            parts[i] = headers[i] + body
+            remaining -= len(body)
+        self.assertEqual(group_text(item), ''.join(parts))

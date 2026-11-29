@@ -41,6 +41,17 @@ class TrackerVisualizationTests(TestCase):
         self.assertTrue(service.evidence)
         return service.evidence[-1]['chart'], service.evidence[-1], text
 
+    def test_only_successful_current_tool_calls_publish_even_when_the_table_is_unchanged(self):
+        published = []
+        _, table, _ = self.visualize('table', columns=['Name', 'Amount'])
+        _, earlier, _ = self.visualize('progress', target=5)
+        service = TrackerQuery(lambda kb: True, [earlier, table], on_snapshot=published.append)
+        self.assertEqual(published, [])
+        agent_visualization(self.user, lambda kb: True, service, self.kb.slug,
+                            {'kind': 'table', 'columns': ['Name', 'Amount']})
+        self.assertEqual([item['result_digest'] for item in published], [table['result_digest']])
+        self.assertEqual(len(service.evidence), 2)
+
     def test_progress_uses_complete_aggregate_and_real_target_without_sample_counts(self):
         chart, snapshot, text = self.visualize('progress', operation='sum', measure='Amount',
                                                target=20, title='Budget Used', unit='hours')

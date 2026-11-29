@@ -11,6 +11,7 @@ from kb.tests.pdf_samples import build_pdf
 from vehicle_tracker import documents
 
 
+@override_settings(ROOT_URLCONF="fos_rag.archived_tool_test_urls")
 class DrawingDocumentsTests(TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -292,7 +292,12 @@ def main():
     payload={k:v for k,v in config.get('extra',{}).items() if k not in excluded}
     payload.update(model=config['model'],messages=value['messages'],temperature=0.1,max_tokens=2048,stream=False)
     with httpx.Client(timeout=httpx.Timeout(40,connect=5),trust_env=False,follow_redirects=False) as client:
-        with client.stream('POST',config['base_url'].rstrip('/')+'/chat/completions',headers={'Authorization':'Bearer '+config['api_key']},json=payload) as response:
+        headers={'Authorization':'Bearer '+config['api_key']} if config.get('api_key') else {}
+        extensions={}
+        if config.get('tls_name'):
+            headers['Host']=config['host_header']
+            extensions['sni_hostname']=config['tls_name']
+        with client.stream('POST',config['base_url'].rstrip('/')+'/chat/completions',headers=headers,extensions=extensions,json=payload) as response:
             if response.status_code!=200:return {'ok':False}
             chunks=[];size=0
             for chunk in response.iter_bytes():
@@ -374,6 +379,21 @@ def generate_digest(spec, headers, rows, *, as_of=None, audit=None):
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': json.dumps(source, ensure_ascii=False, allow_nan=False)}]
     # Do not inherit a scheduler thread's ambient UI language.
     model_config = {**model_config, 'language_instruction': ''}
-    text = _call_digest_model(model_config, messages)
+    from .personal_services import current, failed, pinned_target
+    route = current("llm")
+    if route:
+        import httpx
+        try:
+            endpoint = httpx.URL(route.base)
+            pinned, host, _ = pinned_target(route, endpoint)
+            personal = {**model_config, "base_url": str(pinned), "model": route.model, "api_key": route.key,
+                        "extra": {}, "tls_name": host, "host_header": endpoint.netloc.decode("ascii")}
+            text = _call_digest_model(personal, messages)
+            model_config = personal
+        except (ValueError, OSError):
+            failed(route)
+            text = _call_digest_model(model_config, messages)
+    else:
+        text = _call_digest_model(model_config, messages)
     return {'text': text, 'facts': facts, 'model': str(model_config['model']),
             'generated_at': timezone.now().isoformat(), 'language': config['language']}

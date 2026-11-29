@@ -16,7 +16,8 @@
   <input type="hidden" name="enabled" value="{% if eff.llm.all_remote_enabled %}0{% else %}1{% endif %}">
   <div class="setting-switch-text">
     <div class="card-title">允许全部远程／局域网 API <span class="state-pill {% if eff.llm.all_remote_enabled %}on{% endif %}">{% if eff.llm.all_remote_enabled %}已开启{% else %}已关闭{% endif %}</span></div>
-    <p>点击即保存，支持 HTTP / HTTPS。开启后，LLM、向量、重排和 MinerU 可调用各自配置的远程地址，问题、资料片段或原文件会发送给对应服务。关闭后恢复 LLM 独立开关，其他服务恢复本机限制。</p>
+    <p>点击即保存，支持 HTTP / HTTPS。开启后，LLM、向量、重排和 OvisOCR3 可调用各自配置的远程地址，问题、资料片段或原文件会发送给对应服务。关闭后恢复 LLM 独立开关，其他服务恢复本机限制。</p>
+    <p>个人 AI 服务也遵循这些开关。将内网地址保存为对应服务的预设，即可供用户连接自己的账号。</p>
   </div>
   <button type="submit" class="btn {% if eff.llm.all_remote_enabled %}outline{% else %}primary{% endif %}" aria-pressed="{{ eff.llm.all_remote_enabled|yesno:'true,false' }}">{% if eff.llm.all_remote_enabled %}关闭{% else %}开启{% endif %}</button>
 </form>
@@ -109,23 +110,23 @@
 
     <div class="cfg-row">
       <div class="cfg-left">
-        <div class="cfg-cat">MinerU OCR</div>
-        <div class="cfg-model">{{ eff.mineru.backend|default:"pipeline" }} · 自动识别 4.0 / 4.1
-          <span class="cfg-sub">{{ eff.mineru.api_base|default:"（无地址）" }}</span></div>
+        <div class="cfg-cat">OvisOCR3</div>
+        <div class="cfg-model">{{ eff.ocr.model }}
+          <span class="cfg-sub">{{ eff.ocr.api_base|default:"（无地址）" }}</span></div>
       </div>
       <div class="cfg-right">
-        <span class="cfg-preset-badge">{% if active.mineru %}配置：{{ active.mineru }}{% else %}自定义{% endif %}</span>
-        <button class="btn sm outline" type="button" data-test="mineru">测试</button>
-        <button class="btn sm primary" type="button" data-edit="mineru">编辑</button>
-        {% if presets_by_cat.mineru %}
-        <select class="cfg-switch" data-cat="mineru" title="切换到已保存的配置" data-current="{{ active_pid.mineru }}">
+        <span class="cfg-preset-badge">{% if active.ocr %}配置：{{ active.ocr }}{% else %}自定义{% endif %}</span>
+        <button class="btn sm outline" type="button" data-test="ocr">测试</button>
+        <button class="btn sm primary" type="button" data-edit="ocr">编辑</button>
+        {% if presets_by_cat.ocr %}
+        <select class="cfg-switch" data-cat="ocr" title="切换到已保存的配置" data-current="{{ active_pid.ocr }}">
           <option value="">自定义</option>
-          {% for p in presets_by_cat.mineru %}
-          <option value="{{ p.id }}" {% if active.mineru == p.name %}selected{% endif %}>{{ p.name }}</option>
+          {% for p in presets_by_cat.ocr %}
+          <option value="{{ p.id }}" {% if active.ocr == p.name %}selected{% endif %}>{{ p.name }}</option>
           {% endfor %}
           <option value="__new__">＋ 创建新配置…</option>
         </select>
-        {% if active_pid.mineru %}<button type="button" class="pc-del del-cur" data-pid="{{ active_pid.mineru }}" data-name="{{ active.mineru }}" title="删除当前配置">×</button>{% endif %}
+        {% if active_pid.ocr %}<button type="button" class="pc-del del-cur" data-pid="{{ active_pid.ocr }}" data-name="{{ active.ocr }}" title="删除当前配置">×</button>{% endif %}
         {% endif %}
       </div>
     </div>
@@ -205,6 +206,7 @@ const CAT_FIELDS = {
       {name:'llm_base_url', label:'API Base URL（支持 http:// 和 https://）', type:'text', key:['llm','base_url']},
       {name:'llm_api_key', label:'API Key', type:'password', key:['llm','api_key']},
       {name:'llm_model', label:'模型', type:'text', key:['llm','model']},
+      {name:'llm_concurrency', label:'同时回答数', type:'number', step:'1', key:['llm','concurrency'], hint:'此服务可同时生成的回答数，超出的请求按顺序排队。'},
       {name:'llm_temperature', label:'温度', type:'number', step:'0.1', key:['llm','temperature']},
       {name:'llm_vision', label:'支持图片输入（视觉）', type:'checkbox', key:['llm','vision'],
         hint:'开启后，检索命中图片时把图片本体发给模型'},
@@ -243,21 +245,19 @@ const CAT_FIELDS = {
         hint:'如 BAAI/bge-reranker-v2-m3'},
     ],
   },
-  mineru: {
-    title: '编辑 MinerU OCR 配置',
+  ocr: {
+    title: '编辑 OvisOCR3 配置',
     fields: [
-      {name:'mineru_api_base', label:'API Base', type:'text', key:['mineru','api_base'],
-        hint:'服务根地址，如 http://127.0.0.1:8888。支持 MinerU 4.0.x（File API）与 4.1.x（Tasks API），按版本号自动识别'},
-      {name:'mineru_api_key', label:'API Key', type:'password', key:['mineru','api_key'],
+      {name:'ocr_api_base', label:'API Base', type:'text', key:['ocr','api_base'],
+        hint:'填写 OvisOCR3 任务 API 根地址，或以 /v1 结尾的 OpenAI 兼容地址'},
+      {name:'ocr_api_key', label:'API Key', type:'password', key:['ocr','api_key'],
         hint:'服务未开鉴权时留空'},
-      {name:'mineru_backend', label:'Backend', type:'text', key:['mineru','backend'],
-        hint:'解析档位 flash / basic / standard / advanced，留空为 standard；旧值 pipeline→standard、vlm→flash'},
-      {name:'mineru_lang', label:'语言', type:'text', key:['mineru','lang'],
-        hint:'已废弃：4.x 不再接收语言参数，留空即可'},
+      {name:'ocr_model', label:'模型', type:'text', key:['ocr','model'],
+        hint:'填写服务端的模型 ID，如 ATH-MaaS/OvisOCR3'},
     ],
   },
 };
-const CAT_LABEL = {llm:'LLM', embedding:'向量模型', retrieval:'检索参数', mineru:'MinerU OCR', rerank:'重排序'};
+const CAT_LABEL = {llm:'LLM', embedding:'向量模型', retrieval:'检索参数', ocr:'OvisOCR3', rerank:'重排序'};
 
 const dlg = () => document.getElementById('cfgDialog');
 
@@ -357,7 +357,7 @@ document.addEventListener('click', async (e) => {
     const buttons = document.querySelectorAll('[data-test]');
     buttons.forEach(b => b.disabled = true);
     try {
-      const targets = testBtn.dataset.test === 'all' ? ['llm','embedding','rerank','mineru'] : [testBtn.dataset.test];
+      const targets = testBtn.dataset.test === 'all' ? ['llm','embedding','rerank','ocr'] : [testBtn.dataset.test];
       out.textContent = '';
       for (const target of targets){
       const pending = document.createElement('div'); pending.textContent = (CAT_LABEL[target] || target) + '：测试中…'; out.appendChild(pending);

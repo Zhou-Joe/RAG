@@ -45,6 +45,7 @@ INSERT INTO months VALUES ('2026-10', '2026-10-31', '2026-11-01T00:00:00', 2, 1)
 """
 
 
+@override_settings(ROOT_URLCONF="fos_rag.archived_tool_test_urls")
 class VehicleTrackerTests(SimpleTestCase):
     def setUp(self):
         self.factory = RequestFactory()

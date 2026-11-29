@@ -239,6 +239,7 @@ class FindTextTests(SimpleTestCase):
                 spec = {'size': (600, 800), 'rotate': rotate, 'text': [(80, 120, CODE, 14)], **({'crop': crop} if crop else {})}
                 with PdfPages(build_pdf([spec])) as pdf:
                     (quote, [x0, y0, x1, y1]), = pdf.find_text(0, PATTERN, CODE)
+                    self.assertEqual(pdf.text_boxes(0, [CODE]), [[x0, y0, x1, y1]], (rotate, crop))
                     box, (width, height) = ink(pdf.render(0, image_format='PNG', max_side=100000, scale_cap=1.0))
                 left, top, right, bottom = (x0 / 1000 * width, y0 / 1000 * height, x1 / 1000 * width, y1 / 1000 * height)
                 # 框比墨迹四周各宽 1pt：把墨迹完全包住，又不会宽到带进别的东西
@@ -250,6 +251,15 @@ class FindTextTests(SimpleTestCase):
                 self.assertLessEqual(box[1] - 4.5, top, (rotate, crop))
                 self.assertGreaterEqual(box[2] + 4.5, right, (rotate, crop))
                 self.assertGreaterEqual(box[3] + 4.5, bottom, (rotate, crop))
+
+    def test_literal_boxes_require_a_unique_match_and_preserve_signs_and_decimals(self):
+        spec = {'text': [(60, 60, 'Part -1.20', 12), (60, 90, 'Part 1.20', 12)]}
+        with PdfPages(build_pdf([spec])) as pdf:
+            negative, positive, repeated, wrong = pdf.text_boxes(0, ['Part -1.20', 'Part 1.20', '1.20', 'Part -120'])
+        self.assertTrue(negative and positive)
+        self.assertNotEqual(negative, positive)
+        self.assertIsNone(repeated)
+        self.assertIsNone(wrong)
 
     def test_one_line_means_one_baseline_regardless_of_font_size(self):
         # 8 / 14 / 8 / 6 号字排在同一条基线上：仍是同一行，留了空隙的地方是词边界

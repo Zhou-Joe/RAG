@@ -1,6 +1,6 @@
 """站点配置的「有效值」读取层。
 
-所有 LLM / Embedding / 检索 / MinerU 配置都通过这里读取：
+所有 LLM / Embedding / 检索 / OvisOCR3 配置都通过这里读取：
 - 优先取数据库 SiteConfig 中的非空字段
 - 否则回退到 settings（.env）默认值
 
@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit, urlunsplit
 
 from django.conf import settings
@@ -22,8 +24,24 @@ def _eff(db_value, settings_default):
     return db_value
 
 
+_read_scope = ContextVar("kb_config_read_scope", default=None)
+
+
+@contextmanager
+def config_read_scope():
+    """Reuse one site configuration during a synchronous multi-library search."""
+    token = _read_scope.set({})
+    try:
+        yield
+    finally:
+        _read_scope.reset(token)
+
+
 def get_config() -> SiteConfig:
     """获取单行 SiteConfig（不存在则创建空行）。"""
+    scope = _read_scope.get()
+    if scope is not None and "config" in scope:
+        return scope["config"]
     c = SiteConfig.get()
     from fos_rag.offline import configure_api_endpoints
     urls = []
@@ -33,9 +51,11 @@ def get_config() -> SiteConfig:
         urls.extend([
             _eff(c.embedding_base_url, settings.EMBEDDING_BASE_URL),
             _eff(c.rerank_base_url, getattr(settings, "RERANK_BASE_URL", "")),
-            _eff(c.mineru_api_base, settings.MINERU_API_BASE),
+            _eff(c.ocr_api_base, settings.OVISOCR_API_BASE),
         ])
     configure_api_endpoints(normalize_openai_base_url(url) for url in urls)
+    if scope is not None:
+        scope["config"] = c
     return c
 
 
@@ -66,6 +86,7 @@ def llm_settings() -> dict:
     vision = c.llm_vision or getattr(settings, "LLM_VISION", False)
     return {
         "base_url": base_url,
+        "concurrency": getattr(c, "llm_concurrency", None) or settings.LLM_MAX_CONCURRENT_ANSWERS,
         "response_language": get_language() or "zh-hans",
         "remote_enabled": c.llm_remote_enabled or c.all_remote_apis_enabled,
         "all_remote_enabled": c.all_remote_apis_enabled,
@@ -100,13 +121,12 @@ def retrieval_settings() -> dict:
     }
 
 
-def mineru_settings() -> dict:
+def ocr_settings() -> dict:
     c = get_config()
     return {
-        "api_base": _eff(c.mineru_api_base, settings.MINERU_API_BASE),
-        "api_key": _eff(c.mineru_api_key, settings.MINERU_API_KEY),
-        "backend": _eff(c.mineru_backend, settings.MINERU_BACKEND),
-        "lang": _eff(c.mineru_lang, settings.MINERU_LANG),
+        "api_base": normalize_openai_base_url(_eff(c.ocr_api_base, settings.OVISOCR_API_BASE)),
+        "api_key": _eff(c.ocr_api_key, settings.OVISOCR_API_KEY),
+        "model": _eff(c.ocr_model, settings.OVISOCR_MODEL),
     }
 
 

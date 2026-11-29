@@ -1,0 +1,8 @@
+# Separate inference environment; never install these into the application .venv.
+torch==2.15.0
+torchvision==0.29.2
+transformers==5.20.2
+Pillow==12.3.0
+fastapi==0.135.1
+uvicorn==0.41.0
+httpx==0.28.1

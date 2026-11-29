@@ -1,0 +1,39 @@
+{% for entry in document_entries %}
+  {% if entry.record_name is not None %}
+    <div class="doc-item record-entry" data-entry-id="{{ entry.key }}" data-status="{% if entry.processing %}indexing{% elif entry.failed %}failed{% else %}completed{% endif %}">
+      <a class="doc-name record-open" href="{% url 'kb:document_html' entry.opening_source.pk %}">
+        <span class="record-icon"><svg class="kb-ui-icon" aria-hidden="true"><use href="#kb-i-folder"></use></svg></span>
+        <span class="doc-name-text" translate="no">{{ entry.record_name }}</span>
+      </a>
+      {% if entry.tracker_description %}
+        <p class="doc-summary" translate="no">{{ entry.tracker_description }}</p>
+      {% else %}
+        {% with described=entry.described_sources %}
+          {% if described %}
+            <ul class="record-descriptions">{% for source in described %}<li translate="no"><span class="record-caption-file">{{ source.original_name }}</span> · {{ source.description }}</li>{% endfor %}</ul>
+          {% elif entry.tracker_pending %}
+            <p class="doc-summary doc-summary-status">正在生成描述…</p>
+          {% else %}
+            <p class="doc-summary"><span class="record-caption-file">来源文件</span> · {% for source in entry.sources|slice:":3" %}<span translate="no">{{ source.original_name }}</span>{% if not forloop.last %} · {% endif %}{% endfor %}{% if entry.sources|length > 3 %} …{% endif %}</p>
+          {% endif %}
+        {% endwith %}
+      {% endif %}
+      <div class="doc-detail record-detail">
+        <span>{{ entry.sources|length }} <span>个文件</span></span>
+        {% if entry.processing %}<span class="spinner"></span>{% endif %}
+        <span class="doc-badge {% if entry.processing %}badge-pending{% elif not entry.failed %}badge-completed{% endif %}">
+          {% if entry.processing or entry.failed %}{{ entry.completed }}/{{ entry.sources|length }} {% endif %}<span>已完成</span>
+        </span>
+        {% if entry.failed %}<span class="doc-badge badge-failed">{{ entry.failed }} <span>失败</span></span>{% endif %}
+      </div>
+      {% if can_manage %}
+      <details class="record-controls">
+        <summary>管理来源文件</summary>
+        {% for doc in entry.sources %}{% include "kb/_document_file.html" with nested=True %}{% endfor %}
+      </details>
+      {% endif %}
+    </div>
+  {% else %}
+    {% include "kb/_document_file.html" with doc=entry.sources.0 %}
+  {% endif %}
+{% endfor %}

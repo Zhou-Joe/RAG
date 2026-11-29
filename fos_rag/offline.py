@@ -1,5 +1,8 @@
 """Runtime outbound boundary; setup/download scripts do not import this module."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import ipaddress
 import os
 import socket
@@ -9,6 +12,18 @@ from urllib.parse import urlsplit
 _lock = threading.RLock()
 _endpoints = frozenset()
 _addresses = set()
+_scoped_peer = ContextVar("inference_peer", default=None)
+
+
+@contextmanager
+def inference_peer(host, port):
+    """Permit a single inference DNS lookup or pinned socket in this context."""
+    token = _scoped_peer.set((host, port))
+    try:
+        yield
+    finally:
+        _scoped_peer.reset(token)
+
 
 
 def configure_api_endpoints(urls):
@@ -46,7 +61,7 @@ def check_connection(address):
     if not isinstance(address, tuple):
         return  # Unix domain socket, not internet transport.
     host = _host(address[0])
-    if _allowed(host, address[1]):
+    if (host, address[1]) == _scoped_peer.get() or _allowed(host, address[1]):
         return
     if host == "localhost":
         return
@@ -77,7 +92,7 @@ def install():
         with _lock:
             endpoints = _endpoints
         approved = (name, port) in endpoints
-        if name not in {None, "", "localhost"} and not approved:
+        if name not in {None, "", "localhost"} and not approved and (name, port) != _scoped_peer.get():
             try:
                 ipaddress.ip_address(name)
             except ValueError as exc:

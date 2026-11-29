@@ -14,12 +14,14 @@
 @keyframes answerPulse { 0%,100% {opacity:1} 50% {opacity:.38} }
 .answer.thinking {animation:answerPulse 1.6s ease-in-out infinite}
 .conv-sidebar .conv-clear {flex-shrink:0;justify-content:center;margin-top:12px;width:100%}
+.qa-head .memory-link{font-size:12px;white-space:nowrap}
+.rag-chat-embedded .qa-head .memory-link{margin-inline-start:auto}
 @media (prefers-reduced-motion:reduce) {.answer.thinking {animation:none}}
 </style>
 {{ pyodide_index_url|json_script:"pyodideIndexURL" }}
 <template id="engGenieAvatarTemplate">{% include 'kb/_assistant_avatar.html' %}</template>
 {% if chat_embedded %}
-<link rel="stylesheet" href="{% static 'css/assistant_embedded.css' %}?v=20261107e">
+<link rel="stylesheet" href="{% static 'css/assistant_embedded.css' %}?v=20261129-scope">
 <template id="ragChatWelcomeTemplate"><div class="rag-chat-welcome">
   <div class="rag-chat-welcome-icon">{% include 'kb/_assistant_avatar.html' with avatar_pose='welcome' %}</div><h2>你好，我是 EnGenie<br>需要我帮您查阅资料吗</h2>
   <div class="rag-chat-prompts">
@@ -59,6 +61,7 @@
         </button>
         <span class="qa-title">EnGenie · 知识检索</span>
         <span id="convTitle" class="qa-conv"></span>
+        <a class="btn outline sm memory-link" href="{% url 'accounts:memory' %}" target="_blank" rel="noopener">我的记忆</a>
         <span id="sandboxStatus" class="sandbox-chip" title="代码分析沙箱状态">⬚ 沙箱准备中…</span>
       </div>
 
@@ -66,6 +69,11 @@
         <div class="msg ai"><div class="msg-who"><span class="who-ava">{% include 'kb/_assistant_avatar.html' %}</span><span class="who-name">EnGenie</span></div><div class="bubble"><div class="answer" data-i18n-ui>向 EnGenie 提问，查找工程知识与原文依据。</div></div></div>
       </div>
 
+      {{ initial_scope|json_script:"initialChatScope" }}
+      <div class="chat-source" id="chatSource" hidden>
+        <span>查询范围</span><strong id="chatSourceName" translate="no"></strong>
+        <button id="clearChatSource" type="button" title="在新对话中搜索全部知识库">搜索全部知识库</button>
+      </div>
       <div class="composer chat-composer-with-attachments">
         <div class="chat-attachment-tray" id="chatAttachmentPending" aria-label="待发送附件" aria-live="polite" hidden></div>
         <button class="chat-attach-button" id="chatAttachBtn" type="button" aria-label="添加照片或文件" title="可添加照片或文件，仅用于本次对话；最多 5 个，每个 10 MB，总计 25 MB。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 12 5.8-5.8a3 3 0 0 1 4.2 4.2l-8.1 8.1a5 5 0 0 1-7.1-7.1L12 3.3a1 1 0 0 1 1.4 1.4L5.3 12.8a3 3 0 0 0 4.2 4.2l8.1-8.1a1 1 0 0 0-1.4-1.4L10.4 13a1 1 0 0 0 1.4 1.4l4.1-4.1"/></svg></button>
@@ -91,11 +99,11 @@
 <script src="{% static 'js/report_chart_runtime.js' %}?v=20261117-values"></script>
 <script src="{% static 'js/chat_visualizations.js' %}?v=20261117-label"></script>
 <script src="{% static 'js/chat_table_cards.js' %}?v=2-expanded-tables"></script>
-<script src="{% static 'js/chat_citations.js' %}?v=20261126-imagebase"></script>
+<script src="{% static 'js/chat_citations.js' %}?v=20261129-page-sources"></script>
 <script src="{% static 'js/chat_attachments.js' %}?v=1"></script>
 <script src="{% static 'js/chat_stream.js' %}?v=20261113-attachments"></script>
-<script src="{% static 'js/tool_disclosure.js' %}?v=20261115-presentation"></script>
-<script src="{% static 'js/assistant_activity.js' %}?v=5-extended-visuals"></script>
+<script src="{% static 'js/tool_disclosure.js' %}?v=20261129-memory-search"></script>
+<script src="{% static 'js/assistant_activity.js' %}?v=20261129-memory-search"></script>
 <script src="{% static 'js/chat_recovery.js' %}?v=20261117-basepath"></script>
 <script src="{% static 'js/conversation_badges.js' %}?v=20261117-basepath"></script>
 <script src="{% static 'js/vendor/jspdf.umd.min.js' %}" defer></script>
@@ -511,6 +519,51 @@ except ImportError:
     await py.loadPackage([...needed]);
   }
 
+  // Reuse the loaded packages, with a fresh working directory and namespace per tool call.
+  // Execution and artifact collection are synchronous while the shared runtime is in this directory.
+  function executeAnalysis(py, code, filename) {
+    const previous = py.FS.cwd();
+    const directory = py.runPython("import tempfile; tempfile.mkdtemp(prefix='engenie-analysis-')");
+    const globals = py.runPython('dict(globals())');
+    const run = source => py.runPython(source, {globals});
+    try {
+      py.FS.chdir(directory);
+      run("import sys, io; _eg_previous_stdout = sys.stdout; sys.stdout = io.StringIO()");
+      let captureReady = false, interactiveCharts = [];
+      try {
+        if (window.EnGenieChatVisualizations) {
+          run(EnGenieChatVisualizations.pythonCaptureSetup); captureReady = true;
+        }
+      } catch (error) { console.warn('Interactive chart capture unavailable; continuing with image output.', error); }
+      run(code);
+      try {
+        if (captureReady) interactiveCharts = JSON.parse(run(EnGenieChatVisualizations.pythonCaptureRead));
+      } catch (error) { console.warn('Chart preview unavailable; image copies remain available.', error); }
+      let out = '', fileBytes = null;
+      try { out = run("sys.stdout.getvalue()"); } catch (_) {}
+      if (filename && !filename.startsWith('/') && !filename.split('/').includes('..')) {
+        try { fileBytes = py.FS.readFile(directory + '/' + filename); } catch (_) {}
+      }
+      const plotImgs = [];
+      for (const fn of py.FS.readdir(directory)) {
+        if (!fn.toLowerCase().endsWith('.png')) continue;
+        const path = directory + '/' + fn;
+        if (!py.FS.isFile(py.FS.stat(path).mode)) continue;
+        const bytes = py.FS.readFile(path);
+        if (bytes.length) plotImgs.push({fn, url: URL.createObjectURL(new Blob([bytes], {type:'image/png'}))});
+      }
+      return {out, interactiveCharts, fileBytes, plotImgs};
+    } finally {
+      py.FS.chdir(previous);
+      try {
+        run("import sys; sys.stdout = globals().get('_eg_previous_stdout', sys.stdout)");
+      } finally {
+        globals.destroy();
+        py.runPython("__import__('shutil').rmtree(" + JSON.stringify(directory) + ", ignore_errors=True)");
+      }
+    }
+  }
+
   // 在浏览器 Pyodide 沙箱里执行 agent 生成的代码
   async function runCodeInSandbox(code, filename, container, aid){
     const cr = document.createElement('div'); cr.className = 'code-result';
@@ -528,44 +581,11 @@ except ImportError:
       const py = await loadPyodideOnce(setMsg);
       await ensurePackages(py, code, setMsg);
       setMsg('执行代码…');
-      // 捕获 stdout
-      py.runPython("import sys, io; sys.stdout = io.StringIO()");
-      let captureReady = false;
-      try {
-        if (window.EnGenieChatVisualizations) {
-          py.runPython(EnGenieChatVisualizations.pythonCaptureSetup); captureReady = true;
-        }
-      } catch (error) { console.warn('Interactive chart capture unavailable; continuing with image output.', error); }
-      py.runPython(code);
-      let interactiveCharts = [];
-      try {
-        if (captureReady) interactiveCharts = JSON.parse(py.runPython(EnGenieChatVisualizations.pythonCaptureRead));
-      } catch (error) { console.warn('Chart preview unavailable; image copies remain available.', error); }
-      let out = '';
-      try { out = py.runPython("sys.stdout.getvalue()"); } catch(e) {}
+      const {out, interactiveCharts, fileBytes, plotImgs} = executeAnalysis(py, code, filename);
       reportBack.stdout = String(out || '');
-      // 读取生成的文件（若有）
-      let fileBytes = null;
-      try {
-        const data = py.FS.readFile(filename);
-        if (data && data.length) fileBytes = data;
-      } catch(e) {}
       tag.textContent = '完成'; tag.className = 'tag-ok';
       let html = '';
       if (out && out.trim()) html += '<pre>' + out.replace(/</g,'&lt;') + '</pre>';
-      // 渲染 matplotlib 生成的 PNG 图片（plt.savefig 写入的 .png 文件）
-      const plotImgs = [];
-      try {
-        for (const fn of py.FS.readdir('.')) {
-          if (typeof fn === 'string' && fn.toLowerCase().endsWith('.png')) {
-            const b = py.FS.readFile(fn);
-            if (b && b.length) {
-              const blobUrl = URL.createObjectURL(new Blob([new Uint8Array(b)], {type:'image/png'}));
-              plotImgs.push({fn, url: blobUrl});
-            }
-          }
-        }
-      } catch(e) {}
       const chartArea = document.createElement('div');
       chartArea.className = 'chat-visual-slot';
       const chartCount = container.isConnected !== false
@@ -603,7 +623,7 @@ except ImportError:
       // 下载按钮：主文件 + 各 PNG
       const actions = document.createElement('div'); actions.className = 'cr-actions';
       let hasAction = false;
-      if (fileBytes){
+      if (fileBytes?.length){
         const blob = new Blob([new Uint8Array(fileBytes)], {type:'application/octet-stream'});
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -646,6 +666,13 @@ except ImportError:
   }
 
   /* ---------- 会话状态：稳定的 thread_id（同一会话内复用） ---------- */
+  let searchScope = null;
+  function setSearchScope(scope) {
+    searchScope = scope || null;
+    document.getElementById('chatSource').hidden = !scope;
+    document.getElementById('chatSourceName').textContent = scope
+      ? (scope.row ? scope.kb_name + ' › ' + scope.name : scope.name) : '';
+  }
   let currentThreadId = '';   // 当前会话的 thread_id；空表示新对话（首次发送时生成）
   let activeTurn = null;
   let historyRevision = 0;
@@ -733,13 +760,15 @@ except ImportError:
   }
 
   function genThreadId(){ return 't_' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
-  function newConversation(){
+  function newConversation({keepDraft = false} = {}){
     if (clearingChatHistory) return;
+    const draft = keepDraft ? input.value : '';
+    setSearchScope(null);
     cancelCurrentTurn();
     window.EnGenieChatVisualizations?.destroy(messages);
     window.EnGenieChatTableCards?.destroy(messages);
     window.EnGenieChatCitations?.destroy(messages);
-    attachmentUI.clear();
+    if (!keepDraft || attachmentUI.isUploading()) attachmentUI.clear();
     historyRevision++;
     FosAnswerRecovery.remember(recoveryKey, '');
     currentThreadId = genThreadId();   // 预生成；服务端 get_or_create 时落地
@@ -749,11 +778,20 @@ except ImportError:
     messages.innerHTML = AI_WHO + '<div class="msg ai"><div class="bubble"><div class="answer" data-i18n-ui>输入问题。</div></div></div>';
     const welcome=document.getElementById('ragChatWelcomeTemplate');
     if(welcome)messages.replaceChildren(welcome.content.cloneNode(true));
-    input.value='';input.dispatchEvent(new Event('input'));
+    input.value=draft;input.dispatchEvent(new Event('input'));
     // 取消侧边栏高亮
     document.querySelectorAll('.conv-item').forEach(el => el.classList.remove('active'));
   }
   document.getElementById('newChatBtn').addEventListener('click', newConversation);
+  document.getElementById('clearChatSource').addEventListener('click', () => {
+    if (clearingChatHistory) return;
+    newConversation({keepDraft: true});
+    const url = new URL(location.href);
+    for (const key of ['scope_kb', 'scope_row', 'conv']) url.searchParams.delete(key);
+    history.replaceState(null, '', url);
+    if (parent !== window) parent.postMessage({type:'rag-chat:scope-cleared'}, location.origin);
+    input.focus();
+  });
   window.FosAsk={newConversation,openConversation(thread){restoreConversation(thread);},focusInput(){input.focus();}};
 
   /* ---------- 删除会话历史 ---------- */
@@ -862,7 +900,7 @@ except ImportError:
   function restoreConversation(thread) {
     if (clearingChatHistory) return;
     cancelCurrentTurn();
-    if (thread !== currentThreadId) attachmentUI.clear();
+    if (thread !== currentThreadId) { attachmentUI.clear(); setSearchScope(null); }
     const revision = ++historyRevision;
     currentThreadId = thread;
     busy = true; sendBtn.disabled = true;
@@ -875,7 +913,7 @@ except ImportError:
       busy = !!data.active_answer;
       sendBtn.disabled = busy;
       stopBtn.hidden = !busy; stopBtn.style.display = busy ? '' : 'none';
-        if (data.kb_slug) { /* no dropdown anymore; agent picks KB automatically */ }
+      setSearchScope(data.search_scope);
         if (convTitleEl) convTitleEl.textContent = data.title || '';
         const view = JSON.stringify([data.messages, data.active_answer?.stage, !!data.active_answer]);
         if (view === lastHistoryView) return;
@@ -899,7 +937,7 @@ except ImportError:
             area.className = 'tool-area';
             div.querySelector('.bubble').prepend(area);
             FosToolActivity.create(area).update('heartbeat', {
-              stage: data.active_answer?.stage || '后台生成中', elapsed: data.active_answer?.elapsed || 0,
+              stage: data.active_answer?.stage || '后台生成中', elapsed: data.active_answer?.elapsed || 0, queue_ahead: data.active_answer?.queue_ahead,
             });
           }
           if (m.role === 'ai' && m.completion_status === 'incomplete') {
@@ -936,7 +974,10 @@ except ImportError:
   });
 
   // 若 URL 指定了 conv，进入时自动加载该会话
-  {% if active_thread %}
+  {% if initial_scope %}
+  newConversation();
+  setSearchScope(JSON.parse(document.getElementById('initialChatScope').textContent));
+  {% elif active_thread %}
   (async () => {
     const thread='{{ active_thread|escapejs }}';
     const el = document.querySelector('.conv-item[data-thread="'+thread+'"]');
@@ -956,6 +997,7 @@ except ImportError:
     const bubble = aiMsg.querySelector('.bubble');
     if (!bubble || !window.EnGenieChatVisualizations) return;
     const charts = (citations || []).flatMap(c => {
+      if (c.show_visuals === false) return [];
       if (c.kind === 'tracker' && c.tracker_snapshot?.chart) return [c.tracker_snapshot.chart];
       if (c.doc_id && Array.isArray(c.value_cards)) return c.value_cards.map(card => card.chart).filter(Boolean);
       return [];
@@ -1039,7 +1081,7 @@ except ImportError:
         shown++;
       }
       // 图片命中：内联缩略图直接展示（点击新标签看原图）
-      (c.images || []).forEach((u, idx) => {
+      (c.show_visuals === false ? [] : c.images || []).forEach((u, idx) => {
         const ia = document.createElement('a');
         ia.className = 'cite-img-link';
         ia.href = u;
@@ -1111,6 +1153,11 @@ except ImportError:
       message: text,
       thread_id: submittedThread,
     });
+
+    if (searchScope) {
+      body.set('scope_kb', searchScope.kb);
+      if (searchScope.row) body.set('scope_row', String(searchScope.row));
+    }
 
     let mdBuffer = '';
     // LLM 输出可能引用文档原文（含恶意 HTML）→ marked 渲染后必须 DOMPurify 消毒；
@@ -1285,5 +1332,5 @@ except ImportError:
   });
 })();
 </script>
-{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261124-sendicon" data-user="{{ user.pk }}" defer></script>{% endif %}
+{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261129-desktop" data-user="{{ user.pk }}" defer></script>{% endif %}
 {% endblock %}

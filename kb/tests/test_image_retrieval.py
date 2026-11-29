@@ -53,6 +53,21 @@ class ImageLaneTests(TestCase):
         self.assertEqual(sum(r['image']=='duplicate.jpg' for r in results),1)
         self.assertEqual([r['distance'] for r in results],sorted(r['distance'] for r in results))
 
+    def test_folder_embedding_outage_attempts_once_and_preserves_keyword_citations(self):
+        slugs = [kb.slug for kb in self.kbs]
+        def keywords(slug, *args, **kwargs):
+            return [{'text': 'shared term', 'source': 'photo.jpg', 'section': '', 'chunk_id': slug}]
+        with patch('kb.retriever._embeddings') as embedding, patch('kb.retriever.kb_vectorstore') as store, \
+                patch('kb.keyword_index.search', side_effect=keywords), patch('kb.retriever._merge_graph'), \
+                patch('kb.rerank.rerank_settings', return_value={'enabled':False}):
+            embedding.return_value.embed_query.side_effect = RuntimeError('offline')
+            with self.assertLogs('kb.retriever', level='WARNING'):
+                results = search_folder(slugs, 'term', k=2, include_images=True)
+        embedding.return_value.embed_query.assert_called_once_with('term')
+        store.assert_not_called()
+        self.assertEqual([(r['kb_slug'], r['doc_id'], r['via']) for r in results],
+                         [(kb.slug, str(doc.pk), 'kw') for kb, doc in zip(self.kbs, self.docs)])
+
     def test_no_query_embedding_returns_no_images(self):
         with patch('kb.retriever.get_kb_vectorstore') as store:
             self.assertEqual(_image_lane(['gallery-0'],None),[])

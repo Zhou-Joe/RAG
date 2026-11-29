@@ -1,0 +1,17 @@
+<dialog data-endpoint="{% url 'kb:tracker' kb.slug %}" id="trkConfirmDialog" class="fos-dialog">
+  <form id="trkConfirmForm">
+    <div class="dialog-title">确认变更 · <span id="trkCfDoc"></span></div>
+    <div class="trk-cf-hint">重抽后与已登记值有差异，请逐字段确认；空值→新值默认采纳，旧值→不同新值默认保留旧值</div>
+    <table class="trk-diff">
+      <thead><tr><th>字段</th><th>当前值（改前）</th><th>新值（改后）</th><th style="width:70px">采纳新值</th></tr></thead>
+      <tbody id="trkCfBody"></tbody>
+    </table>
+    <div class="dialog-err" id="trkCfErr" hidden></div>
+    <div class="trk-actions dialog-actions">
+      <button type="button" class="btn outline" id="trkCfAllNew">全部采纳新值</button>
+      <span style="flex:1"></span>
+      <button type="button" class="btn outline" id="trkCfCancel">取消</button>
+      <button type="button" class="btn primary" id="trkCfOk">确认</button>
+    </div>
+  </form>
+</dialog>

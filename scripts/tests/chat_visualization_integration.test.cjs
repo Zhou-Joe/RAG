@@ -13,7 +13,7 @@ function between(start, end) {
   return template.slice(first, last);
 }
 const renderSource = between('  function renderChatCharts(', '  function renderCitations(');
-const sandboxSource = between('  async function runCodeInSandbox(', '\n  /* ----------');
+const sandboxSource = between('  function executeAnalysis(', '\n  /* ----------');
 
 class Element {
   constructor(tag, document) {
@@ -178,10 +178,22 @@ function sandboxFixture(options = {}) {
   const document=dom(), container=document.createElement('div'), python=[],mounts=[],posts=[],warnings=[],pdf=[];
   const charts=options.charts || [chart()], filename='analysis.xlsx', code='plot_this_data()';
   const api={pythonCaptureSetup:'CAPTURE_SETUP',pythonCaptureRead:'CAPTURE_READ',mount(...args){mounts.push(args);return options.mountCount ?? args[1].length;}};
-  const py={runPython(value){python.push(value);if(value===api.pythonCaptureSetup&&options.setupError)throw new Error('capture setup unavailable');
+  let cwd='/home', serial=0;
+  const dirs=new Map();
+  const py={runPython(value){python.push(value);
+    if(value.includes('tempfile.mkdtemp')) {const dir='/tmp/run-'+(++serial);dirs.set(dir,new Map());return dir;}
+    if(value==='dict(globals())')return {destroy(){}};
+    if(value===code)for(const name of ['chart.png',filename])dirs.get(cwd).set(name,new Uint8Array([1,2,3]));
+    if(value==="second_plot()")dirs.get(cwd).set('second.png',new Uint8Array([4]));
+    if(value==="fail_plot()")throw new Error('analysis failed');
+    if(value.includes(".rmtree("))dirs.delete(JSON.parse(value.match(/rmtree\(("[^"]+")/)[1]));
+    if(value===api.pythonCaptureSetup&&options.setupError)throw new Error('capture setup unavailable');
     if(value===api.pythonCaptureRead){if(options.readError)throw new Error('capture read unavailable');return options.malformed?'not json':JSON.stringify(charts);}
     if(value==='sys.stdout.getvalue()')return options.stdout ?? 'Rows: 2';return null;},
-    FS:{readdir(){return ['.','..','chart.png',filename];},readFile(name){if(name==='chart.png'||name===filename)return new Uint8Array([1,2,3]);throw new Error('Missing file');}}};
+    FS:{cwd:()=>cwd,chdir(dir){cwd=dir;},isFile:()=>true,stat:()=>({mode:1}),
+      readdir(dir){return ['.','..',...dirs.get(dir).keys()];},
+      readFile(path){const slash=path.lastIndexOf('/'),bytes=dirs.get(path.slice(0,slash)).get(path.slice(slash+1));
+        if(!bytes)throw new Error('Missing file');return bytes;}}};
   const window={EnGenieChatVisualizations:options.noBridge?undefined:api,FOSI18n:{language:'en'},jspdf:{}};
   let blobs=0;
   const scope={document,window,EnGenieChatVisualizations:api,Uint8Array,Blob,
@@ -190,7 +202,7 @@ function sandboxFixture(options = {}) {
     fetch:async(url,config)=>{posts.push({url,...config});return {ok:true};},
     console:{warn(...args){warnings.push(args);}},exportResultToPDF(...args){pdf.push(args);}};
   vm.createContext(scope); vm.runInContext(sandboxSource,scope);
-  return {scope,container,python,mounts,posts,warnings,pdf,filename,code};
+  return {scope,container,python,mounts,posts,warnings,pdf,filename,code,dirs,py};
 }
 
 test('actual sandbox captures real plotting code in order, renders charts, and retains PNG, workbook and PDF downloads', async () => {
@@ -206,6 +218,29 @@ test('actual sandbox captures real plotting code in order, renders charts, and r
   actions.querySelector('button').events.click(); assert.equal(h.pdf.length,1);assert.equal(h.pdf[0][1][0].fn,'chart.png');
   assert.equal(h.posts[0].url,'/kb/analysis/report/');
   assert.deepEqual(JSON.parse(h.posts[0].body),{aid:'answer-1',ok:true,error:'',stdout:'Rows: 2'});
+});
+
+test('consecutive analyses publish only files produced by each script, including after a failure', async () => {
+  const h = sandboxFixture({charts: []});
+  await h.scope.runCodeInSandbox(h.code, h.filename, h.container, 'first');
+  const next = h.scope.document.createElement('div');
+  await h.scope.runCodeInSandbox('fail_plot()', h.filename, next, 'failed');
+  await h.scope.runCodeInSandbox('second_plot()', h.filename, next, 'second');
+  assert.deepEqual(next.querySelectorAll('img').map(img => img.alt), ['second.png']);
+  assert.deepEqual(next.querySelectorAll('a').map(a => a.download), ['second.png']);
+  assert.equal(h.container.querySelector('img').alt, 'chart.png');
+  assert.equal(h.py.FS.cwd(), '/home');
+  assert.equal(h.dirs.size, 0);
+});
+
+test('inherited tracker tables and manual cards stay out of a later answer with its own chart', () => {
+  const h = chartFixture();
+  const previous = {...citation('old table'), show_visuals:false};
+  previous.tracker_snapshot.chart.type = 'table';
+  h.scope.renderChatCharts(h.ai, [previous, {doc_id:'old', value_cards:[{chart:chart('old card')}], show_visuals:false}]);
+  assert.equal(h.mounts.length, 0);
+  h.scope.renderChatCharts(h.ai, [previous, citation('current')]);
+  assert.deepEqual(Array.from(h.mounts[0][1], c => c.title), ['current']);
 });
 
 test('actual sandbox sends fallback image figures through compact-card controls after preserving the image', async () => {

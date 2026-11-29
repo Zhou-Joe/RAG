@@ -1,0 +1,119 @@
+"""Group the Documents list by tracker item while retaining each original reader."""
+from collections import Counter
+from dataclasses import dataclass
+
+from django.db.models import Q
+from django.db.models.fields.json import KeyTransform
+
+from .active_fields import visible_fields
+from .ingestion import document_progress
+from .descriptions import ACTIVE as DESCRIPTION_ACTIVE, short_sentence
+from .models import Document, KnowledgeBase, TrackerRow
+from .tracker_items import library_items, visible_items
+
+
+@dataclass
+class DocumentEntry:
+    key: str
+    record_name: str | None
+    sources: list[Document]
+    tracker_description: str = ""
+    tracker_pending: bool = False
+
+    @property
+    def described_sources(self):
+        return [doc for doc in self.sources if doc.description.strip()]
+
+    @property
+    def opening_source(self):
+        return next((doc for doc in self.sources if doc.status == Document.Status.COMPLETED), self.sources[0])
+
+    @property
+    def completed(self):
+        return sum(doc.status == Document.Status.COMPLETED for doc in self.sources)
+
+    @property
+    def failed(self):
+        return sum(doc.status == Document.Status.FAILED for doc in self.sources)
+
+    @property
+    def processing(self):
+        return any(doc.status in (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING)
+                   for doc in self.sources)
+
+
+def _listing_files(scope, kb):
+    files = scope.defer("html_content")
+    return files if kb.purpose == KnowledgeBase.Purpose.GALLERY else files.defer("md_content")
+
+
+def _add_tracker_descriptions(kb, scope, entries):
+    if kb.table_query or not entries:
+        return
+    tracker = getattr(kb, "tracker", None)
+    if not tracker or not tracker.enabled:
+        return
+    labels = [name for name in visible_fields(kb, tracker) if name.strip().casefold() in {
+        "描述", "摘要", "概述", "记录描述", "记录摘要", "内容摘要", "description", "summary", "record description", "record summary"}]
+    if not labels:
+        return
+    # An item summary can describe every attachment. Use it only when all members are visible.
+    rows = tracker.rows.filter(Q(document__in=scope, document__tracker_item__isnull=True) | visible_items(scope),
+                               source_row__isnull=True, feed__isnull=True)
+    by_item = {entry.sources[0].tracker_item_id: entry for entry in entries.values()}
+    for doc_id, item_id, state, *values in rows.order_by().values_list(
+            "document_id", "item_id", "status", *(KeyTransform(label, "values") for label in labels)):
+        entry = by_item.get(item_id) if item_id else entries.get(str(doc_id))
+        if entry:
+            entry.tracker_pending = state in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING)
+            if state in (TrackerRow.Status.DONE, TrackerRow.Status.PROPOSED):
+                value = next((v for v in values if isinstance(v, str) and v.strip()), "")
+                entry.tracker_description = short_sentence(value)
+
+
+def document_entries(kb, scope, *, metadata_only=False):
+    files = (scope.only("pk", "tracker_item_id", "kb_id", "updated_at", "status", "description_state") if metadata_only
+             else _listing_files(scope, kb))
+    files = list(files.order_by("-created_at", "-pk"))
+    counts = Counter(doc.tracker_item_id for doc in files if doc.tracker_item_id)
+    candidates = [pk for pk, count in counts.items() if count > 1]
+    names = dict(library_items(kb, scope).filter(pk__in=candidates).values_list("pk", "name")) if candidates else {}
+    entries = {}
+    for doc in files:
+        name = names.get(doc.tracker_item_id)
+        key = f"record-{doc.tracker_item_id}" if name is not None else str(doc.pk)
+        if key not in entries:
+            entries[key] = DocumentEntry(key, name, [])
+        entries[key].sources.append(doc)
+        if not metadata_only:
+            doc.list_progress = document_progress(doc)
+    # Entries follow the newest upload; the reader and its controls follow upload order.
+    for entry in entries.values():
+        entry.sources.reverse()
+    _add_tracker_descriptions(kb, scope, entries)
+    return entries
+
+
+def entry_versions(entries, feed_owned_child_ids, can_manage):
+    return {
+        key: (entry.record_name, entry.tracker_description, entry.tracker_pending, can_manage, tuple(
+            (doc.pk, doc.updated_at, doc.status, doc.kb_id in feed_owned_child_ids) for doc in entry.sources
+        )) for key, entry in entries.items()
+    }
+
+
+def list_needs_poll(kb, entries):
+    return kb.description_state in DESCRIPTION_ACTIVE or any(
+        entry.processing or entry.tracker_pending or any(doc.description_state in DESCRIPTION_ACTIVE for doc in entry.sources)
+        for entry in entries.values())
+
+
+def load_updated_entries(kb, scope, entries):
+    ids = [doc.pk for entry in entries for doc in entry.sources]
+    files = _listing_files(scope, kb).in_bulk(ids)
+    for doc in files.values():
+        doc.list_progress = document_progress(doc)
+    for entry in entries:
+        if all(doc.pk in files for doc in entry.sources):
+            entry.sources = [files[doc.pk] for doc in entry.sources]
+            yield entry

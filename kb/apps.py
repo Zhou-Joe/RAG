@@ -8,3 +8,14 @@ class KbConfig(AppConfig):
     def ready(self):
         from .chat_attachments import register_cleanup_signals
         register_cleanup_signals()
+        from django.db.models.signals import post_delete
+        from .models import Document
+        from .tracker_items import source_removed
+        post_delete.connect(source_removed, sender=Document, dispatch_uid="tracker_item_source_removed")
+        post_delete.connect(_remove_outline, sender=Document, dispatch_uid="document_outline_removed")
+
+
+def _remove_outline(sender, instance, using, **kwargs):
+    from django.db import transaction
+    from .document_outline import discard_index
+    transaction.on_commit(lambda pk=instance.pk: discard_index(pk), using=using, robust=True)

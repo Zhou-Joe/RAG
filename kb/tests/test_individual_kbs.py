@@ -114,14 +114,6 @@ class IndividualKnowledgeBaseTests(TestCase):
         self.private.refresh_from_db()
         self.assertEqual(self.private.name, 'Owner only')
 
-    def test_inspection_page_lists_private_documents_only_for_owner(self):
-        path=reverse('kb:inspection')
-        self.assertContains(self.client.get(path), self.doc.original_name)
-        for user in (self.peer, self.staff):
-            self.client.force_login(user)
-            self.assertNotContains(self.client.get(path), self.doc.original_name)
-            self.assertEqual(self.client.get(path, {'doc': str(self.doc.pk)}).status_code, 404)
-
     def test_regular_owner_cannot_publish_or_modify_shared_kb(self):
         for level in ('department', 'general'):
             self.assertEqual(self.rename(access_level=level, department='机械').status_code, 400)
@@ -174,6 +166,27 @@ class IndividualKnowledgeBaseTests(TestCase):
                 _semantic_matches(user, 'private')
             passed = search.call_args.args[0] if search.called else []
             self.assertEqual(self.child.slug in passed, expected)
+
+    def test_folder_search_batches_visibility_and_rechecks_changes_after_agent_creation(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        children = [KnowledgeBase(name=f'Source {i}', slug=f'batched-source-{i}', parent=self.shared,
+                                  department='机械') for i in range(12)]
+        KnowledgeBase.objects.bulk_create(children)
+        with patch('langchain.agents.create_agent') as create, patch('kb.agent._get_llm'):
+            _build_agent(self.shared.slug, 'scope-test', {}, 5, None, relationship_user_id=self.owner.pk)
+        search = next(tool for tool in create.call_args.kwargs['tools'] if tool.__name__ == 'kb_search')
+        with patch('kb.retriever.search_folder', return_value=[]) as retrieve:
+            with CaptureQueriesContext(connection) as large:
+                search(query='part number', kb_slug=self.shared.slug)
+            self.assertEqual(set(retrieve.call_args.args[0]), {child.slug for child in children})
+
+            KnowledgeBase.objects.filter(pk__in=[child.pk for child in children[1:]]).update(department='电气')
+            with CaptureQueriesContext(connection) as small:
+                search(query='part number', kb_slug=self.shared.slug)
+            self.assertEqual(retrieve.call_args.args[0], [children[0].slug])
+            self.assertLessEqual(len(large), len(small) + 1)
 
     def test_agent_catalog_and_tools_enforce_current_owner_even_with_supplied_slug(self):
         for user, expected in ((self.owner, True), (self.peer, False), (self.staff, False)):

@@ -1,6 +1,9 @@
 # 平台规则 2/5：密钥与本地运行数据绝不进镜像
 .git
 .venv
+.venv-ovisocr
+.runtime
+output
 .embed-venv
 .env
 .env.local
@@ -14,3 +17,4 @@ staticfiles
 logs
 __pycache__
 *.pyc
+desktop/

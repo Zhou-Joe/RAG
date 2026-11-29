@@ -319,8 +319,7 @@ def agent_visualization(user, allowed, service, kb_slug, params):
         result = encode(wrapped)
         if len(result) > cap:
             raise ValueError('Visualization summary exceeds the available context budget.')
-        if snapshot not in service.evidence:
-            service.evidence.append(snapshot)
+        service.record_snapshot(snapshot)
         service.presentation_remaining -= len(result)
         return result
 

@@ -2,13 +2,18 @@
 from django.contrib.auth.decorators import login_required
 from django.urls import path
 
-from . import restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
+from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
-from . import report_views, analysis_exports
+from . import report_views, analysis_exports, desktop
 
 app_name = "kb"
 
 urlpatterns = [
+    path('desktop/libraries/', desktop.libraries, name='desktop_libraries'),
+    path('desktop/progress/', desktop.progress, name='desktop_progress'),
+    path('desktop/<slug:slug>/upload/<uuid:key>/', desktop.upload, name='desktop_upload'),
+    path('desktop/<slug:slug>/record/<uuid:key>/', desktop.upload, {'grouped': True}, name='desktop_record'),
+    path('desktop/<slug:slug>/retry/<uuid:key>/', desktop.retry, name='desktop_retry'),
     path('analysis/files/<str:token>/', analysis_exports.download_file, name='analysis_file'),
     path('feeds/<uuid:feed_id>/report/schedule/',report_views.schedule_control,name='report_schedule_control'),
     path('feeds/<uuid:feed_id>/report/settings/',report_views.configuration,name='report_configuration'),
@@ -45,6 +50,7 @@ urlpatterns = [
     path("graph/relation/<int:relation_id>/", graph_views.graph_relation, name="graph_relation"),
     # 知识库管理（共享库管理员或个人库创建者）
     path("manage/", views.manage_list, name="manage_list"),
+    path("manage/<slug:slug>/team/", team.settings_view, name="team_settings"),
     path("manage/<slug:slug>/pin/", pin_views.kb_pin, name="kb_pin"),
     path("manage/connections/state/", kb_link_views.connections, name="kb_connections"),
     path("manage/<slug:slug>/", views.manage_detail, name="manage_detail"),
@@ -54,6 +60,7 @@ urlpatterns = [
     path("manage/<slug:slug>/tracker/analysis/", tracker_analysis_views.tracker_analysis, name="tracker_analysis"),
     path("manage/<slug:slug>/delete/", views.manage_delete, name="manage_delete"),
     path("manage/<slug:slug>/rename/", views.kb_rename, name="kb_rename"),
+    path("manage/<slug:slug>/description/draft/", views.kb_description_draft, name="kb_description_draft"),
     path("manage/<slug:slug>/doc/<uuid:doc_id>/desc/", views.doc_desc_update, name="doc_desc_update"),
     path("manage/<slug:slug>/doc/<uuid:doc_id>/page-embed/", views.doc_page_embed, name="doc_page_embed"),
     path("manage/<slug:slug>/doc/<uuid:doc_id>/retry/", views.doc_retry, name="doc_retry"),
@@ -64,6 +71,7 @@ urlpatterns = [
     path("doc/<uuid:doc_id>/html/", views.document_html, name="document_html"),
     # 文档查看页右侧的原文页（0 基页码）
     path("doc/<uuid:doc_id>/page/<int:number>.jpg", views.document_page, name="document_page"),
+    path("doc/<uuid:doc_id>/page/<int:number>/boxes/", views.document_page_boxes, name="document_page_boxes"),
     path("doc/<uuid:doc_id>/slices/", views.document_slices, name="document_slices"),
     path("doc/<uuid:doc_id>/img/<str:name>", views.doc_image, name="doc_image"),
 
@@ -92,9 +100,6 @@ urlpatterns = [
 
     # 旧图纸关联地址（跳转至综合搜索）
     path("assets/", views.asset_lookup, name="asset_lookup"),
-
-    # 检查项提取
-    path("inspection/", views.inspection_list, name="inspection"),
 
     # 问答页面（所有登录用户）
     path("ask/", views.ask, name="ask"),

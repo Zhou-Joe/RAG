@@ -61,7 +61,7 @@ function environment(options = {}) {
   document.createTextNode = text => new FakeNode('', document, 3, String(text));
   document.createDocumentFragment = () => new FakeNode('', document, 11);
   document.body = document.createElement('body'); document.appendChild(document.body);
-  const evidence = [], scope = {document, module: {exports: {}}, fosEvidencePanel: (...args) => evidence.push(args)};
+  const evidence = [], scope = {document, URLSearchParams, module: {exports: {}}, fosEvidencePanel: (...args) => evidence.push(args)};
   if (options.visuals) {
     scope.window = scope;
     scope.EnGenieReportCharts = {render: (canvas, chart) => { canvas.textContent = chart.type + ': ' + chart.title; }};
@@ -344,4 +344,23 @@ test('actual tracker metric and chart cards share one wrapping row with KB photo
   assert.equal(row.querySelectorAll('.chat-chart-card').length, 2);
   h.scope.renderChatCharts(m.ai, []); assert.equal(row.querySelectorAll('.chat-chart-card').length, 0);
   h.api.destroy(m.ai); h.scope.EnGenieChatVisualizations.destroy(m.ai);
+});
+
+
+test('outline citations open each physical page and keep one document reference', () => {
+  const h = environment(), m = h.message('From both pages [1].');
+  h.scope.APP_BASE = '/uc12';
+  const revision = 'a'.repeat(32);
+  const citation = doc(1, {page_sources: [
+    {unit: 2, revision, page: 3, block: null},
+    {unit: 7, revision, page: 8, block: 13, quote: 'A & B'},
+  ]});
+  assert.equal(h.api.render(m.ai, [citation]), 1);
+  const group = m.bubble.querySelector('.chat-outline-links');
+  const links = group.querySelectorAll('.cite-page');
+  assert.deepEqual(links.map(link => link.textContent), ['P3', 'P8']);
+  assert.equal(group.querySelector('.chat-source-chip').href, links[0].href);
+  assert.equal(links[0].href, '/uc12/kb/doc/doc-1/html/?passage=2&v=' + revision);
+  assert.equal(new URL(links[1].href, 'http://localhost').searchParams.get('h'), 'A & B');
+  assert.ok(links[1].href.includes('block=13'));
 });

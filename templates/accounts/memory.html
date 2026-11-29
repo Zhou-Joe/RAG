@@ -1,0 +1,31 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}我的记忆 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/personal_memory.css' %}?v=2">{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="page-head-main">
+    <a class="page-back" href="{% url 'accounts:profile' %}">个人信息</a>
+    <h1>我的记忆</h1>
+    <p class="page-desc">网页和桌面共用这些记忆。称呼或工作约定变了，在聊天里直接告诉 EnGenie 就行。你也可以在这里整理、修改或删除条目。</p>
+  </div>
+  <div class="page-actions"><a class="btn outline" href="{% url 'accounts:agent_md' %}" download="agent.md">导出记忆</a></div>
+</header>
+<div class="memory-page" data-stream-url="{% url 'kb:stream' %}">
+  <section class="card" aria-labelledby="memoryListHeading">
+    <h2 class="card-title" id="memoryListHeading">已保存的记忆</h2>
+    <div class="memory-feedback"><output id="memoryStatus" aria-live="polite"></output> <a id="memoryRefresh" href="{% url 'accounts:memory' %}" hidden>重新载入记忆</a></div>
+    <div id="memoryEntries">{% include "accounts/_memory_entries.html" %}</div>
+  </section>
+  <section class="card" aria-labelledby="memoryAddHeading">
+    <h2 class="card-title" id="memoryAddHeading">添加记忆</h2>
+    <form method="post" id="memoryAdd" action="{% url 'accounts:memory' %}">
+      {% csrf_token %}<input type="hidden" name="action" value="add">
+      <label class="field"><span>类别</span><select name="kind"><option value="knowledge">个人知识</option><option value="preference">回答偏好</option></select></label>
+      <label class="field"><span>记忆内容</span><textarea name="text" rows="3" maxlength="1500" required translate="no"></textarea></label>
+      <button type="submit" class="btn primary">添加记忆</button>
+    </form>
+  </section>
+</div>
+<script defer src="{% static 'js/chat_stream.js' %}?v=20261113-attachments"></script>
+<script defer src="{% static 'js/personal_memory.js' %}?v=2"></script>
+{% endblock %}

@@ -17,14 +17,14 @@
 | 文档解析 | MinerU OCR（PDF→MD）+ `_md_for_embedding`（HTML 表格→结构化文本） | 与 RAGFlow DeepDoc 同级；表格处理已做 |
 | Embedding | 本地 WeMM-2B（llama-server:1235，OpenAI 兼容）+ 配置预设切换 | 领先；多模态就绪（图片检索待做） |
 | 多租户 | 部门 ACL + 三级账号（全局/部门管理员/普通） | 比 AnythingLLM workspace 粒度细 |
-| 业务关联 | 图纸号跨表关联（`kb/structured_data.py`）+ 检查项提取（`kb/inspection.py`） | **差异化**：开源项目均无 |
+| 业务关联 | 图纸号跨表关联（`kb/structured_data.py`） | **差异化**：开源项目均无 |
 | 端口配置 | LLM=LM Studio:1234；Embedding=llama-server:1235；均在 `/kb/settings/` 可切换 | — |
 
 关键机制备忘：
 - 换 embedding 模型后必须 `python manage.py reindex_clean`（维度+向量空间不可比），
   `kb/retriever.py` 有配置指纹缓存失效，管理页有 stale 警告横幅。
 - 搜索结果的「chip 双锚点跳转高亮」（`document_html?h=...&h=短锚点`，
-  `kb/inspection.py` 的 highlight/highlight_short）——**改进项 P1 可直接复用**。
+  `kb/structured_data.py` 的 highlight/highlight_short）——**改进项 P1 可直接复用**。
 - 部署环境：macOS 本机，HF 直连不通需走 hf-mirror.com；LM Studio 对非白名单
   GGUF 架构（如 WeMM 的 qwen35）不识别为 embedding，本地向量/重排一律走 llama-server。
 

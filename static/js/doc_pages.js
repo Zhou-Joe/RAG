@@ -1,7 +1,7 @@
 /* 文档对照阅读：左边是识别出的正文，右边是原 PDF 页。
  *
  * 正文里每个版面块的开头有一个空的 span.doc-pg（服务端插入，见 kb/doc_pages.py）：
- * data-page 是 0 基页码，data-bbox 是 MinerU 的归一化框（0-1000，左上原点），
+ * data-page 是 0 基页码，data-bbox 是原页的归一化框（0-1000，左上原点），
  * data-kind 是 text / table / image。点正文 → 阅读位置前面最近的锚点 →
  * 右侧翻到那一页，按框标出位置。「跟随」开着时，滚动正文也按这个办法翻页（不标框）。
  * 页图地址是 data-page-url + 页码 + .jpg。 */
@@ -49,6 +49,10 @@
     function scrollBoxIntoView() {
       if (!state.box || surface.box.hidden) return;
       surface.scroll.scrollTop = surface.box.offsetTop - surface.scroll.clientHeight / 2 + surface.box.offsetHeight / 2;
+      const left = surface.box.offsetLeft, right = left + surface.box.offsetWidth;
+      if (left < surface.scroll.scrollLeft || right > surface.scroll.scrollLeft + surface.scroll.clientWidth) {
+        surface.scroll.scrollLeft = (left + right - surface.scroll.clientWidth) / 2;
+      }
     }
     function drawBox() {
       const box = state.box;
@@ -64,6 +68,7 @@
       state.page = page;
       state.box = parseBox(box);
       state.kind = kind || '';
+      if (surface.location) surface.location.hidden = true;
       surface.current.textContent = String(page + 1);
       surface.prev.disabled = page === 0;
       surface.next.disabled = page === total - 1;
@@ -144,6 +149,7 @@
     const viewer = find('.doc-viewer');
     const surface = {
       image: find('[data-page-image]'), box: find('[data-page-box]'), note: find('[data-page-note]'),
+      location: find('[data-page-location]'),
       scroll: find('[data-page-scroll]'), current: find('[data-page-current]'),
       prev: find('[data-page-prev]'), next: find('[data-page-next]'), follow: find('[data-page-follow]'),
     };
@@ -155,6 +161,34 @@
       total: Number(root.dataset.pageCount) || 1,
       pageUrl: root.dataset.pageUrl,   // 模板里已经带了挂载前缀（APP_BASE_PATH）
     });
+    let selection = 0;
+    const pending = new Map();
+    function hint(text) {
+      if (surface.location) {
+        surface.location.textContent = text;
+        surface.location.hidden = !text;
+      }
+    }
+    function fetchBoxes(number) {
+      if (pending.has(number)) return pending.get(number);
+      const version = root.dataset.layoutRevision;
+      const request = global.fetch(root.dataset.pageUrl + number + '/boxes/', {
+        method: 'POST', mode: 'same-origin', credentials: 'same-origin',
+        headers: {'X-CSRFToken': root.dataset.csrfToken, 'X-Layout-Revision': version},
+      }).then(async response => {
+        if (!response.ok) throw new Error(String(response.status));
+        const data = await response.json();
+        if (data.revision !== version || !data.boxes) throw new Error('409');
+        for (const node of anchors) {
+          if (Number(node.dataset.page) !== number || node.dataset.layoutBlock === undefined) continue;
+          const box = parseBox(data.boxes[node.dataset.layoutBlock]);
+          if (box) node.dataset.bbox = box.join(',');
+          delete node.dataset.layoutBlock;
+        }
+      }).finally(() => pending.delete(number));
+      pending.set(number, request);
+      return request;
+    }
     const collapsed = () => root.classList.contains('is-collapsed');
     const readStore = () => {
       try { return JSON.parse(global.localStorage.getItem(STORE) || '{}') || {}; } catch (_) { return {}; }
@@ -178,23 +212,57 @@
 
     if (toggle) toggle.addEventListener('click', () => setCollapsed(!collapsed()));
     if (hide) hide.addEventListener('click', () => setCollapsed(true));
-    surface.prev.addEventListener('click', pages.prev);
-    surface.next.addEventListener('click', pages.next);
+    surface.prev.addEventListener('click', () => { selection++; pages.prev(); });
+    surface.next.addEventListener('click', () => { selection++; pages.next(); });
     surface.follow.addEventListener('click', () => { pages.toggleFollow(); writeStore(); });
     surface.scroll.addEventListener('keydown', event => {
-      if (event.key === 'ArrowLeft') { event.preventDefault(); pages.prev(); }
-      else if (event.key === 'ArrowRight') { event.preventDefault(); pages.next(); }
+      if (event.key === 'ArrowLeft') { event.preventDefault(); selection++; pages.prev(); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); selection++; pages.next(); }
     });
 
     // 点正文：翻到点到的这块所在的原文页，框出它在页上的位置，正文里这块闪一下
     let hitBlock = null, hitTimer = 0, holdUntil = 0;
+    function showAnchor(anchor) {
+      const number = Number(anchor.dataset.page), selected = ++selection;
+      pages.show(number, anchor.dataset.bbox, anchor.dataset.kind);
+      if (!parseBox(anchor.dataset.bbox)) {
+        if (anchor.dataset.layoutBlock !== undefined && root.dataset.layoutRevision) {
+          hint('正在定位这段内容…');
+          fetchBoxes(number).then(() => {
+            if (selected !== selection || number !== pages.page()) return;
+            if (anchor.dataset.bbox) pages.show(number, anchor.dataset.bbox, anchor.dataset.kind);
+            else hint('已定位到原文页，暂无这段内容的精确位置。');
+          }).catch(err => {
+            if (selected === selection && number === pages.page()) {
+              hint(err.message === '409' ? '文档已更新，请刷新后重新定位。' : '原文定位暂时不可用，点击文字可重试。');
+            }
+          });
+        } else hint('已定位到原文页，暂无这段内容的精确位置。');
+      }
+    }
+    function selectPassage(hit) {
+      if (collapsed() || !pages.isFollowing()) return;
+      const range = doc.createRange();
+      range.selectNodeContents(hit);
+      const anchor = anchorAt(anchors, range, hit, viewer);
+      if (!anchor) return;
+      holdUntil = Date.now() + 600;
+      showAnchor(anchor);
+    }
+    viewer.addEventListener('doc-outline-page', event => {
+      if (collapsed()) setCollapsed(false);
+      holdUntil = Date.now() + 800;
+      if (event.detail.anchor) showAnchor(event.detail.anchor);
+      else { selection++; pages.show(event.detail.page - 1, null); }
+    });
+    viewer.addEventListener('doc-find-select', event => selectPassage(event.detail));
     viewer.addEventListener('click', event => {
       if (event.target.closest('a,button,input,textarea,select,[contenteditable]')) return;
       const block = event.target.closest(CONTENT);
       const anchor = anchorAt(anchors, positionAt(doc, event.clientX, event.clientY), block, viewer);
       if (!anchor) return;
       if (collapsed()) setCollapsed(false);
-      pages.show(Number(anchor.dataset.page), anchor.dataset.bbox, anchor.dataset.kind);
+      showAnchor(anchor);
       // 点完这一下先不跟随：同一次操作里带的滚动（触屏、触控板惯性）不该把刚翻到的页又翻回去
       holdUntil = Date.now() + 600;
       if (!block) return;
@@ -215,7 +283,10 @@
       // 手机上原文栏贴在屏幕上方，正文是从它下面开始看的
       const y = global.innerWidth <= 760 ? global.innerHeight * 0.7 : Math.max(rect.top + 8, global.innerHeight * 0.28);
       const anchor = anchorAt(anchors, positionAt(doc, rect.left + 24, y), null, viewer);
-      if (anchor) pages.show(Number(anchor.dataset.page), null);
+      if (anchor && Number(anchor.dataset.page) !== pages.page()) {
+        selection++;
+        pages.show(Number(anchor.dataset.page), null);
+      }
     }
     global.addEventListener('scroll', () => {
       if (!frame) frame = global.requestAnimationFrame(follow);
@@ -226,7 +297,12 @@
     // 对不出页码（没有定位数据、不跟随、原文栏收起）就看第一页。先对再取，免得白取一张第一页。
     const wanted = Number(new URLSearchParams(global.location.search).get('page'));
     if (wanted >= 1) pages.show(wanted - 1, null);
-    else { follow(); if (pages.page() < 0) pages.show(0, null); }
+    else {
+      const cited = viewer.querySelector?.('mark.cite-hit');
+      if (cited) selectPassage(cited);
+      if (pages.page() < 0) follow();
+      if (pages.page() < 0) pages.show(0, null);
+    }
     return pages;
   }
 

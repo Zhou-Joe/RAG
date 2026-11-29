@@ -1,6 +1,6 @@
 """Knowledge-base permissions: shared by department, or individual and owner-only."""
 from __future__ import annotations
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from .models import DEPARTMENT_GENERAL,Document,KnowledgeBase
 
 
@@ -115,6 +115,22 @@ def shared_q(prefix=''):
 def managed_kbs(user):return KnowledgeBase.objects.filter(managed_q(user))
 
 
+def file_upload_libraries():
+    from .models import KnowledgeFeed
+    feeds = KnowledgeFeed.objects.filter(kb_id=OuterRef("pk"))
+    return (KnowledgeBase.objects.alias(has_feed=Exists(feeds),
+            document_feed=Exists(feeds.filter(adapter_spec__ingest_mode="documents")))
+            .filter(~Q(category="business") | Q(has_feed=False) | Q(document_feed=True)))
+
+
+def uploadable_kbs(user):
+    """Contributors may submit new material to a selected, currently readable root."""
+    if not can_use_kbs(user):
+        return KnowledgeBase.objects.none()
+    granted = file_upload_libraries().filter(parent=None, visibility="shared", contributors=user)
+    return KnowledgeBase.objects.filter(kb_q(user)).filter(managed_q(user) | Q(pk__in=granted))
+
+
 def visible_q(user,prefix=''):
     """浏览范围 = 可读 ∪ 可写。
 
@@ -205,9 +221,17 @@ def require_feed_builder(user,feed):
 def conversation_q(user):
     """Unscoped chats are visible to their owner; retain legacy KB restrictions."""
     if not can_use_kbs(user):return Q(pk__in=[])
-    return Q(user_id=user.pk)&(Q(kb__isnull=True)|kb_q(user,'kb__'))
+    from .chat_scope import visible_record_rows
+    return (Q(user_id=user.pk) & (Q(kb__isnull=True) | kb_q(user, 'kb__'))
+            & (~Q(scope_kind="record") | Q(scope_row__in=visible_record_rows(user))))
 
 
 def conversation_accessible(user,conversation):
-    return bool(can_use_kbs(user) and conversation.user_id==user.pk and
-                (conversation.kb_id is None or kb_accessible(user,conversation.kb)))
+    if not can_use_kbs(user) or conversation.user_id != user.pk:
+        return False
+    if conversation.kb_id and not kb_accessible(user, conversation.kb):
+        return False
+    if conversation.scope_kind == "record":
+        from .chat_scope import visible_record_rows
+        return visible_record_rows(user).filter(pk=conversation.scope_row_id, tracker__kb_id=conversation.kb_id).exists()
+    return True

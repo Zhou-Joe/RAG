@@ -13,7 +13,7 @@ from langchain_core.outputs import ChatGenerationChunk
 from pydantic import Field
 
 from kb.agent import _build_agent
-from kb.history import load_context
+from kb.history import load_context, mark_legacy_visuals
 from kb.models import Conversation, Document, KnowledgeBase, Message
 from kb.publication import digest
 from kb.rag_selection import RagSelection
@@ -74,7 +74,11 @@ class ConversationExecutionTests(TransactionTestCase):
         self.assertEqual(len(model.seen),5)
         expected = messages_from_dict(first['messages'])
         self.assertEqual(messages_to_dict(model.seen[-1][1:-1]),messages_to_dict(expected))
-        self.assertEqual(model.seen[0][0].content, model.seen[-1][0].content)
+        # The first model call has no numbered sources. Compare the two calls
+        # with the same selected source on either side of the turn boundary.
+        self.assertEqual(model.seen[-2][0].content, model.seen[-1][0].content)
+        last = Message.objects.filter(conversation__thread_id='memory-thread', role='ai').last()
+        self.assertIs(last.citations[0]['show_visuals'], False)
         restored = Conversation.objects.get(thread_id='memory-thread').agent_context
         self.assertEqual(restored['messages'][:len(first['messages'])],first['messages'])
         self.assertEqual(len(restored['messages']),10)
@@ -140,6 +144,23 @@ class ContextSourceTests(TestCase):
 
     def test_unchanged_source_keeps_the_exact_transcript(self):
         self.assertEqual(load_context(self.conv,self.user),self.context)
+
+    def test_legacy_replay_hides_proven_inheritance_and_keeps_intentional_repeats(self):
+        old = {'doc_id': str(self.doc.pk), 'images': ['diagram.png']}
+        messages, transcript = [], []
+        for question, tools in [('Show the diagram', ['kb_select_evidence']),
+                                ('Explain the label', []), ('Show it again', ['kb_select_evidence'])]:
+            messages.extend([{'role':'user', 'content':question, 'citations':[]},
+                             {'role':'ai', 'content':'Answer', 'completion_status':'complete', 'citations':[dict(old)]}])
+            transcript.append(HumanMessage(content=question))
+            transcript.extend(call(tool, {}, 'select') for tool in tools)
+            transcript.append(AIMessage(content='Answer'))
+        unrelated = deepcopy(messages)
+        unrelated[2]['content'] = 'Different turn'
+        for history in [unrelated, messages]:
+            mark_legacy_visuals(history, {'messages': messages_to_dict(transcript)})
+        self.assertNotIn('show_visuals', unrelated[3]['citations'][0])
+        self.assertEqual([m['citations'][0].get('show_visuals', True) for m in messages[1::2]], [True, False, True])
 
     def test_permission_or_content_changes_invalidate_old_tool_material(self):
         self.kb.department = 'restricted';self.kb.save()

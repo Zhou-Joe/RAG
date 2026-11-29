@@ -230,6 +230,7 @@ class ExplainDigestTests(SimpleTestCase):
         self.assertIsNone(ai.coverage("maximo.workorder", {}, {"workorder": {}}))
 
 
+@override_settings(ROOT_URLCONF="fos_rag.archived_tool_test_urls")
 class ExportEndpointTests(TestCase):
     def setUp(self):
         self.client.force_login(get_user_model().objects.create_user(username="export-reader", is_staff=True))

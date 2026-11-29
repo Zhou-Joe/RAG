@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.test import TestCase, SimpleTestCase, Client
+from django.test import TestCase, SimpleTestCase, Client, override_settings
 
 from fos_rag.isolated_model import AnalysisError
 from operations_workbench import ai, sources
@@ -15,6 +15,7 @@ CATALOG = {"actions": [
 ]}
 
 
+@override_settings(ROOT_URLCONF="fos_rag.archived_tool_test_urls")
 class OperationsAccessTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="operations-reader")

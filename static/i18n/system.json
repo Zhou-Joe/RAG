@@ -1,5 +1,62 @@
 {
   "messages": {
+    "我的记忆": "My memory",
+    "网页和桌面共用这些记忆。称呼或工作约定变了，在聊天里直接告诉 EnGenie 就行。你也可以在这里整理、修改或删除条目。": "Web and desktop share these memories. If your preferred name or a team convention changes, tell EnGenie in chat. You can also organize, edit, or delete entries here.",
+    "更新个人记忆…": "Updating personal memory…",
+    "查找个人记忆…": "Searching personal memory…",
+    "正在查找你以前提过的个人记忆。": "Looking up what you shared in earlier chats.",
+    "正在更新你的个人记忆。": "Updating your personal memory.",
+    "导出记忆": "Export memories",
+    "整理记忆": "Organize memories",
+    "帮我整理一下你记得的事，把重复的合并，把意思明确的残句补完整。": "Please tidy up what you remember about me. Merge duplicates and turn clearly identifiable fragments into complete notes.",
+    "正在整理你的记忆…": "Organizing your memories…",
+    "记忆已检查。": "Memory review complete.",
+    "已保存的记忆": "Saved memories",
+    "添加记忆": "Add memory",
+    "记忆内容": "Memory text",
+    "个人知识": "Personal knowledge",
+    "回答偏好": "Response preferences",
+    "删除记忆": "Delete memory",
+    "还没有保存记忆。": "You haven’t saved any memories yet.",
+    "清空个人记忆": "Clear all memories",
+    "清空后，将删除全部个人记忆。": "Clearing will delete all your personal memories.",
+    "确认清空": "Confirm clear",
+    "重新载入记忆": "Reload memories",
+    "更新失败，请重新载入记忆。": "Update failed. Please reload your memories.",
+    "个人记忆已更新。": "Your memories have been updated.",
+    "每条记忆请填写 1 至 1500 个字符。": "Enter 1 to 1,500 characters per memory.",
+    "请选择有效的记忆类别。": "Choose a valid memory category.",
+    "已有一条相同的记忆。": "An equivalent memory already exists.",
+    "记忆已更新，请重新载入后再操作。": "Your memories have changed. Reload before trying again.",
+    "个人记忆正在更新，请稍后重试。": "Your memories are being updated. Please try again shortly.",
+    "未知的记忆操作。": "Unknown memory action.",
+    "个人 AI 服务": "Personal AI services",
+    "你可以为每项服务指定自己的地址。未设置或请求失败时，EnGenie 会自动使用管理员配置的系统服务。": "Set your own endpoint for each service. EnGenie uses the administrator’s default when an endpoint is blank or a request fails.",
+    "个人服务优先": "Personal service first",
+    "系统默认": "System default",
+    "用于文档识别。可连接 OvisOCR3 任务 API 或兼容的推理服务。": "Read uploaded documents using an OvisOCR3 task API or a compatible inference endpoint.",
+    "用于入库和检索。请部署与系统相同的向量模型、维度和接口格式。": "Index and search documents. Use the same embedding model, dimensions, and API format as the system.",
+    "用于对话和字段提取。请填写兼容 OpenAI 的聊天服务地址。": "Answer questions and extract record fields with an OpenAI-compatible chat endpoint.",
+    "服务地址": "Service URL",
+    "API 密钥（可选）": "API key (optional)",
+    "已保存密钥。地址相同时，留空保留现有密钥。": "A key is saved. Leave blank to keep it when the URL stays the same.",
+    "清除已保存的密钥": "Clear saved key",
+    "测试个人服务": "Test personal service",
+    "使用系统默认": "Use system default",
+    "远程服务遵循站点网络设置。内网地址可使用管理员在对应服务下保存的预设地址。": "Remote services follow site network settings. For an internal server, use a URL the administrator has configured for that service or saved as a preset.",
+    "正在测试个人服务…": "Testing personal service…",
+    "测试请求失败，请重试。": "The test request failed. Please retry.",
+    "个人服务已保存。": "Personal service saved.",
+    "已恢复使用系统默认服务。": "Restored the system default.",
+    "个人服务测试失败，请检查地址、模型和密钥。运行时将使用系统默认服务。": "The personal service failed the test. Check the URL, model, and key. EnGenie will use the system default if a request fails.",
+    "个人服务测试成功。": "Personal service test passed.",
+    "请填写模型名称。": "Enter the model name.",
+    "API 密钥格式无效。": "The API key format is invalid.",
+    "请输入有效的服务地址。": "Enter a valid service URL.",
+    "管理员尚未开启此类远程服务。": "The administrator has not enabled remote access for this service.",
+    "内网服务地址需由管理员保存为该类服务的站点预设。": "Ask the administrator to save this internal URL as a preset for this service.",
+    "个人向量服务须使用系统当前的模型、维度和接口格式。": "The personal embedding service must match the current system model, dimensions, and API format.",
+    "个人 AI 服务也遵循这些开关。将内网地址保存为对应服务的预设，即可供用户连接自己的账号。": "Personal AI services follow these switches. Save an internal URL as a preset for the corresponding service so users can connect with their own credentials.",
     "单批数据不能超过500MB。": "A batch cannot exceed 500 MB.",
     "API 返回数据超过500MB上限。": "The API response exceeds the 500 MB limit.",
     "每批最多50000项写入和删除；items 必须是数组。": "A batch can contain up to 50,000 writes and deletions. items must be an array.",
@@ -737,6 +794,8 @@
     "请填写有效的 API Base URL，不要在地址中放入密钥或查询参数": "Enter a valid API base URL without credentials or query parameters",
     "此地址不在本机，请在回答模型配置中开启‘允许远程回答 API’": "This address is not on this computer. Enable “Allow remote answer API” in the answer model settings",
     "已连通，但未报告版本号，将按 4.0 File API 解析。": "Connected, but no version was reported. Parsing will use the 4.0 File API.",
+    "OvisOCR3 可达，document_structured 任务已就绪。": "OvisOCR3 is reachable and the document_structured task is available.",
+  "OvisOCR3 可达，已发布 document_markdown 任务。": "OvisOCR3 is reachable and advertises the document_markdown task.",
     "MinerU 结果中无 markdown": "The MinerU result contains no Markdown",
     "MinerU 结果包中没有 markdown.md / structured_content.json": "The MinerU result package contains neither markdown.md nor structured_content.json",
     "WeMM 批次必须为 1–32，超时必须为正数": "WeMM batch size must be 1–32, and timeout must be positive",
@@ -932,8 +991,8 @@
       "target": "Confirmed: {count} new values accepted."
     },
     {
-      "source": "已排队补录 {count} 份文档，抽取完成后自动刷新。",
-      "target": "{count} documents queued for backfilling. This page will refresh when extraction finishes."
+      "source": "已排队补录 {count} 份文档，结果会逐行显示。",
+      "target": "{count} documents queued. Each row will update when its results are ready."
     },
     {
       "source": "配置「{name}」已删除。",
@@ -1385,6 +1444,30 @@
     {
       "source": "EmbeddingGemma 不支持此内容类型：{type}",
       "target": "EmbeddingGemma does not support this content type: {type}"
+    },
+    {
+      "source": "OvisOCR3 可达，模型 {model} 已就绪。",
+      "target": "OvisOCR3 is reachable and model {model} is available."
+    },
+    {
+      "source": "OvisOCR3 服务中未找到模型 {model}，请检查模型名称。",
+      "target": "Model {model} was not found on the OvisOCR3 service. Check the model name."
+    },
+    {
+      "source": "OvisOCR3 连接失败（HTTP {status}）",
+      "target": "OvisOCR3 connection failed (HTTP {status})"
+    },
+    {
+      "source": "无法连接 OvisOCR3：{error}",
+      "target": "Could not connect to OvisOCR3: {error}"
+    },
+    {
+      "source": "OvisOCR3：正在解析第 {current}/{total} 页…",
+      "target": "OvisOCR3: parsing page {current}/{total}…"
+    },
+    {
+      "source": "OvisOCR3：已解析 {done}/{total} 页",
+      "target": "OvisOCR3: parsed {done}/{total} pages"
     }
   ]
 }

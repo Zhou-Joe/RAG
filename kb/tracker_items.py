@@ -1,0 +1,246 @@
+"""Multi-document items in a manual tracksheet."""
+import uuid
+from pathlib import Path
+
+from django.db import transaction
+from django.db.models import Exists, OuterRef, Q, TextField, Subquery
+from django.db.models.functions import Coalesce
+from django.utils import timezone
+
+from .models import Document, KbTracker, TrackerItem, TrackerRow
+
+
+class TrackerUnavailable(ValueError):
+    """The KB no longer accepts grouped document uploads."""
+
+
+status_filters = {
+    "all": tuple(TrackerRow.Status.values),
+    "proposed": (TrackerRow.Status.PROPOSED,),
+    "failed": (TrackerRow.Status.FAILED,),
+    "processing": (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING),
+    "done": (TrackerRow.Status.DONE,),
+}
+
+
+def status_summary(rows):
+    from django.db.models import Count, Max
+    from hashlib import blake2s
+    buckets = list(rows.values_list("status").annotate(count=Count("pk"), latest=Max("updated_at")).order_by("status"))
+    by_status = {status: count for status, count, _ in buckets}
+    counts = {key: sum(by_status.get(status, 0) for status in statuses)
+              for key, statuses in status_filters.items()}
+    revision = blake2s(repr(buckets).encode(), digest_size=12).hexdigest()
+    return counts, revision
+
+
+def item_name_expression():
+    return Coalesce("item__name", "document__original_name", output_field=TextField())
+
+
+def _visible_members(visible_docs, item_key):
+    # Aggregated values may come from any member. A hidden source hides the whole item.
+    members = Document.objects.filter(tracker_item_id=OuterRef(item_key))
+    return Exists(members) & ~Exists(members.exclude(pk__in=visible_docs.values("pk")))
+
+
+def rows_in_libraries(rows, libraries):
+    hidden_members = Document.objects.filter(tracker_item__isnull=False).exclude(kb__in=libraries)
+    return rows.filter(Q(document__isnull=True) | Q(document__kb__in=libraries)).exclude(
+        item_id__in=hidden_members.values("tracker_item_id"))
+
+
+def visible_items(visible_docs):
+    return Q(item__isnull=False) & _visible_members(visible_docs, "item_id")
+
+
+def library_items(kb, visible_docs):
+    return TrackerItem.objects.filter(tracker__kb=kb).filter(_visible_members(visible_docs, "pk"))
+
+
+def supports_item_uploads(kb, *, has_feeds=None):
+    return (kb.category == "manual" and not kb.table_query
+            and not (kb.feeds.exists() if has_feeds is None else has_feeds))
+
+
+def accepts_items(kb, tracker, *, has_feeds=None):
+    return bool(tracker and tracker.enabled and supports_item_uploads(kb, has_feeds=has_feeds))
+
+
+def appendable_rows(tracker, docs):
+    return tracker.rows.filter(Q(document__in=docs, document__tracker_item__isnull=True) | visible_items(docs),
+                               source_row__isnull=True, feed__isnull=True)
+
+
+def _item_for_upload(kb, tracker, user, title, target_id):
+    if target_id is None:
+        item = TrackerItem.objects.create(tracker=tracker, name=title)
+        TrackerRow.objects.create(tracker=tracker, item=item)
+        return item
+    from .views import _scope_docs
+    source = appendable_rows(tracker, _scope_docs(kb, user))
+    row = source.select_for_update().filter(pk=target_id).first()
+    if not row:
+        raise ValueError("找不到可以补充材料的记录。")
+    if row.item_id:
+        item = row.item
+    else:
+        if row.status == TrackerRow.Status.RUNNING:
+            raise ValueError("该记录正在抽取，请完成后再补充材料。")
+        item = TrackerItem.objects.create(tracker=tracker, name=row.record_name[:200])
+        Document.objects.filter(pk=row.document_id).update(tracker_item=item)
+        row.item, row.document = item, None
+    row.status, row.proposed_values, row.proposed_sources, row.error = TrackerRow.Status.PENDING, {}, {}, ""
+    row.save(update_fields=["item", "document", "status", "proposed_values", "proposed_sources", "error", "updated_at"])
+    return item
+
+
+def upload(kb, user, files, post, page_embed):
+    from .views import _create_manual_document
+    from .pipeline import process_document_async
+    from .tracker_archives import expanded_uploads, is_zip
+    mode = post.get("record_mode", "individual")
+    if mode not in ("individual", "group", "append"):
+        raise ValueError("请选择登记方式。")
+    if mode == "append":
+        from .access import can_manage_kb
+        if not can_manage_kb(user, kb):
+            raise ValueError("只有知识库管理员可以修改已有记录。")
+    title = post.get("item_name", "").strip()
+    if mode == "group" and not 1 <= len(title) <= 200:
+        raise ValueError("请输入记录名称，最多 200 个字符。")
+    target_id = post.get("target_row", "") if mode == "append" else None
+    if target_id is not None and not (target_id.isascii() and target_id.isdecimal() and len(target_id) <= 19):
+        raise ValueError("找不到可以补充材料的记录。")
+    token = post.get("tracker_upload_key")
+    try:
+        key = uuid.uuid4() if not token and mode == "individual" else uuid.UUID(token or "")
+    except ValueError:
+        raise ValueError("上传标识无效，请刷新后重试。") from None
+    if not supports_item_uploads(kb):
+        raise TrackerUnavailable("只有手动上传的文档库支持将文件合为一条记录。")
+    enabled_trackers = KbTracker.objects.filter(kb=kb, enabled=True)
+    if not enabled_trackers.exists():
+        raise TrackerUnavailable("请先启用文档追踪表。")
+    created, ids = [], []
+    with expanded_uploads(files) as batches:
+        if mode == "individual":
+            groups = [(Path(f.name).stem[:200] if is_zip(f) else f.name[:200], batch,
+                       uuid.uuid5(key, f"{i}:{f.name}:{f.size}"))
+                      for i, (f, batch) in enumerate(zip(files, batches))]
+        else:
+            groups = [(title, [f for batch in batches for f in batch], key)]
+        try:
+            with transaction.atomic():
+                tracker = enabled_trackers.select_for_update().first()
+                if tracker is None or not supports_item_uploads(kb):
+                    raise TrackerUnavailable("此知识库当前无法登记文档记录。")
+                for name, members, group_key in groups:
+                    previous = Document.objects.select_related("tracker_item").filter(tracker_upload_key=group_key).first()
+                    if previous:
+                        if (previous.uploaded_by_id != user.pk or not previous.tracker_item_id
+                                or previous.tracker_item.tracker_id != tracker.pk
+                                or (target_id is not None and not tracker.rows.filter(pk=target_id, item_id=previous.tracker_item_id).exists())):
+                            raise ValueError("上传标识已使用，请重新选择文件。")
+                        ids.append(previous.tracker_item_id)
+                        continue
+                    item = _item_for_upload(kb, tracker, user, name, target_id)
+                    ids.append(item.pk)
+                    for i, file in enumerate(members):
+                        doc = _create_manual_document(kb, file, user, page_embed=page_embed)
+                        created.append(doc)
+                        Document.objects.filter(pk=doc.pk).update(tracker_item=item, tracker_upload_key=group_key if i == 0 else None)
+        except Exception:
+            for doc in created:
+                doc.file.storage.delete(doc.file.name)
+            raise
+    if created:
+        transaction.on_commit(lambda: process_document_async(created[0].pk))
+    return ids
+
+
+def source_removed(sender, instance, **kwargs):
+    if not instance.tracker_item_id:
+        return
+    item_id = instance.tracker_item_id
+    members = Document.objects.filter(tracker_item_id=item_id)
+    remaining = members.order_by("created_at").values_list("pk", flat=True).first()
+    if not remaining:
+        TrackerItem.objects.filter(pk=item_id).delete()
+        return
+    row = TrackerRow.objects.filter(item_id=item_id)
+    with transaction.atomic():
+        current = row.select_for_update().first()
+        if not current:
+            return
+        manual = {key: current.values[key] for key, ref in current.field_sources.items()
+                  if ref is None and key in current.values}
+        changed = row.update(status=TrackerRow.Status.PENDING, values=manual, field_sources=dict.fromkeys(manual),
+                             proposed_values={}, proposed_sources={}, error="", updated_at=timezone.now())
+    if changed:
+        failed = members.filter(status=Document.Status.FAILED).only("tracker_item_id", "original_name").first()
+        if failed:
+            source_failed(failed)
+        else:
+            from .tracker import run_extraction_async
+            transaction.on_commit(lambda: run_extraction_async(remaining))
+
+
+def source_failed(doc):
+    if doc.tracker_item_id:
+        TrackerRow.objects.filter(item_id=doc.tracker_item_id).update(
+            status=TrackerRow.Status.FAILED, proposed_values={}, proposed_sources={}, updated_at=timezone.now(),
+            error=("材料处理失败，请重试原文件：" + doc.original_name)[:300])
+
+
+def resume_ready_items():
+    """Recover a pending extraction if the process stopped after indexing the last source."""
+    from .tracker import run_extraction_async
+    members = Document.objects.filter(tracker_item_id=OuterRef("item_id"))
+    rows = TrackerRow.objects.filter(status=TrackerRow.Status.PENDING, item__isnull=False, tracker__enabled=True)
+    ready = (rows.filter(~Exists(members.exclude(status=Document.Status.COMPLETED)))
+             .annotate(source=Subquery(members.order_by("pk").values("pk")[:1]))
+             .exclude(source__isnull=True).order_by().values_list("source", flat=True))
+    for source in ready:
+        run_extraction_async(source)
+
+
+def group_text(item):
+    """Legacy flat text projection. New extractions resolve their source passages in tracker_evidence."""
+    from collections import defaultdict
+    from django.db.models import Value
+    from django.db.models.functions import Length, StrIndex, Substr
+    from .tracker import _MAX_CONTENT_CHARS, _OMISSION, _excerpt_lengths, _md_head_tail
+
+    # SQLite length/substr stop at U+0000. Keep the legacy Python slicing for those texts only.
+    measured = item.documents.order_by("created_at", "pk").annotate(
+        size=Length("md_content"), nul=StrIndex("md_content", Value("\x00")))
+    metadata = list(measured.values_list("pk", "original_name", "size", "nul"))
+    unusual = dict(item.documents.filter(pk__in=[pk for pk, _, _, nul in metadata if nul])
+                   .values_list("pk", "md_content"))
+    docs = [(pk, name, len(unusual[pk]) if nul else size) for pk, name, size, nul in metadata]
+    excerpts = {}
+    headers = [f"\n【来源 {i}：{name}】\n" for i, (_, name, _) in enumerate(docs, 1)]
+    remaining = _MAX_CONTENT_CHARS - sum(map(len, headers))
+    by_limits = defaultdict(list)
+    for pos, (pk, _, size) in enumerate(sorted(docs, key=lambda d: d[2])):
+        share = remaining // (len(docs) - pos)
+        if share < 32:
+            raise ValueError("材料数量超过单次抽取容量，请拆分记录。")
+        limits = _excerpt_lengths(share - 24) if size > share else None
+        if pk in unusual:
+            excerpts[pk] = _md_head_tail(unusual[pk], sum(limits)) if limits else unusual[pk]
+        else:
+            by_limits[limits].append(pk)
+        remaining -= sum(limits) + len(_OMISSION) if limits else size
+
+    for limits, ids in by_limits.items():
+        rows = item.documents.filter(pk__in=ids).order_by()
+        if limits:
+            head, tail = limits
+            for pk, start, end in rows.values_list("pk", Substr("md_content", 1, head),
+                                                   Substr("md_content", Value(-tail))):
+                excerpts[pk] = start + _OMISSION + end
+        else:
+            excerpts.update(rows.values_list("pk", "md_content"))
+    return "".join(header + excerpts[pk] for header, (pk, _, _) in zip(headers, docs))

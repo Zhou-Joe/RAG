@@ -9,8 +9,13 @@ const start = source.indexOf("} else if (etype === 'citations') {");
 const end = source.indexOf("} else if (etype === 'step')", start);
 const update = source.slice(start + "} else if (etype === 'citations') {".length, end);
 function receive(previous, payload) {
-  const context = {turnCitations: previous, payload};
+  const am = {};
+  let rendered;
+  const context = {turnCitations: previous, payload, am,
+    renderCitations(target, citations) { assert.equal(target, am); rendered = citations; }};
+
   vm.runInNewContext(update, context);
+  assert.equal(rendered, context.turnCitations);
   return JSON.parse(JSON.stringify(context.turnCitations));
 }
 
@@ -28,10 +33,10 @@ test('legacy additive citation events preserve graph, tracker and document ident
 });
 
 test('citation fallback link passes only the explicitly selected chunk IDs', () => {
-  const first = source.indexOf('function renderCitations(');
+  const first = source.indexOf('function renderChatCharts(');
   const last = source.indexOf('window.renderCitations =', first);
   const element = tag => ({tag,children:[],appendChild(child){this.children.push(child);},querySelector(){return null;}});
-  const context = {document:{createElement:element}};
+  const context = {window:{}, document:{createElement:element}};
   vm.runInNewContext(source.slice(first,last), context);
   const bubble = element('div');
   context.renderCitations({querySelector:()=>bubble}, [{doc_id:'doc', source:'Manual.pdf',

@@ -8,7 +8,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles import finders
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from operations_workbench import sources
 
@@ -32,6 +32,7 @@ def report(kind, lang):
         return sources.render_pdf(kind, "7826101" if kind == "workorder" else "JPL4072004", lang)
 
 
+@override_settings(ROOT_URLCONF="fos_rag.archived_tool_test_urls")
 class PdfEndpointTests(TestCase):
     def setUp(self):
         user = get_user_model().objects.create_user(username="pdf-reader", is_staff=True)

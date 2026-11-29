@@ -145,6 +145,21 @@
     viewport.appendChild(preview); card.appendChild(header); card.appendChild(viewport); card.appendChild(caption);
     update(); return card;
   }
+  function outlineLinks(group) {
+    const first = group.items[0], links = new Map();
+    for (const item of group.items) for (const ref of item.page_sources || []) {
+      if (!Number.isSafeInteger(ref.unit) || ref.unit < 0 || !/^[a-f0-9]{32}$/.test(ref.revision)) continue;
+      const params = new URLSearchParams({passage: String(ref.unit), v: ref.revision});
+      if (Number.isSafeInteger(ref.block) && ref.block >= 0) params.set('block', String(ref.block));
+      if (typeof ref.quote === 'string' && ref.quote) params.set('h', ref.quote.slice(0,160));
+      const key = params.toString();
+      if (!links.has(key)) links.set(key, {
+        url: (globalThis.APP_BASE || '') + '/kb/doc/' + encodeURIComponent(string(first.doc_id)) + '/html/?' + key,
+        label: ref.page ? 'P' + ref.page : '§' + (ref.unit + 1),
+      });
+    }
+    return Array.from(links.values());
+  }
   function sourceChip(document, group, id, language, citations) {
     const labels = words(language), first = group.items[0], chunks = uniqueValues(group.items, 'chunks').filter(item => item && item.chunk_id);
     const kind = first.kind === 'tracker' ? 'tracker' : first.kind === 'graph' ? 'graph' : 'document';
@@ -162,6 +177,9 @@
       if (chunks.length) {
         chip = element(document, 'button', 'cite-chip chat-source-chip has-ev'); chip.type = 'button';
         chip.addEventListener('click', () => { if (typeof root.fosEvidencePanel === 'function') root.fosEvidencePanel(chunks[0].chunk_id, {chunks, citations}); });
+      } else if (outlineLinks(group).length) {
+        chip = element(document, 'a', 'cite-chip chat-source-chip');
+        chip.href = outlineLinks(group)[0].url;
       } else {
         chip = element(document, 'a', 'cite-chip chat-source-chip');
         const highlights = uniqueValues(group.items, 'highlights').filter(value => typeof value === 'string' && value.length >= 3).slice(0, 12);
@@ -247,13 +265,24 @@
       const counts = new Map(); for (const group of groups) counts.set(group.number, (counts.get(group.number) || 0) + 1);
       for (const group of groups) {
         const chip = sourceChip(document, group, messageId + '-source-' + group.number + '-' + row.children.length, language, evidence);
-        row.appendChild(chip);
+        const locations = outlineLinks(group);
+        if (locations.length) {
+          const groupLinks = element(document, 'span', 'chat-outline-links');
+          groupLinks.appendChild(chip);
+          for (const location of locations) {
+            const link = element(document, 'a', 'cite-page', location.label);
+            link.href = location.url; link.target = '_blank'; link.rel = 'noopener';
+            link.setAttribute('aria-label', chip.title + ' · ' + location.label);
+            groupLinks.appendChild(link);
+          }
+          row.appendChild(groupLinks);
+        } else row.appendChild(chip);
         // Legacy/fallback list numbers remain visible, but only unambiguous server
         // assignments can turn answer text into a source assertion.
         if (group.explicit.length === 1 && group.explicit[0] === group.number && counts.get(group.number) === 1
             && !group.items.some(item => item.citation_inline === false))
           state.references.set(group.number, chip);
-        for (const item of group.items) for (const value of Array.isArray(item.images) ? item.images : []) {
+        for (const item of group.items) for (const value of item.show_visuals !== false && Array.isArray(item.images) ? item.images : []) {
           const url = protectedImage(value); if (!url || imageUrls.has(url)) continue; imageUrls.add(url);
           images.appendChild(imageCard(document, state, group, item, url, chip, messageId + '-image-' + imageUrls.size));
         }

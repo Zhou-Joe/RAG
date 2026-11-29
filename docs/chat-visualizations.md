@@ -60,6 +60,8 @@ PNG downloads and PDF export remain available. Unsupported or oversized figures 
 
 ## Rendering and Language
 
+Each answer displays the images, charts and tables selected for that turn. A follow-up can cite earlier evidence, and selecting the same visual again displays it in the new answer. Each Python analysis collects downloads and PNG previews from its own working directory.
+
 Only bounded chart data and typed options reach the shared renderer. Titles, category names, and series labels use text nodes. Model-produced HTML and scripts are not accepted as chart definitions. All assets are served by the app, with no external chart service.
 
 The chat page loads the chart renderer in both standalone and embedded modes. Shared tooltip resources are removed when conversations are cleared or redrawn. System controls and validation errors support the interface language; source names and plotted content retain their original wording.

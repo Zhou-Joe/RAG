@@ -211,7 +211,7 @@ def _publish_document(feed, record, item, fingerprint, removed, created_files, q
     if record.pending_document_id:
         _retire_document(record.pending_document,removed)
 
-    doc=Document(id=uuid.uuid4(),kb=record.kb,file_type='md',status=Document.Status.PENDING,
+    doc=Document(id=uuid.uuid4(),kb=record.kb,uploaded_by_id=feed.created_by_id,file_type='md',status=Document.Status.PENDING,
                  description=item.get('source_url','')[:2000])
     doc.original_name=_document_name(item,doc.id)
     doc.file.save(doc.original_name,ContentFile(_document_markdown(item,feed).encode('utf-8')),save=False)

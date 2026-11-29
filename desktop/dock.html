@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>EnGenie</title>
+  <link rel="stylesheet" href="dock.css">
+  <script src="i18n.js" defer></script>
+  <script src="dock.js" defer></script>
+</head>
+<body>
+  <nav id="actions" aria-label="快捷操作" hidden>
+    <button id="quickChat" class="orbit-button lilac"><i class="planet" aria-hidden="true"></i><span data-i18n>打开聊天</span></button>
+    <button id="quickFiles" class="orbit-button aqua"><i class="planet" aria-hidden="true"></i><span data-i18n>上传文件</span></button>
+    <button id="quickSettings" class="orbit-button rose"><i class="planet" aria-hidden="true"></i><span data-i18n>设置</span></button>
+  </nav>
+  <section id="card" hidden aria-label="EnGenie">
+    <header>
+      <span class="brand"><span class="brand-star" aria-hidden="true">✦</span>EnGenie</span>
+      <div class="controls"><button id="menu" title="快捷操作" aria-label="快捷操作">•••</button><button id="close" title="收起" aria-label="收起">×</button></div>
+    </header>
+    <div class="title-line"><h1 id="heading"></h1></div>
+    <p id="notice" role="status" hidden></p>
+    <section id="uploads" class="view" aria-labelledby="heading" hidden>
+      <div id="uploadScroll" class="scroll-list">
+        <p id="emptyUploads" class="empty" data-i18n>把文件拖到头像上，或点击「添加文件」。</p>
+        <section id="pendingGroup" aria-labelledby="pendingTitle" hidden>
+          <h2 id="pendingTitle"><span data-i18n>待上传文件</span><span id="pendingCount" class="group-count" aria-hidden="true"></span></h2>
+          <ul id="files" aria-labelledby="pendingTitle"></ul>
+        </section>
+        <section id="progressGroup" aria-labelledby="progressTitle" hidden>
+          <h2 id="progressTitle" tabindex="-1"><span data-i18n>上传进度</span><span id="progressCount" class="group-count" aria-hidden="true"></span></h2>
+          <ul id="statuses" aria-labelledby="progressTitle"></ul>
+        </section>
+      </div>
+      <footer>
+        <button id="pick"><span aria-hidden="true">＋</span> <span data-i18n>添加文件</span></button>
+        <button id="uploadLogin" data-i18n hidden>登录</button>
+        <button class="primary" id="choose" hidden><span data-i18n>选择知识库</span> <span aria-hidden="true">→</span></button>
+      </footer>
+    </section>
+    <section id="chooseView" class="view" hidden>
+      <div class="choose-content">
+        <p id="who"></p>
+        <fieldset id="library"><legend class="sr-only" data-i18n>目标知识库</legend><div id="libraries" class="scroll-list"></div></fieldset>
+        <p id="emptyKb" class="empty" hidden data-i18n>当前账号没有可上传的知识库。</p>
+        <p id="groupHint" hidden></p>
+        <div id="recordOptions" hidden>
+          <label class="record-toggle"><input type="checkbox" id="groupRecord"><span data-i18n>将所选文件合为一条记录</span></label>
+          <label id="recordNameField" for="recordName" hidden><span data-i18n>记录名称</span><input type="text" id="recordName" maxlength="200" autocomplete="off"></label>
+        </div>
+      </div>
+      <footer><button id="back" data-i18n>返回</button><button id="login" data-i18n>登录</button><button class="primary" id="confirm"><span data-i18n>确认上传</span> <span aria-hidden="true">↑</span></button></footer>
+    </section>
+    <section id="settings" class="view" aria-labelledby="heading" hidden>
+      <div class="settings-fields">
+        <fieldset id="language-setting">
+          <legend data-i18n>语言</legend>
+          <div class="language-options">
+            <label><input name="language" type="radio" value="zh-hans"><span lang="zh-CN">简体中文</span></label>
+            <label><input name="language" type="radio" value="en"><span lang="en">English</span></label>
+          </div>
+        </fieldset>
+        <div class="address-setting">
+          <label for="address" data-i18n>EnGenie 网站地址</label>
+          <input type="url" id="address" placeholder="https://server.example/">
+        </div>
+      </div>
+      <footer><button id="signIn" data-i18n>打开登录 / 聊天</button><button class="primary" id="save" data-i18n>保存地址</button></footer>
+    </section>
+    <section id="bubble" class="view" hidden>
+      <div class="bubble-head"><i id="statusPlanet" class="planet" aria-hidden="true"></i><strong id="bubbleTitle"></strong><button id="collapseBubble" title="收起" aria-label="收起">×</button></div>
+      <p id="bubbleText" role="status"></p>
+      <progress id="overall" max="100" aria-label="入库进度"></progress>
+      <div class="bubble-actions"><button id="resumeLogin" hidden data-i18n>登录继续</button><button id="details"><span data-i18n>查看进度</span> <span aria-hidden="true">→</span></button></div>
+    </section>
+  </section>
+  <button id="avatar" aria-label="EnGenie，单击快捷操作，双击聊天，拖入文件上传" title="单击快捷操作 · 双击聊天 · 拖入文件上传">
+    <picture><source id="still" media="(prefers-reduced-motion: reduce)"><img id="genie" alt="" draggable="false"></picture>
+    <span id="badge" hidden></span>
+  </button>
+</body>
+</html>

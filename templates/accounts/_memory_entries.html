@@ -1,0 +1,25 @@
+{% if entries %}<button type="button" id="memoryTidy" class="btn outline sm">整理记忆</button>{% endif %}
+{% for entry in entries %}
+<details class="memory-entry" name="memory-editor">
+  <summary><span class="memory-kind">{{ entry.get_kind_display }}</span><span class="memory-text" translate="no">{{ entry.text }}</span></summary>
+  <form method="post" action="{% url 'accounts:memory' %}">
+    {% csrf_token %}<input type="hidden" name="id" value="{{ entry.pk }}"><input type="hidden" name="revision" value="{{ entry.revision }}">
+    <label class="field"><span>类别</span><select name="kind"><option value="knowledge"{% if entry.kind == 'knowledge' %} selected{% endif %}>个人知识</option><option value="preference"{% if entry.kind == 'preference' %} selected{% endif %}>回答偏好</option></select></label>
+    <label class="field"><span>记忆内容</span><textarea name="text" maxlength="1500" rows="3" required translate="no">{{ entry.text }}</textarea></label>
+    <div class="memory-actions">
+      <button type="submit" name="action" value="edit" class="btn primary sm">保存修改</button>
+      <button type="submit" name="action" value="delete" formnovalidate class="btn outline sm">删除记忆</button>
+    </div>
+  </form>
+</details>
+{% empty %}
+<p class="memory-empty">还没有保存记忆。</p>
+{% endfor %}
+{% if entries %}
+<details class="memory-clear"><summary>清空个人记忆</summary>
+  <form method="post" action="{% url 'accounts:memory' %}">{% csrf_token %}
+    <input type="hidden" name="action" value="clear"><input type="hidden" name="version" value="{{ version }}">
+    <p>清空后，将删除全部个人记忆。</p><button type="submit" class="btn outline sm">确认清空</button>
+  </form>
+</details>
+{% endif %}
