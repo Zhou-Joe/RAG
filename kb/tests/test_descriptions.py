@@ -9,7 +9,7 @@ from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 
 from kb import descriptions
-from kb.agent import _kb_tree_text
+from kb.tests.test_prompt_catalog import agent_options
 from kb.models import DescriptionState as State, Document, KbTracker, KnowledgeBase
 from kb.pipeline import process_document
 
@@ -61,9 +61,9 @@ class DescriptionTests(TransactionTestCase):
             self.assertEqual(model.call_count, 3)
             self.assertEqual(model.call_args.args[1]["style_examples"], ["说明油压检查。"])
         self.assertEqual(KnowledgeBase.objects.get(pk=first.kb_id).description, "")
-        tree = _kb_tree_text({})
+        catalog = agent_options(self.owner)["system_prompt"]
         for text in ("涵盖液压设备维护。", "说明油压检查。", "列出维护间隔。"):
-            self.assertIn(text, tree)
+            self.assertIn(text, catalog)
 
     def test_regeneration_uses_latest_owning_library_and_grounded_file_passages(self):
         doc = self.upload("附件03.txt")

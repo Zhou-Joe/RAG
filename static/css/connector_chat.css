@@ -138,6 +138,17 @@
 @media(prefers-reduced-motion:reduce){.cx-prompt{transition:none}.cx-prompt:hover{transform:none}}
 
 .cx-welcome-icon{width:150px;height:150px;padding:0;background:none;border:0;border-radius:0;box-shadow:none}.cx-welcome-icon svg{width:100%;height:100%;animation:engenie-builder-float 4s ease-in-out infinite}@keyframes engenie-builder-float{50%{transform:translateY(-5px) rotate(2deg)}}@media(prefers-reduced-motion:reduce){.cx-welcome-icon svg{animation:none}}
+#connectorPage[data-tracker-plan] .cx-header-actions{flex-wrap:wrap}
+#trackerPlanSelect{max-width:min(270px,100%);color:var(--text);background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:7px}
+.tracker-delivery-settings{margin:10px 0;color:var(--dim)}
+.tracker-delivery-settings summary{width:fit-content;color:var(--brand);font-weight:600;cursor:pointer}
+#trackerDeliveryForm{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));align-items:end;gap:12px;margin-top:12px;padding:14px;border:1px solid var(--rule);border-radius:var(--radius);background:var(--surface)}
+#trackerDeliveryForm .field{min-width:0;margin:0}
+#trackerDeliveryForm input[type=password]{width:100%;box-sizing:border-box}
+#trackerDeliveryStatus,#trackerDeliveryMessage{font-size:13px;margin:8px 0;color:var(--dim)}
+#trackerDeliveryMessage:empty{display:none}
+@media(max-width:620px){#connectorPage[data-tracker-plan] .cx-header{align-items:start;flex-direction:column}#trackerPlanSelect{max-width:100%}}
+
 /* 夜间对话窗口底色 = 到场 GIF 背景色（#010614），GIF 方块边界在暗色下不可见 */
 html[data-theme="dark"] .cx-shell{background:#010614}
 

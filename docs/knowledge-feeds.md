@@ -1,5 +1,11 @@
 # Auto-updating knowledge bases / 自动更新知识库
 
+## Record timestamps
+
+From an existing automatic task, open **编辑配置 → 用 EnGenie 调整时间戳**. Give the stored field name, the desired display format and the time zone. For example, “用发生时间，原值是 Unix 毫秒，按北京时间显示为 YYYY-MM-DD HH:mm:ss，新老数据一起更新。” The preview shows source values, converted times and counts for missing or invalid values. Confirm to apply to subsequent writes, or also to retained rows of this task when requested. A missing or invalid value leaves the record time blank. The source field, actual collection time and run history remain available. Restoring collection time uses the same preview and scope choice.
+
+Tracker date ranges, trends and exports use the chosen record time. Delivery plans can choose `_record_time` for this calendar and display format, or `_collected_at` for the collection calendar. Date windows compare instants even when the display format omits the time.
+
 ## Collector dialogue and structured records
 
 The collector supports complete conversation replay, direct answers to its questions, and cumulative revision context.

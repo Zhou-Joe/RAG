@@ -89,9 +89,7 @@ class GlobalAdminKnowledgeBaseAccessTests(TestCase):
         with patch('langchain.agents.create_agent') as create, patch('kb.agent._get_llm'):
             _build_agent('', 'admin-catalog', {}, 5, None, allowed_kb_slugs=allowed,
                          relationship_user_id=self.admin.pk)
-        tools = {getattr(tool, 'name', getattr(tool, '__name__', '')): tool
-                 for tool in create.call_args.kwargs['tools']}
-        catalog = tools['list_knowledge_bases']()
+        catalog = create.call_args.kwargs['system_prompt']
         for root in self.roots:
             self.assertIn(root.slug, catalog)
         self.assertNotIn(self.private.slug, catalog)

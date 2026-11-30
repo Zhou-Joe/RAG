@@ -9,6 +9,7 @@
     {% if not can_manage and not can_contribute %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
   </div>
   <div class="page-actions">{% if can_submit %}<a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}#uploadForm">提交新记录</a>{% endif %}
+    {% if can_manage and tracker.enabled %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a></div>
 </header>
 

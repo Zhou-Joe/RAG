@@ -10,12 +10,20 @@ def normalize_trigger(value: dict, headers: list[str]) -> dict:
     if not isinstance(value, dict) or set(value) - {'condition', 'match', 'notify', 'cooldown_minutes'}:
         raise ValueError('触发规则格式无效。')
     match = value.get('match', 'any')
-    notify = value.get('notify', 'on_enter')
+    decision = value.get('condition')
+    model_rule = isinstance(decision, dict) and 'digest' in decision
+    notify = value.get('notify', 'every_match' if model_rule else 'on_enter')
     cooldown = value.get('cooldown_minutes', 0)
     if match not in ('any', 'all') or notify not in ('on_enter', 'every_match'):
         raise ValueError('请选择有效的条件匹配方式和重复通知方式。')
     if type(cooldown) is not int or not 0 <= cooldown <= 525600:
         raise ValueError('通知冷却时间需为0至525600分钟。')
+    if model_rule:
+        rule = decision['digest']
+        if (set(decision) != {'digest'} or not isinstance(rule, str) or not 1 <= len(rule.strip()) <= 2000
+                or match != 'any'):
+            raise ValueError('请填写最多 2000 字的 Digest 发送条件。')
+        return {'condition': {'digest': rule.strip()}, 'match': 'any', 'notify': notify, 'cooldown_minutes': cooldown}
     count = 0
 
     def clean(node: dict, depth: int = 0) -> dict:
@@ -66,6 +74,11 @@ def normalize_trigger(value: dict, headers: list[str]) -> dict:
             'notify': notify, 'cooldown_minutes': cooldown}
 
 
+def digest_condition(trigger: dict | None) -> str:
+    condition = trigger.get('condition') if isinstance(trigger, dict) else None
+    return condition.get('digest', '') if isinstance(condition, dict) else ''
+
+
 def _missing(value) -> bool:
     return value is None or value == '' or isinstance(value, float) and not math.isfinite(value)
 
@@ -112,6 +125,8 @@ def _trigger_matches(trigger: dict, rows: list[dict]):
         # An empty dataset never satisfies field/all-row conditions vacuously.
         return row is not None and _compare(row.get(node['field']), node)
 
+    if digest_condition(trigger):
+        raise ValueError('此条件需要 EnGenie Digest 判断。')
     matches = [evaluate(trigger['condition'], row) for row in rows]
     matched = (all(matches) if trigger['match'] == 'all' else any(matches)) if matches else evaluate(trigger['condition'], None)
     return matches, matched

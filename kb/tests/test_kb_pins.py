@@ -53,10 +53,13 @@ class KnowledgeBasePinTests(TestCase):
                          {self.business.slug, self.general.slug, self.private.slug})
         self.assertFalse(page.context["pinned_kbs"][1].can_manage)
         self.assertTrue(all(kb.is_pinned for kb in page.context["pinned_kbs"]))
+        home_pins = self.client.get("/").context["pinned_libraries"]
+        self.assertEqual([kb.pk for kb in home_pins], [self.business.pk, self.general.pk, self.private.pk])
 
         self.client.force_login(self.other)
         other_page = self.client.get(reverse("kb:manage_list"))
         self.assertFalse(other_page.context["pinned_kbs"])
+        self.assertFalse(self.client.get("/").context["pinned_libraries"])
         self.assertEqual(KnowledgeBasePin.objects.filter(user=self.reader).count(), 3)
 
     def test_unpin_is_idempotent_and_returns_to_original_category(self):
@@ -84,5 +87,6 @@ class KnowledgeBasePinTests(TestCase):
         self.general.save(update_fields=["department"])
         page = self.client.get(reverse("kb:manage_list"))
         self.assertNotIn(self.general.slug, [kb.slug for kb in page.context["pinned_kbs"]])
+        self.assertNotContains(self.client.get("/"), reverse("kb:manage_detail", args=[self.general.slug]))
         self.assertEqual(self.pin(self.general, "0").status_code, 404)
         self.assertTrue(KnowledgeBasePin.objects.filter(user=self.reader, kb=self.general).exists())

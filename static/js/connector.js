@@ -6,6 +6,8 @@
   const prompt = document.getElementById('connectorPrompt'), send = document.getElementById('connectorSend'), hint = document.getElementById('connectorHint');
   // 内网/本机地址默认开放（规则在 collector_api），页面上不再有开关。static 代码不能当安全边界。
   const newTask = document.getElementById('connectorNew');
+  const trackerPlan = page.dataset.trackerPlan;
+  const editingTimestamp = new URLSearchParams(location.search).get('edit') === 'timestamp';
   const clearContext = document.getElementById('connectorClearContext');
   let thread = [], timer = null, generation = 0, submitting=false, stopping=false, confirming=false, clearing=false;
   const detailStates=new Map(),toolDisclosures=new Map();
@@ -96,14 +98,31 @@
   }
 
   function previewCard(job) {
+    const trackerPlan = job.tracker_plan_id;
     const card = el('div', 'cx-preview');card.dataset.nodeKey='preview';
+    if(job.spec?.kind==='timestamp'){
+      const rule=job.spec.rule||{}, stats=job.preview;
+      card.append(el('h3',null,'记录时间'),el('p','cx-meta',job.spec.update_history?'新数据和已有记录':'仅今后写入的数据'));
+      if(rule.field){
+        const mapping=el('p',null,rule.field+' → '+rule.output_format+' · '+rule.timezone);mapping.translate='no';card.append(mapping);
+        card.append(el('p','cx-meta','可转换 '+stats.converted+' · 缺失 '+stats.missing+' · 无法解析 '+stats.invalid));
+        if(stats.examples?.length){
+          const table=el('table'),head=el('tr');head.append(el('th',null,'原始值'),el('th',null,'记录时间'));table.append(head);
+          for(const sample of stats.examples){const line=el('tr');line.translate='no';line.append(el('td',null,sample.raw||'—'),el('td',null,sample.result||'—'));table.append(line);}
+          card.append(table);
+        }
+      }else{card.append(el('p',null,'恢复使用采集时间'));}
+      if(job.status==='ready'){const button=el('button','btn primary','确认时间戳规则');button.type='button';button.dataset.cxEnable=job.id;card.append(button);}
+      if(job.status==='enabled'){card.append(el('p','cx-meta','时间戳规则已保存'));}
+      return card;
+    }
     if(job.spec?.kind==='report'){
-      card.classList.add('cx-report');card.append(el('h3',null,job.spec.title),el('p','cx-meta',job.status==='enabled'?(job.report_delivery&&!job.report_delivery.enabled?'报告发送已暂停，等待确认发送设置。':job.spec.schedule?.mode==='manual'?'报告设置已保存，可按需发送。':job.spec.schedule?.mode==='after_collection'||!job.spec.schedule?'报告已启用，采集成功后发送（原有设置）。':job.spec.trigger?'条件检查已启用；满足条件时发送。':'报告已启用，按独立发送计划运行。'):`报告预览 · ${job.preview.items} 条 · ${job.preview.source_feed||''}`));
+      card.classList.add('cx-report');card.append(el('h3',null,job.spec.title),el('p','cx-meta',job.status==='enabled'?(job.spec.schedule?.mode==='manual'?'报告设置已保存，可按需发送。':job.report_delivery&&!job.report_delivery.enabled?(trackerPlan?'当前投递计划已暂停。':'报告发送已暂停，等待确认发送设置。'):job.spec.schedule?.mode==='after_collection'||!job.spec.schedule?'报告已启用，采集成功后发送（原有设置）。':job.spec.trigger?'条件检查已启用；满足条件时发送。':'报告已启用，按独立发送计划运行。'):`报告预览 · ${job.preview.items} 条 · ${job.preview.source_feed||''}`));
       const table=el('table'),head=el('tr');table.dataset.i18nIgnore='';card.querySelector('h3').dataset.i18nIgnore='';for(const label of job.preview.headers||[])head.append(el('th',null,label));table.append(head);
       for(const row of job.preview.preview||[]){const tr=el('tr');for(const label of job.preview.headers||[])tr.append(el('td',null,String(row[label]??'')));table.append(tr);}const scroll=el('div');scroll.style.overflowX='auto';scroll.append(table);card.append(scroll);
       const delivery=job.report_delivery||job.preview.delivery;
       if(delivery&&!delivery.configured){card.append(el('p','cx-note',delivery.missing?.includes('workflow_url')?delivery.workflow_setup_hint:'发送设置尚未齐全，请在对话中补充收件人或发送方式。'));}
-      if(job.status==='enabled'&&delivery&&!delivery.enabled){card.append(el('p','cx-note','报告发送计划当前未启用，请补充发送设置并确认。'));}
+      if(!trackerPlan&&job.status==='enabled'&&delivery&&!delivery.enabled&&job.spec.schedule?.mode!=='manual'){card.append(el('p','cx-note','报告发送计划当前未启用，请补充发送设置并确认。'));}
       if(job.spec.trigger&&window.ReportTriggerUI)card.append(window.ReportTriggerUI.render(job.spec.trigger,job.preview.trigger_evaluation));
       const teamsCard=window.ConnectorReportDigest?.renderCard(job.spec.title,job.preview.teams_card_preview);if(teamsCard)card.append(teamsCard);
       const digest=window.ConnectorReportDigest?.render(job.spec.digest,job.preview.digest_preview,{kind:job.spec.delivery?.kind||delivery?.kind,delivery});if(digest)card.append(digest);
@@ -113,12 +132,13 @@
       const reportSchedule=job.spec.schedule||{mode:'after_collection'};
       card.append(el('p','cx-meta',(job.spec.trigger?'条件检查计划：':'发送计划：')+(reportSchedule.mode==='cron'?schedule(reportSchedule):reportSchedule.mode==='manual'?'仅按需发送':'每次采集成功后发送（原有设置）')));
       const scope=job.spec.range||{mode:'latest'},ranges={all:'全部已保存历史',latest:'最新一次',today:'当天',yesterday:'昨天',last_week:'上一个完整自然周',last_month:'上一个完整自然月'};
-      card.append(el('p','cx-meta','数据范围：'+(ranges[scope.mode]||(scope.mode==='days'?'最近'+scope.days+'天'+(scope.include_today===false?'（不含当天）':''):scope.start+' 至 '+scope.end))+' · '+(job.spec.aggregates?.length?'汇总计算':'原始明细/所选字段')));
+      const windowText=scope.mode==='latest'&&trackerPlan?'最近一次登记':ranges[scope.mode]||(scope.mode==='days'?'最近'+scope.days+'天'+(scope.include_today===false?'（不含当天）':''):scope.start+' 至 '+scope.end);
+      card.append(el('p','cx-meta','数据范围：'+windowText+(scope.field&&scope.field!=='_collected_at'?' · '+scope.field:'')+' · '+(job.spec.aggregates?.length?'汇总计算':'原始明细/所选字段')));
       const actions=el('div','cx-actions'),download=el('a','btn outline','下载 Excel 预览');download.href=job.report_download_url;download.setAttribute('download','');actions.append(download);
       if(job.status==='enabled'&&delivery&&!delivery.configured){const configure=el('button','btn primary','补充发送设置');configure.type='button';configure.dataset.cxContinue='report';actions.append(configure);}
       if(job.status==='ready'&&!job.spec.schedule){const continueReport=el('button','btn primary','补充报告发送计划');continueReport.type='button';continueReport.dataset.cxContinue='report';actions.append(continueReport);}
       if(job.status==='ready'&&job.spec.schedule){const enable=el('button','btn primary',job.spec.schedule?.mode==='manual'?'确认报告设置':job.spec.trigger?'确认并启用条件触发':'确认并启用报告计划');enable.type='button';enable.dataset.cxEnable=job.id;actions.append(enable);}
-      const test=el('button','btn outline','发送测试报告');test.type='button';test.dataset.reportTest=job.report_test_url;test.disabled=!job.preview.valid||(!job.spec.trigger&&job.preview.items===0)||!['ready','enabled','revised'].includes(job.status);actions.append(test);card.append(actions,el('p','cx-note','工作流链接在编辑配置中保存，报告内容和发送时间可在对话中调整。发送测试仅发送一次，不会启用定时报告。工作流接收请求后仍需查看邮件/Teams或工作流运行记录。'));
+      const test=el('button','btn outline','发送测试报告');test.type='button';test.dataset.reportTest=job.report_test_url;test.disabled=!job.preview.valid||(!job.spec.trigger&&job.preview.items===0)||!['ready','enabled','revised'].includes(job.status);actions.append(test);card.append(actions,el('p','cx-note',trackerPlan?'工作流链接保存在本页的投递设置中。':'工作流链接在编辑配置中保存，报告内容和发送时间可在对话中调整。发送测试仅发送一次，不会启用定时报告。工作流接收请求后仍需查看邮件/Teams或工作流运行记录。'));
       return card;
     }
     if (job.status === 'enabled' || job.first_run) {
@@ -205,7 +225,7 @@
     if(job.preview?.answer){const answer=el('div','cx-answer');answer.dataset.nodeKey='answer';answer.innerHTML=md(job.preview.answer);bot.append(answer);}
     else if(job.preview?.setup_required){
       const box=el('div','cx-questions');box.dataset.nodeKey='workflow-settings';box.append(el('p',null,job.preview.setup_hint));
-      const url=job.report_delivery?.settings_url||job.preview.settings_url;if(url){const link=el('a','btn primary','打开编辑配置');link.href=url;link.target='_blank';link.rel='noopener';box.append(link);}
+      const url=job.report_delivery?.settings_url||job.preview.settings_url;if(url){const link=el('a','btn primary','打开编辑配置');link.href=trackerPlan?'#deliverySettings':url;if(!trackerPlan){link.target='_blank';link.rel='noopener';}box.append(link);}
       bot.append(box);
     }
     else if (job.questions?.length) {
@@ -294,15 +314,18 @@
     const label=stopping?'正在停止…':confirming?'正在确认…':submitting?'正在发送…':running?'停止任务':'发送';send.setAttribute('aria-label',label);send.title=label;send.querySelector('.cx-sr-only').textContent=label;send.setAttribute('aria-busy',String(submitting||stopping||confirming));
     prompt.maxLength=job?4000:10000;
     prompt.placeholder = running ? '任务执行中，点击右侧停止按钮可中止'
+      : trackerPlan ? '描述数据范围、投递时间或触发条件…'
       : job?.status === 'needs_info' ? '回答上面 EnGenie 的问题，Enter 发送…'
+      : editingTimestamp && page.dataset.feedId && (!job || ['enabled','answered'].includes(job.status)) ? '例如：用「发生时间」作记录时间，显示为 YYYY-MM-DD，新老数据一起更新。'
       : job?.status === 'answered' ? '继续提问，或告诉 EnGenie 想怎样调整任务…'
       : job?.status === 'ready' ? '想调整哪里？直接说，例如：标题改用设备名；加一个持续时长字段…'
       : job?.status === 'enabled' ? '告诉 EnGenie 想怎样调整这个任务…'
       : '告诉 EnGenie 数据在哪、要采集什么、多久更新一次…';
-    hint.textContent = job?.status==='answered'?'可以直接提问；只有要求创建或修改任务时才生成新方案。':job?.spec?.kind==='report' ? '报告预览已就绪。确认数据范围、处理规则和独立发送计划，也可先发送一次测试。' : job?.status === 'needs_info' ? '你的回答会连同原始需求一起交给 EnGenie，继续完善任务。'
+    hint.textContent = job?.spec?.kind==='timestamp'?(job.status==='ready'?'核对原始值、格式和适用范围后确认。':'时间戳规则已保存'):job?.status==='answered'?'可以直接提问；只有要求创建或修改任务时才生成新方案。':job?.spec?.kind==='report' ? '报告预览已就绪。确认数据范围、处理规则和独立发送计划，也可先发送一次测试。' : job?.status === 'needs_info' ? '你的回答会连同原始需求一起交给 EnGenie，继续完善任务。'
       : job?.status === 'ready' ? '确认无误后点击样例卡片中的「确认数据并开始自动更新」。'
       : job?.status === 'enabled' ? '可继续修改当前脚本；新版本验证并经你确认后更新原数据源，不重复创建知识库。'
       : '先查看样例，再确认启用 · Enter 发送，Shift+Enter 换行';
+    if (trackerPlan && job?.report_delivery) window.TrackerDelivery?.sync(job.report_delivery);
   }
   function activate(jobs) {
     for(const job of jobs||[])for(const event of job.events||[])if(event.kind==='tool_end')completedTools.add(job.id+':'+(event.turn||0)+':'+event.call_id);
@@ -337,6 +360,7 @@
       if(submittedGeneration!==generation)return;
       if(last&&last.status!=='enabled')last.status='revised';
       delete composer.questionAnswers;prompt.value = ''; prompt.style.height = 'auto';
+      if(response.resume){activate((await request(response.job.thread_url)).thread);return;}
       thread.push(mergeJob(response.job)); generation++; clearTimeout(timer); render(); syncComposer(response.job);
       poll(response.job, generation);
     } catch (error) { failure=error.message; } finally { submitting=false;syncComposer(thread.at(-1));if(failure)hint.textContent=failure; }
@@ -351,14 +375,15 @@
     if(confirming)return;
     const confirmedGeneration=generation;let failure='';confirming=true;clearTimeout(timer);enable.disabled=true;enable.textContent='正在确认…';syncComposer(job);
     try {
-      await request(job.enable_url, {write_mode:writeModes.get(job.id)||job.spec.write_mode||'append',ingest_mode:ingestMode(job),selected_fields:[...selectedFields(job)]});
+      const options=['timestamp','report'].includes(job.spec.kind)?{}:{write_mode:writeModes.get(job.id)||job.spec.write_mode||'append',ingest_mode:ingestMode(job),selected_fields:[...selectedFields(job)]};
+      await request(job.enable_url, options);
       if(confirmedGeneration===generation)await poll(job,confirmedGeneration);
     } catch (error) { failure=error.message;enable.disabled=false;enable.textContent='重新确认'; }
     finally{confirming=false;syncComposer(thread.at(-1));if(failure)hint.textContent=failure;}
   });
   messages.addEventListener('click', event => {
     const card = event.target.closest('.cx-prompt'); if (!card) return;
-    prompt.value = card.dataset.prompt || ''; prompt.focus(); prompt.dispatchEvent(new Event('input'));
+    prompt.value = trackerPlan ? (window.FOSI18n?.t(card.dataset.prompt) || card.dataset.prompt) : card.dataset.prompt || ''; prompt.focus(); prompt.dispatchEvent(new Event('input'));
   });
   async function stopJob(){
     const job=thread.at(-1);if(!job||stopping)return;stopping=true;syncComposer(job);
@@ -366,12 +391,14 @@
     catch(error){hint.textContent=error.message;}finally{stopping=false;syncComposer(thread.at(-1));}
   }
   function forget(){
-    if(!thread.length||thread.some(job=>job.status==='running'))return Promise.resolve();
+    if(trackerPlan||!thread.length||thread.some(job=>job.status==='running'))return Promise.resolve();
     return fetch(page.dataset.forgetUrl,{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-CSRFToken':csrf(),'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({ids:thread.map(job=>job.id)})});
   }
   newTask.addEventListener('click',async()=>{
-    if(newTask.disabled)return;newTask.disabled=true;
-    try{const response=await forget();if(response&&!response.ok)throw new Error('临时记录清理失败，请稍后重试。');generation++;clearTimeout(timer);thread=[];eventCache.clear();detailStates.clear();toolDisclosures.clear();completedTools.clear();writeModes.clear();page.dataset.feedId='';prompt.value='';const url=new URL(location.href);url.searchParams.delete('feed');history.replaceState(null,'',url);page.querySelector('.cx-heading h1').textContent='EnGenie · 自动任务';page.querySelector('.cx-heading p').textContent='告诉我数据在哪，剩下的我们一起完成。';render();syncComposer(null);prompt.focus();}
+    if(newTask.disabled)return;
+    if(trackerPlan){location.assign(location.pathname+'?new=1');return;}
+    newTask.disabled=true;
+    try{const response=await forget();if(response&&!response.ok)throw new Error('临时记录清理失败，请稍后重试。');generation++;clearTimeout(timer);thread=[];eventCache.clear();detailStates.clear();toolDisclosures.clear();completedTools.clear();writeModes.clear();page.dataset.feedId='';prompt.value='';const url=new URL(location.href);url.searchParams.delete('feed');url.searchParams.delete('edit');history.replaceState(null,'',url);page.querySelector('.cx-heading h1').textContent='EnGenie · 自动任务';page.querySelector('.cx-heading p').textContent='告诉我数据在哪，剩下的我们一起完成。';render();syncComposer(null);prompt.focus();}
     catch(error){hint.textContent=error.message;newTask.disabled=false;}
   });
   clearContext.addEventListener('click',async()=>{
@@ -388,10 +415,10 @@
   });
   window.addEventListener('pagehide',()=>{forget().catch(()=>{});});
   syncComposer(null);
-  if(page.dataset.feedId){
-    submitting=true;syncComposer(null);hint.textContent='正在恢复任务对话与采集脚本…';
+  if(page.dataset.feedId||page.dataset.threadUrl){
+    submitting=true;syncComposer(null);hint.textContent=trackerPlan?'正在读取投递计划…':'正在恢复任务对话与采集脚本…';
     let failure='';
-    request(page.dataset.resumeUrl,{feed:page.dataset.feedId}).then(data=>activate(data.thread))
-      .catch(error=>{failure=error.message;}).finally(()=>{submitting=false;syncComposer(thread.at(-1));if(failure)hint.textContent=failure;});
+    (page.dataset.threadUrl?request(page.dataset.threadUrl):request(page.dataset.resumeUrl,{feed:page.dataset.feedId})).then(data=>activate(data.thread))
+      .catch(error=>{failure=error.message;}).finally(()=>{submitting=false;syncComposer(thread.at(-1));if(failure){hint.textContent=failure;}else if(editingTimestamp&&!prompt.disabled){prompt.focus();}});
   }
 })();

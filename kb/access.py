@@ -1,5 +1,6 @@
 """Knowledge-base permissions: shared by department, or individual and owner-only."""
 from __future__ import annotations
+from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
 from django.db.models import Exists, OuterRef, Q
 from .models import DEPARTMENT_GENERAL,Document,KnowledgeBase
 
@@ -68,6 +69,15 @@ def can_manage_kb(user,kb):
     if kb.visibility=='individual':return kb.created_by_id==user.pk and kb_accessible(user,kb)
     mine=set(write_departments(user))
     return is_global_admin(user) or (is_manager(user) and root.department in mine and kb.department in mine)
+
+
+def can_manage_contributors(user: AbstractBaseUser | AnonymousUser | None, kb: KnowledgeBase) -> bool:
+    """只有仍可查看顶层共享库的创建者可以分配贡献者权限。"""
+    return (
+        kb.parent_id is None and kb.visibility == "shared"
+        and kb.created_by_id is not None and kb.created_by_id == getattr(user, "pk", None)
+        and kb_accessible(user, kb)
+    )
 
 
 def _permission_q(user,prefix='',manage=False,admin_all=True):

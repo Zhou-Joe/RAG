@@ -65,7 +65,6 @@ class KnowledgeBase(models.Model):
         "accounts.Department", blank=True, related_name="shared_kbs",
         verbose_name="共享部门（多选）",
     )
-    featured_on_home = models.BooleanField("在团队首页置顶", default=False)
     contributors = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="contribution_libraries")
     visibility = models.CharField('访问范围',max_length=16,choices=[('shared','通用/部门'),('individual','个人（仅本人）')],default='shared',db_index=True)
     created_by = models.ForeignKey(
@@ -107,6 +106,9 @@ class KnowledgeBase(models.Model):
     def shared_department_names(self) -> list[str]:
         """共享部门名列表（按名称排序；个人库恒为空）。"""
         if self.visibility=='individual':return []
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("shared_departments")
+        if prefetched is not None:
+            return sorted(department.name for department in prefetched)
         return list(self.shared_departments.order_by("name").values_list("name", flat=True))
 
     @transaction.atomic
@@ -192,18 +194,6 @@ class SourceVisitDay(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "day"], name="one_source_visit_per_day")]
-
-
-class LibraryStarter(models.Model):
-    kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="starter_questions")
-    position = models.PositiveSmallIntegerField()
-    question = models.CharField(max_length=300)
-    document = models.ForeignKey("Document", on_delete=models.CASCADE, related_name="starter_questions")
-    excerpt = models.CharField(max_length=160)
-
-    class Meta:
-        ordering = ["position"]
-        constraints = [models.UniqueConstraint(fields=["kb", "position"], name="unique_kb_starter_position")]
 
 
 class Document(models.Model):
@@ -331,10 +321,20 @@ class ChunkProvenance(models.Model):
 
 
 class KnowledgeBaseLink(models.Model):
-    """顶层知识库之间的无向关联；关系说明仅供选库，不视为业务事实证据。"""
+    """每对顶层库共用一条关系；端点按主键存放，业务方向独立保存。"""
+
+    class Kind(models.TextChoices):
+        RELATED = "related", "相关"
+        REFERENCES = "references", "引用"
+        DEPENDS_ON = "depends_on", "依赖"
+        SUPPLEMENTS = "supplements", "补充"
+        SHARED_KEY = "shared_key", "共用标识"
 
     left = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name='links_as_left')
     right = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name='links_as_right')
+    kind = models.CharField("关系类型", max_length=16, choices=Kind, default=Kind.RELATED)
+    source_is_left = models.BooleanField("左端为关系起点", default=True)
+    evidence_stamp = models.CharField("确认建议时的依据指纹", max_length=64, blank=True, default="")
     summary = models.CharField('关系说明', max_length=1000, blank=True, default='')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -385,6 +385,16 @@ class KbTracker(models.Model):
         return bool(self.fields) or self.items.exists()
 
 
+    @transaction.atomic
+    def set_enabled(self, enabled: bool) -> None:
+        """关闭追踪表时一并暂停它的投递计划。"""
+        self.enabled = enabled
+        self.save(update_fields=["enabled", "updated_at"])
+        if not enabled:
+            from django.utils import timezone
+            self.report_plans.filter(enabled=True).update(enabled=False, next_run_at=None, updated_at=timezone.now())
+
+
 class TrackerItem(models.Model):
     """A named set of original documents registered together on one tracksheet."""
     tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="items")
@@ -421,6 +431,9 @@ class TrackerRow(models.Model):
     feed = models.ForeignKey('KnowledgeFeed',null=True,blank=True,on_delete=models.CASCADE,related_name='tracker_rows')
     feed_run = models.ForeignKey('FeedRun',null=True,blank=True,on_delete=models.RESTRICT,related_name='tracker_rows')
     external_id = models.CharField(max_length=200,blank=True,default='')
+    event_at = models.DateTimeField('业务时间', null=True, blank=True, db_index=True)
+    event_time_text = models.CharField('业务时间显示值', max_length=160, null=True, blank=True)
+    event_time_rule = models.JSONField('本行采用的业务时间规则', default=dict, blank=True)
     values = models.JSONField("抽取值", default=dict, blank=True)
     proposed_values = models.JSONField("待确认的新值", default=dict, blank=True)
     field_sources = models.JSONField("已登记字段的来源", default=dict, blank=True)
@@ -985,6 +998,7 @@ class KnowledgeFeed(models.Model):
     header_env = models.JSONField('请求头环境变量', default=dict, blank=True)
     credential = models.ForeignKey(FeedCredential, null=True, blank=True, on_delete=models.SET_NULL, related_name='feeds')
     adapter_spec = models.JSONField('API 转换配置', default=dict, blank=True)
+    timestamp_rule = models.JSONField('记录时间字段和格式', default=dict, blank=True)
     allow_private = models.BooleanField('允许内网 API', default=False)
     cron = models.CharField('Cron 表达式', max_length=100, default='0 * * * *')
     timezone = models.CharField('时区', max_length=100, default='Asia/Shanghai')
@@ -1061,6 +1075,8 @@ class ConnectorDraft(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     kb = models.ForeignKey(KnowledgeBase, null=True, blank=True, on_delete=models.CASCADE)
     feed = models.ForeignKey(KnowledgeFeed, null=True, blank=True, on_delete=models.SET_NULL)
+    tracker_plan = models.ForeignKey('FeedReportPlan', null=True, blank=True, on_delete=models.CASCADE,
+                                     related_name='tracker_drafts')
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='revisions')
     feedback = models.TextField('预览调整要求', blank=True)
     response_language = models.CharField('回复语言',max_length=10,choices=[('zh-hans','简体中文'),('en','English')],default='zh-hans')
@@ -1101,7 +1117,8 @@ class ConnectorEvent(models.Model):
 
 class FeedReportPlan(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    feed = models.OneToOneField(KnowledgeFeed, on_delete=models.CASCADE, related_name='report_plan')
+    feed = models.OneToOneField(KnowledgeFeed, null=True, blank=True, on_delete=models.CASCADE, related_name='report_plan')
+    tracker = models.ForeignKey(KbTracker, null=True, blank=True, on_delete=models.CASCADE, related_name='report_plans')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     spec = models.JSONField(default=dict, blank=True)
     trigger_state = models.JSONField(default=dict, blank=True)
@@ -1118,8 +1135,16 @@ class FeedReportPlan(models.Model):
         if fields is None or 'spec' in fields:
             if isinstance(self.spec,dict) and self.spec.get('kind')=='report':
                 from .feed_names import current_name,named_spec
-                self.spec=named_spec(self.spec,current_name(self.feed))
+                self.spec=named_spec(self.spec,current_name(self.tracker if self.tracker_id else self.feed))
         super().save(*args,**kwargs)
+
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=(models.Q(feed__isnull=False, tracker__isnull=True)
+                       | models.Q(feed__isnull=True, tracker__isnull=False)),
+            name="report_exactly_one_source",
+        )]
 
 
 class FeedReportDelivery(models.Model):
@@ -1134,6 +1159,7 @@ class FeedReportDelivery(models.Model):
     content = models.BinaryField(default=bytes)
     digest = models.JSONField(default=dict, blank=True)
     html_content = models.BinaryField(default=bytes)
+    tracker_scope = models.JSONField("报告使用的追踪表来源", default=dict, blank=True)
     token_digest = models.CharField(max_length=64, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

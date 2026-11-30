@@ -85,6 +85,7 @@
    }
   }
   if(report.trigger&&global.ReportTriggerUI)section.append(global.ReportTriggerUI.render(report.trigger));
+  if(report.last_decision?.reason){const reason=el('p',report.last_decision.reason,'feed-meta');reason.translate='no';section.append(reason);}
   if(report.enabled&&report.next_run_at){
    let next=report.next_run_at;try{next=new Date(next).toLocaleString(global.FOSI18n?.locale||'zh-CN',{timeZone:report.schedule.timezone});}catch(_error){}
    section.append(el('p',t(report.trigger?'下次条件检查':'下次报告发送')+': '+next,'feed-meta'));

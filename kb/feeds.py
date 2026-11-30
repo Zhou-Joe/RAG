@@ -309,8 +309,10 @@ def _publish_row(feed,tracker,record,item,run):
     if legacy and not legacy.feed_id and feed.write_mode=='upsert':
         legacy.feed=feed;legacy.external_id=record.external_id;legacy.document=None
         legacy.save(update_fields=['feed','external_id','document','updated_at'])
+    from .feed_timestamps import time_values
+    values = _tracker_values(item, run, feed)
     row,created=TrackerRow.objects.update_or_create(tracker=tracker,feed=feed,external_id=record.external_id,
-        feed_run=run if feed.write_mode=='append' else None,defaults={'values':_tracker_values(item,run,feed),
+        feed_run=run if feed.write_mode=='append' else None,defaults={'values':values, **time_values(values, feed.timestamp_rule),
         'proposed_values':{},'status':TrackerRow.Status.DONE,'error':'','schema_version':tracker.schema_version})
     if record.document_id:
         Document.objects.filter(pk=record.document_id).update(status=Document.Status.SUPERSEDED)
@@ -366,6 +368,7 @@ def execute(run_id):
             current=_check(run,started)
             # Fencing update acquires a database write lock before publishing.
             if not KnowledgeFeed.objects.filter(pk=feed.pk,lease_token=run.lease_token,lease_until__gt=timezone.now()).update(updated_at=timezone.now()):raise ValueError('执行锁已失效。')
+            current.refresh_from_db(fields=['timestamp_rule'])
             tracker=None if document_mode else _ensure_tracker(feed,_tracker_labels(feed,payload))
             queued=[]
             for record,item,fingerprint,stamp in actions:
@@ -379,6 +382,14 @@ def execute(run_id):
                 elif fingerprint is not None:
                     counts['created' if _publish_row(current,tracker,record,item,run) else 'updated']+=1
                     record.content_digest=fingerprint;record.deleted=False
+                elif stamp and stamp != record.upstream_updated_at:
+                    # An upstream timestamp can advance without changing the body fingerprint.
+                    row = TrackerRow.objects.get(feed=current, external_id=record.external_id, feed_run__isnull=True)
+                    values = {**row.values, '更新时间': item.get('updated_at', '')}
+                    from .feed_timestamps import time_values
+                    projection = time_values(values, current.timestamp_rule)
+                    if values != row.values or any(getattr(row, key) != value for key, value in projection.items()):
+                        TrackerRow.objects.filter(pk=row.pk).update(values=values, **projection)
                 record.title=item['title'];record.source_url=item.get('source_url','');record.metadata=item.get('metadata',{})
                 if stamp:record.upstream_updated_at=stamp
                 if document_mode:

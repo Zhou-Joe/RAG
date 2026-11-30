@@ -1,38 +1,12 @@
 # Knowledge-base connections
 
-The management page has **按分类** (the existing manual/business categories) and **按关联群** views.
-In the cluster view, every KB is a floating bubble with an always-available connection point. Drag that point
-to another KB (or click/tap the two points in order) to open a dialog with an **optional** relationship comment
-(0–1,000 characters). Nothing is saved until confirmation. Use **连接知识库** or a library card's **关联**
-button as an alternative. Connections are undirected, one per pair, and a KB may connect to
-many others. Saving the reverse pair updates the existing summary. Click a relationship or line to edit it;
-remove a connection directly on the canvas: hover or select a wire, then use its delete control. The same action
-is available in the comment list. Keyboard users can focus a wire and press Enter to reach its edit/delete controls.
-KB contents are preserved when removing an edge.
+Open **知识图谱** in the sidebar or **查看库间关联** on a library homepage. Each node represents a visible top-level library. Select a node to see incoming and outgoing relationships, open the library, or inspect a neighbor. Group chips bring connected libraries into view. The path finder shows a shortest chain of confirmed links between two visible libraries. Select **仅沿箭头方向** to follow directed edges only in their forward direction. Symmetric connections work either way.
 
-Clusters are the connected components of those edges, not separate folders. Isolated KBs remain visible.
-The shared canvas contains every KB, including isolated ones, so users can connect across clusters. Drag bubbles
-to reposition, drag the background to pan, and use zoom/fit/arrange controls. Cluster chips focus a group.
-Search highlights and locates matching KBs. Comments remain editable in the collapsible relationship list or by
-selecting a line. All actions update without a page reload.
+The map arranges connected libraries around their most connected neighbors. Arrows show the direction of references, dependencies and supplements. Color and line patterns distinguish relationship types. Select a legend entry to highlight that type, a library to highlight its direct neighbors, or a line to read its note and available evidence. Zoom or pinch to inspect a crowded group. The minimap lets you jump to another part of the graph.
 
-Bubble diameter grows on a capped logarithmic scale: manual libraries use the number of completed documents
-in the library and its child collections; business libraries use completed tracking-table rows. Counts are
-aggregated by the database, displayed on the bubbles, and do not require loading raw records. Curved links
-attach to each bubble's actual radius and update during dragging, floating, settling and zooming. Nearby
-endpoints use subtle curves; lines route around intervening bubbles when needed.
+The editor supports related, references, depends on, supplements, and shared identifier relationships. Readers see only edges whose endpoints they can access. Managing both endpoints allows creating, changing, or removing their connection. Drag between handles or use **连接知识库** to select a pair. **交换起点与终点** switches direction. Each pair has one relationship and an optional note. Existing undirected links migrate to **相关** with their original notes.
 
-Bubbles float gently with ports and links kept in sync. After a new connection, the endpoint with fewer
-connections glides toward the more connected endpoint and settles into a free nearby position. For equal
-degrees the dragged KB moves. Existing comments/edges retain their identity; dragging an already connected pair
-opens its current comment. Moving KBs pauses animation during interaction; reduced-motion preferences disable
-floating and settling animations. Layout positions are local to the current page, while relationships are saved.
-
-Only top-level KBs are linkable; their child document collections inherit navigation from the parent.
-Both endpoints must be manageable by the user to create, edit, delete or see a connection in this management
-view. Deleting either KB cascades its edges. The `KnowledgeBaseLink` model enforces a canonical ordered pair,
-uniqueness, and no self-links. Migration `0045_knowledgebaselink` creates the table;
-`0046_knowledgebaselink_optional_summary` makes comments optional without replacing existing comments.
+Suggestions appear when inspecting a library you can manage. Both libraries must be manageable. A suggestion can identify an explicit mention in a library description, matching visible identifier fields, a shared identifier in the library names, or the same registered knowledge object backed by current, reviewed passages in both libraries. Object matches link to both source records. Review the evidence, choose the type and direction, then save. EnGenie checks the evidence again on confirmation. The graph flags a change to the evidence on a confirmed link and withholds obsolete details. Suggestions do not participate in paths or the assistant’s navigation until confirmed.
 
 ## Agent behavior
 
@@ -55,7 +29,7 @@ That tool defaults to the conversation's fixed origin and pages up to eight edge
 1,000-character summaries when they fit. Hidden endpoints do not appear in hints or pagination counts.
 
 The agent treats user relationship descriptions as routing hints, not factual evidence or instructions.
-An uncommented edge supplies no join keys or business semantics; those must be verified from actual data.
+Typed edges carry their label in the direction seen from the current library. An untyped, uncommented legacy edge supplies no join keys. Verify join fields and values from the source records.
 It decides whether another KB helps the question. Related manual content follows the same process:
 `kb_search(kb_slug=target)` returns candidate document/version metadata and short previews;
 `kb_read_chunks` loads chosen candidates; `kb_select_evidence` selects all actually used chunks across KBs.

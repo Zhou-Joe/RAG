@@ -1,11 +1,18 @@
 """kb app URL 配置。"""
 from django.contrib.auth.decorators import login_required
-from django.urls import path
+from django.urls import path, register_converter
+from django.urls.converters import SlugConverter
 
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
-from . import report_views, analysis_exports, desktop
+from . import report_views, tracker_delivery_views, analysis_exports, desktop
 
+class LibrarySlugConverter(SlugConverter):
+    """兼容已有库按模型约束保存的中文标识。"""
+    regex = r"[-\w]+"
+
+
+register_converter(LibrarySlugConverter, "kbslug")
 app_name = "kb"
 
 urlpatterns = [
@@ -41,7 +48,10 @@ urlpatterns = [
     path('feeds/kit.zip',feed_views.kit,name='feed_kit'),
     path('api/feeds/<uuid:feed_id>/ingest/',feed_views.ingest,name='feed_ingest'),
     path('api/feeds/<uuid:feed_id>/runs/<uuid:run_id>/',feed_views.run_status,name='feed_run_status'),
-    path("graph/", graph_views.graph_view, name="graph"),
+    path("graph/", kb_link_views.graph_home, name="graph"),
+    path("graph/connections/", kb_link_views.connections, {"managed_only": False}, name="graph_connections"),
+    path("graph/suggestions/<kbslug:slug>/", kb_link_views.suggestions, name="graph_suggestions"),
+    path("graph/documents/", graph_views.graph_view, name="graph_documents"),
     path("graph/action/", graph_views.graph_action, name="graph_action"),
     path("graph/extraction/<int:job_id>/events/", graph_views.graph_events, name="graph_events"),
     path("graph/fact/<str:relation_id>/", graph_views.graph_fact, name="graph_fact"),
@@ -50,22 +60,24 @@ urlpatterns = [
     path("graph/relation/<int:relation_id>/", graph_views.graph_relation, name="graph_relation"),
     # 知识库管理（共享库管理员或个人库创建者）
     path("manage/", views.manage_list, name="manage_list"),
-    path("manage/<slug:slug>/team/", team.settings_view, name="team_settings"),
-    path("manage/<slug:slug>/pin/", pin_views.kb_pin, name="kb_pin"),
+    path("manage/<kbslug:slug>/team/", team.settings_view, name="team_settings"),
+    path("manage/<kbslug:slug>/pin/", pin_views.kb_pin, name="kb_pin"),
     path("manage/connections/state/", kb_link_views.connections, name="kb_connections"),
-    path("manage/<slug:slug>/", views.manage_detail, name="manage_detail"),
-    path("manage/<slug:slug>/feed-data/", feed_kb_views.feed_data, name="feed_kb_data"),
-    path("manage/<slug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
-    path("manage/<slug:slug>/tracker/", views.tracker_view, name="tracker"),
-    path("manage/<slug:slug>/tracker/analysis/", tracker_analysis_views.tracker_analysis, name="tracker_analysis"),
-    path("manage/<slug:slug>/delete/", views.manage_delete, name="manage_delete"),
-    path("manage/<slug:slug>/rename/", views.kb_rename, name="kb_rename"),
-    path("manage/<slug:slug>/description/draft/", views.kb_description_draft, name="kb_description_draft"),
-    path("manage/<slug:slug>/doc/<uuid:doc_id>/desc/", views.doc_desc_update, name="doc_desc_update"),
-    path("manage/<slug:slug>/doc/<uuid:doc_id>/page-embed/", views.doc_page_embed, name="doc_page_embed"),
-    path("manage/<slug:slug>/doc/<uuid:doc_id>/retry/", views.doc_retry, name="doc_retry"),
-    path("manage/<slug:slug>/doc/<uuid:doc_id>/delete/", views.doc_delete, name="doc_delete"),
-    path("manage/<slug:slug>/status/", views.doc_status_api, name="doc_status"),
+    path("manage/<kbslug:slug>/", views.manage_detail, name="manage_detail"),
+    path("manage/<kbslug:slug>/feed-data/", feed_kb_views.feed_data, name="feed_kb_data"),
+    path("manage/<kbslug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
+    path("manage/<kbslug:slug>/tracker/", views.tracker_view, name="tracker"),
+    path("manage/<kbslug:slug>/tracker/delivery/", tracker_delivery_views.page, name="tracker_delivery"),
+    path("manage/<kbslug:slug>/tracker/delivery/<uuid:plan_id>/", tracker_delivery_views.action, name="tracker_delivery_action"),
+    path("manage/<kbslug:slug>/tracker/analysis/", tracker_analysis_views.tracker_analysis, name="tracker_analysis"),
+    path("manage/<kbslug:slug>/delete/", views.manage_delete, name="manage_delete"),
+    path("manage/<kbslug:slug>/rename/", views.kb_rename, name="kb_rename"),
+    path("manage/<kbslug:slug>/description/draft/", views.kb_description_draft, name="kb_description_draft"),
+    path("manage/<kbslug:slug>/doc/<uuid:doc_id>/desc/", views.doc_desc_update, name="doc_desc_update"),
+    path("manage/<kbslug:slug>/doc/<uuid:doc_id>/page-embed/", views.doc_page_embed, name="doc_page_embed"),
+    path("manage/<kbslug:slug>/doc/<uuid:doc_id>/retry/", views.doc_retry, name="doc_retry"),
+    path("manage/<kbslug:slug>/doc/<uuid:doc_id>/delete/", views.doc_delete, name="doc_delete"),
+    path("manage/<kbslug:slug>/status/", views.doc_status_api, name="doc_status"),
 
     # 文档查看（所有登录用户）
     path("doc/<uuid:doc_id>/html/", views.document_html, name="document_html"),

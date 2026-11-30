@@ -195,7 +195,7 @@ class IndividualKnowledgeBaseTests(TestCase):
                     relationship_user_id=user.pk,
                     allowed_kb_slugs=[self.private.slug, self.child.slug, self.shared.slug])
             tools = {tool.__name__: tool for tool in create.call_args.kwargs['tools']}
-            self.assertEqual(self.private.name in tools['list_knowledge_bases'](), expected)
+            self.assertEqual(self.private.name in create.call_args.kwargs['system_prompt'], expected)
             if not expected:
                 self.assertIn('不存在', tools['kb_fetch_doc'](kb_slug=self.child.slug))
 
@@ -204,8 +204,8 @@ class IndividualKnowledgeBaseTests(TestCase):
             _build_agent(self.private.slug, 'anonymous-tool-test', {}, 5, None,
                 allowed_kb_slugs=[self.private.slug, self.child.slug])
         tools={tool.__name__: tool for tool in create.call_args.kwargs['tools']}
-        self.assertNotIn(self.private.name, tools['list_knowledge_bases']())
-        self.assertNotIn(self.child.name, tools['list_knowledge_bases']())
+        self.assertNotIn(self.private.name, create.call_args.kwargs['system_prompt'])
+        self.assertNotIn(self.child.name, create.call_args.kwargs['system_prompt'])
         self.assertIn('不存在', tools['kb_fetch_doc'](kb_slug=self.child.slug))
 
     def test_graph_document_selectors_and_links_never_expose_private_kb(self):
@@ -270,11 +270,11 @@ class IndividualKnowledgeBaseTests(TestCase):
         self.client.logout()
         self.assertEqual(self.client.get(path).status_code, 404)
 
-    def test_main_page_has_home_links_and_only_bubble_connect_button(self):
+    def test_main_page_has_home_links_and_graph_hosts_the_connect_button(self):
         business = KnowledgeBase.objects.create(name='Private data', slug='private-data', is_folder=True,
             category='business', visibility='individual', created_by=self.owner)
         html = self.client.get(reverse('kb:manage_list')).content.decode()
         for kb in (self.private, business):
             self.assertIn('href="'+reverse('kb:manage_detail', args=[kb.slug])+'">知识库主页</a>', html)
-        self.assertEqual(html.count('data-kb-connect'), 1)
-        self.assertIn('data-bubble-only hidden', html)
+        self.assertNotIn('data-kb-connect', html)
+        self.assertContains(self.client.get(reverse('kb:graph')), 'data-kb-connect', count=1)

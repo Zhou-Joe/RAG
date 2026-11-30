@@ -46,8 +46,8 @@ def teams_card_summary(spec, headers, rows, *, max_bytes=MAX_FACT_BYTES):
     """
     fields = normalize_teams_card(spec['teams_card'], headers)['fields'] if 'teams_card' in spec else list(headers[:MAX_CARD_FIELDS])
     selected = rows
-    if spec.get('trigger'):
-        from .report_conditions import trigger_matching_rows
+    from .report_conditions import digest_condition, trigger_matching_rows
+    if spec.get('trigger') and not digest_condition(spec['trigger']):
         selected = trigger_matching_rows(spec['trigger'], rows)
     values = [[] for _ in fields]
     facts = [{'title': field, 'value': ''} for field in fields]

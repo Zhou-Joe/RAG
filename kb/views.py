@@ -12,7 +12,7 @@ from pathlib import Path
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import OperationalError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import F, Prefetch, Q
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
@@ -20,8 +20,9 @@ from django.views.decorators.http import require_http_methods, require_POST
 from django.views.decorators.csrf import csrf_exempt
 from django.shortcuts import get_object_or_404, redirect, render
 
-from .models import Conversation, DescriptionState, Document, KnowledgeBase, Message
+from .models import Conversation, DescriptionState, Document, KnowledgeBase, KnowledgeFeed, Message
 from .active_fields import field_options, validate_selection, visible_fields
+from .feed_timestamps import display_time, mapped_time, record_time
 from .db_retry import BUSY_MESSAGE, is_lock_error, retry_on_db_lock
 
 logger = logging.getLogger(__name__)
@@ -378,7 +379,7 @@ def manage_list(request):
     _visible = kb_access.visible_kbs(request.user)
     _visible_pks = [kb.pk for kb in _visible]
     _uploadable = set(kb_access.uploadable_kbs(request.user).filter(pk__in=_visible_pks).values_list("pk", flat=True))
-    from .models import KnowledgeBasePin, KnowledgeFeed
+    from .models import KnowledgeBasePin
     _pinned_rank = {kb_id: rank for rank, kb_id in enumerate(
         KnowledgeBasePin.objects.filter(user=request.user, kb_id__in=_visible_pks)
         .order_by('-created_at', '-pk').values_list('kb_id', flat=True))}
@@ -510,6 +511,7 @@ def manage_detail(request, slug):
         return response
 
     # ---------- GET：渲染 ----------
+    can_manage_contributors = kb_access.can_manage_contributors(request.user, kb)
     document_feed = (kb.feeds.filter(adapter_spec__ingest_mode='documents').exists()
                      if kb.category == 'business' else False)
     # 自动采集库以结构化采集记录为主页；文档模式保留文件页。
@@ -526,6 +528,7 @@ def manage_detail(request, slug):
             "active_fields_all": kb.active_fields is None,
             "tracker_enabled": bool(tracker and tracker.enabled),
             "can_manage": can_manage,
+            "can_manage_contributors": can_manage_contributors,
             "is_global_admin": kb_access.is_global_admin(request.user),
             "shared_manager": kb_access.is_manager(request.user),
             "departments": kb_access.all_departments(),
@@ -562,6 +565,7 @@ def manage_detail(request, slug):
         "chunks_total": chunks_total,
         "show_tracker_data": show_tracker_data,
         "can_upload": can_upload,
+        "can_manage_contributors": can_manage_contributors,
         "tracker": tracker, "item_upload": item_upload, "append_row": append_row, "upload_key": uuid.uuid4(),
         "is_document_feed": document_feed,
         "tracker_fields": visible_fields(kb, tracker) if show_tracker_data else [],
@@ -672,8 +676,7 @@ def kb_rename(request, slug):
     if request.POST.get("tracker_present") == "1" and not kb.table_query:
         from .models import KbTracker
         saved_tracker, _ = KbTracker.objects.get_or_create(kb=kb, defaults={"fields": []})
-        saved_tracker.enabled = request.POST.get("tracker_enabled") == "on"
-        saved_tracker.save(update_fields=["enabled", "updated_at"])
+        saved_tracker.set_enabled(request.POST.get("tracker_enabled") == "on")
     # 可选：一并改部门（文件夹级联更新所有子库）；仅全局管理员可改归属，
     # 且只接受部门池内的值。
     if department and "access_level" not in request.POST and kb.visibility=="shared" and kb_access.is_global_admin(request.user):
@@ -967,8 +970,7 @@ def tracker_view(request, slug):
             tr.save(update_fields=["enabled", "updated_at"])
             ok, msg = True, "追踪表已启用：先在下方配置字段，之后新文档入库即自动登记。"
         elif action == "disable":
-            tr.enabled = False
-            tr.save(update_fields=["enabled", "updated_at"])
+            tr.set_enabled(False)
             ok, msg = True, "追踪表已停用（已登记的记录保留，可随时重新启用）。"
         elif action == "config_save":
             lines = (request.POST.get("fields_text") or "").splitlines()
@@ -1011,9 +1013,16 @@ def tracker_view(request, slug):
                           and key in row.proposed_sources):
                         sources[key] = row.proposed_sources[key]
                 # compare-and-set：期间被重试/他人确认则放弃，不覆盖新结果
+                from .feed_timestamps import time_values
+                rule = row.event_time_rule
+                if row.document_id and not row.item_id:
+                    source_rule = KnowledgeFeed.objects.filter(kb=tr.kb, records__kb_id=row.document.kb_id).values_list('timestamp_rule', flat=True).first()
+                    if source_rule is not None:
+                        rule = source_rule
+                timestamp = time_values(merged, rule)
                 n = TrackerRow.objects.filter(
-                    id=row.id, status=TrackerRow.Status.PROPOSED, updated_at=row.updated_at).update(
-                    values=merged, field_sources=sources, proposed_values={}, proposed_sources={},
+                    id=row.id, status=TrackerRow.Status.PROPOSED, updated_at=row.updated_at, event_time_rule=row.event_time_rule).update(
+                    **timestamp, values=merged, field_sources=sources, proposed_values={}, proposed_sources={},
                     status=TrackerRow.Status.DONE,
                     schema_version=tr.schema_version, error="",
                     updated_at=_tz.now())
@@ -1098,10 +1107,12 @@ def tracker_view(request, slug):
                         # A cell correction must not move this record into a later
                         # collection-time trend bucket. Compare the entire saved
                         # JSON so concurrent edits cannot silently overwrite it.
+                        from .feed_timestamps import time_values
+                        timestamp = time_values(values, row.event_time_rule) if row.event_time_rule.get('field') == field else {}
                         n = TrackerRow.objects.filter(
                             pk=row.pk, tracker=tr, status=TrackerRow.Status.DONE,
                             updated_at=row.updated_at, values=row.values,
-                        ).update(values=values, field_sources=(row.field_sources if current_cell == value else
+                        ).update(**timestamp, values=values, field_sources=(row.field_sources if current_cell == value else
                                                               {**row.field_sources, field: None}))
                         if n:
                             ok, msg = True, "单元格已更新。"
@@ -1200,7 +1211,9 @@ def tracker_view(request, slug):
 
         smap = dict(TrackerRow.Status.choices)
 
-        for r in scoped_rows.select_related("document", "item").order_by("-created_at","-pk"):
+        for r in scoped_rows.select_related("document", "item").order_by(
+                record_time(mapped_time(displayed_fields), F('created_at')).desc(nulls_last=True), '-pk'):
+            formatted_time = display_time(r, displayed_fields)
             if kb.table_query and any(isinstance(r.values.get(label), str) and len(r.values[label]) > 32767
                                       for label in displayed_fields):
                 return JsonResponse({"ok": False, "message": "单元格超过 Excel 的 32767 字符上限，无法完整导出为 XLSX；完整原值已保留，请下载原始文件。"}, status=400)
@@ -1209,7 +1222,7 @@ def tracker_view(request, slug):
                       + [_safe_cell(r.values.get(label, "")) for label in displayed_fields]
                       + [smap.get(r.status, r.status),
                          "是" if r.schema_version < tr.schema_version else "",
-                         r.updated_at.strftime("%Y-%m-%d %H:%M"),
+                         _safe_cell(formatted_time) if formatted_time is not None else r.updated_at.strftime("%Y-%m-%d %H:%M"),
                          _safe_cell(r.error)])
         widths = {}
         for row in ws.iter_rows(values_only=True):
@@ -1234,8 +1247,9 @@ def tracker_view(request, slug):
     return _tracker_page(request, kb, tr, docs_qs, scoped_rows, displayed_fields, can_manage)
 
 
-def _tracker_stamp(status, updated_at):
-    return f"{status}/{updated_at.isoformat()}"
+def _tracker_stamp(status, updated_at, display=None):
+    stamp = f"{status}/{updated_at.isoformat()}"
+    return stamp if display is None else f'{stamp}/{display}'
 
 
 def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
@@ -1260,9 +1274,10 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
             if links:
                 pair["links"] = links
             pairs.append(pair)
+        formatted_time = display_time(r, field_labels)
         rows.append({
-            "id": r.id,
-            "stamp": _tracker_stamp(r.status, r.updated_at),
+            "id": r.id, 'record_time': formatted_time,
+            "stamp": _tracker_stamp(r.status, r.updated_at, formatted_time),
             "doc_name": r.record_name,
             "sources": r.item.documents.all() if r.item_id else [],
             "can_append": bool(can_add_sources and not r.feed_id and not r.source_row
@@ -1313,13 +1328,16 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
         filtered = filtered.filter(pk=int(focus_id))
         if not filtered.exists():
             raise Http404("记录不存在")
-    ordered = filtered.order_by("-created_at", "-pk")
-    paginator = Paginator(ordered.values_list("pk", "status", "updated_at"), per_page)
+    from django.db.models import Case, When
+    mapped = mapped_time(fields)
+    ordered = filtered.annotate(display=Case(When(mapped, then=F('event_time_text')))).order_by(
+        record_time(mapped, F('created_at')).desc(nulls_last=True), '-pk')
+    paginator = Paginator(ordered.values_list('pk', 'status', 'updated_at', 'display'), per_page)
     page = paginator.get_page(request.GET.get("page"))
     states = list(page.object_list)
-    versions = {str(pk): _tracker_stamp(status, stamp) for pk, status, stamp in states}
+    versions = {str(pk): _tracker_stamp(status, stamp, display) for pk, status, stamp, display in states}
     ids = list(versions)
-    processing = any(status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING) for _, status, _ in states)
+    processing = any(status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING) for _, status, _, _ in states)
     processing = processing or bool(counts["processing"] and not focus_id)
     if not processing and tracker.enabled and tracker.fields:
         processing = docs.filter(status__in=[Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING]).exists()
@@ -1868,7 +1886,7 @@ def document_slices(request, doc_id):
 def ask(request):
     """问答主页：提问 + 历史会话列表。
 
-    选库由 agent 自主完成（list_knowledge_bases + kb_search），无需前端手动选择。
+    Agent 根据本轮可见的知识库清单选择检索来源。
     侧边栏会话按部门过滤（KB 已不可访问的旧会话不再显示）。
     """
     from . import access as kb_access
@@ -3033,10 +3051,13 @@ def home(request):
 
     from .models import Document, KnowledgeBase
     from . import access
-    from .team import home_libraries
-    visible=KnowledgeBase.objects.filter(access.kb_q(request.user) if request.user.is_authenticated else access.shared_q())
+    visible = KnowledgeBase.objects.filter(access.kb_q(request.user) if request.user.is_authenticated else access.shared_q())
+    pinned = visible.none()
+    if request.user.is_authenticated:
+        pinned = (visible.filter(parent=None, user_pins__user=request.user)
+                  .only("name", "slug").order_by("-user_pins__created_at", "pk")[:6])
     return render(request, "home.html", {
-        "home_libraries": home_libraries(request.user),
+        "pinned_libraries": pinned,
         "kb_count": visible.filter(is_folder=True).count(),
         "doc_count": Document.objects.filter(kb__in=visible,status=Document.Status.COMPLETED).count(),
         "chunk_count": visible.filter(is_folder=False)

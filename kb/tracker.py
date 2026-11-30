@@ -287,8 +287,10 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
                     proposed_values=values, proposed_sources=field_sources, status=TrackerRow.Status.PROPOSED,
                     error="", updated_at=_tz.now())
                 return bool(n)
+            from .feed_timestamps import time_values
+            timestamp = time_values(values, record.feed.timestamp_rule) if record and tracker.kb_id == record.feed.kb_id else {}
             n = active.update(
-                values=values, field_sources=field_sources, proposed_values={}, proposed_sources={},
+                **timestamp, values=values, field_sources=field_sources, proposed_values={}, proposed_sources={},
                 status=TrackerRow.Status.DONE,
                 schema_version=tracker.schema_version,
                 error="", updated_at=_tz.now())

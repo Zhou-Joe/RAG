@@ -210,9 +210,10 @@ def analyze(row: TrackerRow, parameter: str, start: str = '', end: str = '', gra
         except ValueError:
             stamp = legacy['updated_at']
         fallback = Value(stamp, output_field=DateTimeField())
-    rows = rows.annotate(sampled_at=Coalesce(F('feed_run__started_at'),
-        fallback),
-        analysis_value=Trim(TrackerText(parameter, 'values')))
+    from .feed_timestamps import mapped_time, record_time
+    mapped = mapped_time(visible_fields(row.tracker.kb, row.tracker))
+    rows = rows.annotate(sampled_at=record_time(mapped, Coalesce(F('feed_run__started_at'), fallback)),
+                         analysis_value=Trim(TrackerText(parameter, 'values'))).filter(sampled_at__isnull=False)
     if since:
         rows = rows.filter(sampled_at__gte=since)
     if until:

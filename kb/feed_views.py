@@ -56,7 +56,8 @@ def _feed_json(feed,user):
             'next_run_at':feed.next_run_at.isoformat() if feed.next_run_at else None,
             'items':items,
             'tracker_url':reverse('kb:tracker',args=[feed.kb.slug]),
-            'ai_edit_url':reverse('kb:connector_builder')+'?feed='+str(feed.pk) if feed.adapter_spec else None,
+            'ai_edit_url':reverse('kb:connector_builder')+'?feed='+str(feed.pk) if access.can_edit_feed(user, feed) else None,
+            'timestamp_field':feed.timestamp_rule.get('field', '') if access.can_edit_feed(user, feed) else '',
             'runs':runs,'generated_connector':bool(feed.adapter_spec),'authentication':summary(feed),'source_type':feed.adapter_spec.get('source_type','api'),
             'ingest_url':reverse('kb:feed_ingest',args=[feed.pk])}
 

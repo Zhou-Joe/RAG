@@ -32,7 +32,7 @@
   .home-alt a{color:var(--brand);font-weight:500}
   .home-libraries{display:grid;gap:10px;margin:18px 0}
   .home-library{padding:10px 14px;background:var(--surface);border:1px solid var(--rule);border-radius:10px}
-  .home-library a{color:var(--brand)}.home-library ul{margin:6px 0 0;padding-inline-start:20px}
+  .home-library a{color:var(--brand)}
   /* 真实数据统计条 */
   .home-stats{display:flex;gap:0;margin-top:40px;border-top:1px solid var(--rule-soft)}
   .home-stats .st{flex:1;padding:18px 4px 0;min-width:0}
@@ -148,12 +148,9 @@
           <input id="homeQ" type="text" maxlength="500" aria-label="问题">
           <button class="go" type="submit">提问</button>
         </form>
-        {% if home_libraries %}<nav class="home-libraries" aria-label="团队知识库">
-          {% for library in home_libraries %}<div class="home-library">
+        {% if pinned_libraries %}<nav class="home-libraries" aria-label="我的收藏">
+          {% for library in pinned_libraries %}<div class="home-library">
             <a href="{% url 'kb:manage_detail' library.slug %}" translate="no"><strong>{{ library.name }}</strong></a>
-            {% if library.home_questions %}<ul>{% for starter in library.home_questions %}<li>
-              <a translate="no" href="{% url 'kb:document_html' starter.document_id %}?h={{ starter.excerpt|urlencode:"" }}">{{ starter.question }}</a>
-            </li>{% endfor %}</ul>{% endif %}
           </div>{% endfor %}
         </nav>{% endif %}
         <div class="home-alt">完整会话与历史，去 <a href="{{ APP_BASE_PATH }}/kb/ask/">检索</a> · 管理文档，去 <a href="{{ APP_BASE_PATH }}/kb/manage/">知识库中心</a></div>
@@ -199,8 +196,7 @@
 (function(){
   const input = document.getElementById('homeQ');
   if (!input) return;
-  const teamQuestions = Array.from(document.querySelectorAll('.home-library li a'), link => link.textContent.trim());
-  const TIPS = teamQuestions.length ? teamQuestions : ['无损检测国标对焊缝超声检测有哪些要求？', '今天上海迪士尼乐园各项目几点开放？',
+  const TIPS = ['无损检测国标对焊缝超声检测有哪些要求？', '今天上海迪士尼乐园各项目几点开放？',
     '未来三天的天气适合户外项目运营吗？', 'maintenance manual 里液压系统多久保养一次？'];
   const STILL = '输入问题，回车即问';
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) { input.placeholder = FOSI18n.t(TIPS[0]); return; }

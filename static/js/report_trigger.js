@@ -13,6 +13,10 @@
     const text = value => global.document.createTextNode(value);
     function condition(rule) {
       const node = element('span');
+      if (rule.digest) {
+        node.append(element('span', '由 EnGenie Digest 判断'), text(' · '), element('span', rule.digest, true));
+        return node;
+      }
       const children = rule.all || rule.any;
       if (children) {
         node.append(text('('));
@@ -31,7 +35,7 @@
     const host = element('div'); host.className = 'report-trigger-summary';
     host.append(element('strong', '条件触发'));
     const rule = element('p'); rule.append(condition(trigger.condition)); host.append(rule);
-    host.append(element('p', trigger.match === 'all' ? '所有输出行满足条件时触发。' : '任一输出行满足条件时触发。'));
+    if (!trigger.condition.digest) host.append(element('p', trigger.match === 'all' ? '所有输出行满足条件时触发。' : '任一输出行满足条件时触发。'));
     host.append(element('p', trigger.notify === 'every_match' ? '每次检查满足条件时发送。' : '首次满足时发送；条件解除后可再次触发。'));
     if (trigger.cooldown_minutes) {
       const cooldown = element('p'); cooldown.append(element('span', '通知冷却时间'), text(': '),
@@ -39,6 +43,7 @@
     }
     if (evaluation) host.append(element('p', evaluation.matched === true ? '当前预览满足触发条件。' :
       evaluation.matched === false ? '当前预览未满足触发条件；不会发送。' : '当前数据无法确定触发条件；不会发送。'));
+    if (evaluation?.explanation) host.append(element('p', evaluation.explanation, true));
     return host;
   }
   const api = {render}; global.ReportTriggerUI = api;

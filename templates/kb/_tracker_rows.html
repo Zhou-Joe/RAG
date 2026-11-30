@@ -21,7 +21,7 @@
   {% for p in r.pairs %}
   <td class="c-val{% if p.changed %} chg{% endif %}" title="{{ p.label }}：{{ p.value }}">{{ p.value }}</td>
   {% endfor %}
-  <td class="c-time">{{ r.updated_at|date:"m-d H:i" }}</td>
+  <td class="c-time" translate="no">{% if r.record_time != None %}{{ r.record_time|default:"—" }}{% else %}{{ r.updated_at|date:"m-d H:i" }}{% endif %}</td>
   {% if can_manage %}
   <td class="c-acts"><div class="trk-row-actions">
     {% if r.can_append %}<a class="btn sm outline" href="{% url 'kb:manage_detail' kb.slug %}?append_to={{ r.id }}#uploadForm">补充材料</a>{% endif %}

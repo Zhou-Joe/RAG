@@ -7,7 +7,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.core.files.base import ContentFile
-from django.test import Client, override_settings
+from django.test import override_settings
 from django.urls import reverse
 from playwright.sync_api import expect, sync_playwright
 
@@ -79,39 +79,28 @@ class DocumentReaderBrowserTests(StaticLiveServerTestCase):
             expect(page.locator("[data-page-box]")).to_be_visible()
             self.assertEqual(page.locator("[data-page-box]").evaluate("el => el.style.left"), "10%")
 
-    def test_team_member_opens_verified_question_on_the_original_pdf_page(self):
+    def test_shared_library_owner_can_add_and_remove_a_contributor(self):
         from accounts.models import assign_departments
         kb = KnowledgeBase.objects.get(slug="reader-manual")
         kb.visibility, kb.department = "shared", "Quality"
-        kb.save()
-        owner = kb.created_by
-        owner.is_staff = True
-        owner.save(update_fields=["is_staff"])
-        source = Document.objects.get(kb=kb, file_type="pdf")
-        source.md_content = "扳手复核 P[2]。"
-        source.save(update_fields=["md_content"])
+        kb.save(update_fields=["visibility", "department"])
+        assign_departments(kb.created_by, ["Quality"], primary="Quality")
         member = get_user_model().objects.create_user("pilot-reader")
         assign_departments(member, ["Quality"], primary="Quality")
-        member_client = Client()
-        member_client.force_login(member)
         with self.reader(1280) as page:
-            page.goto(self.live_server_url + reverse("kb:team_settings", args=[kb.slug]))
-            page.locator('[name="member"]').select_option(str(member.pk))
+            page.goto(self.live_server_url + reverse("kb:manage_detail", args=[kb.slug]))
+            page.get_by_role("link", name="管理贡献者").click()
+            expect(page.get_by_role("heading", name="管理贡献者")).to_be_visible()
+            expect(page.get_by_text("团队首页", exact=True)).to_have_count(0)
+            picker = page.get_by_role("combobox", name="选择团队成员")
+            picker.select_option(str(member.pk))
             page.get_by_role("button", name="添加贡献者").click()
-            expect(page.get_by_role("button", name="移除贡献者")).to_be_visible()
-            page.locator('[name="featured"]').check()
-            page.locator('[name="question_1"]').fill("Where is the tool check?")
-            page.locator('[name="document_1"]').select_option(str(source.pk))
-            page.locator('[name="excerpt_1"]').fill("扳手复核")
-            page.get_by_role("button", name="保存首页设置").click()
-            expect(page.locator('[name="featured"]')).to_be_checked()
-            page.context.add_cookies([{"name":settings.SESSION_COOKIE_NAME,
-                "value":member_client.cookies[settings.SESSION_COOKIE_NAME].value, "url":self.live_server_url}])
-            page.goto(self.live_server_url + "/")
-            page.get_by_role("link", name="Where is the tool check?").click()
-            expect(page.locator("mark.cite-hit")).to_have_text("扳手复核")
-            expect(page.locator("[data-page-current]")).to_have_text("2")
-            expect(page.locator("[data-page-box]")).to_be_visible()
+            remove = page.get_by_role("button", name="移除贡献者")
+            expect(remove).to_be_visible()
+            expect(picker.locator(f'option[value="{member.pk}"]')).to_have_count(0)
+            remove.click()
+            expect(remove).to_have_count(0)
+            expect(picker.locator(f'option[value="{member.pk}"]')).to_have_count(1)
 
     def test_record_is_one_entry_and_sources_switch_in_the_same_reader_tab(self):
         kb = KnowledgeBase.objects.get(slug="reader-manual")

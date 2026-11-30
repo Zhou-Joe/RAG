@@ -13,8 +13,6 @@
   </div>
 </header>
 
-{% include "kb/_kb_connections.html" %}
-
 <section id="kbFavoriteSection" data-kb-category {% if not pinned_kbs %}data-kb-empty="true" hidden{% endif %}>
   <div class="section-bar kb-favorite-bar">
     <div><h2>My Favorite</h2><p>你置顶的知识库集中在这里，方便快速打开。</p></div>
@@ -161,7 +159,7 @@
 .kb-purpose-card small,.kb-create .field small,.kb-create-note{font-size:12px;line-height:1.5;color:var(--dim);margin-top:5px}
 .kb-create .field textarea{min-height:54px}
 .kb-create-note{margin:0 0 14px}
-.kb-create [hidden]{display:none!important}
+.kb-create [hidden],[data-kb-category][hidden]{display:none!important}
 .kb-create #kbCreateCancel{margin-right:auto}
 @media(max-width:520px){.kb-purpose-grid{grid-template-columns:1fr}.kb-purpose-card{padding:11px}.kb-create h2{margin-top:16px}}
 #kbFavoriteSection[hidden],#kbReadSection[hidden]{display:none}
@@ -221,12 +219,11 @@ async function refreshLibrarySections(){
   const response = await fetch(location.href, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
   if (!response.ok) throw new Error('刷新知识库列表失败');
   const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-  const clusterActive = document.getElementById('klClusterView')?.hidden === false;
   for (const id of ['kbFavoriteSection', 'kbManualSection', 'kbBusinessSection', 'kbReadSection']) {
     const current = document.getElementById(id);
     const fresh = doc.getElementById(id);
     if (!current || !fresh) throw new Error('知识库列表不完整，请刷新页面');
-    fresh.hidden = clusterActive || fresh.dataset.kbEmpty === 'true';
+    fresh.hidden = fresh.dataset.kbEmpty === 'true';
     current.replaceWith(fresh);
     window.FOSI18n?.render(fresh);
   }

@@ -1,32 +1,49 @@
 {% extends "kb/_base.html" %}{% load static %}
-{% block title %}EnGenie · 自动更新 · SHDR RAG{% endblock %}
+{% block title %}{% if editing_tracker %}{{ editing_tracker.kb.name }} · 投递计划{% else %}EnGenie · 自动更新 · SHDR RAG{% endif %}{% endblock %}
 {% block content %}
-<div id="connectorPage" data-create-url="{% url 'kb:connector_create' %}" data-resume-url="{% url 'kb:connector_resume' %}" data-clear-context-url="{% url 'kb:connector_clear_context' %}" data-feed-id="{{ editing_feed.pk|default:'' }}" data-test-auth-url="{% url 'kb:connector_test_auth' %}" data-forget-url="{% url 'kb:connector_forget' %}">
+<div id="connectorPage" {% if editing_tracker %}data-tracker-plan="{{ tracker_plan_id }}" data-create-url="{% url 'kb:tracker_delivery_action' editing_tracker.kb.slug tracker_plan_id %}" {% if tracker_thread %}data-thread-url="{% url 'kb:connector_thread' tracker_thread.pk %}"{% endif %}{% else %}data-create-url="{% url 'kb:connector_create' %}"{% endif %} data-resume-url="{% url 'kb:connector_resume' %}" data-clear-context-url="{% url 'kb:connector_clear_context' %}" data-feed-id="{{ editing_feed.pk|default:'' }}" data-test-auth-url="{% url 'kb:connector_test_auth' %}" data-forget-url="{% url 'kb:connector_forget' %}">
   <header class="cx-header">
-    <div class="cx-heading"><a class="page-back" href="{% url 'kb:feeds' %}">自主数据引擎</a><h1>EnGenie · {% if editing_feed %}{{ editing_feed.kb.name }}{% else %}自动任务{% endif %}</h1><p>{% if editing_feed %}对话随此任务保存。告诉 EnGenie 想调整什么，查看新样例并确认后更新任务。{% else %}告诉我数据在哪，剩下的我们一起完成。{% endif %}</p></div>
+    {% if editing_tracker %}
+    <div class="cx-heading"><a class="page-back" href="{% url 'kb:manage_detail' editing_tracker.kb.slug %}" translate="no">{{ editing_tracker.kb.name }}</a><h1>投递计划</h1></div>
+    {% else %}<div class="cx-heading"><a class="page-back" href="{% url 'kb:feeds' %}">自主数据引擎</a><h1>EnGenie · {% if editing_feed %}{{ editing_feed.kb.name }}{% else %}自动任务{% endif %}</h1><p>{% if editing_feed %}对话随此任务保存。告诉 EnGenie 想调整什么，查看新样例并确认后更新任务。{% else %}告诉我数据在哪，剩下的我们一起完成。{% endif %}</p></div>{% endif %}
     <div class="cx-header-actions">
+      {% if editing_tracker %}
+      <select id="trackerPlanSelect" aria-label="选择投递计划"><option value="" {% if not tracker_plan %}selected{% endif %}>新建投递计划</option>{% for plan in tracker_plans %}<option value="{{ plan.pk }}" {% if tracker_plan.pk == plan.pk %}selected{% endif %}{% if plan.spec.title %} translate="no"{% endif %}>{{ plan.spec.title|default:"投递草稿" }}</option>{% endfor %}</select>
+      <button type="button" id="trackerDeliveryToggle" class="btn outline" data-action="{% if tracker_state.enabled %}pause{% else %}resume{% endif %}"{% if not tracker_state.has_report or tracker_state.schedule.mode == 'manual' %} hidden{% endif %}>{% if tracker_state.enabled %}暂停投递{% else %}恢复投递{% endif %}</button>
+      {% endif %}
       <button type="button" class="btn outline" id="connectorClearContext" title="清空历史对话和工具上下文，保留已批准脚本、凭据、定时任务和业务数据" {% if not editing_feed %}hidden{% endif %}>清空上下文</button>
-      <button type="button" class="btn outline" id="connectorNew">新任务</button>
+      <button type="button" class="btn outline" id="connectorNew">{% if editing_tracker %}新建计划{% else %}新任务{% endif %}</button>
     </div>
   </header>
+  {% if editing_tracker %}
+  <p id="trackerDeliveryStatus" role="status" {% if not tracker_state.has_report %}hidden{% endif %}></p>
+  {% include "kb/_tracker_delivery_settings.html" %}
+  {{ tracker_state|json_script:"trackerDeliveryInitial" }}
+  {% endif %}
   <section class="cx-shell">
     <template id="connectorAvatarTemplate">{% include 'kb/_assistant_avatar.html' %}</template>
     <div class="cx-messages" id="connectorMessages" aria-live="polite">
       <div class="cx-welcome" id="connectorWelcome">
         <div class="cx-welcome-icon" aria-hidden="true">{% include 'kb/_assistant_avatar.html' with avatar_pose='welcome' %}</div>
-        <span class="cx-welcome-kicker">自动采集 · 定时更新</span>
+        {% if editing_tracker %}
+        <h2>你想怎样投递这份追踪表？</h2>
+        <div class="cx-prompts">
+          <button type="button" class="cx-prompt" data-prompt="每周一上午九点，把上周登记的记录整理成周报并发邮件。"><span class="cx-prompt-copy"><strong>定时投递</strong><small>按固定时间发送台账报告</small></span></button>
+          <button type="button" class="cx-prompt" data-prompt="每天上午九点检查合同到期日，提前三个自然月发邮件提醒我。"><span class="cx-prompt-copy"><strong>条件触发</strong><small>例如在合同到期前三个月提醒</small></span></button>
+        </div>
+        {% else %}<span class="cx-welcome-kicker">自动采集 · 定时更新</span>
         <h2>你好，我是 EnGenie</h2>
         <p>发来数据页面或接口地址，告诉我要采集什么、多久更新一次。<br>我会先试采并展示结果，等你确认后再启动自动更新。</p>
         <div class="cx-prompts">
           <button type="button" class="cx-prompt" data-prompt="打开上海迪士尼乐园官网的项目页，逐个进入详情，采集项目名称、今天的运营开始和结束时间，并计算持续时长（关闭时间−开启时间），每天早上8点更新。"><span class="cx-prompt-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 11h16m-12 5h3m2 0h3"/></svg></span><span class="cx-prompt-copy"><strong>每天更新开放时间</strong><small>采集项目名称、开放时间与持续时长</small></span><span class="cx-prompt-arrow" aria-hidden="true">↗</span></button>
           <button type="button" class="cx-prompt" data-prompt="这是一个设备状态接口：https://example.com/status 。采集设备编号、温度和报警明细，每小时更新。"><span class="cx-prompt-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5m5 5V5m5 11V8"/></svg></span><span class="cx-prompt-copy"><strong>定时同步设备状态</strong><small>保留设备编号、温度与报警明细</small></span><span class="cx-prompt-arrow" aria-hidden="true">↗</span></button>
-        </div>
+        </div>{% endif %}
       </div>
     </div>
     <div class="cx-composer">
       <form id="composerForm" class="cx-composer-box">
         {% csrf_token %}
-        <textarea id="connectorPrompt" rows="1" maxlength="10000" placeholder="告诉 EnGenie 要采集什么、多久更新一次…"></textarea>
+        <textarea id="connectorPrompt" rows="1" maxlength="10000" placeholder="{% if editing_tracker %}描述数据范围、投递时间或触发条件…{% else %}告诉 EnGenie 要采集什么、多久更新一次…{% endif %}"></textarea>
         <button type="submit" class="cx-send" id="connectorSend" aria-label="发送" title="发送" data-state="idle"><span class="cx-send-icon" aria-hidden="true"></span><span class="cx-sr-only">发送</span></button>
       </form>
       <p class="cx-hint" id="connectorHint">先查看样例，再确认启用 · Enter 发送，Shift+Enter 换行</p>
@@ -34,6 +51,6 @@
   </section>
 </div>
 <link rel="stylesheet" href="{% static 'css/feeds.css' %}?v=5-digest-delivery">
-<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=17-tool-icons">
+<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=tracker-delivery-time-3">
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script src="{% static 'js/tool_disclosure.js' %}?v=3-engenie-digest" defer></script><script src="{% static 'js/report_trigger.js' %}?v=1" defer></script><script src="{% static 'js/connector_reports.js' %}?v=12-credential-inputs" defer></script><script src="{% static 'js/connector.js' %}?v=20261117-basepath" defer></script>{% endblock %}
+{% block scripts %}{% if editing_tracker %}<script src="{% static 'js/tracker_delivery.js' %}?v=1" defer></script>{% endif %}<script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script src="{% static 'js/tool_disclosure.js' %}?v=4-record-time" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script><script src="{% static 'js/connector_reports.js' %}?v=12-credential-inputs" defer></script><script src="{% static 'js/connector.js' %}?v=tracker-delivery-time-3" defer></script>{% endblock %}

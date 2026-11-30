@@ -219,3 +219,66 @@ def remove_legacy_kb_defaults(messages):
             if text!=message.content:message=message.model_copy(update={'content':text})
         cleaned.append(message)
     return cleaned
+
+
+def remove_retired_catalog_tool(messages):
+    """续聊时移除旧目录工具的调用与回执，保留同批其他工具及用户文字。"""
+    from langchain_core.messages import AIMessage, FunctionMessage, ToolMessage
+
+    retired = "list_knowledge_bases"
+    old_guides = (
+        f"需要选库时调用 {retired}。", f"请用 {retired} 查看可选项。", f"请用{retired}查看可选项。",
+        f"请先用 {retired} 找到其下的文档库 slug，再用该 slug 调用本工具。",
+    )
+    cleaned = []
+    retired_ids = set()
+
+    def keep_call(call):
+        if not isinstance(call, dict):
+            return True
+        function = call.get("function")
+        nested_name = function.get("name") if isinstance(function, dict) else None
+        if retired not in (call.get("name"), nested_name):
+            return True
+        for key in ("id", "call_id"):
+            if call.get(key):
+                retired_ids.add(call[key])
+        return False
+
+    for message in messages:
+        if isinstance(message, AIMessage):
+            retired_ids.clear()
+            calls = [c for c in message.tool_calls if keep_call(c)]
+            invalid = [c for c in message.invalid_tool_calls if keep_call(c)]
+            extra = dict(message.additional_kwargs)
+            if isinstance(extra.get("tool_calls"), list):
+                extra["tool_calls"] = [c for c in extra["tool_calls"] if keep_call(c)]
+            if extra.get("function_call") and not keep_call(extra["function_call"]):
+                del extra["function_call"]
+            content = message.content
+            if isinstance(content, list):
+                content = [part for part in content if not isinstance(part, dict)
+                           or part.get("type") not in ("tool_use", "tool_call", "function_call")
+                           or keep_call(part)]
+            if (calls != message.tool_calls or invalid != message.invalid_tool_calls
+                    or extra != message.additional_kwargs or content != message.content):
+                if not extra.get("tool_calls"):
+                    extra.pop("tool_calls", None)
+                if not (content or calls or invalid or extra.get("tool_calls") or extra.get("function_call")):
+                    continue
+                message = message.model_copy(update={"tool_calls": calls, "invalid_tool_calls": invalid,
+                                                     "additional_kwargs": extra, "content": content})
+        elif isinstance(message, (ToolMessage, FunctionMessage)):
+            if message.name == retired or getattr(message, "tool_call_id", None) in retired_ids:
+                continue
+            # 旧检索工具的参数错误中也可能带有当时的选库指引。
+            text = message.content
+            if isinstance(text, str) and retired in text and text.startswith(("请明确提供", "知识库", "「")):
+                for guide in old_guides:
+                    if text.endswith(guide):
+                        message = message.model_copy(update={"content": text.removesuffix(guide) + "请从当前知识库清单选择来源。"})
+                        break
+        else:
+            retired_ids.clear()
+        cleaned.append(message)
+    return cleaned

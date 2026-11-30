@@ -25,9 +25,11 @@
   <div class="page-actions">
     {% if can_upload and not kb.table_query and not is_document_feed %}<a class="btn primary" id="addTrackerRecord" href="#uploadForm"{% if not tracker.enabled %} hidden{% endif %}>提交新记录</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
+    <a class="btn outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>
     {% if kb.is_folder %}<a class="btn outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">自动更新数据源</a>{% endif %}
+    {% if can_manage %}<a class="btn outline" id="trackerDeliveryEntry" href="{% url 'kb:tracker_delivery' kb.slug %}"{% if not tracker.enabled %} hidden{% endif %}>投递计划</a>{% endif %}
     {% if not kb.table_query %}{% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">配置 AI 提炼字段</a>{% elif kb.tracker.enabled %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}{% endif %}
-    {% if can_manage and kb.visibility == "shared" and not kb.parent_id %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">团队使用设置</a>{% endif %}
+    {% if can_manage_contributors %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
     {% if can_manage %}<button type="button" id="descEditBtn" class="btn outline">编辑知识库</button>{% endif %}
   </div>
 </header>
@@ -223,6 +225,7 @@
       document.dispatchEvent(new CustomEvent('fos:activefieldschange'));
       if (typeof data.tracker_enabled === 'boolean') {
         const enabled = data.tracker_enabled;
+        document.getElementById('trackerDeliveryEntry').hidden = !enabled;
         form.elements.tracker_enabled.defaultChecked = enabled;
         form.elements.tracker_enabled.checked = enabled;
         if (typeof data.record_options_html === 'string') setRecordUploadOptions(data.record_options_html);
@@ -775,5 +778,5 @@ async function poll() {
 if (pollCursor) schedulePoll(2000);
 </script>
 {% if show_tracker_data and can_manage %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>{% endif %}
-{% if show_tracker_data %}<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script><script src="{% static 'js/feed_kb_detail.js' %}?v=18-field-sources" defer></script>{% endif %}
+{% if show_tracker_data %}<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script><script src="{% static 'js/feed_kb_detail.js' %}?v=19-record-time" defer></script>{% endif %}
 {% endblock %}

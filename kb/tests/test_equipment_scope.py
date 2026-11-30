@@ -19,14 +19,13 @@ class EquipmentScopeTests(TestCase):
         self.folder.name='新设备';self.folder.save()
         self.assertEqual(_route_kb_by_question('新设备的频率',self.user),self.folder)
 
-    def tools(self):
+    def agent(self):
         with patch('langchain.agents.create_agent') as create, patch('kb.agent._get_llm'):
             _build_agent('dwarfs','thread',{},5,None,allowed_kb_slugs=['dwarfs','dwarfs-cn','dwarfs-en'])
-        return {tool.__name__:tool for tool in create.call_args.kwargs['tools']}
+        return {tool.__name__:tool for tool in create.call_args.kwargs['tools']}, create.call_args.kwargs['system_prompt']
 
     def test_all_tool_channels_reject_unrelated_library(self):
-        tools=self.tools()
-        listing=tools['list_knowledge_bases']()
+        tools, listing = self.agent()
         self.assertIn('dwarfs-cn',listing);self.assertIn('dwarfs-en',listing)
         self.assertNotIn('金马',listing)
         with patch('kb.retriever.search') as search,patch('kb.retriever.fetch_doc') as fetch:
@@ -37,7 +36,7 @@ class EquipmentScopeTests(TestCase):
             search.assert_not_called();fetch.assert_not_called()
 
     def test_folder_search_passes_only_its_children(self):
-        tools=self.tools()
+        tools, _ = self.agent()
         with patch('kb.retriever.search_folder',return_value=[]) as search:
             tools['kb_search']('检查',kb_slug=self.folder.slug)
             self.assertEqual(set(search.call_args.args[0]),{'dwarfs-cn','dwarfs-en'})

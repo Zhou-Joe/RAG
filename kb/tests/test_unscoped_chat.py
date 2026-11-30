@@ -42,9 +42,11 @@ class ExplicitRetrievalTargetTests(TestCase):
                      tools['kb_image_search']('query'),tools['kb_fetch_doc'](),
                      tools['tracker_preview'](),tools['tracker_lookup'](),
                      tools['kb_neighbor_chunk'](source='manual.pdf',anchor='anchor')]
-        for output in outputs:self.assertIn('kb_slug',output)
+        for output in outputs:
+            self.assertIn('kb_slug', output)
+            self.assertNotIn('list_knowledge_bases', output)
         for tool in (search,folder,fetch,graph,tracker):tool.assert_not_called()
-        self.assertIn(kb.name,tools['list_knowledge_bases']())
+        self.assertIn(kb.name, create.call_args.kwargs['system_prompt'])
 
 
 class UnscopedConversationTests(TransactionTestCase):
@@ -82,6 +84,46 @@ class UnscopedConversationTests(TransactionTestCase):
         self.assertEqual(self.client.post(reverse('kb:conv_stop',args=[conv.thread_id])).status_code,200)
         self.assertEqual(self.client.post(reverse('kb:conv_delete',args=[conv.thread_id]),HTTP_X_REQUESTED_WITH='XMLHttpRequest').status_code,200)
         self.assertFalse(Conversation.objects.filter(pk=conv.pk).exists())
+
+    def test_followup_drops_old_catalog_calls_and_results_but_keeps_parallel_tools(self):
+        retired = "list_knowledge_bases"
+        prior = [
+            HumanMessage(content="Which sources are available?"),
+            AIMessage(content="", tool_calls=[{"name": retired, "args": {}, "id": "old-only"}]),
+            ToolMessage(content="OUTDATED_LIBRARY", tool_call_id="old-only"),
+            AIMessage(content="Checking the manual.", tool_calls=[
+                {"name": retired, "args": {}, "id": "old"},
+                {"name": "kb_search", "args": {"kb_slug": "manual", "query": "pump"}, "id": "search"},
+            ], additional_kwargs={"tool_calls": [
+                {"id": "old", "type": "function", "function": {"name": retired, "arguments": "{}"}},
+                {"id": "search", "type": "function", "function": {"name": "kb_search", "arguments": "{}"}},
+            ]}),
+            ToolMessage(content="OUTDATED_LIBRARY", name=retired, tool_call_id="old"),
+            ToolMessage(content="Retained search results.", name="kb_search", tool_call_id="search"),
+            AIMessage(content="", tool_calls=[
+                {"name": "kb_fetch_doc", "args": {"kb_slug": "missing"}, "id": "old-only"},
+            ]),
+            ToolMessage(content=f"知识库「missing」不存在，请用 {retired} 查看可选项。", tool_call_id="old-only"),
+            AIMessage(content="Earlier answer."),
+        ]
+        conv = Conversation.objects.create(user=self.user, thread_id="old-catalog",
+                                          agent_context={"version": 1, "messages": messages_to_dict(prior)})
+        model = ConversationModel(responses=[AIMessage(content="Continuing normally.")])
+        with patch("kb.agent._get_llm", return_value=model), patch("kb.config.llm_settings", return_value={"qa_enhance": False}):
+            self.ask("Continue.", thread=conv.thread_id)
+        self.assertEqual(len(model.seen), 1)
+        conv.refresh_from_db()
+        for transcript in (messages_to_dict(model.seen[0]), conv.agent_context["messages"]):
+            text = str(transcript)
+            self.assertNotIn(retired, text)
+            self.assertNotIn("OUTDATED_LIBRARY", text)
+            self.assertIn("Retained search results.", text)
+            self.assertIn("知识库「missing」不存在", text)
+            self.assertIn("Earlier answer.", text)
+            calls = [call["id"] for msg in transcript for call in msg["data"].get("tool_calls", [])]
+            results = [msg["data"]["tool_call_id"] for msg in transcript if msg["type"] == "tool"]
+            self.assertEqual(calls, ["search", "old-only"])
+            self.assertEqual(results, calls)
 
     def test_existing_kbs_and_old_client_parameter_cannot_assign_a_default(self):
         public=KnowledgeBase.objects.create(name='Public',slug='public-kb')

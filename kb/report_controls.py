@@ -6,12 +6,15 @@ from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from . import access,feed_reports as reports
 from .feed_cron import CronSchedule
-from .models import ConnectorDraft,FeedReportPlan
+from .models import ConnectorDraft
+from .report_sources import TrackerReportSource, report_plan
 
 
 def selection(plan):
     saved=plan.spec.get('delivery')
     if isinstance(saved,dict) and saved.get('kind') in ('email','teams'):return saved
+    if plan.tracker_id:
+        return {}
     # Legacy approvals did not persist their channel in the plan. Recover only
     # from an exactly matching approved definition, never from a report title.
     keys=('kind','title','columns','range','filters','group_by','aggregates','schedule','trigger','digest','teams_card')
@@ -23,10 +26,11 @@ def selection(plan):
 
 
 def state(feed,user):
-    plan=FeedReportPlan.objects.filter(feed=feed).first()
+    plan=report_plan(feed)
     result=reports.summary(feed,selection(plan) if plan and plan.spec.get('kind')=='report' else None)
     result.update(has_report=bool(plan and plan.spec.get('kind')=='report' and plan.spec.get('columns')),
-        can_edit=access.can_edit_feed(user,feed),control_url=reverse('kb:report_schedule_control',args=[feed.pk]))
+        can_edit=access.can_edit_feed(user,feed),control_url=(reverse('kb:tracker_delivery_action',args=[feed.kb.slug, plan.pk])
+            if isinstance(feed, TrackerReportSource) else reverse('kb:report_schedule_control',args=[feed.pk])))
     if plan:result['schedule']={'mode':plan.schedule_mode,'cron':plan.cron,'timezone':plan.timezone}
     return result
 
@@ -49,7 +53,7 @@ def change(user,feed,data):
     if not isinstance(data,dict):raise ValueError('报告计划格式无效。')
     action=data.get('action')
     if action not in ('pause','resume','update_schedule','update_digest'):raise ValueError('不支持的报告计划操作。')
-    plan=FeedReportPlan.objects.select_for_update().filter(feed=feed).first()
+    plan=report_plan(feed,lock=True)
     if not plan:raise ValueError('请先通过 EnGenie 创建并确认报告。')
     before=(plan.spec,plan.schedule_mode,plan.cron,plan.timezone,plan.enabled,plan.next_run_at)
     digest_supplied='digest' in data
@@ -73,7 +77,10 @@ def change(user,feed,data):
         if plan.spec.get('trigger') and schedule['mode']=='after_collection':raise ValueError('条件触发报告需使用独立的检查频率或按需检查。')
         if action=='resume' and schedule['mode']=='manual':raise ValueError('当前仅按需发送，请先设置定时频率。')
         enabled=(True if action=='resume' else plan.enabled) and schedule['mode']!='manual'
-        if enabled:require_ready(plan,chosen,digest if digest_supplied else None)
+        if enabled:
+            if isinstance(feed, TrackerReportSource):
+                reports.validate_report_visibility(feed, plan.spec)
+            require_ready(plan,chosen,digest if digest_supplied else None)
         plan.spec={**plan.spec,'schedule':schedule,**({'delivery':chosen} if chosen else {})}
         plan.schedule_mode=schedule['mode'];plan.cron=schedule.get('cron','');plan.timezone=schedule['timezone']
         if not enabled or plan.schedule_mode!='cron':plan.next_run_at=None

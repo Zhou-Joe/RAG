@@ -27,6 +27,7 @@
   <div class="field"><label for="feedKbName">知识库名称</label><input id="feedKbName" name="kb_name" required maxlength="100" placeholder="例如：设备每日运行报告"><small>名称同时用于数据源和 M365 报告计划；修改后自动同步。</small></div>
   <div class="field"><label>接入方式</label><select name="mode"><option value="pull">定时拉取 API</option><option value="push">外部脚本推送</option></select></div>
   <div class="field"><label for="feedWriteMode">数据写入方式</label><select id="feedWriteMode" name="write_mode"><option value="append">追加新记录，保留全部历史（推荐）</option><option value="upsert">按相同 ID 覆盖当前记录</option></select><small>追加适合运营时间、价格、指标及同比分析，每次采集都保留快照；切换方式不会清除已有历史。</small></div>
+  <div class="field" id="feedTimestampEditor" hidden><label>记录时间</label><span id="feedTimestampField"></span><a class="btn sm outline" id="feedTimestampLink">用 EnGenie 调整时间戳</a></div>
   <div class="feed-pull-fields">
     <div class="field"><label id="feedUrlLabel">标准数据 API 地址</label><input name="url" type="url" placeholder="https://example.com/reports/feed"></div>
     <p class="dialog-hint" id="feedSourceHint">API 返回 fos-rag-feed/v1 JSON。网页或其他接口格式可通过 EnGenie 创建自动采集任务。</p>
@@ -81,4 +82,4 @@
 <dialog class="fos-dialog feed-dialog" id="feedToken"><h2>脚本推送接入</h2><p>此令牌只显示一次；生成后旧令牌立即失效。</p><label>推送地址<input id="feedIngestUrl" readonly></label><label>Bearer 令牌<textarea id="feedTokenValue" readonly rows="2"></textarea></label><p>将令牌放入脚本运行环境，按接入包示例调用。暂停数据源或轮换令牌可停用旧接入。</p><button type="button" class="btn outline" data-close="feedToken">已保存，关闭</button></dialog>
 <link rel="stylesheet" href="{% static 'css/feeds.css' %}?v=6-credential-profiles">
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/feed_auth.js' %}?v=2-credential-profiles" defer></script><script src="{% static 'js/report_trigger.js' %}?v=1" defer></script><script src="{% static 'js/feed_report_controls.js' %}?v=5-digest-presentation" defer></script><script src="{% static 'js/feeds.js' %}?v=20261117-basepath" defer></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/feed_auth.js' %}?v=2-credential-profiles" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script><script src="{% static 'js/feed_report_controls.js' %}?v=6-digest-condition" defer></script><script src="{% static 'js/feeds.js' %}?v=20261130-record-time" defer></script>{% endblock %}

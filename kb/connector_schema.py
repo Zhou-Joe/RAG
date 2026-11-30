@@ -125,6 +125,10 @@ def model_tools(tools):
             report_props=props['report'].setdefault('properties', {})
             report_props['title']={'type':'string','minLength':1,'maxLength':120,
                 'description':'Concise, purpose-specific email subject / Teams heading, independent of the KB name. Infer it from the delivery request unless the user supplies a title.'}
+            report_props['trigger'] = {'type': 'object', 'properties': {
+                'condition': {'type': 'object', 'description': 'Field/row_count rule, AND/OR group, or a single {"digest":"user-authored send condition"} for an EnGenie Digest decision over the complete selected output at check time.'},
+                'notify': {'enum': ['on_enter', 'every_match']}, 'match': {'enum': ['any', 'all']},
+                'cooldown_minutes': {'type': 'integer', 'minimum': 0, 'maximum': 525600}}}
             report_props['teams_card']={'type':'object','additionalProperties':False,'required':['fields'],
                 'properties':{'fields':{'type':'array','minItems':1,'maxItems':3,'uniqueItems':True,
                     'items':{'type':'string'},'description':'Select up to three final output columns. The system comma-joins every matching item in row order. Use report aggregates first for statistical requests.'}}}

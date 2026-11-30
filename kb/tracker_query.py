@@ -13,6 +13,7 @@ from django.db.models.functions import Cast, Substr
 
 from .models import KbTracker, KnowledgeBase, TrackerItem, TrackerRow
 from .active_fields import visible_fields
+from .feed_timestamps import mapped_time, record_time
 
 RESPONSE_CHARS = 24000
 TURN_CHARS = 240000
@@ -204,12 +205,12 @@ class TrackerQuery:
         result = {'kind': 'tracker_preview', 'total_tables': len(tables), 'tables': [], 'next_offset': None,
                   'notice': '样例仅帮助理解字段，不代表全量数据。正式查询请使用 tracker_lookup；默认只查已完成记录。'}
         for table in tables[offset:offset+3]:
-            rows = self._rows([table])
-            stats = rows.aggregate(total=Count('pk'), completed=Count('pk', filter=Q(status='done')),
-                                   data_from=Min('updated_at', filter=Q(status='done')),
-                                   data_to=Max('updated_at', filter=Q(status='done')))
-            sample = list(rows.filter(status='done').order_by('-updated_at', '-pk').values('id', 'values')[:2])
             labels = visible_fields(table.kb, table)
+            rows = self._rows([table]).annotate(record_at=record_time(mapped_time(labels)))
+            stats = rows.aggregate(total=Count('pk'), completed=Count('pk', filter=Q(status='done')),
+                                   data_from=Min('record_at', filter=Q(status='done')),
+                                   data_to=Max('record_at', filter=Q(status='done')))
+            sample = list(rows.filter(status='done').order_by(F('record_at').desc(nulls_last=True), '-pk').values('id', 'values')[:2])
             fields = [{'label': label} for label in labels[field_offset:field_offset+40]]
             info = {'kb_slug': table.kb.slug, 'name': table.kb.name, 'enabled': table.enabled,
                     'query_mode': 'table' if table.kb.table_query else 'tracker',
@@ -276,14 +277,17 @@ class TrackerQuery:
         if not tables:
             raise ValueError('范围内没有追踪表，请先调用 tracker_preview。')
         from .tracker_items import item_name_expression
-        rows = self._rows(tables).annotate(record_title=item_name_expression())
+        mapped = Q(pk__in=[])
+        for table_id, fields in table_fields.items():
+            mapped |= Q(tracker_id=table_id) & mapped_time(fields)
+        rows = self._rows(tables).annotate(record_title=item_name_expression(), record_at=record_time(mapped))
         if status != 'all':
             rows = rows.filter(status=status)
         aliases = {}
 
         def expression(field, kind='text'):
             nonlocal rows
-            metadata = {'$row_id':'id', '$source_id':'external_id', '$updated_at':'updated_at',
+            metadata = {'$row_id':'id', '$source_id':'external_id', '$updated_at':'updated_at', '$record_time':'record_at',
                         '$status':'status', '$document_name':'record_title',
                         '$source_sheet':'source_sheet', '$source_row':'source_row'}
             if not isinstance(field,str) or field not in labels and field not in metadata:
@@ -390,17 +394,20 @@ class TrackerQuery:
                 raise ValueError('排序使用 field、type 和 direction（asc/desc）。')
             alias = expression(rule.get('field'), rule.get('type','text'))
             ordering.append(F(alias).desc(nulls_last=True) if rule.get('direction')=='desc' else F(alias).asc(nulls_last=True))
-        rows = rows.order_by(*(ordering or ['-updated_at']), '-pk')
+        rows = rows.order_by(*(ordering or [F('record_at').desc(nulls_last=True)]), '-pk')
         result = {'kind':'tracker_rows', 'applied_query':applied, 'total_matched':total, 'columns':columns, 'unselected_columns':len(set(labels)-set(columns)),
                   'offset':offset, 'rows':[], 'has_more':False, 'next_offset':None,
                   'notice':'只返回本页；truncated 标记表示单元格省略，不能据此声称拿到完整内容。待确认记录不是已批准事实。'}
-        for row in rows.values('id','tracker_id','tracker__kb__slug','status','updated_at','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
+        for row in rows.values('id','tracker_id','tracker__kb__slug','status','updated_at','record_at','event_time_text','event_time_rule','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
             record = {'row_id':row['id'], 'kb_slug':row['tracker__kb__slug'], 'status':row['status'],
                       'updated_at':row['updated_at'].isoformat(), 'source_id':cell(row['external_id'],200),
                       'document_name':cell(row['record_title'] or '',200),
                       'source_sheet':row['source_sheet'], 'source_row':row['source_row'],
                       'values':{column:cell(row['values'].get(column), cell_chars) for column in columns
                                 if column in table_fields[row['tracker_id']]}}
+            if row['event_time_text'] is not None and row['event_time_rule'].get('field') in table_fields[row['tracker_id']]:
+                record['record_time'] = row['event_time_text']
+                record['record_at'] = row['record_at'].isoformat() if row['record_at'] else None
             if len(encode({**result, 'rows':result['rows']+[record]}))>data_cap-300:
                 break
             result['rows'].append(record)

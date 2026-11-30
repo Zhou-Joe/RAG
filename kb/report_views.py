@@ -10,6 +10,7 @@ from django.views.decorators.http import require_GET,require_POST
 from .models import ConnectorDraft,FeedReportDelivery,KnowledgeFeed
 from . import access
 from . import feed_reports as reports
+from .report_sources import plan_source, report_plan, scope_accessible
 
 @login_required
 @require_POST
@@ -47,7 +48,9 @@ def test_send(request,job_id):
         feed=reports.source_feed(job);access.require_feed_builder(request.user,feed);reports.remember_request_site(request.user,feed,request);data=json.loads(request.body or '{}')
         key=data.get('request_key')
         if not isinstance(key,str) or not 8<=len(key)<=100:raise ValueError('请使用有效的发送请求编号。')
-        delivery=reports.send(feed.report_plan,spec=job.spec,selection=reports.delivery_selection(job),request_key='test:'+str(job.pk)+':'+key)
+        plan=report_plan(feed)
+        if plan is None:raise ValueError('请先配置投递方式。')
+        delivery=reports.send(plan,spec=job.spec,selection=reports.delivery_selection(job),request_key='test:'+str(job.pk)+':'+key)
         skipped = delivery.status == 'skipped'
         return JsonResponse({'ok':delivery.status in ('accepted', 'skipped'),'status':delivery.status,'error':delivery.error,
             'message':'当前数据未满足触发条件，本次未发送。' if skipped else '工作流已接收请求，请检查邮件/Teams及工作流运行记录。'},
@@ -82,10 +85,13 @@ def preview_download(request,job_id):
 def public_download(request,token):
     try:
         data=signing.loads(token,salt='feed-report',max_age=7*24*3600)
-        delivery=FeedReportDelivery.objects.select_related('plan__feed__kb','plan__created_by').get(pk=data['id'])
+        delivery=FeedReportDelivery.objects.select_related('plan__feed__kb','plan__tracker__kb','plan__created_by').get(pk=data['id'])
         if not secrets.compare_digest(delivery.token_digest,hashlib.sha256(token.encode()).hexdigest()) or not delivery.expires_at or delivery.expires_at<=timezone.now():raise ValueError()
-        reports.require_feed(delivery.plan.created_by,delivery.plan.feed)
-        if access.root_kb(delivery.plan.feed.kb).visibility=='individual' and not access.kb_accessible(request.user,delivery.plan.feed.kb):raise ValueError()
+        source=plan_source(delivery.plan)
+        reports.require_feed(delivery.plan.created_by, source)
+        if delivery.plan.tracker_id and not scope_accessible(source, delivery.tracker_scope, public_viewer=request.user, download=True):
+            raise ValueError()
+        if (source.kb.visibility == 'individual' or access.root_kb(source.kb).visibility=='individual') and not access.kb_accessible(request.user,source.kb):raise ValueError()
         if request.GET.get('format')=='html':
             if not delivery.html_content:raise ValueError()
             response=HttpResponse(bytes(delivery.html_content),content_type='text/html; charset=utf-8')

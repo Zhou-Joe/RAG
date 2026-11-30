@@ -1,31 +1,21 @@
 {% extends "kb/_base.html" %}
-{% block title %}{{ kb.name }} · 团队使用设置{% endblock %}
+{% block title %}{{ kb.name }} · 管理贡献者{% endblock %}
 {% block content %}
 <header class="page-head"><div>
   <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
-  <h1>团队使用设置</h1>
+  <h1>管理贡献者</h1>
 </div></header>
 <style>
-.team-settings{max-width:780px;display:grid;gap:24px}.team-settings section{padding:20px;border:1px solid var(--rule);border-radius:12px;background:var(--surface)}
-.team-settings h2{margin:0 0 8px}.team-settings p{color:var(--dim);margin:0 0 14px}.team-settings label{display:grid;gap:4px}.team-settings .feature{display:flex;align-items:center;gap:8px}
-.team-settings fieldset{margin:16px 0;padding:14px;border:1px solid var(--rule);border-radius:8px;display:grid;gap:10px}.team-settings legend{padding:0 6px}
-.team-settings select,.team-settings textarea,.team-settings input[type=text]{width:100%;padding:8px}.team-member{display:flex;gap:12px;align-items:center;margin:8px 0}.team-member select{flex:1;min-width:0}
+.team-settings{max-width:780px;padding:20px;border:1px solid var(--rule);border-radius:12px;background:var(--surface)}
+.team-settings p{color:var(--dim);margin:0 0 14px}.team-member{display:flex;gap:12px;align-items:center;margin:8px 0}.team-member select{flex:1;min-width:0;padding:8px}
 </style>
 <div class="team-settings">
 {% if error %}<div role="alert">{{ error }}</div>{% endif %}
-{% if accepts_uploads %}<section><h2>贡献者</h2><p>贡献者可以上传文件和提交新记录。管理员维护已有记录和知识库配置。</p>
+{% if accepts_uploads %}<p>贡献者可以上传文件和提交新记录。只有知识库所有者可以添加或移除贡献者。</p>{% endif %}
 {% for member in contributors %}<form method="post" class="team-member">{% csrf_token %}<span translate="no">{{ member.username }}</span>
 <input type="hidden" name="member" value="{{ member.pk }}"><button class="btn sm outline" name="action" value="revoke">移除贡献者</button></form>{% endfor %}
-<form class="team-member" method="post">{% csrf_token %}
+{% if accepts_uploads %}<form class="team-member" method="post">{% csrf_token %}
 <select name="member" required aria-label="选择团队成员"><option value="">选择团队成员</option>{% for member in candidates %}<option value="{{ member.pk }}" translate="no">{{ member.get_full_name }} {{ member.username }}</option>{% endfor %}</select>
-<button class="btn outline" name="action" value="grant">添加贡献者</button></form></section>{% endif %}
-<section><h2>团队首页</h2><form method="post">{% csrf_token %}
-<label class="feature"><input type="checkbox" name="featured" {% if featured %}checked{% endif %}>在团队首页置顶</label>
-<p>成员点击问题可直接查看原文。来源更新后，已失效的摘录会自动隐藏。</p>
-{% for slot in slots %}<fieldset><legend>常用问题 {{ slot.position }}</legend>
-<label>问题<input type="text" maxlength="300" name="question_{{ slot.position }}" value="{{ slot.question }}"></label>
-<label>来源文档<select name="document_{{ slot.position }}"><option value="">选择来源文档</option>{% for doc in documents %}<option value="{{ doc.pk }}" {% if doc.pk|stringformat:"s" == slot.document %}selected{% endif %} translate="no">{{ doc.original_name }}</option>{% endfor %}</select></label>
-<label>原文摘录<textarea name="excerpt_{{ slot.position }}" maxlength="160" rows="2">{{ slot.excerpt }}</textarea></label>
-</fieldset>{% endfor %}
-<button class="btn primary" name="action" value="starters">保存首页设置</button></form></section></div>
+<button class="btn outline" name="action" value="grant">添加贡献者</button></form>{% endif %}
+</div>
 {% endblock %}

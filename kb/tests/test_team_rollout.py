@@ -17,9 +17,9 @@ from django.test import AsyncClient, TestCase, TransactionTestCase, override_set
 from django.urls import reverse
 from django.utils import timezone
 
-from accounts.models import assign_departments
+from accounts.models import Role, assign_departments
 from kb import answer_tasks
-from kb.models import Document, KnowledgeBase, KbTracker, LibraryStarter, Message, SiteConfig, SourceVisitDay, TrackerRow
+from kb.models import Document, KnowledgeBase, KnowledgeFeed, KbTracker, Message, SiteConfig, SourceVisitDay, TrackerRow
 
 
 class SharedTeamTests(TestCase):
@@ -81,29 +81,133 @@ class SharedTeamTests(TestCase):
         self.assertEqual(self.client.get(reverse("kb:desktop_libraries")).json()["libraries"], [])
         self.assertEqual(self.client.post(url).status_code, 403)
 
-    def test_home_questions_require_access_and_current_source_text(self):
+    def test_settings_only_manage_contributors(self):
+        self.kb.contributors.add(self.member)
+        page = self.client.get(self.team)
+        self.assertContains(page, "移除贡献者")
+        self.assertNotContains(page, 'name="featured"')
+        self.assertNotContains(page, 'name="question_1"')
+        self.assertNotContains(page, 'value="starters"')
+        self.assertEqual(self.client.post(self.team, {"action": "starters", "featured": "on"}).status_code, 400)
+        self.assertTrue(self.kb.contributors.filter(pk=self.member.pk).exists())
+        self.client.force_login(self.member)
+        self.assertNotContains(self.client.get("/"), self.detail)
+
+    def test_nonowners_cannot_change_their_own_or_another_members_grant(self):
+        users = get_user_model().objects
+        peer = users.create_user("quality-peer")
+        manager = users.create_user("quality-manager")
+        site_admin = users.create_user("site-admin", is_staff=True, is_superuser=True)
+        for user in (peer, self.other):
+            assign_departments(user, ["Quality"], primary="Quality")
+        assign_departments(manager, ["Quality"], primary="Quality", roles={"Quality": Role.DEPT_ADMIN})
+        self.kb.contributors.add(self.member, peer, manager)
+        expected = {self.member.pk, peer.pk, manager.pk}
+
+        for user in (self.member, self.other, manager, site_admin):
+            with self.subTest(user=user.username):
+                self.client.force_login(user)
+                self.assertNotContains(self.client.get(self.detail), self.team)
+                self.assertEqual(self.client.get(self.team).status_code, 404)
+                for action, target in (("grant", user), ("revoke", user), ("grant", self.other), ("revoke", peer)):
+                    response = self.client.post(self.team, {"action": action, "member": target.pk})
+                    self.assertEqual(response.status_code, 404)
+                self.assertEqual(set(self.kb.contributors.values_list("pk", flat=True)), expected)
+
+    def test_owner_must_still_have_access_to_a_shared_root(self):
+        self.owner.is_staff = False
+        self.owner.save(update_fields=["is_staff"])
+        assign_departments(self.owner, ["Quality"], primary="Quality")
+        self.assertContains(self.client.get(self.detail), self.team)
+        self.assertRedirects(self.client.post(self.team, {"action": "grant", "member": self.member.pk}), self.team)
+
+        for slug, scope in (("owned-child", {"parent": self.kb}), ("owned-private", {"visibility": "individual"})):
+            library = KnowledgeBase.objects.create(name=slug, slug=slug, created_by=self.owner, **scope)
+            url = reverse("kb:team_settings", args=[library.slug])
+            self.assertEqual(self.client.get(url).status_code, 404)
+        assign_departments(self.owner, ["Other"], primary="Other")
+        self.assertEqual(self.client.post(self.team, {"action": "revoke", "member": self.member.pk}).status_code, 404)
+        self.assertTrue(self.kb.contributors.filter(pk=self.member.pk).exists())
+
+    def test_changing_library_metadata_in_django_admin_preserves_the_owners_grants(self):
+        admin = get_user_model().objects.create_user("site-editor", is_staff=True, is_superuser=True)
+        self.client.force_login(admin)
+        self.kb.contributors.add(self.member)
+        private_folder = KnowledgeBase.objects.create(
+            name="Private folder", slug="site-admin-private", created_by=admin, visibility="individual", is_folder=True,
+        )
+        url = reverse("admin:kb_knowledgebase_change", args=[self.kb.pk])
+        page = self.client.get(url)
+        self.assertNotContains(page, 'name="contributors"')
+        self.assertNotContains(page, self.team)
+        admin_fields = page.context["adminform"].form.fields
+        self.assertTrue(admin_fields["visibility"].disabled)
+        self.assertFalse(admin_fields["parent"].queryset.filter(pk=private_folder.pk).exists())
+        fields = {
+            "name": "Updated inspection", "slug": self.kb.slug, "department": "Quality", "is_folder": "on",
+            "category": "manual", "description_state": "waiting", "visibility": "individual",
+            "doc_count": 0, "chunk_count": 0, "contributors": [admin.pk],
+        }
+        self.assertEqual(self.client.post(url, fields).status_code, 302)
+        self.kb.refresh_from_db()
+        self.assertEqual(self.kb.name, fields["name"])
+        self.assertEqual(self.kb.visibility, "shared")
+        self.assertEqual(list(self.kb.contributors.all()), [self.member])
+
+        owned = KnowledgeBase.objects.create(name="Owned by admin", slug="owned-by-admin", created_by=admin)
+        page = self.client.get(reverse("admin:kb_knowledgebase_change", args=[owned.pk]))
+        self.assertContains(page, reverse("kb:team_settings", args=[owned.slug]))
+        self.assertNotContains(page, 'name="contributors"')
+
+    def test_grant_submission_rechecks_current_ownership(self):
+        self.assertContains(self.client.get(self.team), "添加贡献者")
+        self.kb.contributors.add(self.other)
+        self.kb.created_by = self.member
+        self.kb.save(update_fields=["created_by"])
+        revoke = {"action": "revoke", "member": self.other.pk}
+        self.assertEqual(self.client.post(self.team, revoke).status_code, 404)
+        self.client.force_login(self.member)
+        self.assertContains(self.client.get(self.team), "移除贡献者")
+        self.kb.created_by = None
+        self.kb.save(update_fields=["created_by"])
+        self.assertEqual(self.client.post(self.team, revoke).status_code, 404)
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.post(self.team, revoke).status_code, 404)
+        self.assertTrue(self.kb.contributors.filter(pk=self.other.pk).exists())
+
+    def test_existing_contributor_can_be_revoked_after_switch_to_automatic_records(self):
+        self.kb.contributors.add(self.member)
+        self.kb.category = "business"
+        self.kb.save(update_fields=["category"])
+        KnowledgeFeed.objects.create(kb=self.kb, name="Inspection feed", mode="push")
+        nonowner = get_user_model().objects.create_user("feed-manager", is_staff=True)
+        self.client.force_login(nonowner)
+        self.assertNotContains(self.client.get(self.detail), self.team)
+        self.assertEqual(self.client.post(self.team, {"action": "revoke", "member": self.member.pk}).status_code, 404)
+        self.client.force_login(self.owner)
+        self.assertContains(self.client.get(self.detail), self.team)
+        settings = self.client.get(self.team)
+        self.assertNotContains(settings, "添加贡献者")
+        self.assertContains(settings, "移除贡献者")
+        self.assertEqual(self.client.post(self.team, {"action": "grant", "member": self.member.pk}).status_code, 400)
+        self.assertEqual(self.client.post(self.team, {"action": "revoke", "member": self.member.pk}).status_code, 302)
+        self.assertFalse(self.kb.contributors.exists())
+        self.assertNotContains(self.client.get(self.detail), self.team)
+        self.assertRedirects(self.client.get(self.team), self.detail)
+
+    def test_shared_source_visits_still_require_access_to_the_document(self):
         child = KnowledgeBase.objects.create(name="Manual", slug="manual", department="Quality", parent=self.kb)
         doc = Document.objects.create(kb=child, original_name="Manual.txt", file_type="txt", status="completed",
                                       md_content="Inspect every 30 days.",html_content="<p>Inspect every 30 days.</p>")
-        payload = {"action":"starters","featured":"on","question_1":"How often is inspection due?",
-                   "document_1":str(doc.pk),"excerpt_1":"every 30 days"}
-        self.assertEqual(self.client.post(self.team, {**payload, "excerpt_1":"every 31 days"}).status_code, 400)
-        self.assertEqual(self.client.post(self.team, payload).status_code, 302)
         self.client.force_login(self.member)
         link = reverse("kb:document_html", args=[doc.pk]) + "?h=every%2030%20days"
-        self.assertContains(self.client.get("/"), link)
         self.assertContains(self.client.get(link), "every 30 days")
         self.assertEqual(SourceVisitDay.objects.filter(user=self.member).count(), 1)
         self.client.force_login(self.other)
-        self.assertNotContains(self.client.get("/"), payload["question_1"])
         self.assertEqual(self.client.get(link).status_code, 404)
         self.client.force_login(self.member)
-        Document.objects.filter(pk=doc.pk).update(md_content="Now inspect weekly.")
-        self.assertNotContains(self.client.get("/"), payload["question_1"])
-        Document.objects.filter(pk=doc.pk).update(md_content=doc.md_content)
         KnowledgeBase.objects.filter(pk=child.pk).update(department="Restricted")
-        self.assertNotContains(self.client.get("/"), payload["question_1"])
-        self.assertTrue(LibraryStarter.objects.filter(kb=self.kb).exists())
+        self.assertEqual(self.client.get(link).status_code, 404)
 
     @override_settings(LLM_MAX_CONCURRENT_ANSWERS=2)
     def test_admin_presets_and_personal_routes_use_the_effective_endpoint_limit(self):

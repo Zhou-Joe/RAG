@@ -99,7 +99,7 @@ def resolve_auth(user, url, *, authentication=_UNSET, credential=_UNSET, header_
 # ---------------------------------------------------------------- 生成任务
 
 def create_draft(*, user, requirement, api_url="", authentication=_UNSET, credential=_UNSET,
-                 header_env=_UNSET, allow_private=True, sample=None, kb=None, created_via="web", conversation=False, response_language=None):
+                 header_env=_UNSET, allow_private=True, sample=None, kb=None, created_via="web", conversation=False, response_language=None, tracker_plan=None):
     """创建采集脚本生成任务并在后台启动，立即返回草稿（不等生成结果）。
 
     认证三种给法：结构化的 `authentication={'type':'bearer','token':…}`（API/CLI/对话，
@@ -117,6 +117,13 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
         validate_url(api_url, allow_fragment=True)
     if kb is not None and not access.can_manage_kb(user, kb):
         raise ValueError("没有该知识库的管理权限。")
+    if tracker_plan is not None:
+        from .report_sources import require_tracker_owner, TrackerReportSource
+        from .feed_reports import capture_feedback
+        require_tracker_owner(user, tracker_plan)
+        if kb != tracker_plan.tracker.kb:
+            raise ValueError("投递计划和知识库不匹配。")
+        requirement = capture_feedback(user, TrackerReportSource(tracker_plan), requirement)
     private = resolve_private(user, allow_private)
     credential, headers = resolve_auth(user, api_url, authentication=authentication,
                                        credential=credential, header_env=header_env)
@@ -132,11 +139,15 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
     with transaction.atomic():
         job = ConnectorDraft.objects.create(
             user=user, kb=kb, prompt=redact(requirement, secrets), api_url=api_url,
+            tracker_plan=tracker_plan, retain_context=tracker_plan is not None,
             credential=credential, header_env=headers, allow_private=private,
             sample=redact(sample, secrets), created_via=created_via,
             response_language=normalize_response_language(response_language))
         save_input_secrets(job, inputs)
-    start_async(job.pk)
+    if tracker_plan is None:
+        start_async(job.pk)
+    else:
+        transaction.on_commit(lambda: start_async(job.pk))
     return job
 
 
@@ -178,7 +189,7 @@ def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, h
             answers=question_answers, urls=[url, *declared_urls(job)])
         feedback = redact(feedback, (*secret_values(job), *secret_values(holder)))
         if job.status == "enabled":
-            if not job.feed_id:
+            if not job.feed_id and not job.tracker_plan_id:
                 raise ValueError("原数据源已被删除，请创建新任务。")
             if not ConnectorDraft.objects.filter(pk=job.pk, status="enabled").update(updated_at=timezone.now()):
                 raise ValueError("该对话上下文已清空，请重新打开数据源继续修改。")
@@ -186,7 +197,8 @@ def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, h
                                               feed__isnull=True).update(status="revised", updated_at=timezone.now()):
             raise ValueError("该预览已被更新或启用，请查看最新任务。")
         child = ConnectorDraft.objects.create(
-            user=user, kb=job.kb, parent=job, feedback=feedback, prompt=job.prompt, api_url=url,
+            user=user, kb=job.kb, parent=job, tracker_plan_id=job.tracker_plan_id,
+            feedback=feedback, prompt=job.prompt, api_url=url,
             header_env=headers, credential=credential, allow_private=private,
             sample=job.sample if url==job.api_url and credential==job.credential and headers==job.header_env else None,
             retain_context=job.retain_context or bool(job.feed_id), created_via=job.created_via,
@@ -215,10 +227,15 @@ def approve(*, user, job, write_mode=None, department=None, run_now=True, trigge
 
     selected_fields 只筛选正文字段，保留取数/计算依赖与系统生成的采集日期。
     """
+    if job.spec.get('kind') == 'timestamp':
+        from .feed_timestamps import approve as approve_timestamp
+        return approve_timestamp(job, user)
     with transaction.atomic():
         authorize(job)
         if job.user_id != user.pk:
             raise ValueError("原任务不属于当前账号。")
+        if job.tracker_plan_id:
+            raise ValueError("追踪表投递请通过报告预览确认。")
         if job.status == "enabled" and job.feed_id:
             return job.feed
         if job.status != "ready":

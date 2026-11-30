@@ -1,149 +1,426 @@
-/* 关联群是无向连通分量；用户关系说明只作选库线索。 */
+/* 已确认的库间关系。路径按当前账号收到的节点和边计算。 */
 export function connectedComponents(nodes, links) {
-  const neighbors=new Map(nodes.map(node=>[node.slug,new Set()]));
-  for(const link of links) {
-    if(link.left===link.right || !neighbors.has(link.left) || !neighbors.has(link.right))continue;
-    neighbors.get(link.left).add(link.right);neighbors.get(link.right).add(link.left);
+  const neighbors = new Map(nodes.map(node => [node.slug, new Set()]));
+  for (const {left, right} of links) {
+    if (left === right || !neighbors.has(left) || !neighbors.has(right)) continue;
+    neighbors.get(left).add(right);
+    neighbors.get(right).add(left);
   }
-  const seen=new Set(),components=[];
-  for(const node of nodes) {
-    if(seen.has(node.slug))continue;
-    const group=[],queue=[node.slug];seen.add(node.slug);
-    for(let index=0;index<queue.length;index++) {
-      const slug=queue[index];group.push(slug);
-      for(const neighbor of neighbors.get(slug))if(!seen.has(neighbor)){seen.add(neighbor);queue.push(neighbor);}
+  const seen = new Set(), groups = [];
+  for (const {slug} of nodes) {
+    if (seen.has(slug)) continue;
+    const group = [slug];
+    seen.add(slug);
+    for (let i = 0; i < group.length; i++) {
+      for (const neighbor of neighbors.get(group[i])) {
+        if (!seen.has(neighbor)) { seen.add(neighbor); group.push(neighbor); }
+      }
     }
-    components.push(group);
+    groups.push(group);
   }
-  return components;
+  return groups;
 }
 
-function element(tag,className,text) {
-  const node=document.createElement(tag);if(className)node.className=className;
-  if(text!==undefined)node.textContent=String(text);return node;
-}
-async function init(root) {
-  const {BubbleCanvas}=await import('./kb_connection_canvas.js?v=20261108-individual-4');
-  const get=id=>document.getElementById(id),panel=get('klClusterView'),dialog=get('klDialog'),form=get('klForm');
-  const left=get('klLeft'),right=get('klRight'),summary=get('klSummary'),error=get('klError'),save=get('klSave');
-  let state=null,pending=null,view='category';
-  const graph=new BubbleCanvas({host:get('klCanvas'),onConnect:(source,target)=>void openDialog(source,null,target),
-    onEdit:id=>void openDialog('',id)});
-  function toast(message,kind='info'){if(window.fosToast)window.fosToast(message,kind);}
-  async function request(body) {
-    const options={headers:{Accept:'application/json','X-Requested-With':'XMLHttpRequest'}};
-    if(body) {
-      options.method='POST';options.headers['Content-Type']='application/json';
-      options.headers['X-CSRFToken']=form.querySelector('[name=csrfmiddlewaretoken]').value;
-      options.body=JSON.stringify(body);
+export function shortestPath(nodes, links, types, start, end, directedOnly = false) {
+  const adjacent = new Map(nodes.map(node => [node.slug, []]));
+  if (!adjacent.has(start) || !adjacent.has(end)) return null;
+  for (const link of links) {
+    if (!adjacent.has(link.left) || !adjacent.has(link.right)) continue;
+    adjacent.get(link.left).push({from: link.left, to: link.right, link, reverse: false});
+    if (!directedOnly || !types[link.kind].directed) {
+      adjacent.get(link.right).push({from: link.right, to: link.left, link, reverse: true});
     }
-    const response=await fetch(root.dataset.url,options);
-    const data=await response.json().catch(()=>null);
-    if(!response.ok || !data?.ok)throw new Error(data?.message || (response.status===404 ? '关联不存在或没有管理权限，请重新选择。' : '读取知识库关联失败，请重试。'));
+  }
+  const visited = new Map([[start, null]]), queue = [start];
+  for (let i = 0; i < queue.length && !visited.has(end); i++) {
+    for (const step of adjacent.get(queue[i])) {
+      if (visited.has(step.to)) continue;
+      visited.set(step.to, step);
+      queue.push(step.to);
+    }
+  }
+  if (!visited.has(end)) return null;
+  const path = [];
+  for (let slug = end; slug !== start; slug = visited.get(slug).from) path.push(visited.get(slug));
+  return path.reverse();
+}
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function literal(text) {
+  const value = element('span', '', text);
+  value.translate = false;
+  return value;
+}
+function button(label, action, className = 'btn sm outline') {
+  const node = element('button', className, label);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+function fillSelect(select, nodes, empty) {
+  const previous = select.value;
+  select.replaceChildren();
+  if (empty) select.add(new Option(empty, ''));
+  for (const node of nodes) {
+    const option = new Option(node.name, node.slug);
+    option.translate = false;
+    select.add(option);
+  }
+  if (nodes.some(node => node.slug === previous)) select.value = previous;
+}
+
+async function init(root) {
+  const {BubbleCanvas} = await import('./kb_connection_canvas.js?v=20261130-atlas1');
+  const get = id => document.getElementById(id);
+  const focus = get('klFocus'), start = get('klStart'), end = get('klEnd'), route = get('klPath');
+  const dialog = get('klDialog'), form = get('klForm'), left = get('klLeft'), right = get('klRight');
+  const kind = get('klKind'), summary = get('klSummary'), error = get('klError');
+  let state, nodes, editable, inspectedState, inspectedSlug, edit = null, proposed = null, suggestionsVersion = 0, searchedPath = false;
+
+  const graph = new BubbleCanvas({host: get('klCanvas'), onSelect: inspect,
+    onConnect: (source, target) => openEditor(source, target),
+    onEdit: id => { const link = state.links.find(row => row.id === id); if (link?.can_edit) openEditor(link.left, link.right); },
+    onInspect: inspectEdge,
+    onClearPath: () => { searchedPath = false; route.replaceChildren(); },
+    onClearSearch: () => {
+      const search = get('klSearch');
+      if (search.value) { search.value = ''; paintFilter(); }
+    }
+  });
+
+  async function request(url, body) {
+    const options = {headers: {Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest'}};
+    if (body) {
+      options.method = 'POST';
+      options.headers['Content-Type'] = 'application/json';
+      options.headers['X-CSRFToken'] = form.elements.csrfmiddlewaretoken.value;
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(url, options);
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.ok) {
+      const failure = new Error(data?.message || '无法读取关联，请重试。');
+      failure.status = response.status;
+      throw failure;
+    }
     return data;
   }
-  function paint() {
-    if(!state)return;
-    const map=new Map(state.nodes.map(node=>[node.slug,node]));
-    const components=connectedComponents(state.nodes,state.links),groups=components.filter(group=>group.length>1);
-    const query=get('klSearch').value.trim().toLocaleLowerCase();
-    get('klCounts').textContent=`${state.nodes.length} 个知识库 · ${state.links.length} 条关联 · ${groups.length} 个关联群`;
-    graph.setData(state.nodes,state.links,components);
-    const matched=graph.setQuery(query),list=get('klLinkList');list.replaceChildren();
-    for(const link of state.links) {
-        const a=map.get(link.left),b=map.get(link.right);if(!a||!b)continue;
-        if(query&&!(a.name+' '+b.name+' '+link.summary).toLocaleLowerCase().includes(query))continue;
-        const row=element('div','kl-link-row'),edit=element('button','kl-link-edit');edit.type='button';edit.dataset.linkEdit=link.id;
-        edit.append(element('strong','',`${a.name} ↔ ${b.name}`),element('p',link.summary ? '' : 'kl-empty-note',link.summary||'未添加备注 · 点击补充'));
-        const remove=element('button','kl-delete','×');remove.type='button';remove.dataset.linkDelete=link.id;
-        remove.setAttribute('aria-label',`删除「${a.name}」与「${b.name}」的关联`);
-        row.append(edit,remove);list.append(row);
-    }
-    get('klRelationCount').textContent=`${list.children.length} 条关联`;
-    get('klRelationDetails').hidden=!state.links.length;
-    get('klStatus').textContent=!state.nodes.length ? '还没有知识库，创建后即可建立关联。' :
-      query ? matched ? `找到 ${matched} 个相关知识库，已在画布中高亮。` : '没有匹配的知识库或关系说明。' : '';
-  }
-  async function ensureState() {
-    if(state)return state;
-    if(!pending) {
-      get('klStatus').textContent='正在读取关联…';
-      pending=request().then(data=>{state=data;paint();return data;}).finally(()=>{pending=null;});
-    }
-    return pending;
-  }
-  async function setView(next) {
-    view=next;panel.hidden=view!=='cluster';
-    root.querySelectorAll('[data-bubble-only]').forEach(node=>node.hidden=view!=='cluster');
-    graph.setVisible(view==='cluster');
-    document.querySelectorAll('[data-kb-category]').forEach(node=>node.hidden=view==='cluster'||node.dataset.kbEmpty==='true');
-    root.querySelectorAll('[data-kb-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.kbView===view)));
-    try{sessionStorage.setItem('kb-manage-view',view);}catch{}
-    if(view==='cluster')try{await ensureState();}catch(exc){get('klStatus').textContent=exc.message;}
-  }
-  function balancePair(changed) {
-    if(left.value===right.value) {
-      const other=changed===left ? right : left;
-      other.value=[...other.options].find(option=>option.value!==changed.value)?.value || '';
-    }
-  }
-  function matchingLink(a,b) {return state?.links.find(link=>(link.left===a&&link.right===b)||(link.left===b&&link.right===a));}
-  function syncManualPair() {
-    const link=matchingLink(left.value,right.value);summary.value=link?.summary||'';
-    get('klDialogTitle').textContent=link ? '编辑关联备注' : '连接知识库';save.textContent=link ? '保存备注' : '保存关联';
-  }
-  async function openDialog(source='',linkId=null,target='') {
-    if(view!=='cluster')return;
-    try{await ensureState();}catch(exc){graph.clearDraft();toast(exc.message,'err');return;}
-    if(state.nodes.length<2){toast('至少需要两个知识库才能建立关联。');return;}
-    const link=linkId!==null ? state.links.find(item=>item.id===Number(linkId)) : target ? matchingLink(source,target) : null;
-    const fixed=!!target||!!link;
-    for(const select of [left,right]) {
-      select.replaceChildren(...state.nodes.map(node=>{const option=element('option','',node.name);option.value=node.slug;return option;}));
-      select.disabled=fixed;
-    }
-    left.value=link?.left || (state.nodes.some(node=>node.slug===source) ? source : state.nodes[0].slug);
-    right.value=link?.right || target || state.nodes.find(node=>node.slug!==left.value).slug;
-    summary.value=link?.summary || '';error.hidden=true;
-    get('klDialogTitle').textContent=link ? '编辑关联备注' : '连接知识库';save.textContent=link ? '保存备注' : '保存关联';
-    get('klPairFields').hidden=fixed;const preview=get('klPairPreview');preview.hidden=!fixed;preview.replaceChildren();
-    if(fixed){const names=new Map(state.nodes.map(item=>[item.slug,item.name]));preview.append(element('strong','',names.get(left.value)),element('span','','↔'),element('strong','',names.get(right.value)));}
-    else syncManualPair();
-    if(!dialog.open)dialog.showModal();
-    (matchMedia('(pointer:coarse)').matches ? save : summary).focus();
-  }
-  document.addEventListener('click',event=>{
-    const connect=event.target.closest('[data-kb-connect]');if(connect){void openDialog(connect.dataset.kbConnect);return;}
-    const edit=event.target.closest('[data-link-edit]');if(edit){void openDialog('',edit.dataset.linkEdit);return;}
-    const remove=event.target.closest('[data-link-delete]');
-    if(remove)void (async()=>{
-      const confirmed=window.fosConfirm ? await window.fosConfirm({title:'删除知识库关联',message:'删除后，EnGenie 将不再通过这条关系联想到另一知识库。知识库内容保留。',confirmText:'删除关联',danger:true}) : window.confirm('删除这条知识库关联？');
-      if(!confirmed)return;
-      remove.disabled=true;
-      try{state=await request({action:'delete',id:Number(remove.dataset.linkDelete)});paint();toast('关联已删除','ok');}
-      catch(exc){remove.disabled=false;toast(exc.message,'err');}
-    })();
-  });
-  root.querySelectorAll('[data-kb-view]').forEach(button=>button.addEventListener('click',()=>void setView(button.dataset.kbView)));
-  get('klSearch').addEventListener('input',paint);
-  get('klCancel').addEventListener('click',()=>dialog.close());
-  dialog.addEventListener('close',()=>graph.clearDraft());
-  left.addEventListener('change',()=>{balancePair(left);syncManualPair();});right.addEventListener('change',()=>{balancePair(right);syncManualPair();});
-  get('klZoomIn').addEventListener('click',()=>graph.zoomBy(1.2));get('klZoomOut').addEventListener('click',()=>graph.zoomBy(1/1.2));
-  get('klFit').addEventListener('click',()=>graph.fit());get('klArrange').addEventListener('click',()=>graph.arrange());
-  form.addEventListener('submit',async event=>{
-    event.preventDefault();error.hidden=true;
-    save.disabled=true;save.textContent='保存中…';
-    try {
-      state=await request({action:'save',left:left.value,right:right.value,summary:summary.value.trim()});
-      paint();dialog.close();toast('知识库关联已保存','ok');
-    }catch(exc){error.textContent=exc.message;error.hidden=false;}
-    finally{save.disabled=false;save.textContent='保存关联';}
-  });
-  document.addEventListener('kb-libraries-changed',()=>{state=null;if(view==='cluster')void setView(view);});
-  try{if(sessionStorage.getItem('kb-manage-view')==='cluster')void setView('cluster');}catch{}
-}
 
-if(typeof document!=='undefined'){const root=document.getElementById('kbConnections');if(root)void init(root).catch(()=>{
-  document.getElementById('klStatus').textContent='画布加载失败，请刷新页面重试。';
-});}
+  function relation(from, to, label) {
+    const line = element('span', 'kl-sentence');
+    line.append(literal(nodes.get(from).name), element('small', 'kl-predicate', label), literal(nodes.get(to).name));
+    return line;
+  }
+  function evidence(reasons) {
+    const list = element('ul', 'kl-reasons');
+    for (const reason of reasons || []) {
+      const row = element('li');
+      if (reason.signal === 'object') {
+        row.append(element('span', '', '两库原文均已确认该对象'), literal(reason.value));
+        for (const source of reason.sources) {
+          const anchor = element('a');
+          anchor.href = root.dataset.fact.replace('__fact__', encodeURIComponent(source.ref)) + '?v=' + encodeURIComponent(source.version);
+          anchor.append(literal(nodes.get(source.kb).name)); row.append(' ', anchor);
+        }
+      } else if (reason.signal === 'mention') {
+        row.append(literal(nodes.get(reason.source).name), element('span', '', '的库说明提到了'), literal(nodes.get(reason.target).name));
+        const quote = element('blockquote', 'kl-excerpt'); quote.append(literal(reason.excerpt)); row.append(quote);
+      } else if (reason.signal === 'field') {
+        row.append(element('span', '', '两库均有可见标识字段'), literal(reason.left));
+        if (reason.left !== reason.right) row.append(' / ', literal(reason.right));
+      } else {
+        row.append(element('span', '', '两库名称含相同编号'), literal(reason.value));
+      }
+      list.append(row);
+    }
+    return list;
+  }
+  function linkRow(link, origin) {
+    const reverse = origin === link.right, type = state.types[link.kind];
+    const row = element('div', 'kl-connection-row'), body = element('div', 'kl-link-body');
+    row.dataset.kind = link.kind;
+    const from = reverse ? link.right : link.left, to = reverse ? link.left : link.right;
+    body.append(relation(from, to, reverse ? type.inverse : type.label));
+    if (link.summary) body.append(literal(link.summary));
+    if (link.basis === 'confirmed') body.append(evidence(link.reasons));
+    if (link.basis === 'changed') body.append(element('small', 'kl-stale', '当前无法复核确认时的依据'));
+    const actions = element('div', 'kl-row-actions');
+    if (origin) actions.append(button('定位', () => choose(to)));
+    if (link.can_edit) {
+      actions.append(button('编辑', () => openEditor(link.left, link.right)), button('删除', () => remove(link), 'kl-delete-link'));
+    }
+    row.append(body, actions);
+    return row;
+  }
+  async function loadSuggestions(slug, offset = 0) {
+    const sequence = ++suggestionsVersion, box = get('klSuggestions');
+    if (!offset) box.textContent = '正在查找关联建议…';
+    else box.querySelector('[data-more]')?.remove();
+    try {
+      const url = new URL(root.dataset.suggestions.replace('__slug__', encodeURIComponent(slug)), location.href);
+      if (offset) url.searchParams.set('offset', offset);
+      const data = await request(url);
+      if (sequence !== suggestionsVersion) return;
+      if (!offset) box.replaceChildren();
+      for (const proposal of data.suggestions) {
+        const row = element('div', 'kl-suggestion');
+        row.append(relation(proposal.left, proposal.right, state.types[proposal.kind].label), evidence(proposal.reasons),
+          button('审核建议', () => openEditor(proposal.left, proposal.right, proposal)));
+        box.append(row);
+      }
+      if (!data.total) box.textContent = '当前没有可复核的关联建议。';
+      if (data.next_offset !== null) {
+        const more = button('更多建议', () => loadSuggestions(slug, data.next_offset));
+        more.dataset.more = ''; box.append(more);
+      }
+    } catch (failure) {
+      if (sequence === suggestionsVersion) {
+        box.replaceChildren(element('span', '', failure.message), button('重试', () => loadSuggestions(slug)));
+      }
+    }
+  }
+  function inspectEdge(id) {
+    const panel = get('klEdgePanel'), link = state?.links.find(row => row.id === id);
+    panel.hidden = !link;
+    get('klFocusPicker').hidden = Boolean(link);
+    panel.closest('aside').setAttribute('aria-label', link ? '关联详情' : '知识库详情');
+    if (!link) {
+      get('klSelection').hidden = !graph.selected;
+      get('klNeighborPanel').hidden = !graph.selected;
+      get('klSuggestPanel').hidden = !nodes.get(graph.selected)?.can_edit || editable.length < 2;
+      return;
+    }
+    get('klSelection').hidden = get('klNeighborPanel').hidden = get('klSuggestPanel').hidden = true;
+    panel.dataset.kind = link.kind;
+    const type = state.types[link.kind], heading = element('div', 'kl-edge-heading');
+    heading.append(element('h3', '', '关联详情'), element('span', 'kl-predicate', type.label));
+    const endpoints = element('div', 'kl-endpoints');
+    for (const slug of [link.left, link.right]) {
+      const library = nodes.get(slug);
+      const label = type.directed ? (slug === link.left ? '起点' : '终点') : (library.category === 'business' ? '业务数据' : '手册库');
+      const control = button('', () => choose(slug), 'kl-endpoint'), text = element('span');
+      const name = element('strong', '', library.name); name.translate = false;
+      text.append(element('small', '', label), name);
+      control.append(element('i'), text); endpoints.append(control);
+    }
+    const back = button('返回知识库详情', () => {
+      graph.selectEdge(null); focus.focus({preventScroll: true});
+    }, 'kl-inspector-back');
+    panel.replaceChildren(back, heading, endpoints);
+    if (link.summary) {
+      const note = element('p', 'kl-edge-note', link.summary); note.translate = false; panel.append(note);
+    }
+    const basis = link.basis === 'confirmed' ? '依据已复核' : link.basis === 'changed' ? '依据有变化' : '手动建立';
+    panel.append(element('p', 'kl-edge-basis', basis));
+    if (link.basis === 'confirmed') panel.append(evidence(link.reasons));
+    if (link.can_edit) {
+      const actions = element('div', 'kl-row-actions');
+      actions.append(button('编辑', () => openEditor(link.left, link.right)), button('删除', () => remove(link), 'kl-delete-link'));
+      panel.append(actions);
+    }
+    if(matchMedia('(max-width: 820px)').matches)panel.scrollIntoView({block:'nearest'});
+  }
+  function inspect(slug, reveal) {
+    get('klEdgePanel').hidden = true;
+    get('klFocusPicker').hidden = false;
+    focus.closest('aside').setAttribute('aria-label', '知识库详情');
+    focus.value = slug;
+    if (reveal && matchMedia('(max-width: 820px)').matches) focus.scrollIntoView({block: 'center'});
+    if (inspectedState === state && inspectedSlug === slug) return;
+    inspectedState = state; inspectedSlug = slug; ++suggestionsVersion;
+    const box = get('klNeighbors');
+    get('klNeighborPanel').hidden = false;
+    const neighbors = state.links.filter(link => link.left === slug || link.right === slug);
+    box.replaceChildren(...neighbors.map(link => linkRow(link, slug)));
+    if (!neighbors.length) box.textContent = '尚无已确认的关联。';
+    const suggest = nodes.get(slug).can_edit && editable.length > 1;
+    get('klSuggestPanel').hidden = !suggest;
+    if (suggest) void loadSuggestions(slug);
+  }
+  function choose(slug) {
+    if (!nodes.has(slug)) return;
+    graph.select(slug);
+    const neighbors = state.links.filter(link => link.left === slug || link.right === slug);
+    graph.fit([slug, ...neighbors.map(link => link.left === slug ? link.right : link.left)]);
+  }
+  function paintFilter() {
+    const query = get('klSearch').value.trim().toLocaleLowerCase();
+    const matched = graph.setQuery(query), list = get('klLinkList');
+    const shown = state.links.filter(link => [nodes.get(link.left).name, nodes.get(link.right).name,
+      link.summary, graph.relationTerms(link)].join(' ').toLocaleLowerCase().includes(query));
+    list.replaceChildren(...shown.map(link => linkRow(link)));
+    get('klRelationCount').textContent = String(shown.length);
+    get('klRelationDetails').hidden = !state.links.length;
+    get('klStatus').textContent = query && !matched && state.nodes.length ? '没有匹配的知识库或关系说明。' : '';
+  }
+  function paint(data) {
+    get('klEdgePanel').hidden=true;
+    const previous = focus.value || root.dataset.focus;
+    state = data; nodes = new Map(data.nodes.map(node => [node.slug, node]));
+    editable = data.nodes.filter(node => node.can_edit);
+    get('klCreate').hidden = editable.length < 2;
+    focus.closest('aside').hidden = !data.nodes.length;
+    get('klPathForm').closest('section').hidden = data.nodes.length < 2;
+    get('klSearch').disabled = !data.nodes.length;
+    fillSelect(focus, data.nodes, '选择知识库');
+    fillSelect(start, data.nodes, '选择起点'); fillSelect(end, data.nodes, '选择终点');
+    const components = connectedComponents(data.nodes, data.links);
+    get('klCounts').textContent = data.nodes.length + ' 个知识库 · ' + data.links.length + ' 条关联 · ' +
+      components.filter(group => group.length > 1).length + ' 个关联群';
+    graph.types = data.types;
+    graph.setData(data.nodes, data.links, components);
+    paintFilter();
+    const initial = nodes.has(previous) ? previous : graph.defaultFocus;
+    if (initial) {
+      if (root.dataset.focus === initial && !inspectedState) choose(initial); else graph.select(initial, false, false);
+      if (!start.value) start.value = initial;
+    } else {
+      ++suggestionsVersion;
+      get('klNeighborPanel').hidden = get('klSuggestPanel').hidden = true;
+    }
+    if (searchedPath) showPath();
+  }
+  function showPath() {
+    route.replaceChildren(); graph.highlightPath([]);
+    if (!start.value || !end.value) return;
+    searchedPath = true;
+    if (start.value === end.value) { route.textContent = '请选择两个不同的知识库。'; return; }
+    const steps = shortestPath(state.nodes, state.links, state.types, start.value, end.value, get('klDirected').checked);
+    if (!steps) { route.textContent = '当前可见关联中没有连接这两个库的路径。'; return; }
+    const list = element('ol', 'kl-route');
+    for (const step of steps) {
+      const li = element('li');
+      const node = button('', () => choose(step.to), 'kl-route-step'), type = state.types[step.link.kind];
+      node.append(relation(step.from, step.to, step.reverse ? type.inverse : type.label));
+      li.append(node); list.append(li);
+    }
+    route.append(list);
+    graph.highlightPath(steps.map(step => step.link.id));
+    graph.fit([start.value, ...steps.map(step => step.to)]);
+  }
+
+  function currentLink() {
+    return state.links.find(link => (link.left === left.value && link.right === right.value) ||
+      (link.right === left.value && link.left === right.value));
+  }
+  function preview() {
+    get('klReading').replaceChildren(relation(left.value, right.value, state.types[kind.value].label));
+  }
+  function populatePair(source, target, candidate) {
+    left.value = source; right.value = target;
+    edit = currentLink() || null; proposed = edit ? null : candidate;
+    if (edit) { left.value = edit.left; right.value = edit.right; }
+    kind.value = edit?.kind || proposed?.kind || 'related';
+    summary.value = edit?.summary || '';
+    get('klDialogTitle').textContent = edit ? '编辑知识库关联' : proposed ? '审核关联建议' : '连接知识库';
+    get('klEvidence').hidden = !proposed;
+    get('klEvidence').replaceChildren(...(proposed ? [evidence(proposed.reasons)] : []));
+    preview();
+  }
+  function openEditor(source, target, candidate = null) {
+    if (editable.length < 2) return;
+    const first = source || editable[0].slug;
+    const second = target || editable.find(node => node.slug !== first)?.slug;
+    if (!nodes.get(first)?.can_edit || !nodes.get(second)?.can_edit) return;
+    fillSelect(left, editable); fillSelect(right, editable);
+    kind.replaceChildren(...Object.entries(state.types).map(([key, type]) => new Option(type.label, key)));
+    left.disabled = right.disabled = Boolean(source && target);
+    error.hidden = true;
+    populatePair(first, second, candidate);
+    dialog.showModal();
+    kind.focus();
+  }
+  function pairChanged(changed, other) {
+    if (changed.value === other.value) other.value = editable.find(node => node.slug !== changed.value).slug;
+    populatePair(left.value, right.value, null);
+  }
+  async function refreshConflict(failure) {
+    if (failure.status === 409 || failure.status === 404) {
+      if (dialog.open) dialog.close();
+      await reload();
+    }
+  }
+  async function reload() {
+    try { paint(await request(root.dataset.url)); }
+    catch (failure) {
+      get('klStatus').replaceChildren(element('span', '', failure.message), button('重试', reload));
+    }
+  }
+  async function remove(link) {
+    const confirmed = window.fosConfirm ? await window.fosConfirm({title: '删除知识库关联', message: '删除这条知识库关联？',
+      confirmText: '删除关联', danger: true}) : window.confirm('删除这条知识库关联？');
+    if (!confirmed) return;
+    try { paint(await request(root.dataset.url, {action: 'delete', id: link.id, version: link.version})); }
+    catch (failure) { await refreshConflict(failure); get('klStatus').textContent = failure.message; }
+  }
+  root.addEventListener('click', event => {
+    const connect = event.target.closest('[data-kb-connect]');
+    if (connect) openEditor(connect.dataset.kbConnect);
+    const editButton = event.target.closest('button[data-link-edit]');
+    if (editButton) graph.onEdit(Number(editButton.dataset.linkEdit));
+    const deleteButton = event.target.closest('button[data-link-delete]');
+    if (deleteButton) { const link = state.links.find(row => row.id === Number(deleteButton.dataset.linkDelete)); if (link) void remove(link); }
+  });
+  focus.addEventListener('change', () => { if (focus.value) choose(focus.value); else if (graph.selected) focus.value = graph.selected; });
+  get('klSearch').addEventListener('input', () => { if (state) paintFilter(); });
+  get('klPathForm').addEventListener('submit', event => { event.preventDefault(); showPath(); });
+  for (const input of [start, end, get('klDirected')]) input.addEventListener('change', () => { if (searchedPath) showPath(); });
+  left.addEventListener('change', () => pairChanged(left, right));
+  right.addEventListener('change', () => pairChanged(right, left));
+  kind.addEventListener('change', preview);
+  get('klSwap').addEventListener('click', () => { const prior = left.value; left.value = right.value; right.value = prior; preview(); });
+  get('klCancel').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => graph.clearDraft());
+  get('klZoomIn').addEventListener('click', () => graph.zoomBy(1.2));
+  get('klZoomOut').addEventListener('click', () => graph.zoomBy(1 / 1.2));
+  get('klFit').addEventListener('click', () => graph.focusGroup(get('klClusterChips').firstElementChild));
+  const workspace=get('klWorkspace'), expand=get('klExpand');
+  function expandWorkspace(active) {
+    workspace.classList.toggle('is-expanded',active);document.body.classList.toggle('kl-map-expanded',active);
+    workspace.setAttribute('role',active?'dialog':'region');
+    if(active)workspace.setAttribute('aria-modal','true');else workspace.removeAttribute('aria-modal');
+    expand.setAttribute('aria-pressed',String(active));
+    const label=active?'收起工作区':'展开工作区';expand.title=label;expand.setAttribute('aria-label',label);
+    requestAnimationFrame(()=>graph.fit(graph.focusSlugs));
+  }
+  workspace.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || dialog.open || !workspace.classList.contains('is-expanded')) return;
+    const controls = [...workspace.querySelectorAll('input,select,button,a[href],[tabindex]')]
+      .filter(control => !control.disabled && control.tabIndex >= 0 && control.getClientRects().length);
+    const first = controls[0], last = controls.at(-1);
+    if (event.shiftKey && event.target === first) { event.preventDefault(); last?.focus(); }
+    if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
+  });
+  expand.addEventListener('click',()=>expandWorkspace(!workspace.classList.contains('is-expanded')));
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&workspace.classList.contains('is-expanded')&&!dialog.open){expandWorkspace(false);expand.focus();}});
+  get('klArrange').addEventListener('click', () => graph.arrange());
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const save = get('klSave');
+    if (save.disabled) return;
+    save.disabled = true; error.hidden = true;
+    const payload = {action: 'save', left: left.value, right: right.value, kind: kind.value, summary: summary.value.trim()};
+    if (edit) payload.version = edit.version;
+    else if (proposed) payload.stamp = proposed.stamp;
+    else payload.create_only = true;
+    try {
+      const updated = await request(root.dataset.url, payload);
+      dialog.close(); paint(updated); window.fosToast?.('知识库关联已保存', 'ok');
+    } catch (failure) {
+      await refreshConflict(failure);
+      if (dialog.open) { error.textContent = failure.message; error.hidden = false; }
+      else get('klStatus').textContent = failure.message;
+    } finally { save.disabled = false; }
+  });
+  graph.setVisible(true);
+  await reload();
+}
+if (typeof document !== 'undefined') {
+  const root = document.getElementById('kbConnections');
+  if (root) init(root).catch(() => { document.getElementById('klStatus').textContent = '无法读取关联，请重试。'; });
+}

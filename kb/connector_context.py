@@ -16,7 +16,7 @@ def conversation_context(job):
         seen.add(candidate.pk)
         if not report and candidate.spec.get('kind')=='report':
             report=candidate.spec;report_approved=candidate.status=='enabled'
-        if not spec and candidate.spec and candidate.spec.get('kind')!='report':spec=candidate.spec;preview=candidate.preview
+        if not spec and candidate.spec and candidate.spec.get('kind') not in ('report', 'timestamp', 'source_settings'):spec=candidate.spec;preview=candidate.preview
         history.append({'user':candidate.feedback or candidate.prompt,'assistant_questions':candidate.questions,'assistant_answer':candidate.preview.get('answer','')})
         candidate=candidate.parent
     from .feed_reports import delivery_context,source_feed
@@ -24,8 +24,8 @@ def conversation_context(job):
     feed=source_feed(job,required=False)
     if feed:
         if not report or report_approved:
-            from .models import FeedReportPlan
-            plan=FeedReportPlan.objects.filter(feed=feed).first()
+            from .report_sources import report_plan
+            plan=report_plan(feed)
             if plan and plan.spec.get('kind')=='report':report=plan.spec
         name=current_name(feed);spec=named_spec(spec,name);report=named_spec(report,name)
     return {'conversation':list(reversed(history)),'previous_connector':spec,'previous_report':report,'previous_examples':preview,'review_feedback':job.feedback,'report_delivery':delivery_context(job)}

@@ -2,15 +2,23 @@ from __future__ import annotations
 
 """首轮知识库清单只包含当前账号、当前来源范围内的导航信息。"""
 
+import json
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from kb.agent import _build_agent
 from kb.models import Document, KnowledgeBase
 from kb.prompt_context import CATALOG_CHARS, CATALOG_END, CATALOG_LIMIT, CATALOG_START
 from kb.tests.test_memory_oneshot import prompt_data
+
+
+def agent_options(user, *, enhanced=False, **kwargs):
+    with patch("langchain.agents.create_agent") as create, patch("kb.agent._get_llm"):
+        _build_agent("", "catalog-test", {"qa_enhance": enhanced}, 5, None, relationship_user_id=user.pk, **kwargs)
+    return create.call_args.kwargs
 
 
 class PromptCatalogTests(TestCase):
@@ -23,9 +31,16 @@ class PromptCatalogTests(TestCase):
         self.department = KnowledgeBase.objects.create(name="OTHER_DEPARTMENT_LIBRARY", slug="other-department", department="机械")
 
     def prompt(self, **kwargs) -> str:
-        with patch("langchain.agents.create_agent") as create, patch("kb.agent._get_llm"):
-            _build_agent("", "catalog-test", {}, 5, None, relationship_user_id=self.owner.pk, **kwargs)
-        return create.call_args.kwargs["system_prompt"]
+        return agent_options(self.owner, **kwargs)["system_prompt"]
+
+    def test_model_receives_no_catalog_tool_or_instructions_in_any_chat_mode(self):
+        for scope in (None, {"kb": self.private.slug}, {"kb": self.private.slug, "row": 1}):
+            for enhanced in (False, True):
+                with self.subTest(scope=scope, enhanced=enhanced):
+                    options = agent_options(self.owner, enhanced=enhanced, search_scope=scope)
+                    tools = [convert_to_openai_tool(tool) for tool in options["tools"]]
+                    self.assertNotIn("list_knowledge_bases", json.dumps(tools))
+                    self.assertNotIn("list_knowledge_bases", options["system_prompt"])
 
     def test_first_prompt_lists_public_and_own_libraries_without_body_or_other_accounts(self):
         Document.objects.create(kb=self.shared, original_name="manual.pdf", status="completed", md_content="DOCUMENT_BODY_NOT_PRELOADED")
@@ -57,22 +72,28 @@ class PromptCatalogTests(TestCase):
         folder = KnowledgeBase.objects.create(name="范围外的父库", slug="outside-parent", is_folder=True)
         child = KnowledgeBase.objects.create(name="可查询台账", slug="selected-child", parent=folder, category="business",
             active_fields=["公开字段"], description="HIDDEN_FIELD_VALUE")
+        Document.objects.create(kb=child, original_name="RESTRICTED_FILE", status="completed", description="HIDDEN_DESCRIPTION")
         prompt = self.prompt(allowed_kb_slugs=[child.slug])
         rows = prompt_data(prompt, CATALOG_START, CATALOG_END)["libraries"]
         self.assertEqual(rows, [{"name": child.name, "kb_slug": child.slug, "type": "library", "query_mode": "table"}])
         self.assertNotIn(folder.slug, prompt)
         self.assertNotIn("HIDDEN_FIELD_VALUE", prompt)
+        self.assertNotIn("RESTRICTED_FILE", prompt)
+        self.assertNotIn("HIDDEN_DESCRIPTION", prompt)
 
     def test_record_bound_chat_does_not_receive_a_broader_library_catalog(self):
         prompt = self.prompt(allowed_kb_slugs=[self.private.slug], search_scope={"kb": self.private.slug, "row": 1, "name": "指定记录"})
         self.assertNotIn(CATALOG_START, prompt)
         self.assertNotIn(self.shared.slug, prompt)
 
-    def test_large_library_catalog_has_explicit_bounds_and_a_discovery_fallback(self):
+    def test_large_catalog_prioritizes_a_named_library_within_existing_bounds(self):
         KnowledgeBase.objects.bulk_create([KnowledgeBase(name=f"导航 {index:03d}", slug=f"large-catalog-{index}",
             description="当前库的主题说明。" * 40) for index in range(CATALOG_LIMIT + 10)])
-        data = prompt_data(self.prompt(), CATALOG_START, CATALOG_END)
-        self.assertFalse(data["complete"])
-        self.assertLessEqual(len(data["libraries"]), CATALOG_LIMIT)
-        import json
-        self.assertLess(len(json.dumps(data, ensure_ascii=False, separators=(",", ":"))), CATALOG_CHARS + 300)
+        without_name = prompt_data(self.prompt(), CATALOG_START, CATALOG_END)
+        self.assertNotIn("large-catalog-89", [row["kb_slug"] for row in without_name["libraries"]])
+        for question in ("请查导航 089", "Check LARGE-CATALOG-89"):
+            data = prompt_data(self.prompt(catalog_question=question), CATALOG_START, CATALOG_END)
+            self.assertFalse(data["complete"])
+            self.assertEqual(data["libraries"][0]["kb_slug"], "large-catalog-89")
+            self.assertLessEqual(len(data["libraries"]), CATALOG_LIMIT)
+            self.assertLessEqual(len(json.dumps(data, ensure_ascii=False, separators=(",", ":"))), CATALOG_CHARS)

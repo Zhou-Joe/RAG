@@ -123,16 +123,20 @@ class FeedHistoryViewsTests(TestCase):
         self.assertEqual(feed.write_mode,'append');self.assertEqual(feed.kb.category,'business')
         page=self.client.get(reverse('kb:manage_list'))
         self.assertEqual([kb.pk for kb in page.context['business_kbs']],[feed.kb_id])
-        self.assertNotIn(feed.kb,list(page.context['kbs']));self.assertContains(page,'data-business-slug="'+feed.kb.slug+'"')
+        self.assertNotIn(feed.kb,list(page.context['kbs']));self.assertContains(page,'data-slug="'+feed.kb.slug+'"')
 
-    def test_business_card_offers_delete_and_it_removes_feed_rows_and_tracker(self):
-        """业务数据卡片带删除入口；删除级联清掉采集库、自动更新任务与追踪记录。"""
+    def test_business_library_editor_and_delete_cascade_to_feed_rows_and_tracker(self):
+        """卡片进入知识库主页，编辑弹窗提供删除操作。"""
         response=self.action({'action':'create','name':'待删除运营库','kb_name':'待删除运营库','mode':'push'})
         feed=KnowledgeFeed.objects.get(pk=response.json()['feed']['id'])
         run,fresh=claim(feed.pk,trigger='push',payload=batch());execute(run.pk)
         self.assertEqual(TrackerRow.objects.filter(feed_id=feed.pk).count(),1)
         page=self.client.get(reverse('kb:manage_list'))
-        self.assertContains(page,'action="/kb/manage/'+feed.kb.slug+'/delete/"')
+        detail_url = reverse('kb:manage_detail', args=[feed.kb.slug])
+        self.assertContains(page, 'href="'+detail_url+'"')
+        detail = self.client.get(detail_url)
+        self.assertContains(detail, 'id="feedKbEditForm"')
+        self.assertContains(detail, 'js/kb_access.js')
         result=self.client.post(reverse('kb:manage_delete',args=[feed.kb.slug]))
         self.assertEqual(result.status_code,302)
         self.assertFalse(KnowledgeBase.objects.filter(pk=feed.kb_id).exists())

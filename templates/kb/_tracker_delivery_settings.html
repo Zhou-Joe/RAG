@@ -1,0 +1,13 @@
+<details class="tracker-delivery-settings" id="deliverySettings">
+  <summary>投递设置</summary>
+  <form id="trackerDeliveryForm">
+    {% csrf_token %}
+    <div class="field"><label for="trackerEmailWorkflow">邮件工作流 URL</label><input id="trackerEmailWorkflow" name="email_workflow_url" type="password" autocomplete="new-password" maxlength="8000" spellcheck="false">
+      <small data-workflow-state="email">{% if 'email' in tracker_state.saved_workflow_types %}已保存{% endif %}</small></div>
+    <div class="field"><label for="trackerTeamsWorkflow">Teams 工作流 URL</label><input id="trackerTeamsWorkflow" name="teams_workflow_url" type="password" autocomplete="new-password" maxlength="8000" spellcheck="false">
+      <small data-workflow-state="teams">{% if 'teams' in tracker_state.saved_workflow_types %}已保存{% endif %}</small></div>
+    <label for="trackerHtmlSupport"><input id="trackerHtmlSupport" name="html_attachments_supported" type="checkbox" {% if tracker_state.html_attachments_supported %}checked{% endif %}> 此邮件工作流已映射附件</label>
+    <div><button class="btn outline sm" type="submit">保存投递设置</button></div>
+  </form>
+</details>
+<p id="trackerDeliveryMessage" role="status" aria-live="polite"></p>

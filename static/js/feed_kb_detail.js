@@ -159,7 +159,7 @@
     if (success && run?.id !== success.id) $('feedKbLastSuccess').textContent = `下方展示最近一次成功采集：${formatTime(success.finished_at)}。`;
     $('feedKbScopeNote').textContent = data.scope === 'latest'
       ? (success ? (data.latest_is_current ? '显示该数据源的当前记录（覆盖更新模式）。' : '显示最近一次成功采集的批次记录。') : '尚无成功采集记录。')
-      : '显示已保存的全部历史记录；日期按记录更新时间筛选。';
+      : '显示已保存的全部历史记录，按记录时间筛选。';
   }
 
   function updateSelection() {
@@ -248,7 +248,7 @@
 
   function renderRowHead(columns) {
     const line = element('tr');
-    [trackerMode ? '文档' : '采集对象', ...columns, '更新时间'].forEach((label, index) => line.append(element('th', index > 0 && index <= columns.length ? 'notranslate' : '', label)));
+    [trackerMode ? '文档' : '采集对象', ...columns, '记录时间'].forEach((label, index) => line.append(element('th', index > 0 && index <= columns.length ? 'notranslate' : '', label)));
     $('feedKbRowsHead').replaceChildren(line);
   }
 
@@ -351,7 +351,7 @@
         : '当前时间范围内没有可用的数值字段，可改用记录数或调整时间范围。');
       $('feedKbNumericNote').hidden = $('feedKbOperation').value === 'count';
       $('feedKbRangeNote').replaceChildren(element('span', 'notranslate', data.timezone),
-        document.createTextNode(' · '), element('span', '', uiText('按记录更新时间筛选，结束时间不包含在内。')));
+        document.createTextNode(' · '), element('span', '', uiText('按记录时间筛选，结束时间不包含在内。')));
       const feedName = $('feedKbFeed').selectedOptions?.[0]?.textContent || '';
       $('feedKbAnalysisScope').replaceChildren(...(feedName ? [element('span', 'notranslate', feedName), document.createTextNode(' · ')] : []),
         element('span', '', uiText('使用已保存历史；记录搜索和最新/历史切换不影响分析。')));
@@ -503,7 +503,7 @@
         nameCell.append(status);
       }
       for (const field of data.columns || []) line.append(element('td', 'notranslate', valueText(record.values?.[field])));
-      line.append(element('td', 'fkd-time', formatTime(record.updated_at)));
+      line.append(element('td', 'fkd-time', record.record_time == null ? formatTime(record.updated_at) : record.record_time || '—'));
       const detail = rowDetail(record, (data.columns || []).length + 2);
       toggle.addEventListener('click', async () => {
         detail.hidden = !detail.hidden;

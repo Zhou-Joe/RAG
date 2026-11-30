@@ -63,6 +63,12 @@
  function edit(feed){
   form.reset();error.textContent='';form.elements.id.value=feed?.id||'';
   auth.load(feed?.authentication);
+  const timestampEditor=document.getElementById('feedTimestampEditor');
+  timestampEditor.hidden=!feed?.ai_edit_url;
+  if(feed?.ai_edit_url){
+   document.getElementById('feedTimestampLink').href=feed.ai_edit_url+'&edit=timestamp';
+   document.getElementById('feedTimestampField').textContent=feed.timestamp_field||'采集时间';
+  }
   for(const kind of ['email','teams']){const saved=feed?.workflow_settings?.saved_workflow_types?.includes(kind);document.getElementById(kind==='email'?'feedEmailWorkflowStatus':'feedTeamsWorkflowStatus').textContent=saved?'已保存，留空保留；填写新链接可替换。':'尚未配置；需要此发送方式时填写。';}
   form.elements.html_attachments_supported.checked=feed?.workflow_settings?.html_attachments_supported===true;
   document.getElementById('feedUrlLabel').textContent=feed?.source_type==='browser'?'网页来源地址':'标准数据 API 地址';

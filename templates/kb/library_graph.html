@@ -1,0 +1,79 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}知识图谱 · EnGenie{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'css/kb_connections.css' %}?v=20261130-atlas1">
+<div id="kbConnections" data-url="{% url 'kb:graph_connections' %}" data-suggestions="{% url 'kb:graph_suggestions' '__slug__' %}" data-fact="{% url 'kb:graph_fact' '__fact__' %}" data-focus="{{ focus_slug }}">
+  <header class="page-head">
+    <div class="page-head-main"><h1>知识图谱</h1><p class="page-desc">查看哪些知识库互相引用、依赖或共用标识。</p></div>
+    <div class="page-actions"><a class="btn outline" href="{% url 'kb:graph_documents' %}">文档知识</a>
+      <button type="button" class="btn primary" id="klCreate" data-kb-connect="" hidden>连接知识库</button></div>
+  </header>
+  <section id="klClusterView" aria-label="知识库关联群">
+    <p id="klStatus" class="kl-status" role="status" aria-live="polite"></p>
+    <div class="kl-workspace" id="klWorkspace" role="region" aria-label="关联网络">
+      <div class="kl-canvas-shell">
+        <div class="kl-map-head">
+          <div class="kl-map-heading"><span class="kl-map-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12 11 5l8 4M6 13l8 6 4-8M11 6l3 12 M6.5 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M13 4.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M21 9a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M16 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg></span><div><h2>关联网络</h2><span id="klCounts"></span></div></div>
+          <label class="kl-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20l-4.5-4.5 M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0"/></svg><input type="search" id="klSearch" placeholder="搜索库名或关系说明" aria-label="搜索关联群"></label>
+          <button type="button" class="kl-icon-button" id="klExpand" aria-label="展开工作区" title="展开工作区" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+        </div>
+        <div class="kl-map-stage">
+          <div class="kl-cluster-nav"><span>按关联群</span><div id="klClusterChips" class="kl-cluster-chips" aria-label="定位关联群"></div></div>
+          <div id="klCanvas" class="kl-canvas" tabindex="0" aria-label="知识库关联画布，可平移缩放，选择连线查看关系">
+            <div id="klWorld" class="kl-world"><svg id="klEdges" class="kl-edges" aria-label="已有的知识库关联"></svg><div id="klBubbles"></div><div id="klWireControls" class="kl-wire-controls"></div></div>
+          </div>
+          <div id="klMapEmpty" class="kl-map-empty" role="status" hidden>当前没有可查看的知识库。</div>
+          <div class="kl-minimap" id="klMinimapPanel" hidden><svg id="klMinimap" role="img" aria-label="导航图，点击定位画布"></svg></div>
+          <div class="kl-canvas-tools" role="group" aria-label="画布工具">
+            <button type="button" id="klZoomOut" aria-label="缩小画布" title="缩小"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+            <span id="klZoomLevel" aria-live="off">100%</span>
+            <button type="button" id="klZoomIn" aria-label="放大画布" title="放大"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-7-7v14"/></svg></button>
+            <span class="kl-tools-divider"></span>
+            <button type="button" id="klFit" title="全览" aria-label="显示所有知识库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4M8 12h8"/></svg></button>
+            <button type="button" id="klArrange" title="自动排列知识库" aria-label="自动排列知识库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v4M5 15v-4h14v4M10 3h4v4h-4zM3 16h4v4H3zm14 0h4v4h-4z"/></svg></button>
+            <button type="button" id="klMapToggle" aria-pressed="false" aria-controls="klMinimapPanel" title="导航图" aria-label="导航图"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zm6-2v15m6-12v15"/></svg></button>
+          </div>
+        </div>
+        <div class="kl-map-key">
+          <div class="kl-node-key"><span><i></i>手册库</span><span><i></i>业务数据</span></div>
+          <div id="klLegend" class="kl-edge-key" role="group" aria-label="突出显示关系类型"></div>
+        </div>
+      </div>
+      <aside class="kl-inspector" aria-label="知识库详情">
+        <div id="klFocusPicker" class="kl-focus-picker"><label for="klFocus">知识库详情</label><select id="klFocus" aria-label="选择知识库"></select></div>
+        <section id="klEdgePanel" class="kl-edge-panel" aria-label="关联详情" hidden></section>
+        <div id="klSelection" class="kl-selection" hidden></div>
+        <section id="klNeighborPanel" hidden><h3>直接关联</h3><div id="klNeighbors"></div></section>
+        <section id="klSuggestPanel" hidden><h3>关联建议</h3><div id="klSuggestions" aria-live="polite"></div></section>
+      </aside>
+    </div>
+    <p id="klConnectStatus" class="kl-connect-status" role="status" aria-live="polite"></p>
+    <section class="kl-path-panel" aria-labelledby="klPathTitle">
+      <h2 id="klPathTitle">查找关联路径</h2>
+      <form id="klPathForm" class="kl-path-fields">
+        <label for="klStart">起点<select id="klStart" required></select></label>
+        <label for="klEnd">终点<select id="klEnd" required></select></label>
+        <label class="kl-check"><input type="checkbox" id="klDirected">仅沿箭头方向</label>
+        <button class="btn outline" type="submit">查找路径</button>
+      </form><div id="klPath" aria-live="polite"></div>
+    </section>
+    <details class="kl-relations" id="klRelationDetails"><summary>全部关联 <span id="klRelationCount"></span></summary><div id="klLinkList" class="kl-link-list"></div></details>
+  </section>
+  <dialog id="klDialog" class="fos-dialog" aria-labelledby="klDialogTitle">
+    <form id="klForm">
+      {% csrf_token %}
+      <div class="dialog-title" id="klDialogTitle">连接知识库</div>
+      <div class="kl-pair"><div class="field"><label for="klLeft">起点</label><select id="klLeft" required></select></div>
+        <button type="button" id="klSwap" class="btn sm outline" aria-label="交换起点与终点">⇄</button>
+        <div class="field"><label for="klRight">终点</label><select id="klRight" required></select></div></div>
+      <div class="field"><label for="klKind">关系类型</label><select id="klKind"></select></div>
+      <p id="klReading" class="kl-reading"></p><div id="klEvidence" class="kl-evidence" hidden></div>
+      <div class="field"><label for="klSummary">关联备注 <span class="kl-optional">选填</span></label>
+        <textarea id="klSummary" maxlength="1000" rows="3"></textarea></div>
+      <div class="dialog-err" id="klError" role="alert" hidden></div>
+      <div class="dialog-actions"><button type="button" class="btn outline" id="klCancel">取消</button><button type="submit" class="btn primary" id="klSave">保存关联</button></div>
+    </form>
+  </dialog>
+</div>
+{% endblock %}
+{% block scripts %}<script type="module" src="{% static 'js/kb_connections.js' %}?v=20261130-atlas1"></script>{% endblock %}

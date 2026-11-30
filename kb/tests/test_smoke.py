@@ -161,11 +161,11 @@ class KBDescriptionTests(TestCase):
             description="SDLSPDRTP 过山车维护手册", created_by=cls.staff,
         )
 
-    def test_list_knowledge_bases_shows_description(self):
-        from kb.agent import _kb_tree_text
-        out = _kb_tree_text({"department__in": ["通用"]})
-        self.assertIn("说明: 过山车设备的英文维护手册，含轨道与制动章节", out)
-        self.assertIn("说明: SDLSPDRTP 过山车维护手册", out)
+    def test_initial_catalog_shows_library_descriptions(self):
+        from kb.tests.test_prompt_catalog import agent_options
+        out = agent_options(self.staff)["system_prompt"]
+        self.assertIn("过山车设备的英文维护手册，含轨道与制动章节", out)
+        self.assertIn("SDLSPDRTP 过山车维护手册", out)
         self.assertIn("desc-lib", out)
 
     def test_rename_updates_description_via_ajax(self):
@@ -192,16 +192,16 @@ class KBDescriptionTests(TestCase):
         kb = KnowledgeBase.objects.get(slug="desc-lib")
         self.assertEqual(kb.description, "SDLSPDRTP 过山车维护手册")
 
-    def test_doc_level_descriptions_in_tree_and_endpoint(self):
-        from kb.agent import _kb_tree_text
+    def test_doc_level_descriptions_in_catalog_and_endpoint(self):
+        from kb.tests.test_prompt_catalog import agent_options
         from kb.models import Document, KnowledgeBase
-        # 文档级描述进树
+        # 文档名称和短说明进入授权目录。
         Document.objects.create(
             kb=self.lib, original_name="轨道维护.pdf", file_type="pdf",
             status="completed", description="轨道与制动章节的英文维护手册",
         )
-        out = _kb_tree_text({"department__in": ["通用"]})
-        self.assertIn("· 轨道维护.pdf｜轨道与制动章节的英文维护手册", out)
+        out = agent_options(self.staff)["system_prompt"]
+        self.assertIn('"name":"轨道维护.pdf","description":"轨道与制动章节的英文维护手册"', out)
 
         # 端点：改文档描述（AJAX）
         doc = Document.objects.get(original_name="轨道维护.pdf")
@@ -303,7 +303,10 @@ class PhotoUploadTests(TestCase):
             r2 = self.client.post(url, {
                 "file": SimpleUploadedFile("anim.gif", b"GIF89a", content_type="image/gif"),
             }, follow=True)
-        self.assertContains(r2, "仅支持")
+        from django.contrib.messages import ERROR
+        errors = [str(message) for message in r2.context['messages'] if message.level == ERROR]
+        self.assertEqual(len(errors), 1)
+        self.assertIn('JPG/PNG/WebP', errors[0])
         self.assertFalse(
             Document.objects.filter(original_name="anim.gif").exists())
 
@@ -359,20 +362,20 @@ class UnifiedDialogTests(TestCase):
         self.assertContains(r, "window.fosConfirm")
         self.assertContains(r, "window.fosPrompt")
 
-    def test_delete_forms_use_declarative_confirm(self):
-        from kb.models import Document
+    def test_library_editor_loads_deletion_confirmation_controls(self):
         user = get_user_model().objects.create_user(
             username="dlg-admin2", password="pw", is_staff=True)
         folder = KnowledgeBase.objects.create(
             name="弹窗库", slug="dlg-folder", is_folder=True, created_by=user)
         self.client.force_login(user)
-        r = self.client.get(reverse("kb:manage_list"))
-        # KB 删除表单：声明式 data-confirm，不再有 onsubmit=confirm
-        self.assertContains(r, 'data-confirm-title="删除知识库"')
-        self.assertNotContains(r, "onsubmit=")
-        r2 = self.client.get(reverse("kb:manage_detail", args=["dlg-folder"]))
-        self.assertContains(r2, "await fosConfirm")   # 文档删除
-        self.assertContains(r2, "await fosPrompt")    # 描述编辑
+        detail = self.client.get(reverse("kb:manage_detail", args=[folder.slug]))
+        # kb_access.js attaches the confirmed deletion form to this editor at runtime.
+        self.assertContains(detail, 'id="kbEditDialog"')
+        self.assertContains(detail, 'id="descForm"')
+        self.assertContains(detail, 'js/kb_access.js')
+        self.assertContains(detail, "getAttribute('data-confirm')")
+        self.assertContains(detail, "await fosConfirm")
+        self.assertNotContains(detail, 'onsubmit="return confirm(')
 
 
 class KbCreateDialogTests(TestCase):
@@ -402,7 +405,7 @@ class KbCreateDialogTests(TestCase):
 
 
 class KbCardActionTests(TestCase):
-    """资料上传首页每张卡片只留「知识库主页 + 删除」，其余入口收进知识库主页。"""
+    """库卡片进入对应主页，编辑与删除由主页的管理弹窗提供。"""
 
     def setUp(self):
         self.user = get_user_model().objects.create_user(
@@ -415,17 +418,17 @@ class KbCardActionTests(TestCase):
         self.client.force_login(self.user)
         self.html = self.client.get(reverse("kb:manage_list")).content.decode()
 
-    def test_manual_card_keeps_home_and_delete_only(self):
+    def test_manual_card_opens_library_home(self):
         self.assertIn('href="' + reverse("kb:manage_detail", args=["card-manual"]) + '">知识库主页</a>', self.html)
-        self.assertIn('data-confirm-title="删除知识库"', self.html)
+        self.assertNotIn('action="' + reverse('kb:manage_delete', args=['card-manual']) + '"', self.html)
         self.assertNotIn('/kb/ask/?kb=card-manual', self.html)          # 检索入口
         self.assertNotIn('data-rn-toggle', self.html)                    # 改名入口
         self.assertNotIn('id="kbRenameDialog"', self.html)               # 随之失效的弹窗
 
-    def test_business_card_keeps_home_and_delete_only(self):
-        self.assertIn('data-business-slug="card-business"', self.html)
+    def test_business_card_opens_library_home(self):
+        self.assertIn('data-slug="card-business"', self.html)
         self.assertIn('href="' + reverse("kb:manage_detail", args=["card-business"]) + '">知识库主页</a>', self.html)
-        self.assertIn('data-confirm-title="删除采集库"', self.html)
+        self.assertNotIn('action="' + reverse('kb:manage_delete', args=['card-business']) + '"', self.html)
         self.assertNotIn(reverse("kb:tracker", args=["card-business"]), self.html)   # 查看追踪表
         self.assertNotIn("查看追踪表", self.html)
         self.assertNotIn("管理自动更新", self.html)

@@ -264,6 +264,9 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             doc = Document.objects.create(kb=child, original_name=name, status="completed")
             rows.append(TrackerRow.objects.create(tracker=tracker, document=doc, status="running"))
 
+        from kb.db_retry import retry_on_db_lock
+
+        @retry_on_db_lock(base_delay=0.05)
         def complete(row, reading):
             try:
                 TrackerRow.objects.filter(pk=row.pk).update(status="done", values={"Reading": reading},

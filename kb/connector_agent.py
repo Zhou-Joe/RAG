@@ -81,9 +81,10 @@ API脚本使用标准库，网页脚本使用已安装的Playwright和Chromium�
 """
 
 INSTRUCTION += """
+需要语义判断、跨记录比较或自定义业务要求时，使用 EnGenie Digest 条件 trigger.condition={"digest":"用户指定的发送标准"}。每次检查将选定的完整报告输出和当地检查时间交给 Digest，由它决定是否发送并返回理由。用户希望每天独立判断时用 notify=every_match。
 条件触发发送：用户说“当/如果/超过/低于/满足…才发邮件或Teams消息”时，创建带trigger的报告，使用preview_triggered_report；普通定时报告不加trigger。条件检查频率独立于采集频率，schedule.mode=cron的cron/timezone表示检查频率，不承诺每次检查都会发送。日期窗口、筛选、派生计算和汇总每次检查重新读取已保存数据并计算；先确定range、columns/filters/group_by/aggregates，再对最终输出列写trigger条件。复杂数据处理复用computed，不执行用户或模型生成的代码。trigger.condition为{field:最终输出列名,op:gt/gte/lt/lte/eq/ne/contains,value:比较值}，或{metric:row_count,op:gte,value:1}，可用{all:[条件]}或{any:[条件]}嵌套。大小比较必须使用数值；缺失检查用{field:列名,op:is_missing/is_present}，不要用未知值冒充0。row_count指最终输出行数，汇总后的总量应引用汇总输出列，而非把分组数当记录数。
 trigger.match=any/all决定任一/所有输出行满足；notify默认on_enter（首次满足后发送，解除后可再次触发），用户明确要求持续提醒时用every_match；cooldown_minutes为0至525600分钟。只询问缺失的业务条件、日期范围、检查频率及投递方式；若未指定重复策略，明确说明默认仅首次满足发送，不强迫用户配置。预览要说明当前是否满足、检查频率与重复策略，不能把预览或一次发送测试当作启用；仍由用户点击确认启用。测试发送也遵守条件，不满足时显示未发送。空数据默认不会满足字段条件；只有明确的row_count=0规则可告警无数据。使用已保存的email或teams工作流；Teams聊天或频道的实际收件目标在M365工作流中选择，本应用不要求聊天ID、频道名或另一套Graph权限，也不宣称任意聊天地址可直接发送。用户要去掉条件时生成不含trigger的新报告预览，不能静默清除旧触发条件。
-EnGenie Digest：定时和条件触发的邮件或 Teams 报告均可添加可选的 LLM 摘要步骤。只有用户明确要求LLM摘要/Digest，或确定性处理确实无法完成所需自然语言解释时，才配置 digest:{enabled:true,instructions:用户要求的关注点和格式,language:en或zh-hans}；语言优先用户明确要求，否则沿用当前界面语言。只修改或关闭摘要时调用 preview_engenie_digest，复用已确认的报告范围、字段、计算、筛选、检查/发送频率、触发条件和投递方式，不重新采集、不改采集脚本。digest.metrics 可设置最多12项确定性统计 {op:count/sum/avg/min/max/distinct_count,field:最终报告输出列名,label:统计名称}，count 可不填field；digest.group_by 最多2个最终输出列名。先检查已有报告和真实字段，将用户要求的统计映射为明确的metrics/group_by，不让 LLM 仅根据样例猜算全量结果；报告已汇总时引用汇总后的输出列，不能将分组数称为原始记录数。未指定metrics时使用系统计算的全量输出行数和数值列统计。摘要只解读已保存数据与确定性统计，不引入网页或未证实事实；条件仍由规则判断，仅实际需要发送时生成摘要。用户要关闭摘要时 digest.enabled=false，保留原报告及触发规则。首次创建含摘要的报告可在 preview_scheduled_report/preview_triggered_report 中传 digest，或向 preview_engenie_digest 同时提供完整 report。预览不等于发送或启用，仍需用户确认。
+EnGenie Digest：定时和条件触发的邮件或 Teams 报告均可添加可选的 LLM 摘要步骤。只有用户明确要求LLM摘要/Digest，或确定性处理确实无法完成所需自然语言解释时，才配置 digest:{enabled:true,instructions:用户要求的关注点和格式,language:en或zh-hans}；语言优先用户明确要求，否则沿用当前界面语言。只修改或关闭摘要时调用 preview_engenie_digest，复用已确认的报告范围、字段、计算、筛选、检查/发送频率、触发条件和投递方式，不重新采集、不改采集脚本。digest.metrics 可设置最多12项确定性统计 {op:count/sum/avg/min/max/distinct_count,field:最终报告输出列名,label:统计名称}，count 可不填field；digest.group_by 最多2个最终输出列名。先检查已有报告和真实字段，将用户要求的统计映射为明确的metrics/group_by，不让 LLM 仅根据样例猜算全量结果；报告已汇总时引用汇总后的输出列，不能将分组数称为原始记录数。未指定metrics时使用系统计算的全量输出行数和数值列统计。摘要只解读已保存数据与确定性统计，不引入网页或未证实事实；字段阈值由规则判断。显式 Digest 自定义条件会同时生成判断、理由和摘要。用户要关闭摘要时 digest.enabled=false，保留原报告及触发规则。首次创建含摘要的报告可在 preview_scheduled_report/preview_triggered_report 中传 digest，或向 preview_engenie_digest 同时提供完整 report。预览不等于发送或启用，仍需用户确认。
 """
 
 INSTRUCTION += """
@@ -108,7 +109,7 @@ HTML报告另支持以下紧凑可视化，同样只引用最终报告输出列�
 INSTRUCTION += """
 投递标题与卡片：定时、条件触发及按需投递都使用独立report.title，以简洁文字说明本次提醒或报告目的，例如「设备超温提醒」「每日停机总时长」，不能强制用KB名称。保留用户指定的标题；用户更改投递目的时同步调整标题。标题无需额外问用户。
 Teams聊天/频道卡片最多三个业务参数，通过teams_card:{fields:[最终报告输出列名]}明确选择最有用的字段，完整Excel仍保留所有报告列。用户关心具体项目/设备时，用filters筛选明确项目；系统在最终输出上重新计算trigger，只把本次满足条件的全部项目按行序以逗号合并到对应参数中，不能只显示前三条、随机样例或仅一个项目。名称和值顺序必须对齐；缺失保留缺失标记，不能当0。卡片空间确实不足时系统明确提示已显示/全部数量，并链接完整报告，不宣称已完整展示。
-用户只关心总量、均值、数量等统计时，优先用columns.computed、filters、group_by和aggregates进行确定性后处理，再将最多三个汇总输出列放进卡片；统计应覆盖用户要求的完整范围，不能把前三条或预览样例当成总体。筛选、数值解析、计算、分组、聚合、条件判断及逗号合并均由内置固定代码在每次运行重新执行，不在运行时让LLM改写或估算数值，也不执行模型生成的任意代码。简单清单、阈值提醒、统计和格式整理默认不启用Digest。只有用户明确要求摘要/Digest，或内置确定性数据处理不能完成所需解释时才用Digest；即使需要Digest，数值和条件仍由固定代码计算，Teams只保留最多三个关键参数。
+用户只关心总量、均值、数量等统计时，优先用columns.computed、filters、group_by和aggregates进行确定性后处理，再将最多三个汇总输出列放进卡片；统计应覆盖用户要求的完整范围，不能把前三条或预览样例当成总体。筛选、数值解析、计算、分组、聚合、字段阈值判断及逗号合并均由内置固定代码在每次运行重新执行，不在运行时让LLM改写或估算数值，也不执行模型生成的任意代码。简单清单、阈值提醒、统计和格式整理默认不启用Digest。只有用户明确要求摘要/Digest，或内置确定性数据处理不能完成所需解释时才用Digest；即使需要Digest，数值和字段阈值仍由固定代码计算，自定义发送标准由 Digest 判定，Teams只保留最多三个关键参数。
 """
 
 RESPONSE_STYLE_INSTRUCTION = """
@@ -126,12 +127,32 @@ API 采集按「确认请求规则 → 观察响应 → 映射 → 验证」进�
 """
 
 
+TRACKER_REPORT_INSTRUCTION = """你是 EnGenie，在当前知识库已启用的追踪表上配置报告投递。当前计划有独立的发送设置与对话。
+按当前消息意图回答。数据来自本表已经完成且当前可见的记录，字段见 tracker_fields，可用 inspect_report_data 查看真实样例。
+用用户选定的字段、时间范围和独立频率生成 preview_scheduled_report。仅满足条件才发的任务用 preview_triggered_report。
+筛选、计算和汇总每次运行重新计算。range.latest 指最新登记的来源，range.all 指所有可用记录，业务日期也可作为范围字段。
+自定义业务要求交由 EnGenie Digest 判断，使用 trigger.condition={"digest":"用户的完整发送条件"}，schedule 为独立检查频率。
+例如合同提醒，把选定的合同标识、业务日期和状态列交给 Digest，range 使用用户要求的数据范围。Digest 按本次检查的当地日期判断是否发送。
+每个检查日独立提醒用 notify=every_match；仅在条件变为满足时提醒用 on_enter。
+常规阈值告警默认 on_enter，按明确要求设置重复通知。
+根据用户要求拟定报告标题。明确要求摘要时使用 EnGenie Digest。用 configure_report_delivery 选邮件或 Teams 和填写收件人。
+工作流 URL 在本页投递设置中加密保存，参考 report_delivery 的类型和状态。已确定的站点地址及其他设置直接沿用。
+使用 ask_user_questions 询问缺少的业务要求。只生成真实预览，用户在页面确认后启用。"""
+
+
 def authorize(job: ConnectorDraft) -> None:
     """每次模型或工具操作前复核当前账号与目标库权限。"""
     if not job.user or not job.user.is_active or not access.can_use_kbs(job.user):
         raise ValueError('账号已停用或失去管理权限，生成已停止。')
     if job.kb and not access.can_manage_kb(job.user, job.kb):
         raise ValueError('已失去目标知识库管理权限。')
+    if job.tracker_plan_id:
+        from .report_sources import require_tracker_owner
+        from .models import FeedReportPlan
+        plan = FeedReportPlan.objects.select_related('tracker__kb').get(pk=job.tracker_plan_id)
+        require_tracker_owner(job.user, plan)
+        if plan.tracker.kb_id != job.kb_id:
+            raise ValueError('投递计划和知识库不匹配。')
     if (job.header_env and not job.credential_id) and not access.is_global_admin(job.user):
         raise ValueError('已失去环境变量认证配置权限。')
 
@@ -183,7 +204,7 @@ def _digest_report(job, digest, report=None):
     """Overlay only the requested digest changes on a visible report definition."""
     from copy import deepcopy
     from .feed_reports import source_feed
-    from .models import FeedReportPlan
+    from .report_sources import report_plan
     from fos_rag.interface_language import normalize_response_language
 
     if not isinstance(digest, dict) or report is not None and not isinstance(report, dict):
@@ -206,7 +227,7 @@ def _digest_report(job, digest, report=None):
             break
         current = current.parent
     if not candidate:
-        plan = FeedReportPlan.objects.filter(feed=feed).first()
+        plan = report_plan(feed)
         if plan and plan.spec.get('kind') == 'report':
             candidate = deepcopy(plan.spec)
         elif approved:
@@ -302,6 +323,11 @@ def run(job_id) -> ConnectorDraft:
             checkpoint();save_metrics()
             ConnectorDraft.objects.filter(pk=job.pk,status='running').update(status='needs_info',spec=spec if spec.get('kind')=='report' else {},questions=[field['label'] for field in preview['question_fields']],preview=preview,metrics=metrics,updated_at=timezone.now())
             progress.emit('questions',message='请补充对话中的信息，可填写下方问题，也可直接在聊天框回答。')
+            return
+        if spec.get('kind') == 'timestamp':
+            checkpoint();save_metrics()
+            ConnectorDraft.objects.filter(pk=job.pk, status='running').update(status='ready', spec=spec, preview=preview, metrics=metrics, updated_at=timezone.now())
+            progress.emit('complete', message='记录时间预览已生成。')
             return
         if spec.get('kind')=='report':
             checkpoint();save_metrics()
@@ -670,7 +696,7 @@ def run(job_id) -> ConnectorDraft:
 
     @tool
     def configure_report_delivery(kind: str, recipient: str = '', public_base: str = '') -> dict:
-        """根据用户聊天内容保存报告发送方式 kind=email/teams、recipient邮件收件人。public_base默认自动使用本站部署地址，无需用户填写；只有用户明确指定其他入口时才传该参数。按email/teams类型保存并选择工作流；仅当前类型workflow_saved=true时无需重新索取，缺少对应链接时先提示任务创建者到「自主数据引擎 → 编辑配置」填写保存，再返回对话继续；禁止在聊天表单中索取URL。邮件和Teams链接不得混用。只保存配置，不发送或启用。"""
+        """根据用户聊天内容保存报告发送方式 kind=email/teams、recipient邮件收件人。public_base默认自动使用本站部署地址，无需用户填写；只有用户明确指定其他入口时才传该参数。按email/teams类型保存并选择工作流；仅当前类型workflow_saved=true时无需重新索取，缺少对应链接时使用 report_delivery.settings_url 和 workflow_setup_hint 指引用户填写保存，再返回对话继续；禁止在聊天表单中索取URL。邮件和Teams链接不得混用。只保存配置，不发送或启用。"""
         from .feed_reports import configure,source_feed,summary
         feed=source_feed(job);data={'kind':kind}
         if recipient:data['recipient']=recipient
@@ -743,7 +769,7 @@ def run(job_id) -> ConnectorDraft:
 
     @tool
     def preview_scheduled_report(report: dict) -> dict:
-        """预览已有任务的 Excel 报告。title为简洁的投递目的标题，独立于知识库名称；teams_card:{fields:[最终输出列名]}最多选三个参数，系统将所有满足条件的条目用逗号合并；统计需求先用aggregates计算。report: columns:[{label,field 或 computed}], range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,days/start/end,include_today,field:日期字段(默认_collected_at)} 和 schedule:{mode:cron/manual/after_collection,cron:独立发送的五字段计划,timezone} 必须明确。filters:[{field,op:eq/contains/gte/lte,value}], 可选 group_by:[报告列名], aggregates:[{field:报告列名,op:count/sum/avg/min/max,label}]。只有用户明确要求Digest或确定性后处理无法满足所需解释时才启用digest；列表、阈值提醒和统计默认不启用摘要。日期范围默认按采集日期，也可按业务日期字段。空group_by配合aggregates可作总体汇总；非空则按字段分组汇总。computed 使用现有计算规则。只生成真实预览，不发送或启用。"""
+        """预览已有任务的 Excel 报告。title为简洁的投递目的标题，独立于知识库名称；teams_card:{fields:[最终输出列名]}最多选三个参数，系统将所有满足条件的条目用逗号合并；统计需求先用aggregates计算。report: columns:[{label,field 或 computed}], range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,days/start/end,include_today,field:日期字段(_record_time表示按任务记录时间，_collected_at表示按采集时间)} 和 schedule:{mode:cron/manual/after_collection,cron:独立发送的五字段计划,timezone} 必须明确。filters:[{field,op:eq/contains/gte/lte,value}], 可选 group_by:[报告列名], aggregates:[{field:报告列名,op:count/sum/avg/min/max,label}]。只有用户明确要求Digest或确定性后处理无法满足所需解释时才启用digest；列表、阈值提醒和统计默认不启用摘要。可按任务记录时间或选定业务日期字段检查范围。空group_by配合aggregates可作总体汇总；非空则按字段分组汇总。computed 使用现有计算规则。只生成真实预览，不发送或启用。"""
         nonlocal preview_ready
         from .feed_reports import preview
         spec,result=preview(job,report)
@@ -767,7 +793,7 @@ def run(job_id) -> ConnectorDraft:
 
     @tool
     def preview_triggered_report(report: dict) -> dict:
-        """预览条件触发报告，不发送或启用。title为独立的简洁目的标题；teams_card:{fields:[最终输出列名]}最多三个参数。默认确定性后处理，不启用Digest；仅明确要求或处理无法完成解释时使用。report包含columns:[{label,field或computed}]、range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,field,days/start/end}、filters:[{field,op:eq/contains/gte/lte,value}]、可选group_by和aggregates:[{field,op:count/sum/avg/min/max,label}]、schedule:{mode:cron/manual,cron:独立检查频率,timezone}。可选digest:{enabled,instructions,language:en/zh-hans,include_source_links:bool,email_format:body/html_link/html_attachment(附件仅邮件),charts:[声明式图表配置](可选;最多8张),metrics:[{op,field:最终输出列名,label}],group_by:[最终输出列名]}；摘要不会替代确定性的触发判断。必需trigger:{condition:{field:最终输出列名,op:eq/ne/gt/gte/lt/lte/contains,value}或{metric:row_count,op,value}或{all:[条件]}/{any:[条件]},match:any/all,notify:on_enter/every_match,cooldown_minutes:0..525600}。is_missing/is_present无需value。条件应用于日期范围和处理后的输出，缺失不当0；row_count是输出行数。返回真实数据预览、trigger_evaluation和next_check_at。默认首次满足通知，解除后重新触发；用户明确要求才持续提醒。"""
+        """预览条件触发报告，不发送或启用。title为独立的简洁目的标题；teams_card:{fields:[最终输出列名]}最多三个参数。默认确定性后处理，不启用Digest；仅明确要求或处理无法完成解释时使用。report包含columns:[{label,field或computed}]、range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,field,days/start/end}、filters:[{field,op:eq/contains/gte/lte,value}]、可选group_by和aggregates:[{field,op:count/sum/avg/min/max,label}]、schedule:{mode:cron/manual,cron:独立检查频率,timezone}。可选digest:{enabled,instructions,language:en/zh-hans,include_source_links:bool,email_format:body/html_link/html_attachment(附件仅邮件),charts:[声明式图表配置](可选;最多8张),metrics:[{op,field:最终输出列名,label}],group_by:[最终输出列名]}；字段阈值保持确定性。自定义要求用 trigger:{condition:{digest:自然语言发送标准},notify:every_match或on_enter}，Digest 直接判断本次完整输出是否应发送。字段阈值用 trigger:{condition:{field:最终输出列名,op:eq/ne/gt/gte/lt/lte/contains,value}或{metric:row_count,op,value}或{all:[条件]}/{any:[条件]},match:any/all,notify:on_enter/every_match,cooldown_minutes:0..525600}。is_missing/is_present无需value。条件应用于日期范围和处理后的输出，缺失不当0；row_count是输出行数。返回真实数据预览、trigger_evaluation和next_check_at。默认首次满足通知，解除后重新触发；用户明确要求才持续提醒。"""
         if not isinstance(report, dict) or 'trigger' not in report:
             raise ValueError('条件触发报告需要明确的触发条件。')
         return preview_scheduled_report.invoke({'report': report})
@@ -778,9 +804,29 @@ def run(job_id) -> ConnectorDraft:
         candidate=_digest_report(job,digest,report)
         return preview_scheduled_report.invoke({'report': candidate})
 
-    tools = {fn.name:fn for fn in (ask_user_questions,configure_report_delivery,get_current_time,inspect_task_history,get_report_site_address,inspect_report_data,preview_report_calculation,preview_scheduled_report,preview_triggered_report,preview_engenie_digest,search_api_docs,read_api_documentation,probe_api,inspect_api_sample,set_source_access,inspect_connector_environment,test_mapping,show_data_preview,preview_calculation,
+    @tool
+    def preview_feed_timestamp(field: str, update_history: bool, input_format: str = 'auto',
+                               output_format: str = 'YYYY-MM-DD HH:mm:ss', timezone_name: str = '',
+                               source_timezone: str = '') -> dict:
+        """预览当前自动任务的记录时间字段、格式、时区和历史回填。field 为已保存的可见字段名，空串恢复采集时间。update_history=true 同时更新已存和以后记录；false 仅应用于后续写入。input_format 支持 auto、iso、unix_s、unix_ms 或 YYYY/MM/DD HH:mm:ss 等明确格式，output_format 同样支持具体格式、iso 或 Unix。无时区的输入默认采用输出时区，source_timezone 可单独指定。使用真实留存字段，无需重新采集。"""
+        nonlocal preview_ready
+        from .feed_timestamps import preview
+        preview_ready = preview(job, field, input_format, output_format, timezone_name, source_timezone, update_history)
+        return {key: value for key, value in preview_ready[1].items() if key != 'examples'}
+
+    report_tools = (ask_user_questions, configure_report_delivery, get_current_time, inspect_task_history,
+                    get_report_site_address, inspect_report_data, preview_report_calculation,
+                    preview_scheduled_report, preview_triggered_report, preview_engenie_digest)
+    tools = {fn.name:fn for fn in (*report_tools, search_api_docs,read_api_documentation,probe_api,inspect_api_sample,set_source_access,inspect_connector_environment,test_mapping,show_data_preview,preview_calculation,
         browser_open,browser_snapshot,browser_action,browser_network,browser_read_response,browser_extract,test_browser_connector)}
     try:
+        if job.tracker_plan_id:
+            tools = {fn.name: fn for fn in report_tools}
+        else:
+            from .feed_reports import source_feed
+            editing = source_feed(job, required=False)
+            if editing and access.can_edit_feed(job.user, editing):
+                tools[preview_feed_timestamp.name] = preview_feed_timestamp
         checkpoint()
         progress.secrets = secret_values(job)
         progress.emit('phase',message='正在理解当前消息并接续对话。')
@@ -793,14 +839,29 @@ def run(job_id) -> ConnectorDraft:
         from .connector_context import conversation_context,clock_context
         from .connector_guide import TOOL_GUIDE
         model = _get_llm({**cfg,'single_request_connections':True}).bind_tools(model_tools(tools.values()),max_tokens=8192,timeout=120,stream_usage=True)
-        context=conversation_context(job) if job.parent_id else {}
+        context=conversation_context(job) if job.parent_id or job.tracker_plan_id else {}
         from .feed_reports import source_feed,report_visible_fields,engenie_report_context
         context_feed = source_feed(job, required=False)
         if context_feed and report_visible_fields(context_feed) is not None:
+            previous_requests = [turn['user'] for turn in context.get('conversation', [])] if job.tracker_plan_id else []
             context = engenie_report_context(context_feed, context)
+            if job.tracker_plan_id:
+                from .active_fields import visible_fields
+                context.update(tracker_fields=visible_fields(context_feed.kb, context_feed.tracker),
+                               previous_requests=previous_requests[-12:], tracker_name=context_feed.kb.name)
             messages = []; memory = WorkingMemory(); sample = None
+        timestamp_context = {}
+        if 'preview_feed_timestamp' in tools:
+            from .feed_timestamps import fields_for
+            fields = fields_for(editing)
+            timestamp_context = {'fields': fields, 'rule': editing.timestamp_rule if editing.timestamp_rule.get('field') in fields else {}, 'default_timezone': editing.timezone}
+            context['record_timestamp'] = timestamp_context
         current_time=clock_context()
         system_instruction=INSTRUCTION+SOURCE_ACCESS_INSTRUCTION+TOOL_GUIDE+API_DISCOVERY_INSTRUCTION+RESPONSE_STYLE_INSTRUCTION+'\n\n'+language_instruction
+        if timestamp_context:
+            system_instruction += '\n记录时间字段、格式或历史回填的修改使用 preview_feed_timestamp。字段见 record_timestamp，使用留存值，不重跑采集。未要求更新历史时默认仅应用于今后。用户说新老数据一起改时传 update_history=true。报告中 _record_time 是业务记录时间，_collected_at 是实际采集时间。'
+        if job.tracker_plan_id:
+            system_instruction = TRACKER_REPORT_INSTRUCTION + RESPONSE_STYLE_INSTRUCTION + '\n' + language_instruction
         if messages:
             messages=connector_sessions.complete_tool_groups(messages)
             if isinstance(messages[0],SystemMessage):messages[0]=SystemMessage(content=system_instruction)
@@ -810,6 +871,7 @@ def run(job_id) -> ConnectorDraft:
                 '本轮当前时间（覆盖历史时间）：'+json.dumps(current_time,ensure_ascii=False)+
                 '当前已确认的脚本（写入模式如无新要求须保留）：'+json.dumps(clean(context.get('previous_connector',{})),ensure_ascii=False)+
                 '；当前来源访问凭据与自动注入引用：'+json.dumps({'authentication':summary(job),'header_env':job.header_env},ensure_ascii=False)+
+                '；当前记录时间配置 record_timestamp：'+json.dumps(timestamp_context,ensure_ascii=False)+
                 '；当前报告定义（只修改摘要时保留其他设置）：'+json.dumps(clean(context.get('previous_report',{})),ensure_ascii=False)+
                 '；当前报告发送设置与本站部署地址（优先使用，不重复询问）：'+json.dumps(clean(context.get('report_delivery',{})),ensure_ascii=False)+current_reply_language))
             progress.emit('resume',message='已恢复保存的模型上下文与工具结果。' if resumed.get('restored_from_storage') else '已接续完整模型上下文、工具结果及浏览器。')
@@ -925,6 +987,8 @@ def run(job_id) -> ConnectorDraft:
                     finish_answer(result['answer']);break
                 if not isinstance(result,dict): raise ValueError('结果必须是 JSON 对象。')
                 if 'connector' in result:
+                    if job.tracker_plan_id:
+                        raise ValueError('请用报告预览工具配置此追踪表的投递。')
                     spec = clean(result['connector'])
                     preview = clean(sample_preview(job,spec,data_for(spec)))
                     finish_preview(spec,preview)

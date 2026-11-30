@@ -76,7 +76,7 @@ class RecordScopeTests(TestCase):
         result = json.loads(tools["tracker_lookup"](kb_slug=root.slug))
         self.assertEqual(result["total_matched"], 1)
         self.assertNotIn("private result", str(result))
-        self.assertNotIn("private result", tools["list_knowledge_bases"]())
+        self.assertNotIn("private result", create.call_args.kwargs["system_prompt"])
 
     def test_cross_kb_requests_and_removed_records_never_broaden_a_saved_scope(self):
         conv = Conversation.objects.create(user=self.owner, kb=self.kb, scope_kind="record",

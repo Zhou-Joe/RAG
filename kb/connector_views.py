@@ -51,6 +51,26 @@ def _json(job,*,after=None,before=None):
         name=KnowledgeBase.objects.values_list('name',flat=True).get(pk=job.kb_id)
         spec=named_spec(spec,name)
         if isinstance(preview,dict) and 'source_feed' in preview:preview={**preview,'source_feed':name}
+    if spec.get('kind') == 'timestamp':
+        from .feed_timestamps import preview_visible, source_for
+        source = source_for(job)
+        if not preview_visible(source, spec, preview):
+            return {'id': str(job.pk), 'status': 'answered', 'prompt': job.prompt, 'feedback': job.feedback,
+                    'spec': {}, 'preview': {'answer': '记录时间的数据范围已变更，请重新预览。'}, 'events': [],
+                    'refine_url': reverse('kb:connector_refine', args=[job.pk]),
+                    'status_url': reverse('kb:connector_status', args=[job.pk])}
+        spec = {key: value for key, value in spec.items() if key != 'previous_rule'}
+    if job.tracker_plan_id and preview.get('tracker_scope'):
+        from .report_sources import plan_source, scope_accessible
+        if not scope_accessible(plan_source(job.tracker_plan), preview['tracker_scope']):
+            # 旧卡片中的样例与摘要属于当时的可见范围。
+            preview = {'answer': '追踪表可见数据已变更，请重新生成报告。'}
+            return {'id': str(job.pk), 'status': 'answered', 'prompt': job.prompt, 'feedback': job.feedback,
+                    'spec': {}, 'preview': preview, 'events': [], 'kb_name': name,
+                    'tracker_plan_id': str(job.tracker_plan_id), 'event_cursor': 0,
+                    'status_url': reverse('kb:connector_status', args=[job.pk]),
+                    'refine_url': reverse('kb:connector_refine', args=[job.pk])}
+        preview = {key: value for key, value in preview.items() if key != 'tracker_scope'}
     first_run=job.feed.runs.order_by('-started_at').first() if job.feed_id else None
     browser_event=next((event for event in reversed(job.events) if event.get('kind')=='browser_view'),None)
     activity=job.activity.all()
@@ -70,7 +90,7 @@ def _json(job,*,after=None,before=None):
         'has_older_events':bool(rows and activity.filter(id__lt=rows[0].pk).exists()),
         'sources':job.sources,'questions':job.questions,'metrics':job.metrics,'error':job.error,
         'created_at':job.created_at.isoformat(),'updated_at':job.updated_at.isoformat(),
-        'feed_id':str(job.feed_id) if job.feed_id else None,'kb':job.kb.slug if job.kb_id else '','kb_name':name,
+        'feed_id':str(job.feed_id) if job.feed_id else None,'tracker_plan_id':str(job.tracker_plan_id) if job.tracker_plan_id else None,'kb':job.kb.slug if job.kb_id else '','kb_name':name,
         'ingest_mode':spec.get('ingest_mode',job.feed.adapter_spec.get('ingest_mode','tracker') if job.feed_id else 'tracker'),
         'kb_url':reverse('kb:manage_detail',args=[job.kb.slug]) if job.kb_id else None,
         'tracker_url':reverse('kb:tracker',args=[job.kb.slug]) if job.kb_id else None,
@@ -129,7 +149,8 @@ def resume(request):
         data=json.loads(request.body);feed_id=uuid.UUID(str(data.get('feed')))
         with transaction.atomic():
             feed=get_object_or_404(KnowledgeFeed.objects.select_related('kb','credential'),pk=feed_id,kb__in=libraries)
-            if not feed.adapter_spec:raise ValueError('该数据源没有 AI 采集脚本。')
+            if not feed.adapter_spec:
+                access.require_feed_builder(request.user, feed)
             from .feed_reports import remember_request_site
             remember_request_site(request.user,feed,request)
             job=ConnectorDraft.objects.filter(feed=feed,user=request.user).order_by('-created_at').first()
@@ -144,6 +165,11 @@ def resume(request):
 
 def _script_edit_root(user,feed,*,response_language=None) -> ConnectorDraft:
     """只使用已批准脚本建立干净的编辑起点，不继承旧对话或工具观察。"""
+    if not feed.adapter_spec:
+        return ConnectorDraft.objects.create(user=user, kb=feed.kb, feed=feed, status='enabled', retain_context=True,
+            prompt='编辑自动任务「'+feed.name+'」。', api_url=feed.url, spec={'kind': 'source_settings'},
+            preview={'answer': '可以调整记录时间字段、显示格式和历史记录的适用范围。'},
+            response_language=normalize_response_language(response_language))
     fields='、'.join(field['label'] for field in feed.adapter_spec.get('body_fields',[]))
     return ConnectorDraft.objects.create(user=user,kb=feed.kb,feed=feed,status='enabled',retain_context=True,
         prompt='维护已有采集任务「'+feed.name+'」。来源：'+feed.url+'。字段：'+fields+'。定时计划：'+feed.cron+'，时区：'+feed.timezone+'。请按用户后续要求修改现有脚本。',
@@ -160,7 +186,8 @@ def clear_context(request):
         data=json.loads(request.body);feed_id=uuid.UUID(str(data.get('feed')))
         with transaction.atomic():
             feed=get_object_or_404(KnowledgeFeed.objects.select_for_update().select_related('kb','credential'),pk=feed_id,kb__in=libraries)
-            if not feed.adapter_spec:raise ValueError('该数据源没有 AI 采集脚本。')
+            if not feed.adapter_spec:
+                access.require_feed_builder(request.user, feed)
             # SQLite 的 select_for_update 不加锁；原值写回先取得写锁，避免与新建修改轮次交错。
             KnowledgeFeed.objects.filter(pk=feed.pk).update(updated_at=F('updated_at'))
             owned=ConnectorDraft.objects.filter(user=request.user)
@@ -287,6 +314,8 @@ def enable(request,job_id):
         if job.spec.get('kind')=='report':
             from .feed_reports import approve
             feed=approve(job,request.user)
+            if job.tracker_plan_id:
+                return JsonResponse({'ok':True,'tracker_plan_id':str(job.tracker_plan_id)})
             return JsonResponse({'ok':True,'feed_id':str(feed.pk)})
         feed=collector_api.approve(user=request.user,job=job,write_mode=data.get('write_mode'),
             department=data.get('department'),selected_fields=data.get('selected_fields'),ingest_mode=data.get('ingest_mode'))
@@ -301,6 +330,7 @@ def credentials(request,job_id):
     try:
         with transaction.atomic():
             job=_job(request,job_id)
+            if job.tracker_plan_id:raise ValueError('请在投递设置中编辑工作流。')
             if job.status=='running':raise ValueError('生成中暂不能修改凭据，请先停止生成。')
             data=json.loads(request.body)
             url=data.get('api_url') or job.api_url
@@ -362,6 +392,7 @@ def refine(request,job_id):
         data=json.loads(request.body)
         extra={}
         if 'api_url' in data or 'authentication' in data:
+            if previous.tracker_plan_id:raise ValueError('追踪表投递使用本库已保存的数据。')
             url=data.get('api_url') or collector_api.source_url(previous) or previous.api_url
             if url: validate_url(url,allow_fragment=True)
             extra['api_url']=url
@@ -425,6 +456,7 @@ append每次采集追加保留历史，upsert按稳定ID覆盖当前行；在推
 @login_required
 def download(request,job_id):
     job = _job(request,job_id)
+    if job.tracker_plan_id:raise Http404()
     if job.status not in ('ready','enabled'): return JsonResponse({'ok':False,'error':'请先完成连接器校验。'},status=400)
     spec = check_spec(job,job.spec)
     return FileResponse(io.BytesIO(package(spec,job)),as_attachment=True,filename='fos-api-connector.zip',content_type='application/zip')

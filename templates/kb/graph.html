@@ -2,10 +2,11 @@
 {% load static %}
 {% block title %}知识图谱 · SHDR RAG{% endblock %}
 {% block content %}
-<div id="graphPage" class="graph-page" data-graph-url="{% url 'kb:graph' %}" data-action-url="{% url 'kb:graph_action' %}" data-document="{{ selected_document.pk|default:'' }}" data-hierarchy-url="{% url 'kb:knowledge_structure' %}" data-hierarchy-action="{% url 'kb:knowledge_action' %}" data-hierarchy-scope="{{ hierarchy_scope.slug|default:'' }}">
+<div id="graphPage" class="graph-page" data-graph-url="{% url 'kb:graph_documents' %}" data-action-url="{% url 'kb:graph_action' %}" data-document="{{ selected_document.pk|default:'' }}" data-hierarchy-url="{% url 'kb:knowledge_structure' %}" data-hierarchy-action="{% url 'kb:knowledge_action' %}" data-hierarchy-scope="{{ hierarchy_scope.slug|default:'' }}">
 <header class="page-head">
   <div class="page-head-main">
-    <h1>知识图谱</h1>
+    <a class="page-back" href="{% url 'kb:graph' %}">知识图谱</a>
+    <h1>文档知识</h1>
     <p class="page-desc">从资料中按主题抽取对象、属性与取值，逐条核对原文后用于问答。</p>
   </div>
 </header>

@@ -8,35 +8,66 @@ import threading
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Q, UUIDField
 from django.db.models.functions import Coalesce
+from django.urls import reverse
 
-from .models import Conversation, Document, KnowledgeBase, KnowledgeBaseLink, TrackerRow
+from . import access
+from .link_discovery import INVERSE, public_description, reviewed_objects, suggestion
+from .models import Conversation, Document, KnowledgeBase, KnowledgeBaseLink
 
 
 def managed_kbs(user):
     """管理页只列出当前用户可以管理的顶层知识库。"""
-    from . import access
     rows = KnowledgeBase.objects.filter(parent__isnull=True).order_by('name', 'pk')
     rows = rows.filter(access.managed_q(user))
     return rows
 
 
-def management_state(user) -> dict:
-    """返回分类视图同范围的节点与两端都有管理权限的关联。"""
-    nodes = list(managed_kbs(user))
+def graph_state(user, *, managed_only: bool = False) -> dict:
+    """先按读权限截取图，再标记能编辑的两端；数量只统计可见的资料。"""
+    from .chat_scope import visible_record_rows
+    roots = managed_kbs(user) if managed_only else KnowledgeBase.objects.filter(
+        access.kb_q(user), parent__isnull=True).order_by("name", "pk")
+    nodes = list(roots.select_related("tracker").prefetch_related("shared_departments"))
     ids = [kb.pk for kb in nodes]
-    documents = dict(Document.objects.filter(Q(kb_id__in=ids) | Q(kb__parent_id__in=ids), status='completed')
+    by_id = {kb.pk: kb for kb in nodes}
+    editable = set(ids) if managed_only else set(managed_kbs(user).values_list("pk", flat=True))
+    documents = dict(Document.objects.filter(access.kb_q(user, "kb__"),
+        Q(kb_id__in=ids) | Q(kb__parent_id__in=ids), status='completed')
         .annotate(root_id=Coalesce('kb__parent_id', 'kb_id', output_field=UUIDField()))
         .order_by().values('root_id').annotate(total=Count('pk')).values_list('root_id', 'total'))
-    records = dict(TrackerRow.objects.filter(Q(tracker__kb_id__in=ids) | Q(tracker__kb__parent_id__in=ids), status='done')
+    records = dict(visible_record_rows(user).filter(Q(tracker__kb_id__in=ids) | Q(tracker__kb__parent_id__in=ids), status='done')
         .annotate(root_id=Coalesce('tracker__kb__parent_id', 'tracker__kb_id', output_field=UUIDField()))
         .order_by().values('root_id').annotate(total=Count('pk')).values_list('root_id', 'total'))
+    links = []
+    edges = list(KnowledgeBaseLink.objects.filter(left_id__in=ids, right_id__in=ids))
+    stamped_roots = {pk for edge in edges if edge.evidence_stamp for pk in (edge.left_id, edge.right_id)}
+    objects = reviewed_objects(user, stamped_roots)
+    for link in edges:
+        left, right = by_id[link.left_id], by_id[link.right_id]
+        source, target = (left, right) if link.source_is_left else (right, left)
+        row = {"id": link.pk, "version": link.updated_at.isoformat(), "left": source.slug, "right": target.slug, "summary": link.summary,
+               "kind": link.kind, "can_edit": {left.pk, right.pk} <= editable, "basis": "manual"}
+        if link.evidence_stamp:
+            current = suggestion(left, right, objects, editable)
+            if current and current["stamp"] == link.evidence_stamp:
+                row.update(basis="confirmed", reasons=current["reasons"])
+            else:
+                row["basis"] = "changed"
+        links.append(row)
     return {'ok': True, 'nodes': [{'slug': kb.slug, 'name': kb.name, 'category': kb.category,
-        'department': kb.department, 'description': kb.description[:200],
+        'department': kb.department, 'description': public_description(kb)[:200], 'can_edit': kb.pk in editable,
         'document_count': documents.get(kb.pk, 0), 'record_count': records.get(kb.pk, 0),
-        'visibility':kb.visibility,'access_level':kb.access_level,'access_label':kb.access_label,'url': f'/kb/manage/{kb.slug}/','tracker_url':f'/kb/manage/{kb.slug}/tracker/' if kb.category=='business' else ''} for kb in nodes],
-        'links': [{'id': link.pk, 'left': link.left.slug, 'right': link.right.slug, 'summary': link.summary}
-                  for link in KnowledgeBaseLink.objects.filter(left_id__in=ids, right_id__in=ids)
-                  .select_related('left', 'right')]}
+        'visibility':kb.visibility,'access_level':kb.access_level,'access_label':kb.access_label,
+        'url': reverse("kb:manage_detail", args=[kb.slug]),
+        'tracker_url': reverse("kb:tracker", args=[kb.slug]) if kb.category == "business" and not kb.table_query and
+            (kb.pk in editable or getattr(getattr(kb, "tracker", None), "enabled", False)) else ""} for kb in nodes],
+        'links': links, 'types': {kind.value: {"label": kind.label, "inverse": INVERSE.get(kind, kind.label),
+            "directed": kind in INVERSE} for kind in KnowledgeBaseLink.Kind}}
+
+
+def management_state(user) -> dict:
+    """管理工具沿用仅列出可管理库的范围。"""
+    return graph_state(user, managed_only=True)
 
 
 def relationship_context(kbs, allowed, *, offset: int = 0, limit: int = 4, cap: int = 2000,
@@ -70,6 +101,10 @@ def relationship_context(kbs, allowed, *, offset: int = 0, limit: int = 4, cap: 
         entry = {'from_kb_slug': source.slug, 'from_name': source.name, 'kb_slug': target.slug,
                  'name': target.name, 'category': target.category, 'has_tracker': bool(tracker and tracker.fields),
                  'summary': link.summary[:summary_chars], 'summary_truncated': len(link.summary) > summary_chars}
+        if link.kind != KnowledgeBaseLink.Kind.RELATED:
+            forward = (source.pk == link.left_id) == link.source_is_left
+            label = link.get_kind_display()
+            entry.update(relation_type=link.kind, relation=label if forward else INVERSE.get(link.kind, label))
         trial = {**result, 'links': result['links'] + [entry]}
         if len(result['links']) >= limit or len(json.dumps(trial, ensure_ascii=False, separators=(',', ':'))) > cap - 100:
             result.update(has_more=True, next_offset=offset + len(result['links']))

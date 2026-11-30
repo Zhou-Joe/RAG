@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, time
+
+from .feed_timestamps import mapped_time, record_time, time_range
 import bisect
 import json
 import math
@@ -171,15 +173,6 @@ def _time_range(request, zone):
     return first, last
 
 
-def _time_scope(first, last):
-    scope = Q()
-    if first is not None:
-        scope &= Q(updated_at__gte=first)
-    if last is not None:
-        scope &= Q(updated_at__lt=last)
-    return scope
-
-
 def _numeric_fields(rows, fields):
     """Classify complete scoped data with the same scalar parsing used by metrics."""
     annotations = {}
@@ -215,7 +208,7 @@ def _analysis_options(request, tracker, scope, fields, first, last, zone, data_s
         return JsonResponse({"ok": False, "message": "请选择有效的对象字段。"}, status=400)
     rows = TrackerRow.objects.filter(scope, tracker=tracker, status=TrackerRow.Status.DONE)
     bounds = TrackerRow.objects.filter(data_scope, tracker=tracker, status=TrackerRow.Status.DONE).aggregate(
-        data_from=Min("updated_at"), data_to=Max("updated_at"))
+        data_from=Min(record_time(mapped_time(fields))), data_to=Max(record_time(mapped_time(fields))))
     numeric_fields = _numeric_fields(rows, fields)
     values = []
     if object_field:
@@ -253,11 +246,11 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         first, last = _time_range(request, zone)
     except (TypeError, ValueError, OverflowError):
         return JsonResponse({"ok": False, "message": "日期范围无效。"}, status=400)
-    time_scope = _time_scope(first, last)
+    fields = visible_fields(kb, tracker)
+    time_scope = time_range(mapped_time(fields), first=first, last=last)
     row_scope &= time_scope
     analysis_base_scope = trend_scope if trend_scope is not None else record_scope
 
-    fields = visible_fields(kb, tracker)
     kind = request.GET.get("kind", "rows")
     export_format = request.GET.get("export", "")
     full = bool(export_format or getattr(request, "analysis_full_result", False))
@@ -566,8 +559,7 @@ def _trend_data(request, tracker, record_scope, fields, first, last, timezone_na
                             status=400)
 
     rows = TrackerRow.objects.filter(
-        record_scope, tracker=tracker, status=TrackerRow.Status.DONE,
-        updated_at__gte=start, updated_at__lt=end,
+        record_scope, time_range(mapped_time(fields), first=start, last=end), tracker=tracker, status=TrackerRow.Status.DONE,
     )
     if object_field == "$source_id":
         rows = rows.filter(external_id__in=objects).annotate(
@@ -579,7 +571,7 @@ def _trend_data(request, tracker, record_scope, fields, first, last, timezone_na
         rows = rows.filter(trend_object__in=objects)
 
     truncate = _TREND_UNITS[unit][0]
-    rows = rows.order_by().annotate(trend_bucket=truncate("updated_at", tzinfo=zone))
+    rows = rows.order_by().annotate(trend_bucket=truncate(record_time(mapped_time(fields)), tzinfo=zone))
     if operation == "count":
         grouped = rows.values("trend_object", "trend_bucket").annotate(records=Count("pk"))
     else:
