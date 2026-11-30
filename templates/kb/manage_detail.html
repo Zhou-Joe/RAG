@@ -145,16 +145,16 @@
 <div class="upload-area">
   <form method="post" enctype="multipart/form-data" id="uploadForm">
     {% csrf_token %}
-    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV / TSV；首个非空行为表头，可包含多个 Sheet。每行保存为可查询记录，原始文件保留在当前知识库。{% elif kb.purpose == "gallery" %}支持 JPG、PNG、WebP 照片和 PDF 图册。{% else %}支持 PDF / Word DOCX / Excel XLSX·XLSM / CSV·TSV / 邮件 EML·MSG / Markdown·TXT / 图片；文件保存在当前知识库，可多选或拖入文件夹。{% endif %}</span></label>
+    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV / TSV；首个非空行为表头，可包含多个 Sheet。每行保存为可查询记录，原始文件保留在当前知识库。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF / Word DOCX / Excel XLSX·XLSM / CSV·TSV / 邮件 EML·MSG / Markdown·TXT / 图片；文件保存在当前知识库，可多选或拖入文件夹。{% endif %}</span></label>
     <input type="file" name="file" id="fileInput" multiple
            accept="{% if kb.table_query %}.xlsx,.xlsm,.csv,.tsv{% elif kb.purpose == "gallery" %}.jpg,.jpeg,.png,.webp,.pdf{% else %}.pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.xlsm,.docx,.eml,.msg,.jpg,.jpeg,.png,.webp{% endif %}{% if item_upload %},.zip{% endif %}">
     <input type="file" id="dirInput" webkitdirectory multiple hidden{% if kb.table_query %} accept=".xlsx,.xlsm,.csv,.tsv"{% endif %}>
     <div class="upload-pick-row">
       <button type="button" class="btn sm outline" id="pickDirBtn"><svg class="kb-ui-icon upload-folder-icon" aria-hidden="true" focusable="false"><use href="#kb-i-folder"></use></svg>选择整个文件夹</button>
       <input type="hidden" name="page_embed" value="off">
-      <label class="page-embed-opt"{% if kb.table_query %} hidden{% endif %} title="图纸/扫描件类 PDF：OCR 文字少，整页视觉入库后可按自然语言搜到图纸页；普通文本手册无需开启">
+      <label class="page-embed-opt"{% if kb.table_query %} hidden{% endif %} title="适用于以图纸或图片为主的 PDF，可按整页画面检索。文字型 PDF 默认通过 OCR 识别正文。">
         <input type="checkbox" name="page_embed" id="pageEmbedOpt"{% if kb.default_page_embed %} checked{% endif %}{% if kb.table_query %} disabled{% endif %}>
-        图纸 / 扫描件（整页视觉入库）
+        图纸或图片型 PDF（整页视觉入库）
       </label>
     </div>
     <div id="fileName" style="margin-top:8px;font-size:12px;color:var(--dim)"></div>
@@ -254,7 +254,7 @@
   });
 })();
 
-// ── 视觉文档模式切换（图纸/扫描件：整页视觉入库的开/关）──
+// PDF 的整页画面检索开关。
 (function(){
   const list = document.getElementById('docList');
   if (!list) return;
@@ -266,11 +266,13 @@
     const turningOn = !btn.dataset.on;
     if (turningOn && !(await fosConfirm({
       title: '开启整页视觉入库', confirmText: '开启',
-      message: '为「' + name + '」的每一页生成视觉向量（渲染 + 嵌入，页数多时需数分钟）。\n适合图纸/扫描件；普通文本手册不建议开启。',
+      message: '为「' + name + '」逐页建立画面索引，适合按图纸或图片内容查找页面。文字型 PDF 默认使用 OCR 正文检索。',
     }))) return;
     if (!turningOn && !(await fosConfirm({
       title: '关闭整页视觉入库', confirmText: '关闭',
-      message: '删除「' + name + '」的全部整页视觉向量（文本片段与插图不受影响）。',
+      message: btn.dataset.visualAlbum
+        ? '将「' + name + '」切换为 OCR 正文检索，完成后可按文字查找。'
+        : '关闭「' + name + '」的整页画面检索？仍可搜索已入库的正文和插图。',
     }))) return;
     btn.disabled = true;
     const old = btn.textContent;
@@ -289,7 +291,7 @@
         setTimeout(() => location.reload(), 2500);
       } else {
         delete btn.dataset.on; btn.textContent = '开启视觉模式';
-        if (window.fosToast) fosToast('已关闭视觉模式，整页向量已移除', 'ok');
+        if (window.fosToast) fosToast(data.queued ? data.message : '已关闭视觉模式，整页向量已移除', 'ok');
         setTimeout(() => location.reload(), 1200);
       }
     } catch (err) {

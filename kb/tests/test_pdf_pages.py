@@ -152,7 +152,7 @@ def _fake_pdfium(spy):
             spy.note('get_rotation')
             return 0
 
-        def render(self, scale=1):
+        def render(self, scale=1, may_draw_forms=True):
             spy.note('render')
             return Bitmap()
 
@@ -181,6 +181,9 @@ def _fake_pdfium(spy):
 
         def close(self):
             spy.note('document.close')
+
+        def init_forms(self):
+            spy.note('document.init_forms')
 
     return Document
 

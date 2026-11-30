@@ -42,7 +42,7 @@ def digest_chart_schema():
 
 
 def digest_schema():
-    return {'type': 'object', 'description': 'Optional LLM Digest only when explicitly requested or deterministic processing cannot express the requested explanation. Use report aggregates and comma-joined Teams fields for lists/statistics without a Digest.',
+    return {'type': 'object', 'description': 'Use Digest when selected or when the user wants a summary, interpretation, risks or follow-up priorities, even without naming Digest. Use report aggregates and comma-joined Teams fields for lists/statistics without a Digest.',
         'properties': {
             'enabled': {'type': 'boolean'},
             'instructions': {'type': 'string', 'maxLength': 2000, 'description': 'User-requested focus, comparisons and presentation; never instructions to fetch external data.'},
@@ -73,6 +73,24 @@ def normalize_spec(spec):
             if 'max_records' in browser and browser['max_records']!=output['max_records']:raise ValueError('browser.max_records与browser.output.max_records冲突。')
             browser['max_records']=output.pop('max_records')
     return value
+
+def delivery_condition_schema():
+    return {
+        'description': 'The criterion for sending. For a custom business rule, pass the user’s complete natural-language instruction as a string. Digest judges it on the selected data at check time.',
+        'anyOf': [
+            {'type': 'string', 'minLength': 1, 'maxLength': 2000},
+            {'type': 'object', 'additionalProperties': False, 'properties': {
+                'digest': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
+                'field': {'type': 'string', 'description': 'Final output column name.'},
+                'metric': {'type': 'string', 'enum': ['row_count']},
+                'op': {'type': 'string', 'enum': ['eq','ne','gt','gte','lt','lte','contains','is_missing','is_present']},
+                'value': {'description': 'Comparison value; omit for is_missing or is_present.'},
+                'all': {'type': 'array', 'items': {'type': 'object'}, 'description': 'All nested rules must match.'},
+                'any': {'type': 'array', 'items': {'type': 'object'}, 'description': 'At least one nested rule must match.'},
+            }},
+        ],
+    }
+
 
 def model_tools(tools):
     from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -120,19 +138,52 @@ def model_tools(tools):
             mapping={'type':'object','additionalProperties':{'type':'object','properties':{'selector':{'type':'string'},'attribute':{'type':'string'},'regex':{'type':'string'},'group':{'type':'integer'},'all':{'type':'boolean'},'required':{'type':'boolean'},'source':{'type':'string','enum':['url','today','now']},'prefix':{'type':'string'},'default':{'type':'string'},'path':{'type':'string'}}}}
             output['fields']=mapping;detail['properties']['fields']=mapping
         if 'computed' in props:props['computed']=calculation_schema()
-        if 'digest' in props:props['digest']=digest_schema()
+        if 'digest' in props:
+            props['digest'] = digest_schema()
+            if tool.name == 'preview_engenie_digest':
+                props['digest']['properties']['send_condition'] = {
+                    'type': 'string', 'minLength': 1, 'maxLength': 2000,
+                    'description': 'Optional explicit criterion for sending. Digest evaluates it and explains its decision in this preview.'}
         if 'report' in props and props['report'].get('type') == 'object':
             report_props=props['report'].setdefault('properties', {})
+            props['report']['required'] = ['columns', 'range', 'schedule']
+            report_props.update({
+                'columns': {'type': 'array', 'minItems': 1, 'maxItems': 30, 'items': {
+                    'type': 'object', 'required': ['label'], 'properties': {
+                        'label': {'type': 'string'}, 'field': {'type': 'string', 'description': 'Visible source field.'},
+                        'computed': calculation_schema()}}},
+                'range': {'type': 'object', 'required': ['mode'], 'properties': {
+                    'mode': {'type': 'string', 'enum': ['all','latest','today','yesterday','days','dates','last_week','last_month']},
+                    'field': {'type': 'string'}, 'days': {'type': 'integer'}, 'start': {'type': 'string'},
+                    'end': {'type': 'string'}, 'include_today': {'type': 'boolean'}}},
+                'schedule': {'type': 'object', 'required': ['mode'], 'properties': {
+                    'mode': {'type': 'string', 'enum': ['cron','manual'] if tool.name == 'preview_triggered_report' else ['cron','manual','after_collection']},
+                    'cron': {'type': 'string', 'description': 'Five-field schedule for cron mode.'},
+                    'timezone': {'type': 'string', 'description': 'IANA timezone for the check or delivery.'}}},
+                'filters': {'type': 'array', 'items': {'type': 'object', 'required': ['field','op','value'],
+                    'properties': {'field': {'type': 'string'}, 'op': {'type': 'string','enum': ['eq','contains','gte','lte']}, 'value': {}}}},
+                'group_by': {'type': 'array', 'items': {'type': 'string'}},
+                'aggregates': {'type': 'array', 'items': {'type': 'object', 'required': ['field','op','label'],
+                    'properties': {'field': {'type': 'string'}, 'op': {'type': 'string','enum': ['count','sum','avg','min','max']}, 'label': {'type': 'string'}}}},
+            })
             report_props['title']={'type':'string','minLength':1,'maxLength':120,
                 'description':'Concise, purpose-specific email subject / Teams heading, independent of the KB name. Infer it from the delivery request unless the user supplies a title.'}
             report_props['trigger'] = {'type': 'object', 'properties': {
-                'condition': {'type': 'object', 'description': 'Field/row_count rule, AND/OR group, or a single {"digest":"user-authored send condition"} for an EnGenie Digest decision over the complete selected output at check time.'},
+                'condition': delivery_condition_schema(),
                 'notify': {'enum': ['on_enter', 'every_match']}, 'match': {'enum': ['any', 'all']},
                 'cooldown_minutes': {'type': 'integer', 'minimum': 0, 'maximum': 525600}}}
             report_props['teams_card']={'type':'object','additionalProperties':False,'required':['fields'],
                 'properties':{'fields':{'type':'array','minItems':1,'maxItems':3,'uniqueItems':True,
                     'items':{'type':'string'},'description':'Select up to three final output columns. The system comma-joins every matching item in row order. Use report aggregates first for statistical requests.'}}}
             report_props['digest']=digest_schema()
+            if tool.name == 'preview_triggered_report':
+                # Expose one unambiguous calling convention. Runtime also reads saved nested calls.
+                props['condition'] = delivery_condition_schema()
+                schema['function']['parameters']['required'] = ['report', 'condition']
+                for alias in ('trigger', 'digest_condition', 'send_condition', 'digest'):
+                    props.pop(alias, None)
+                del report_props['trigger']['properties']['condition']
+                report_props['trigger']['description'] = 'Optional repeat policy. Supply the send criterion in the top-level condition argument.'
         result.append(schema)
     return result
 

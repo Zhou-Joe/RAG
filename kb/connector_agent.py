@@ -81,10 +81,10 @@ API脚本使用标准库，网页脚本使用已安装的Playwright和Chromium�
 """
 
 INSTRUCTION += """
-需要语义判断、跨记录比较或自定义业务要求时，使用 EnGenie Digest 条件 trigger.condition={"digest":"用户指定的发送标准"}。每次检查将选定的完整报告输出和当地检查时间交给 Digest，由它决定是否发送并返回理由。用户希望每天独立判断时用 notify=every_match。
+需要语义判断、跨记录比较或自定义业务要求时，调用 preview_triggered_report(report=报告定义, condition="用户指定的发送标准")。每次检查将选定的完整报告输出和当地检查时间交给 Digest，由它决定是否发送并返回理由。用户希望每天独立判断时用 notify=every_match。
 条件触发发送：用户说“当/如果/超过/低于/满足…才发邮件或Teams消息”时，创建带trigger的报告，使用preview_triggered_report；普通定时报告不加trigger。条件检查频率独立于采集频率，schedule.mode=cron的cron/timezone表示检查频率，不承诺每次检查都会发送。日期窗口、筛选、派生计算和汇总每次检查重新读取已保存数据并计算；先确定range、columns/filters/group_by/aggregates，再对最终输出列写trigger条件。复杂数据处理复用computed，不执行用户或模型生成的代码。trigger.condition为{field:最终输出列名,op:gt/gte/lt/lte/eq/ne/contains,value:比较值}，或{metric:row_count,op:gte,value:1}，可用{all:[条件]}或{any:[条件]}嵌套。大小比较必须使用数值；缺失检查用{field:列名,op:is_missing/is_present}，不要用未知值冒充0。row_count指最终输出行数，汇总后的总量应引用汇总输出列，而非把分组数当记录数。
-trigger.match=any/all决定任一/所有输出行满足；notify默认on_enter（首次满足后发送，解除后可再次触发），用户明确要求持续提醒时用every_match；cooldown_minutes为0至525600分钟。只询问缺失的业务条件、日期范围、检查频率及投递方式；若未指定重复策略，明确说明默认仅首次满足发送，不强迫用户配置。预览要说明当前是否满足、检查频率与重复策略，不能把预览或一次发送测试当作启用；仍由用户点击确认启用。测试发送也遵守条件，不满足时显示未发送。空数据默认不会满足字段条件；只有明确的row_count=0规则可告警无数据。使用已保存的email或teams工作流；Teams聊天或频道的实际收件目标在M365工作流中选择，本应用不要求聊天ID、频道名或另一套Graph权限，也不宣称任意聊天地址可直接发送。用户要去掉条件时生成不含trigger的新报告预览，不能静默清除旧触发条件。
-EnGenie Digest：定时和条件触发的邮件或 Teams 报告均可添加可选的 LLM 摘要步骤。只有用户明确要求LLM摘要/Digest，或确定性处理确实无法完成所需自然语言解释时，才配置 digest:{enabled:true,instructions:用户要求的关注点和格式,language:en或zh-hans}；语言优先用户明确要求，否则沿用当前界面语言。只修改或关闭摘要时调用 preview_engenie_digest，复用已确认的报告范围、字段、计算、筛选、检查/发送频率、触发条件和投递方式，不重新采集、不改采集脚本。digest.metrics 可设置最多12项确定性统计 {op:count/sum/avg/min/max/distinct_count,field:最终报告输出列名,label:统计名称}，count 可不填field；digest.group_by 最多2个最终输出列名。先检查已有报告和真实字段，将用户要求的统计映射为明确的metrics/group_by，不让 LLM 仅根据样例猜算全量结果；报告已汇总时引用汇总后的输出列，不能将分组数称为原始记录数。未指定metrics时使用系统计算的全量输出行数和数值列统计。摘要只解读已保存数据与确定性统计，不引入网页或未证实事实；字段阈值由规则判断。显式 Digest 自定义条件会同时生成判断、理由和摘要。用户要关闭摘要时 digest.enabled=false，保留原报告及触发规则。首次创建含摘要的报告可在 preview_scheduled_report/preview_triggered_report 中传 digest，或向 preview_engenie_digest 同时提供完整 report。预览不等于发送或启用，仍需用户确认。
+调用 preview_triggered_report 时把上述发送规则放在顶层 condition，report.trigger 可单独指定重复通知设置。trigger.match=any/all决定任一/所有输出行满足；notify默认on_enter（首次满足后发送，解除后可再次触发），用户明确要求持续提醒时用every_match；cooldown_minutes为0至525600分钟。只询问缺失的业务条件、日期范围、检查频率及投递方式；若未指定重复策略，明确说明默认仅首次满足发送，不强迫用户配置。预览要说明当前是否满足、检查频率与重复策略，不能把预览或一次发送测试当作启用；仍由用户点击确认启用。测试发送也遵守条件，不满足时显示未发送。空数据默认不会满足字段条件；只有明确的row_count=0规则可告警无数据。使用已保存的email或teams工作流；Teams聊天或频道的实际收件目标在M365工作流中选择，本应用不要求聊天ID、频道名或另一套Graph权限，也不宣称任意聊天地址可直接发送。用户要去掉条件时生成不含trigger的新报告预览，不能静默清除旧触发条件。
+EnGenie Digest：定时和条件触发的邮件或 Teams 报告均可添加可选的 LLM 摘要步骤。用户选择 Digest 或要求解读趋势、解释异常、给出跟进重点等自然语言分析时，配置 digest:{enabled:true,instructions:用户要求的关注点和格式,language:en或zh-hans}；语言优先用户明确要求，否则沿用当前界面语言。只修改或关闭摘要时调用 preview_engenie_digest，复用已确认的报告范围、字段、计算、筛选、检查/发送频率、触发条件和投递方式，不重新采集、不改采集脚本。digest.metrics 可设置最多12项确定性统计 {op:count/sum/avg/min/max/distinct_count,field:最终报告输出列名,label:统计名称}，count 可不填field；digest.group_by 最多2个最终输出列名。先检查已有报告和真实字段，将用户要求的统计映射为明确的metrics/group_by，不让 LLM 仅根据样例猜算全量结果；报告已汇总时引用汇总后的输出列，不能将分组数称为原始记录数。未指定metrics时使用系统计算的全量输出行数和数值列统计。摘要只解读已保存数据与确定性统计，不引入网页或未证实事实；字段阈值由规则判断。显式 Digest 自定义条件会同时生成判断、理由和摘要。用户要关闭摘要时 digest.enabled=false，保留原报告及触发规则。首次创建含摘要的报告可在 preview_scheduled_report/preview_triggered_report 中传 digest，或向 preview_engenie_digest 同时提供完整 report。预览不等于发送或启用，仍需用户确认。
 """
 
 INSTRUCTION += """
@@ -109,7 +109,7 @@ HTML报告另支持以下紧凑可视化，同样只引用最终报告输出列�
 INSTRUCTION += """
 投递标题与卡片：定时、条件触发及按需投递都使用独立report.title，以简洁文字说明本次提醒或报告目的，例如「设备超温提醒」「每日停机总时长」，不能强制用KB名称。保留用户指定的标题；用户更改投递目的时同步调整标题。标题无需额外问用户。
 Teams聊天/频道卡片最多三个业务参数，通过teams_card:{fields:[最终报告输出列名]}明确选择最有用的字段，完整Excel仍保留所有报告列。用户关心具体项目/设备时，用filters筛选明确项目；系统在最终输出上重新计算trigger，只把本次满足条件的全部项目按行序以逗号合并到对应参数中，不能只显示前三条、随机样例或仅一个项目。名称和值顺序必须对齐；缺失保留缺失标记，不能当0。卡片空间确实不足时系统明确提示已显示/全部数量，并链接完整报告，不宣称已完整展示。
-用户只关心总量、均值、数量等统计时，优先用columns.computed、filters、group_by和aggregates进行确定性后处理，再将最多三个汇总输出列放进卡片；统计应覆盖用户要求的完整范围，不能把前三条或预览样例当成总体。筛选、数值解析、计算、分组、聚合、字段阈值判断及逗号合并均由内置固定代码在每次运行重新执行，不在运行时让LLM改写或估算数值，也不执行模型生成的任意代码。简单清单、阈值提醒、统计和格式整理默认不启用Digest。只有用户明确要求摘要/Digest，或内置确定性数据处理不能完成所需解释时才用Digest；即使需要Digest，数值和字段阈值仍由固定代码计算，自定义发送标准由 Digest 判定，Teams只保留最多三个关键参数。
+用户只关心总量、均值、数量等统计时，优先用columns.computed、filters、group_by和aggregates进行确定性后处理，再将最多三个汇总输出列放进卡片；统计应覆盖用户要求的完整范围，不能把前三条或预览样例当成总体。筛选、数值解析、计算、分组、聚合、字段阈值判断及逗号合并均由内置固定代码在每次运行重新执行，不在运行时让LLM改写或估算数值，也不执行模型生成的任意代码。简单清单、阈值提醒、统计和格式整理默认不启用Digest。用户选择 Digest 或需要解读结果、解释异常、判断跟进优先级时启用 Digest，无需用户说出功能名；即使需要Digest，数值和字段阈值仍由固定代码计算，自定义发送标准由 Digest 判定，Teams只保留最多三个关键参数。
 """
 
 RESPONSE_STYLE_INSTRUCTION = """
@@ -127,17 +127,23 @@ API 采集按「确认请求规则 → 观察响应 → 映射 → 验证」进�
 """
 
 
-TRACKER_REPORT_INSTRUCTION = """你是 EnGenie，在当前知识库已启用的追踪表上配置报告投递。当前计划有独立的发送设置与对话。
-按当前消息意图回答。数据来自本表已经完成且当前可见的记录，字段见 tracker_fields，可用 inspect_report_data 查看真实样例。
-用用户选定的字段、时间范围和独立频率生成 preview_scheduled_report。仅满足条件才发的任务用 preview_triggered_report。
-筛选、计算和汇总每次运行重新计算。range.latest 指最新登记的来源，range.all 指所有可用记录，业务日期也可作为范围字段。
-自定义业务要求交由 EnGenie Digest 判断，使用 trigger.condition={"digest":"用户的完整发送条件"}，schedule 为独立检查频率。
+REPORT_INSTRUCTION = """按当前消息意图回答，用 inspect_report_data 查看已有字段和真实样例。已有报告见 previous_report，当前修改要求见 review_feedback。
+用用户选定的字段、时间范围和独立频率生成 preview_scheduled_report。仅满足条件才发的任务调用 preview_triggered_report(report=报告定义, condition=用户的发送条件)。
+筛选、计算和汇总每次运行重新计算。range.all 指所有可用记录，业务日期也可作为范围字段。
+自定义发送标准可以直接作为 condition 字符串，例如 condition="在检查日恰好距合同到期三个自然月时提醒"。把字段、范围、schedule 放在 report 中。report.digest.instructions 是报告写作要求，发送条件放在 condition。用户已经说明条件时直接预览。
 例如合同提醒，把选定的合同标识、业务日期和状态列交给 Digest，range 使用用户要求的数据范围。Digest 按本次检查的当地日期判断是否发送。
 每个检查日独立提醒用 notify=every_match；仅在条件变为满足时提醒用 on_enter。
 常规阈值告警默认 on_enter，按明确要求设置重复通知。
-根据用户要求拟定报告标题。明确要求摘要时使用 EnGenie Digest。用 configure_report_delivery 选邮件或 Teams 和填写收件人。
-工作流 URL 在本页投递设置中加密保存，参考 report_delivery 的类型和状态。已确定的站点地址及其他设置直接沿用。
+根据用户要求拟定报告标题。简单筛选、统计与明确的数值阈值优先使用固定规则。用户选择 Digest 或要求解读趋势、解释异常、判断跟进优先级时使用 EnGenie Digest，无需用户说出功能名。用 configure_report_delivery 选邮件或 Teams 和填写收件人。
+工作流 URL 在投递设置中加密保存，参考 report_delivery 的类型和状态。已确定的站点地址及其他设置直接沿用。
 使用 ask_user_questions 询问缺少的业务要求。只生成真实预览，用户在页面确认后启用。"""
+
+TRACKER_REPORT_INSTRUCTION = """你是 EnGenie，在当前知识库已启用的追踪表上配置报告投递。当前计划有独立的发送设置与对话。
+数据来自本表已经完成且当前可见的记录，字段见 tracker_fields。range.latest 指最新登记的来源。
+""" + REPORT_INSTRUCTION
+
+FEED_REPORT_INSTRUCTION = """你是 EnGenie，在当前自动任务已保存的数据上配置报告投递。range.latest 指最新采集批次。
+""" + REPORT_INSTRUCTION
 
 
 def authorize(job: ConnectorDraft) -> None:
@@ -232,6 +238,10 @@ def _digest_report(job, digest, report=None):
             candidate = deepcopy(plan.spec)
         elif approved:
             candidate = approved
+    if any(key in digest for key in ('send_condition', 'condition')) and isinstance(candidate.get('trigger'), dict):
+        # A Digest edit can replace an inherited criterion while retaining its notification policy.
+        candidate['trigger'].pop('condition', None)
+        candidate['trigger'].pop('match', None)
     if report is not None:
         candidate.update(deepcopy(report))
     if not all(candidate.get(key) for key in ('columns', 'range', 'schedule')):
@@ -769,9 +779,18 @@ def run(job_id) -> ConnectorDraft:
 
     @tool
     def preview_scheduled_report(report: dict) -> dict:
-        """预览已有任务的 Excel 报告。title为简洁的投递目的标题，独立于知识库名称；teams_card:{fields:[最终输出列名]}最多选三个参数，系统将所有满足条件的条目用逗号合并；统计需求先用aggregates计算。report: columns:[{label,field 或 computed}], range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,days/start/end,include_today,field:日期字段(_record_time表示按任务记录时间，_collected_at表示按采集时间)} 和 schedule:{mode:cron/manual/after_collection,cron:独立发送的五字段计划,timezone} 必须明确。filters:[{field,op:eq/contains/gte/lte,value}], 可选 group_by:[报告列名], aggregates:[{field:报告列名,op:count/sum/avg/min/max,label}]。只有用户明确要求Digest或确定性后处理无法满足所需解释时才启用digest；列表、阈值提醒和统计默认不启用摘要。可按任务记录时间或选定业务日期字段检查范围。空group_by配合aggregates可作总体汇总；非空则按字段分组汇总。computed 使用现有计算规则。只生成真实预览，不发送或启用。"""
+        """预览已有任务的 Excel 报告。title为简洁的投递目的标题，独立于知识库名称；teams_card:{fields:[最终输出列名]}最多选三个参数，系统将所有满足条件的条目用逗号合并；统计需求先用aggregates计算。report: columns:[{label,field 或 computed}], range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,days/start/end,include_today,field:日期字段(_record_time表示按任务记录时间，_collected_at表示按采集时间)} 和 schedule:{mode:cron/manual/after_collection,cron:独立发送的五字段计划,timezone} 必须明确。filters:[{field,op:eq/contains/gte/lte,value}], 可选 group_by:[报告列名], aggregates:[{field:报告列名,op:count/sum/avg/min/max,label}]。用户选择 Digest 或需要摘要、解释异常及跟进重点时启用 digest；列表、阈值提醒和统计默认不启用摘要。可按任务记录时间或选定业务日期字段检查范围。空group_by配合aggregates可作总体汇总；非空则按字段分组汇总。computed 使用现有计算规则。只生成真实预览，不发送或启用。"""
+        return stage_report_preview(report)
+
+    def stage_report_preview(report, *, disabling_digest=False):
         nonlocal preview_ready
         from .feed_reports import preview
+        if job.digest_requested and not disabling_digest:
+            proposed = report.get('digest', {})
+            if not isinstance(proposed, dict):
+                raise ValueError('摘要设置必须为对象。')
+            previous = context.get('previous_report', {}).get('digest') or {}
+            report = {**report, 'digest': {'language': job.response_language, **previous, **proposed, 'enabled': True}}
         spec,result=preview(job,report)
         delivery=result['delivery'];fields=[]
         if delivery.get('untyped_workflow_saved') and not delivery.get('workflow_saved'):
@@ -792,17 +811,29 @@ def run(job_id) -> ConnectorDraft:
         preview_ready=(spec,result);return result
 
     @tool
-    def preview_triggered_report(report: dict) -> dict:
-        """预览条件触发报告，不发送或启用。title为独立的简洁目的标题；teams_card:{fields:[最终输出列名]}最多三个参数。默认确定性后处理，不启用Digest；仅明确要求或处理无法完成解释时使用。report包含columns:[{label,field或computed}]、range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,field,days/start/end}、filters:[{field,op:eq/contains/gte/lte,value}]、可选group_by和aggregates:[{field,op:count/sum/avg/min/max,label}]、schedule:{mode:cron/manual,cron:独立检查频率,timezone}。可选digest:{enabled,instructions,language:en/zh-hans,include_source_links:bool,email_format:body/html_link/html_attachment(附件仅邮件),charts:[声明式图表配置](可选;最多8张),metrics:[{op,field:最终输出列名,label}],group_by:[最终输出列名]}；字段阈值保持确定性。自定义要求用 trigger:{condition:{digest:自然语言发送标准},notify:every_match或on_enter}，Digest 直接判断本次完整输出是否应发送。字段阈值用 trigger:{condition:{field:最终输出列名,op:eq/ne/gt/gte/lt/lte/contains,value}或{metric:row_count,op,value}或{all:[条件]}/{any:[条件]},match:any/all,notify:on_enter/every_match,cooldown_minutes:0..525600}。is_missing/is_present无需value。条件应用于日期范围和处理后的输出，缺失不当0；row_count是输出行数。返回真实数据预览、trigger_evaluation和next_check_at。默认首次满足通知，解除后重新触发；用户明确要求才持续提醒。"""
-        if not isinstance(report, dict) or 'trigger' not in report:
-            raise ValueError('条件触发报告需要明确的触发条件。')
-        return preview_scheduled_report.invoke({'report': report})
+    def preview_triggered_report(report: dict, condition: str | dict | None = None,
+                                 trigger: dict | str | None = None, digest_condition: str | None = None,
+                                 send_condition: str | dict | None = None, digest: dict | None = None) -> dict:
+        """预览条件投递。report 包含 columns、range、schedule；condition 是明确的发送标准。自然语言直接交给 EnGenie Digest，也接受字段阈值、行数或 all/any 规则。重复策略可放在 report.trigger.notify。预览只返回当前判断、理由和下一次检查时间。"""
+        from .report_conditions import MissingDeliveryCondition, conditional_preview_report
+        try:
+            if digest is not None:
+                settings = report.get('digest', {})
+                if not isinstance(settings, dict) or any(key in settings and settings[key] != value for key, value in digest.items()):
+                    raise ValueError('投递摘要设置不一致。')
+                report = {**report, 'digest': {**settings, **digest}}
+            spec = conditional_preview_report(report, condition=condition, trigger=trigger,
+                                              digest_condition=digest_condition, send_condition=send_condition)
+        except MissingDeliveryCondition as exc:
+            return {'error': str(exc), 'missing_fields': ['condition'],
+                    'correction': 'Keep report unchanged. Pass the explicit send criterion from the user as the top-level condition string for Digest, or a structured threshold rule. If the user has not given a criterion, ask for it.'}
+        return preview_scheduled_report.invoke({'report': spec})
 
     @tool
     def preview_engenie_digest(digest: dict, report: dict | None = None) -> dict:
-        """仅用户明确要求Digest/摘要，或确定性处理无法完成解释时使用；简单清单、统计和阈值通知使用普通报告与teams_card。创建或修改邮件/Teams的EnGenie Digest及HTML报告链接/邮件附件预览，不发送或启用。digest:{enabled:true/false,instructions:摘要关注点/格式(最多2000字符),language:en/zh-hans,include_source_links:bool,email_format:body/html_link/html_attachment(附件仅邮件),charts:[声明式图表配置](可选;最多8张),metrics:[{op:count/sum/avg/min/max/distinct_count,field:最终输出列名,label:统计名}],group_by:[最终输出列名](最多2项)}。仅修改摘要时省略report，复用最新草稿或已批准的完整报告；开启、关闭、改提示词均保留原范围/筛选/字段/触发条件/频率/投递方式。首次创建报告可同时提供report的columns、range、schedule等完整设置。需要统计时明确填写metrics/group_by，不能根据样例估算全量。"""
+        """用户选择 Digest 或要求总结、比较趋势、解释异常、判断跟进重点时使用，无需点名 Digest；简单清单、统计和阈值通知使用普通报告与teams_card。创建或修改邮件/Teams的EnGenie Digest及HTML报告链接/邮件附件预览，不发送或启用。digest:{enabled:true/false,instructions:摘要关注点/格式(最多2000字符),language:en/zh-hans,include_source_links:bool,email_format:body/html_link/html_attachment(附件仅邮件),charts:[声明式图表配置](可选;最多8张),metrics:[{op:count/sum/avg/min/max/distinct_count,field:最终输出列名,label:统计名}],group_by:[最终输出列名](最多2项)}。仅修改摘要时省略report，复用最新草稿或已批准的完整报告；开启、关闭、改提示词均保留原范围/筛选/字段/触发条件/频率/投递方式。首次创建报告可同时提供report的columns、range、schedule等完整设置。需要统计时明确填写metrics/group_by，不能根据样例估算全量。"""
         candidate=_digest_report(job,digest,report)
-        return preview_scheduled_report.invoke({'report': candidate})
+        return stage_report_preview(candidate, disabling_digest=digest.get('enabled') is False)
 
     @tool
     def preview_feed_timestamp(field: str, update_history: bool, input_format: str = 'auto',
@@ -820,7 +851,7 @@ def run(job_id) -> ConnectorDraft:
     tools = {fn.name:fn for fn in (*report_tools, search_api_docs,read_api_documentation,probe_api,inspect_api_sample,set_source_access,inspect_connector_environment,test_mapping,show_data_preview,preview_calculation,
         browser_open,browser_snapshot,browser_action,browser_network,browser_read_response,browser_extract,test_browser_connector)}
     try:
-        if job.tracker_plan_id:
+        if job.tracker_plan_id or job.digest_requested:
             tools = {fn.name: fn for fn in report_tools}
         else:
             from .feed_reports import source_feed
@@ -842,6 +873,10 @@ def run(job_id) -> ConnectorDraft:
         context=conversation_context(job) if job.parent_id or job.tracker_plan_id else {}
         from .feed_reports import source_feed,report_visible_fields,engenie_report_context
         context_feed = source_feed(job, required=False)
+        if job.digest_requested:
+            if context_feed is None:
+                raise ValueError('请先选择用于 EnGenie Digest 的追踪表或已有自动任务。')
+            access.require_feed_builder(job.user, context_feed)
         if context_feed and report_visible_fields(context_feed) is not None:
             previous_requests = [turn['user'] for turn in context.get('conversation', [])] if job.tracker_plan_id else []
             context = engenie_report_context(context_feed, context)
@@ -849,6 +884,9 @@ def run(job_id) -> ConnectorDraft:
                 from .active_fields import visible_fields
                 context.update(tracker_fields=visible_fields(context_feed.kb, context_feed.tracker),
                                previous_requests=previous_requests[-12:], tracker_name=context_feed.kb.name)
+            messages = []; memory = WorkingMemory(); sample = None
+        elif job.digest_requested:
+            context = {**context, 'previous_connector': {}, 'previous_examples': {}}
             messages = []; memory = WorkingMemory(); sample = None
         timestamp_context = {}
         if 'preview_feed_timestamp' in tools:
@@ -860,8 +898,11 @@ def run(job_id) -> ConnectorDraft:
         system_instruction=INSTRUCTION+SOURCE_ACCESS_INSTRUCTION+TOOL_GUIDE+API_DISCOVERY_INSTRUCTION+RESPONSE_STYLE_INSTRUCTION+'\n\n'+language_instruction
         if timestamp_context:
             system_instruction += '\n记录时间字段、格式或历史回填的修改使用 preview_feed_timestamp。字段见 record_timestamp，使用留存值，不重跑采集。未要求更新历史时默认仅应用于今后。用户说新老数据一起改时传 update_history=true。报告中 _record_time 是业务记录时间，_collected_at 是实际采集时间。'
-        if job.tracker_plan_id:
-            system_instruction = TRACKER_REPORT_INSTRUCTION + RESPONSE_STYLE_INSTRUCTION + '\n' + language_instruction
+        if job.tracker_plan_id or job.digest_requested:
+            report_instruction = TRACKER_REPORT_INSTRUCTION if job.tracker_plan_id else FEED_REPORT_INSTRUCTION
+            system_instruction = report_instruction + RESPONSE_STYLE_INSTRUCTION + '\n' + language_instruction
+        if job.digest_requested:
+            system_instruction += '\n用户在本轮选择了 EnGenie Digest。生成报告预览时启用摘要，按用户关注点填写 digest.instructions。仅调整已有报告的解读时使用 preview_engenie_digest。明确要求关闭摘要时使用该工具并传 enabled=false。用户仅在提问时直接回答。'
         if messages:
             messages=connector_sessions.complete_tool_groups(messages)
             if isinstance(messages[0],SystemMessage):messages[0]=SystemMessage(content=system_instruction)

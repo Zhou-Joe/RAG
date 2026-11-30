@@ -12,7 +12,7 @@
     <div class="doc-detail" data-detail>
       {% if doc.status == 'completed' %}
         <span class="doc-badge badge-completed"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-check"></use></svg>已完成</span> · {% if kb.table_query %}表格记录已导入{% elif doc.kb_id in feed_owned_child_ids %}AI 提炼源文档{% else %}{{ doc.chunk_count }} 个片段{% endif %}
-        {% if doc.file_type == 'pdf' and doc.page_embed %}<span class="doc-badge badge-vis" title="整页视觉入库：每页渲染成图入多模态向量库">视觉模式</span>{% endif %}
+        {% if doc.file_type == 'pdf' and doc.page_embed %}<span class="doc-badge badge-vis" title="每页作为一张图片索引，可按画面内容检索。">视觉模式</span>{% endif %}
       {% elif doc.status == 'failed' %}
         <span class="doc-badge badge-failed"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-x"></use></svg>失败</span> {{ doc.error_msg|truncatechars:80 }}
       {% elif doc.status == 'pending' %}
@@ -35,8 +35,8 @@
             title="更新文档描述（会展示给 AI 帮其判断文档相关性）">更新描述</button>
     {% if doc.file_type == 'pdf' %}
     <button type="button" class="btn sm outline page-embed-btn" data-doc-id="{{ doc.id }}"{% if doc.page_embed %} data-on="1"{% endif %}
-            data-name="{{ doc.original_name }}"
-            title="图纸/扫描件类 PDF 开启：每页渲染成图 + 页面文本锚定入多模态向量库，自然语言可搜到图纸页">{% if doc.page_embed %}关闭视觉模式{% else %}开启视觉模式{% endif %}</button>
+            data-name="{{ doc.original_name }}"{% if doc.visual_album %} data-visual-album="1"{% endif %}
+            title="适用于以图纸或图片为主的 PDF，可按整页画面检索。文字型 PDF 默认通过 OCR 识别正文。">{% if doc.page_embed %}关闭视觉模式{% else %}开启视觉模式{% endif %}</button>
     {% endif %}
     {% endif %}
     <button type="button" class="btn sm danger doc-del-btn" title="删除此文档及其向量"

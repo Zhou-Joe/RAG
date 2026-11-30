@@ -8,6 +8,9 @@
   const newTask = document.getElementById('connectorNew');
   const trackerPlan = page.dataset.trackerPlan;
   const editingTimestamp = new URLSearchParams(location.search).get('edit') === 'timestamp';
+  const reportMode = document.getElementById('reportMode'), digestSourceLink = document.getElementById('digestSourceLink');
+  const digestOption = reportMode.querySelector('[value="digest"]'), autoOption = reportMode.querySelector('[value="auto"]');
+  if (new URLSearchParams(location.search).get('edit') === 'digest') digestOption.checked = true;
   const clearContext = document.getElementById('connectorClearContext');
   let thread = [], timer = null, generation = 0, submitting=false, stopping=false, confirming=false, clearing=false;
   const detailStates=new Map(),toolDisclosures=new Map();
@@ -304,9 +307,22 @@
     messages.scrollTop=nearBottom?messages.scrollHeight:scroll;
   }
   document.addEventListener('fos:languagechange',()=>{render();syncComposer(thread.at(-1));});
+  reportMode.addEventListener('change', () => {
+    const url = new URL(location.href);
+    if (digestOption.checked) url.searchParams.set('edit', 'digest');
+    else if (thread.at(-1)?.status === 'needs_info') url.searchParams.set('edit', 'auto');
+    else url.searchParams.delete('edit');
+    history.replaceState(null, '', url);
+    syncComposer(thread.at(-1));
+    prompt.focus();
+  });
   function syncComposer(job) {
     const running = job?.status === 'running';
     send.disabled=submitting||stopping||confirming||clearing;prompt.disabled=running||submitting||confirming||clearing;newTask.disabled=running||submitting||stopping||confirming||clearing;
+    const feedId = page.dataset.feedId || thread.find(turn => turn.feed_id)?.feed_id;
+    reportMode.hidden = !(trackerPlan || (feedId && feedId !== reportMode.dataset.readonlyFeed));
+    reportMode.disabled = prompt.disabled;
+    digestSourceLink.hidden = !reportMode.hidden;
     clearContext.hidden=!page.dataset.feedId&&!thread.some(turn=>turn.feed_id);
     clearContext.disabled=running||job?.status==='enabling'||submitting||stopping||confirming||clearing;
     clearContext.textContent=clearing?'正在清空…':'清空上下文';clearContext.setAttribute('aria-busy',String(clearing));
@@ -314,8 +330,9 @@
     const label=stopping?'正在停止…':confirming?'正在确认…':submitting?'正在发送…':running?'停止任务':'发送';send.setAttribute('aria-label',label);send.title=label;send.querySelector('.cx-sr-only').textContent=label;send.setAttribute('aria-busy',String(submitting||stopping||confirming));
     prompt.maxLength=job?4000:10000;
     prompt.placeholder = running ? '任务执行中，点击右侧停止按钮可中止'
-      : trackerPlan ? '描述数据范围、投递时间或触发条件…'
       : job?.status === 'needs_info' ? '回答上面 EnGenie 的问题，Enter 发送…'
+      : !reportMode.hidden && digestOption.checked ? '描述要总结的重点，或需要判断的发送条件…'
+      : trackerPlan ? '描述数据范围、投递时间或触发条件…'
       : editingTimestamp && page.dataset.feedId && (!job || ['enabled','answered'].includes(job.status)) ? '例如：用「发生时间」作记录时间，显示为 YYYY-MM-DD，新老数据一起更新。'
       : job?.status === 'answered' ? '继续提问，或告诉 EnGenie 想怎样调整任务…'
       : job?.status === 'ready' ? '想调整哪里？直接说，例如：标题改用设备名；加一个持续时长字段…'
@@ -325,12 +342,15 @@
       : job?.status === 'ready' ? '确认无误后点击样例卡片中的「确认数据并开始自动更新」。'
       : job?.status === 'enabled' ? '可继续修改当前脚本；新版本验证并经你确认后更新原数据源，不重复创建知识库。'
       : '先查看样例，再确认启用 · Enter 发送，Shift+Enter 换行';
-    if (trackerPlan && job?.report_delivery) window.TrackerDelivery?.sync(job.report_delivery);
+    if (trackerPlan && job?.report_delivery) window.TrackerDelivery?.sync(job.report_delivery, job);
   }
   function activate(jobs) {
     for(const job of jobs||[])for(const event of job.events||[])if(event.kind==='tool_end')completedTools.add(job.id+':'+(event.turn||0)+':'+event.call_id);
     thread = (jobs||[]).map(mergeJob); generation++; clearTimeout(timer); render();
-    const last = jobs.at(-1); syncComposer(last);
+    const last = jobs.at(-1);
+    if (last?.digest_requested && ['running','needs_info'].includes(last.status) &&
+        new URLSearchParams(location.search).get('edit') !== 'auto') digestOption.checked = true;
+    syncComposer(last);
     if(last)poll(thread.at(-1),generation);
   }
   async function poll(job, gen) {
@@ -355,12 +375,25 @@
       const last = thread.at(-1);
       if (last && !['answered','ready', 'needs_info', 'failed', 'cancelled','enabled'].includes(last.status)) throw new Error('当前任务尚未结束，请稍候或先停止。');
       const data = last ? { feedback: text } : { prompt: text };
+      if (!reportMode.hidden) data.digest_requested = digestOption.checked;
       if(last&&composer.questionAnswers?.job===last.id)data.question_answers=composer.questionAnswers.answers;
       const response = await request(last ? last.refine_url : page.dataset.createUrl, data);
       if(submittedGeneration!==generation)return;
+      if(response.resume){
+        const restored = await request(response.job.thread_url);
+        if(submittedGeneration!==generation)return;
+        activate(restored.thread);
+        if (restored.thread[0]?.prompt === text && Boolean(restored.thread[0].digest_requested) === Boolean(data.digest_requested)) {
+          prompt.value = ''; prompt.style.height = 'auto';
+        } else {
+          digestOption.checked = Boolean(data.digest_requested);
+          if (!digestOption.checked) autoOption.checked = true;
+          failure = '已恢复该计划的对话，你输入的内容仍在输入框中。';
+        }
+        return;
+      }
       if(last&&last.status!=='enabled')last.status='revised';
       delete composer.questionAnswers;prompt.value = ''; prompt.style.height = 'auto';
-      if(response.resume){activate((await request(response.job.thread_url)).thread);return;}
       thread.push(mergeJob(response.job)); generation++; clearTimeout(timer); render(); syncComposer(response.job);
       poll(response.job, generation);
     } catch (error) { failure=error.message; } finally { submitting=false;syncComposer(thread.at(-1));if(failure)hint.textContent=failure; }
@@ -396,10 +429,11 @@
   }
   newTask.addEventListener('click',async()=>{
     if(newTask.disabled)return;
-    if(trackerPlan){location.assign(location.pathname+'?new=1');return;}
+    if(trackerPlan){window.TrackerDelivery.openPlan('');return;}
     newTask.disabled=true;
     try{const response=await forget();if(response&&!response.ok)throw new Error('临时记录清理失败，请稍后重试。');generation++;clearTimeout(timer);thread=[];eventCache.clear();detailStates.clear();toolDisclosures.clear();completedTools.clear();writeModes.clear();page.dataset.feedId='';prompt.value='';const url=new URL(location.href);url.searchParams.delete('feed');url.searchParams.delete('edit');history.replaceState(null,'',url);page.querySelector('.cx-heading h1').textContent='EnGenie · 自动任务';page.querySelector('.cx-heading p').textContent='告诉我数据在哪，剩下的我们一起完成。';render();syncComposer(null);prompt.focus();}
-    catch(error){hint.textContent=error.message;newTask.disabled=false;}
+    catch(error){hint.textContent=error.message;newTask.disabled=false;return;}
+    autoOption.checked = true;
   });
   clearContext.addEventListener('click',async()=>{
     if(clearContext.disabled||clearing)return;

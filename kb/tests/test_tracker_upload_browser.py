@@ -1,4 +1,5 @@
 """Exercise the upload decision using real browser file drops and the Django upload view."""
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -416,3 +417,36 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             self.drop(page, 'last.txt')
             expect(page.locator('input[name="record_mode"]')).to_have_count(0)
             expect(page.locator('#uploadQueue li')).to_have_count(3)
+
+    def test_creation_templates_and_visual_mode_copy(self):
+        list_url = self.live_server_url + reverse("kb:manage_list")
+        with self.browser_page(url=list_url) as page:
+            page.locator("#openKbCreate").click()
+            for purpose in ("documents", "records", "gallery", "spreadsheets"):
+                page.locator(f'[name=purpose][value="{purpose}"]').check()
+                page.locator("#kbCreateNext").click()
+                expect(page.locator("[name=pdf_layout], [name=sheet_mode]")).to_have_count(0)
+                if purpose == "records":
+                    expect(page.locator("#kbRecordFields")).to_be_visible()
+                else:
+                    expect(page.locator("#kbRecordFields")).to_be_hidden()
+                if purpose != "spreadsheets":
+                    page.locator("#kbCreateBack").click()
+            page.locator("#kbCreateName").fill("Workbook")
+            page.locator("#kbCreateSubmit").click()
+            expect(page.locator("#kbCreateDialog")).to_be_hidden()
+        self.assertTrue(KnowledgeBase.objects.get(name="Workbook").table_query)
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        response = self.client.post(reverse("kb:manage_detail", args=[self.kb.slug]),
+                                    {"file": SimpleUploadedFile("plan.pdf", b"PDF")},
+                                    HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        Document.objects.filter(pk=response.json()["doc_id"]).update(status=Document.Status.COMPLETED)
+        with self.browser_page(language="en") as page:
+            checkbox = page.locator("label.page-embed-opt")
+            expect(checkbox).to_contain_text("Drawings or image-based PDFs")
+            expect(checkbox).to_have_attribute("title", re.compile("Text documents use OCR"))
+            button = page.locator(".page-embed-btn")
+            expect(button).to_have_attribute("title", re.compile("image-based PDFs"))
+            button.click()
+            expect(page.locator("dialog[open] .dialog-msg")).to_contain_text("Text PDFs use OCR by default")

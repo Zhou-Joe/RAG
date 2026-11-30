@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.urls import reverse
 from langchain_core.messages import AIMessageChunk
 
 from kb.connector_agent import _digest_report, run
@@ -244,8 +245,9 @@ class ReportDigestChatTests(TestCase):
                 self.assertEqual(result.spec['digest'], proposed['digest'])
 
     def test_plain_digest_question_answers_without_creating_a_preview(self):
+        self.job.digest_requested = True
         self.job.feedback = 'What is EnGenie Digest?'
-        self.job.save(update_fields=['feedback'])
+        self.job.save(update_fields=['feedback', 'digest_requested'])
         model = FakeModel([AIMessageChunk(content='It adds a summary to the report message.')])
         with patch('kb.agent._get_llm', return_value=model), \
                 patch('kb.config.llm_settings', return_value={}), \
@@ -255,6 +257,40 @@ class ReportDigestChatTests(TestCase):
         preview.assert_not_called()
         self.plan.refresh_from_db()
         self.assertEqual(self.plan.spec, self.report)
+
+    def test_feed_chat_uses_selected_digest_and_preserves_approved_digest_options(self):
+        self.job.delete()
+        saved_digest = self.digest(language='en', include_source_links=True)
+        self.plan.spec = {**self.report, 'digest': saved_digest}
+        self.plan.save(update_fields=['spec'])
+        self.client.force_login(self.user)
+        with patch('kb.collector_api.start_async'):
+            response = self.client.post(reverse('kb:connector_refine', args=[self.parent.pk]),
+                                        {'feedback': '重点说明哪些设备要跟进', 'digest_requested': True},
+                                        content_type='application/json')
+        self.assertEqual(response.status_code, 202, response.content)
+        model = FakeModel([call('preview_scheduled_report', {'report': {**self.report, 'digest': {'enabled': False}}})])
+        with patch('kb.agent._get_llm', return_value=model), patch('kb.config.llm_settings', return_value={}), \
+                patch('kb.feed_reports.preview', side_effect=self.fake_preview), patch('kb.feed_reports.post_workflow') as send:
+            result = run(response.json()['job']['id'])
+        self.assertEqual(result.status, 'ready', result.error)
+        self.assertEqual(result.spec['digest'], saved_digest)
+        self.assertIn('在当前自动任务已保存的数据上配置报告投递', model.messages[0][0].content)
+        self.assertNotIn('test_browser_connector', model.messages[0][0].content)
+        self.assertNotIn('probe_api', model.tools)
+        self.assertNotIn('show_data_preview', model.tools)
+        self.assertEqual(result.spec['trigger'], self.report['trigger'])
+        send.assert_not_called()
+
+    def test_explicit_disable_remains_available_in_selected_digest_mode(self):
+        self.job.digest_requested = True
+        self.job.save(update_fields=['digest_requested'])
+        model = FakeModel([call('preview_engenie_digest', {'digest': {'enabled': False}})])
+        with patch('kb.agent._get_llm', return_value=model), patch('kb.config.llm_settings', return_value={}), \
+                patch('kb.feed_reports.preview', side_effect=self.fake_preview):
+            result = run(self.job.pk)
+        self.assertEqual(result.status, 'ready', result.error)
+        self.assertIs(result.spec['digest']['enabled'], False)
 
     def test_double_encoded_digest_arguments_are_normalized_as_an_object(self):
         normalized = normalize_arguments({'digest': '{"enabled":false}', 'report': '{"columns":[]}'})

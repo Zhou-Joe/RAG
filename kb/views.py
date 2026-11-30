@@ -144,8 +144,9 @@ def _scope_kb_ids(kb: KnowledgeBase,user=None) -> list:
 
 @login_required
 @require_http_methods(["POST"])
+@transaction.atomic
 def doc_page_embed(request, slug, doc_id):
-    """切换文档的视觉文档模式（图纸/扫描件：整页视觉入库）。
+    """切换文档的视觉文档模式（图纸或图片型 PDF：整页视觉入库）。
 
     开启 → 后台线程渲染每页 + 多模态嵌入 + 写溯源；关闭 → 同步删除全部
     整页块（向量 + 溯源行）。权限与 doc_desc_update 一致。
@@ -154,7 +155,7 @@ def doc_page_embed(request, slug, doc_id):
     kb = get_object_or_404(KnowledgeBase, slug=slug)
     if not kb_access.can_manage_kb(request.user, kb):
         raise Http404("知识库不存在")
-    doc = get_object_or_404(Document, id=doc_id, kb__in=_scope_kb_ids(kb,request.user))
+    doc = get_object_or_404(Document.objects.select_for_update(), id=doc_id, kb__in=_scope_kb_ids(kb, request.user))
     enable = (request.POST.get("enable") or "").strip() == "1"
 
     if doc.file_type != "pdf":
@@ -162,20 +163,28 @@ def doc_page_embed(request, slug, doc_id):
     if enable == doc.page_embed:
         return JsonResponse({"ok": True, "message": "状态未变化", "chunk_count": doc.chunk_count})
 
-    doc.page_embed = enable
-    doc.save(update_fields=["page_embed", "updated_at"])
     if enable:
         from .pipeline import _page_embed_async
-        _page_embed_async(str(doc.id))
-        return JsonResponse({"ok": True,
-                             "message": "已开启视觉模式，页面向量后台生成中"})
-    # 关闭：同步移除整页块（向量 + 溯源）
-    from .pipeline import _remove_page_chunks
+        doc.page_embed = True
+        doc.save(update_fields=["page_embed", "updated_at"])
+        transaction.on_commit(lambda: _page_embed_async(str(doc.id)))
+        return JsonResponse({"ok": True, "message": "已开启视觉模式，页面向量后台生成中"})
+
+    from .pipeline import _remove_page_chunks, process_document_async
+    start_ocr = doc.visual_album
     n = _remove_page_chunks(doc.kb.slug, doc.id)
-    if n:
-        doc.chunk_count = max(0, doc.chunk_count - n)
-        doc.save(update_fields=["chunk_count", "updated_at"])
-        _recount(doc.kb)
+    doc.page_embed = False
+    doc.chunk_count = max(0, doc.chunk_count - n)
+    fields = ["page_embed", "chunk_count", "updated_at"]
+    if start_ocr:
+        doc.status = Document.Status.PENDING
+        doc.stage_detail = "等待 OCR 正文识别"
+        fields.extend(["status", "stage_detail"])
+    doc.save(update_fields=fields)
+    _recount(doc.kb)
+    if start_ocr:
+        transaction.on_commit(lambda: process_document_async(doc.pk))
+        return JsonResponse({"ok": True, "queued": True, "message": "已加入 OCR 正文识别队列。"})
     return JsonResponse({"ok": True, "message": f"已关闭视觉模式（移除 {n} 个整页块）",
                          "chunk_count": doc.chunk_count})
 
@@ -193,7 +202,7 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
                             page_embed: bool | None = None) -> Document:
     """把文件上传到指定知识库；文件夹库自动创建隔离的子文档库。
 
-    page_embed：视觉文档模式（图纸/扫描件）——PDF 每页渲染成图入多模态
+    page_embed：视觉文档模式（图纸或图片型 PDF）——PDF 每页渲染成图入多模态
     向量库，OCR 文字少的图纸页也能被自然语言搜到。
     """
     from django.db import transaction
@@ -1612,6 +1621,7 @@ def document_html(request, doc_id):
         "highlights": highlights,
         "page_count": page_count,
         "layout_version": layout_version,
+        "gallery_pages": range(page_count) if page_count and doc.visual_album and doc.status == Document.Status.COMPLETED else (),
     })
 
 

@@ -224,7 +224,7 @@ class Document(models.Model):
     md_content = models.TextField("OCR/提取的 Markdown", blank=True, default="")
     html_content = models.TextField("HTML 正文", blank=True, default="")
     html_built_at = models.DateTimeField("HTML 构建时间", null=True, blank=True)
-    # 视觉文档模式（用户按文档勾选，图纸/扫描件用）：PDF 每页渲染成图 +
+    # 视觉文档模式（用户按文档勾选，适用于图纸或图片型 PDF）：PDF 每页渲染成图 +
     # 页面文本锚定作为多模态块入库（WeMM VisDoc 强项）。纯 CAD 图纸页 OCR
     # 文本弱，整页视觉表示才能被文本查询命中；普通文本手册无需开启。
     page_embed = models.BooleanField("整页视觉入库", default=False)
@@ -242,6 +242,11 @@ class Document(models.Model):
         indexes = [models.Index(fields=["status", "created_at"], name="kb_doc_queue_idx")]
         verbose_name = "文档"
         verbose_name_plural = "文档"
+
+    @property
+    def visual_album(self):
+        return (self.file_type == "pdf" and self.page_embed and not self.md_content
+                and self.kb.purpose == KnowledgeBase.Purpose.GALLERY)
 
     @property
     def gallery_preview_url(self):
@@ -1079,6 +1084,7 @@ class ConnectorDraft(models.Model):
                                      related_name='tracker_drafts')
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='revisions')
     feedback = models.TextField('预览调整要求', blank=True)
+    digest_requested = models.BooleanField('本轮选择 EnGenie Digest', default=False, db_default=False)
     response_language = models.CharField('回复语言',max_length=10,choices=[('zh-hans','简体中文'),('en','English')],default='zh-hans')
     prompt = models.TextField()
     api_url = models.URLField(max_length=2000, blank=True)

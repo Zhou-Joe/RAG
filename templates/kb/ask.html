@@ -14,8 +14,9 @@
 @keyframes answerPulse { 0%,100% {opacity:1} 50% {opacity:.38} }
 .answer.thinking {animation:answerPulse 1.6s ease-in-out infinite}
 .conv-sidebar .conv-clear {flex-shrink:0;justify-content:center;margin-top:12px;width:100%}
-.qa-head .memory-link{font-size:12px;white-space:nowrap}
-.rag-chat-embedded .qa-head .memory-link{margin-inline-start:auto}
+.qa-head .memory-link,.qa-head .digest-link{flex:none;font-size:12px;white-space:nowrap}
+.rag-chat-embedded .qa-head .digest-link{margin-inline-start:auto;color:var(--brand);background:var(--brand-soft)}
+.rag-chat-embedded .qa-head .qa-conv{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce) {.answer.thinking {animation:none}}
 </style>
 {{ pyodide_index_url|json_script:"pyodideIndexURL" }}
@@ -61,6 +62,7 @@
         </button>
         <span class="qa-title">EnGenie · 知识检索</span>
         <span id="convTitle" class="qa-conv"></span>
+        <a class="btn outline sm digest-link" id="chatDigestLink" href="{% url 'kb:digest_start' %}" target="_blank" rel="noopener">EnGenie Digest</a>
         <a class="btn outline sm memory-link" href="{% url 'accounts:memory' %}" target="_blank" rel="noopener">我的记忆</a>
         <span id="sandboxStatus" class="sandbox-chip" title="代码分析沙箱状态">⬚ 沙箱准备中…</span>
       </div>
@@ -669,6 +671,11 @@ except ImportError:
   let searchScope = null;
   function setSearchScope(scope) {
     searchScope = scope || null;
+    const digestLink = document.getElementById('chatDigestLink');
+    const digestUrl = new URL(digestLink.href);
+    if (scope?.kb) digestUrl.searchParams.set('kb', scope.kb);
+    else digestUrl.searchParams.delete('kb');
+    digestLink.href = digestUrl;
     document.getElementById('chatSource').hidden = !scope;
     document.getElementById('chatSourceName').textContent = scope
       ? (scope.row ? scope.kb_name + ' › ' + scope.name : scope.name) : '';

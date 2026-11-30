@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import io
 import json
 import math
@@ -297,14 +298,18 @@ def _render_batches(document, backend, max_side, on_progress):
                 pages = f"{start + 1}–{end}" if end > start + 1 else str(end)
                 action = "批量解析" if batch_size > 1 else "正在解析"
                 on_progress(f"OvisOCR3：{action}第 {pages}/{total} 页…")
-            pngs = [document.render(i, image_format="PNG", max_side=max_side, scale_cap=200 / 72)
-                    for i in range(start, end)]
+            saved = [document.saved_inputs(i) for i in range(start, end)]
+            # Add the native saved values after OCR so an outdated widget appearance
+            # cannot be read as a second, conflicting value. Flattened text is still rendered.
+            pngs = [document.render(i, image_format="PNG", max_side=max_side, scale_cap=200 / 72,
+                                    draw_forms=not any(entry["pdf_input"] == "field" for entry in entries))
+                    for i, entries in zip(range(start, end), saved)]
             task = MARKDOWN_TASK if MARKDOWN_TASK in backend.tasks else STRUCTURED_TASK
             texts = backend.batch_pages(pngs, task) if batch_size > 1 else None
         except ParseError as exc:
             raise ParseError(f"{location}: {exc}") from exc
         for offset, png in enumerate(pngs):
-            yield start + offset, png, task, texts[offset] if texts is not None else None
+            yield start + offset, png, task, texts[offset] if texts is not None else None, saved[offset]
         start = end
 
 
@@ -319,7 +324,7 @@ def parse_pdf(source: Path, backend: OvisBackend, *, max_side: int = 2400,
             total = len(document)
             if not 0 < total <= max_pages:
                 raise ParseError(f"PDF must contain between 1 and {max_pages} pages")
-            for index, png, task, result in _render_batches(document, backend, max_side, on_progress):
+            for index, png, task, result, saved in _render_batches(document, backend, max_side, on_progress):
                 assets = {}
                 try:
                     with Image.open(io.BytesIO(png)) as rendered, rendered.convert("RGB") as image:
@@ -330,6 +335,20 @@ def parse_pdf(source: Path, backend: OvisBackend, *, max_side: int = 2400,
                         else:
                             regions = backend.recognize(image) if result is None else structured_blocks(result)
                             text, entries = page_content(regions, image, index, assets)
+                    # Stored values are authoritative even when a widget's appearance is stale.
+                    if saved:
+                        paragraphs = set(text.split("\n\n"))
+                        additions = []
+                        for entry in saved:
+                            literal = html.escape(entry["text"], quote=False)
+                            literal = re.sub(r"([\\`*_\[\]!#|~])", r"\\\1", literal)
+                            if literal not in paragraphs:
+                                paragraphs.add(literal)
+                                additions.append(literal)
+                        if additions:
+                            heading = f"### 第 {index + 1} 页 · PDF 已保存的表单与批注"
+                            text = "\n\n".join(filter(None, (text, heading, *additions)))
+                        entries.extend(saved)
                     markdown.append(text)
                     content_list.extend(entries)
                     for name, raw in assets.items():

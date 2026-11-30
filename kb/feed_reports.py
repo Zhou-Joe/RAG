@@ -249,8 +249,12 @@ def summary(feed,selection=None,*,digest=None):
     data=select_destination(destination(plan) if plan else {},selection);address=site_address(data)
     last=(plan.deliveries.exclude(status='preview').only('status','error','digest','tracker_scope')
           .order_by('-created_at').first()) if plan else None
-    last_decision = (last.digest or {}).get('decision') if last and (not isinstance(feed, TrackerReportSource)
-                     or scope_accessible(feed, last.tracker_scope)) else None
+    tracker_source = isinstance(feed, TrackerReportSource)
+    last_visible = bool(last and (not tracker_source or scope_accessible(feed, last.tracker_scope)))
+    last_decision = (last.digest or {}).get('decision') if last_visible else None
+    display_spec = plan.spec if plan else {}
+    if tracker_source and display_spec:
+        display_spec = visible_report_spec(feed, display_spec)
     bindings=workflow_bindings(data);selected=bindings.get(data.get('kind'),'')
     missing=[]
     if not selected and (data.get('kind') or not bindings) and not (not data.get('kind') and data.get('pending_url')):missing.append('workflow_url')
@@ -272,11 +276,11 @@ def summary(feed,selection=None,*,digest=None):
         'site_address_available':address['available'],'site_address_note':address['reason'],
         'title':(plan.spec.get('title') or current_name(feed)) if plan else '',
         'schedule':plan.spec.get('schedule',{'mode':plan.schedule_mode,'cron':plan.cron,'timezone':plan.timezone}) if plan else {},
-        'trigger':plan.spec.get('trigger') if plan else None,
-        'digest':plan.spec.get('digest',{'enabled':False}) if plan else {'enabled':False},
-        'trigger_state':plan.trigger_state if plan else {},
+        'trigger':display_spec.get('trigger'), 'digest':display_spec.get('digest',{'enabled':False}),
+        'trigger_state':plan.trigger_state if plan and (not tracker_source or (display_spec and last_visible)) else {},
+        'plan_revision':plan.updated_at.isoformat() if plan else '', 'last_run_id':str(last.pk) if last else '',
         'next_run_at':plan.next_run_at.isoformat() if plan and plan.next_run_at else None, 'last_status':last.status if last else '',
-        'last_error':last.error if last else '', 'last_decision':last_decision}
+        'last_error':last.error if last_visible else '', 'last_decision':last_decision}
 
 
 def report_visible_fields(feed):
@@ -426,6 +430,8 @@ def output_headers(spec):
 
 def normalize(spec,feed,*,legacy=False):
     if not isinstance(spec,dict):raise ValueError('报告配置必须是对象。')
+    from .report_conditions import conditional_preview_report
+    spec = conditional_preview_report(spec, required=False)
     from .feed_names import current_name
     from .report_messages import report_title,normalize_teams_card
     title=report_title(spec.get('title'),current_name(feed))
@@ -699,9 +705,12 @@ def report_evaluation(spec, headers, rows, at, audit, user_id):
 
 def preview(job,spec):
     feed=source_feed(job)
-    if isinstance(spec, dict) and digest_condition(spec.get('trigger')) and 'digest' not in spec:
-        spec = {**spec, 'digest': {'enabled': True, 'language': job.response_language}}
-    spec=normalize(spec,feed);at=preview_time(spec);audit={}
+    supplied_digest = spec.get('digest') if isinstance(spec, dict) else None
+    spec = normalize(spec, feed)
+    language_chosen = isinstance(supplied_digest, dict) and supplied_digest.get('language')
+    if digest_condition(spec.get('trigger')) and spec['digest'].get('enabled') and not language_chosen:
+        spec['digest']['language'] = job.response_language
+    at=preview_time(spec);audit={}
     scope = TrackerReportScope(feed) if isinstance(feed, TrackerReportSource) else None
     headers,rows=table(feed,spec,as_of=at,allow_empty=True,diagnostics=audit,tracker_scope=scope)
     delivery=summary(feed,spec.get('delivery'),digest=spec.get('digest',{'enabled':False}))
@@ -933,7 +942,11 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
             release_trigger(plan,delivery)
         delivery.status='unknown' if delivery.status=='sending' else 'failed'
         delivery.error=str(exc)[:400] if isinstance(exc,ValueError) else '报告发送未完成（'+type(exc).__name__+'）。'
-    delivery.save(update_fields=['status','error']);return delivery
+    fields = ['status', 'error']
+    if plan.tracker_id and delivery.tracker_scope:
+        fields.extend(['tracker_scope', 'digest'])
+    delivery.save(update_fields=fields)
+    return delivery
 
 def after_run(run):
     plan=FeedReportPlan.objects.filter(feed=run.feed,enabled=True,schedule_mode='after_collection').first()

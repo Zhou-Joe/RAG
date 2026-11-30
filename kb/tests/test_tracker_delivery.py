@@ -14,7 +14,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from kb import connector_agent, feed_reports as reports
-from kb.models import (ConnectorDraft, Document, FeedReportPlan, KbTracker,
+from kb.models import (ConnectorDraft, Document, FeedReportDelivery, FeedReportPlan, KbTracker,
                        KnowledgeBase, KnowledgeFeed, TrackerItem)
 from kb.report_sources import TrackerReportSource
 from kb.tests.test_connector import FakeModel, call
@@ -81,6 +81,76 @@ class TrackerDeliveryTests(TestCase):
         self.assertEqual(result.status_code, 200, result.content)
         self.assertEqual(result.json()["tracker_plan_id"], str(job.tracker_plan_id))
         return FeedReportPlan.objects.get(pk=job.tracker_plan_id)
+
+    def test_digest_selection_reaches_real_preview_and_automatic_statistics_skip_the_digest_model(self):
+        from kb.tests.test_report_digest import CONFIG
+        self.row("Lease", "2027-03-01")
+        report = daily_spec(aggregates=[{"op": "count", "field": "Contract", "label": "Total"}])
+        for selected in (False, True):
+            with self.subTest(selected=selected):
+                plan = self.plan()
+                model = FakeModel([call("preview_scheduled_report", {"report": report})])
+                result = self.post(plan.pk, prompt="每天汇总合同数量", digest_requested=selected)
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertIs(result.json()["job"]["digest_requested"], selected)
+                with patch("kb.agent._get_llm", return_value=model), \
+                        patch("fos_rag.isolated_model.read_model_config", return_value=CONFIG), \
+                        patch("kb.report_digest._call_digest_model", return_value="本期共一份合同。") as digest, \
+                        patch("kb.feed_reports.post_workflow") as mail:
+                    job = connector_agent.run(result.json()["job"]["id"])
+                self.assertEqual(job.status, "ready", job.error or job.events)
+                self.assertIs(job.spec.get("digest", {}).get("enabled", False), selected)
+                self.assertEqual(digest.call_count, int(selected))
+                self.assertEqual(job.preview["preview"][0]["Total"], 1)
+                if selected:
+                    self.assertIn("用户在本轮选择了 EnGenie Digest", model.messages[0][0].content)
+                    self.assertEqual(job.spec["digest"]["language"], "zh-hans")
+                    self.assertEqual(job.preview["digest_preview"]["text"], "本期共一份合同。")
+                mail.assert_not_called()
+                plan.refresh_from_db()
+                self.assertFalse(plan.enabled)
+
+    def test_digest_mode_survives_clarification_and_respects_an_explicit_switch(self):
+        plan = self.plan()
+        response = self.post(plan.pk, prompt="帮我解读异常", digest_requested=True)
+        job = ConnectorDraft.objects.get(pk=response.json()["job"]["id"])
+        for supplied, expected in (({}, True), ({"digest_requested": False}, False)):
+            job.status = "needs_info"
+            job.save(update_fields=["status"])
+            result = self.client.post(reverse("kb:connector_refine", args=[job.pk]),
+                                      {"feedback": "查看全部合同", **supplied}, content_type="application/json")
+            self.assertEqual(result.status_code, 202, result.content)
+            job = ConnectorDraft.objects.get(pk=result.json()["job"]["id"])
+            self.assertIs(job.digest_requested, expected)
+
+    def test_digest_launcher_scopes_choices_by_library_source_and_ownership(self):
+        entry = reverse("kb:digest_start")
+        direct = reverse("kb:tracker_delivery", args=[self.kb.slug], query={"edit": "digest"})
+        self.assertRedirects(self.client.get(entry), direct, fetch_redirect_response=False)
+        self.assertFalse(FeedReportPlan.objects.exists())
+        feed = KnowledgeFeed.objects.create(kb=self.kb, name="My collection", created_by=self.owner)
+        other_feed = KnowledgeFeed.objects.create(kb=self.kb, created_by=self.other)
+        private = KnowledgeBase.objects.create(name="Someone else's tracker", slug="inaccessible",
+                                               visibility="individual", created_by=self.other)
+        KbTracker.objects.create(kb=private, enabled=True)
+        standalone = KnowledgeBase.objects.create(name="My standalone", slug="standalone",
+                                                  visibility="individual", created_by=self.owner)
+        KbTracker.objects.create(kb=standalone, enabled=True)
+        choices = self.client.get(entry)
+        self.assertContains(choices, self.kb.name)
+        self.assertContains(choices, "My standalone")
+        self.assertNotContains(choices, private.name)
+        self.assertNotContains(choices, str(other_feed.pk))
+        self.assertContains(choices, reverse("kb:connector_builder", query={"feed": feed.pk, "edit": "digest"}).replace("&", "&amp;"))
+        self.assertRedirects(self.client.get(entry, {"kb": standalone.slug}),
+                             reverse("kb:tracker_delivery", args=[standalone.slug], query={"edit": "digest"}),
+                             fetch_redirect_response=False)
+        scoped = self.client.get(entry, {"kb": self.kb.slug})
+        self.assertContains(scoped, str(feed.pk))
+        self.assertNotContains(scoped, standalone.name)
+        no_access = get_user_model().objects.create_user("no-reports")
+        self.client.force_login(no_access)
+        self.assertContains(self.client.get(entry, {"kb": private.slug}), "先在你管理的知识库启用追踪表")
 
     def test_chat_preview_approval_delivery_and_independent_pauses_without_a_feed(self):
         self.row("A", "2027-03-31")
@@ -299,3 +369,163 @@ class TrackerDeliveryTests(TestCase):
             mail.assert_not_called()
         plan.refresh_from_db()
         self.assertFalse(plan.enabled)
+
+    def test_natural_language_digest_tool_previews_in_one_call(self):
+        from kb.tests.test_report_digest import CONFIG
+        self.row("Lease", "2027-04-01")
+        plan = self.plan()
+        job_id = self.post(plan.pk, prompt="每天检查，合同到期前三个月提醒。").json()["job"]["id"]
+        condition = "在合同到期前三个自然月发送提醒。"
+        report = daily_spec(columns=[{"field": name, "label": name} for name in ("Contract", "Expiry")],
+                            trigger={"notify": "every_match"})
+        model = FakeModel([call("preview_triggered_report", {"report": report, "condition": condition})])
+        reason = "今天没有到达提醒日期的合同。"
+        with patch("kb.agent._get_llm", return_value=model), patch("fos_rag.isolated_model.read_model_config", return_value=CONFIG), \
+                patch("kb.report_digest._call_digest_model", return_value=json.dumps({"send": False, "reason": reason})) as judge, \
+                patch("kb.feed_reports.post_workflow") as mail:
+            job = connector_agent.run(job_id)
+        self.assertEqual(job.status, "ready", job.error or str(job.events))
+        self.assertEqual(len(model.messages), 1)
+        schema = model.tools["preview_triggered_report"]["function"]["parameters"]
+        self.assertIn("condition", schema["required"])
+        self.assertEqual(set(schema["properties"]), {"report", "condition"})
+        self.assertTrue({"columns", "range", "schedule"} <= set(schema["properties"]["report"]["required"]))
+        self.assertEqual(job.spec["trigger"]["condition"], {"digest": condition})
+        self.assertFalse(job.preview["trigger_evaluation"]["matched"])
+        self.assertEqual(job.preview["trigger_evaluation"]["explanation"], reason)
+        judge.assert_called_once()
+        mail.assert_not_called()
+        self.assertFalse(plan.deliveries.exists())
+        plan.refresh_from_db()
+        self.assertFalse(plan.enabled)
+
+    def test_digest_preview_accepts_a_send_condition_and_preserves_the_approved_rule(self):
+        from kb.tests.test_report_digest import CONFIG
+        rule = "Send only when a contract needs a renewal review."
+        self.row("Lease", "2027-04-01")
+        for tool, args in (("preview_engenie_digest", {"digest": {"send_condition": rule}}),
+                           ("preview_triggered_report", {"report": daily_spec(), "digest": {"condition": rule}})):
+            with self.subTest(tool=tool):
+                plan = self.plan()
+                previous = reports.normalize(daily_spec(trigger={
+                    "condition": {"field": "Contract", "op": "contains", "value": "Lease"},
+                    "match": "all", "notify": "on_enter", "cooldown_minutes": 120,
+                }), TrackerReportSource(plan))
+                plan.spec = previous
+                plan.save(update_fields=["spec"])
+                job_id = self.post(plan.pk, prompt=rule).json()["job"]["id"]
+                model = FakeModel([call(tool, args)])
+                with (patch("kb.agent._get_llm", return_value=model),
+                      patch("fos_rag.isolated_model.read_model_config", return_value=CONFIG),
+                      patch("kb.report_digest._call_digest_model", return_value='{"send":false,"reason":"No renewals due."}'),
+                      patch("kb.feed_reports.post_workflow") as mail):
+                    job = connector_agent.run(job_id)
+                self.assertEqual(job.status, "ready", job.error or str(job.events))
+                self.assertEqual(job.spec["trigger"]["condition"], {"digest": rule})
+                if tool == "preview_engenie_digest":
+                    self.assertEqual(job.spec["trigger"]["cooldown_minutes"], 120)
+                    self.assertIn("send_condition", model.tools[tool]["function"]["parameters"]["properties"]["digest"]["properties"])
+                plan.refresh_from_db()
+                self.assertEqual(plan.spec, previous)
+                mail.assert_not_called()
+
+    def test_explicit_digest_and_structured_rules_keep_their_meaning(self):
+        from kb.report_conditions import MissingDeliveryCondition, conditional_preview_report
+        source = TrackerReportSource(self.plan())
+        rule = "Notify if any contract expires in three months."
+        for params in ({"condition": rule}, {"digest_condition": rule}, {"trigger": {"digest": rule}},
+                       {"trigger": {"condition": rule}}, {"trigger": {"condition": {"digest": rule}}},
+                       {"trigger": {"type": "digest", "instructions": rule}}, {"send_condition": rule},
+                       {"digest": {"send_condition": rule}}, {"digest": {"enabled": True, "condition": rule}}):
+            with self.subTest(params=params):
+                spec = reports.normalize(daily_spec(**params), source)
+                self.assertEqual(spec["trigger"]["condition"], {"digest": rule})
+        field = {"field": "Contract", "op": "contains", "value": "Lease"}
+        self.assertEqual(reports.normalize(conditional_preview_report(daily_spec(), condition=field), source)["trigger"]["condition"], field)
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            conditional_preview_report(daily_spec(trigger={"condition": field}), condition=rule)
+        for value in (daily_spec(digest={"enabled": True, "instructions": rule}), daily_spec(trigger={"notify":"on_enter"})):
+            with self.assertRaises(MissingDeliveryCondition):
+                conditional_preview_report(value)
+
+    def test_current_plan_and_paginated_runs_are_independent_of_chat(self):
+        from kb.tracker_delivery_views import RUNS_PER_PAGE
+        source = TrackerReportSource(self.plan())
+        plan = source.plan
+        spec = reports.normalize(daily_spec(trigger={"condition": {"digest": "Check the expiration."}}), source)
+        plan.spec = spec
+        plan.enabled = True
+        plan.schedule_mode, plan.cron, plan.timezone = "cron", "0 9 * * *", "Asia/Shanghai"
+        plan.save()
+        draft = self.plan()  # A more recently touched settings-only draft.
+        scope = {"libraries":[str(self.kb.pk)], "fields":["Contract"]}
+        for i in range(RUNS_PER_PAGE + 2):
+            plan.deliveries.create(request_key="test:fixture:" + str(i), status="skipped", error="condition_not_met",
+                                   tracker_scope=scope, digest={"decision": {"reason": "Check " + str(i)}},
+                                   html_content=b"PRIVATE_ATTACHMENT")
+        plan.deliveries.create(request_key="preview", status="preview")
+        foreign = draft.deliveries.create(request_key="test:foreign", status="accepted")
+        response = self.client.get(self.page)
+        self.assertEqual(response.context["tracker_plan"].pk, plan.pk)
+        self.assertIsNone(response.context["tracker_thread"])
+        self.assertContains(response, "当前计划")
+        self.assertContains(response, "运行历史")
+        self.assertEqual(response.context["tracker_overview"]["trigger"]["condition"], {"digest":"Check the expiration."})
+        self.assertEqual(response.context["tracker_overview"]["fields"], ["Contract"])
+        activity = reverse("kb:tracker_delivery_activity", args=[self.kb.slug, plan.pk])
+        first = self.client.get(activity).json()["runs"]
+        self.assertEqual(len(first["items"]), RUNS_PER_PAGE)
+        self.assertEqual(first["items"][0]["origin"], "test")
+        self.assertEqual(first["items"][0]["reason"], "Check " + str(RUNS_PER_PAGE+1))
+        plan.deliveries.create(request_key="test:newer", status="pending")
+        older = self.client.get(activity, {"before":first["next"]}).json()["runs"]
+        self.assertEqual(len(older["items"]), 2)
+        self.assertIsNone(older["next"])
+        ids = {item["id"] for item in first["items"] + older["items"]}
+        self.assertEqual(len(ids), RUNS_PER_PAGE+2)
+        self.assertNotIn(str(foreign.pk), ids)
+        self.assertNotIn("PRIVATE_ATTACHMENT", response.content.decode())
+        self.assertNotIn(WORKFLOW, response.content.decode())
+        self.assertEqual(self.client.get(activity, {"before": str(foreign.pk)}).status_code, 404)
+        self.assertEqual(self.client.get(activity, {"before": "invalid"}).status_code, 404)
+        self.assertEqual(self.client.get(self.page, {"plan": draft.pk}).context["tracker_overview"]["phase"], "draft")
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(activity).status_code, 404)
+
+    def test_history_withholds_reasons_when_an_original_source_becomes_private(self):
+        plan = self.plan()
+        scope = {"libraries": [str(self.child.pk)], "fields": ["Contract"]}
+        plan.deliveries.create(request_key="test:scope", status="failed", error="RESTRICTED_ERROR", tracker_scope=scope,
+                               digest={"decision":{"reason":"RESTRICTED_DECISION"}})
+        self.owner.is_staff = True
+        self.owner.save(update_fields=["is_staff"])
+        self.kb.visibility = "shared"
+        self.kb.save(update_fields=["visibility", "updated_at"])
+        KnowledgeBase.objects.filter(pk=self.child.pk).update(visibility="individual", created_by=self.other)
+        url = reverse("kb:tracker_delivery_activity", args=[self.kb.slug, plan.pk])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        item, = response.json()["runs"]["items"]
+        self.assertTrue(item["restricted"])
+        self.assertEqual(item["status"], "failed")
+        self.assertNotIn("RESTRICTED_", response.content.decode())
+
+    def test_missing_condition_returns_a_specific_repair_without_making_an_unconditional_plan(self):
+        self.row("Lease", "2027-04-01")
+        plan = self.plan()
+        job_id = self.post(plan.pk, prompt="Send only when at least one contract is present.").json()["job"]["id"]
+        report = daily_spec(digest={"enabled":False})
+        args = {"report":report}
+        repaired = {**args, "condition":{"metric":"row_count", "op":"gte", "value":1}}
+        model = FakeModel([call("preview_triggered_report", args),
+                           call("preview_triggered_report", repaired, identity="corrected")])
+        with patch("kb.agent._get_llm", return_value=model), patch("kb.feed_reports.post_workflow") as mail:
+            job = connector_agent.run(job_id)
+        self.assertEqual(job.status, "ready", job.error)
+        error = json.loads(model.messages[1][-1].content)
+        self.assertEqual(error["missing_fields"], ["condition"])
+        self.assertIn("condition", error["correction"])
+        self.assertEqual(job.spec["trigger"]["condition"], repaired["condition"])
+        self.assertTrue(job.preview["trigger_evaluation"]["matched"])
+        self.assertFalse(plan.deliveries.exists())
+        mail.assert_not_called()

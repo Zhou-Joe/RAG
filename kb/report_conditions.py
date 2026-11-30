@@ -5,10 +5,78 @@ import math
 from datetime import datetime, timedelta
 
 
+class MissingDeliveryCondition(ValueError):
+    pass
+
+
+def _trigger_parts(value):
+    """Accept explicit send criteria at the boundary. Persist one trigger format."""
+    if isinstance(value, str):
+        value = {'condition': value}
+    if not isinstance(value, dict):
+        raise ValueError('触发规则格式无效。')
+    options = {key: value[key] for key in ('match', 'notify', 'cooldown_minutes') if key in value}
+    body = {key: item for key, item in value.items() if key not in options}
+    if not body:
+        return options
+    if set(body) == {'condition'}:
+        body = body['condition']
+    if isinstance(body, dict):
+        kind = 'type' if 'type' in body else 'mode'
+        if body.get(kind) == 'digest':
+            for key in ('condition', 'instructions', 'prompt'):
+                if set(body) == {kind, key} and isinstance(body[key], str):
+                    body = body[key]
+                    break
+    if isinstance(body, dict) and set(body) == {'digest'}:
+        digest = body['digest']
+        if isinstance(digest, str):
+            body = digest
+        elif isinstance(digest, dict):
+            for key in ('condition', 'instructions', 'prompt'):
+                if set(digest) == {key} and isinstance(digest[key], str):
+                    body = digest[key]
+                    break
+    if isinstance(body, str):
+        body = {'digest': body.strip()}
+    return {**options, 'condition': body}
+
+
+def conditional_preview_report(report, *, condition=None, trigger=None, digest_condition=None, send_condition=None,
+                              required=True):
+    """Merge explicit send rules while keeping message-writing instructions separate."""
+    keys = ('trigger', 'condition', 'digest_condition', 'send_condition')
+    digest = report.get('digest')
+    from_digest = isinstance(digest, dict) and any(key in digest for key in ('send_condition', 'condition'))
+    if not required and not from_digest and not any(key in report for key in keys):
+        return report
+    result = dict(report)
+    candidates = [result.pop(key) for key in keys if key in result]
+    candidates.extend((condition, trigger, digest_condition, send_condition))
+    if from_digest:
+        settings = dict(digest)
+        candidates.extend(settings.pop(key) for key in ('send_condition', 'condition') if key in settings)
+        if settings:
+            result['digest'] = settings
+        else:
+            result.pop('digest')
+    merged = {}
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        for key, item in _trigger_parts(candidate).items():
+            if key in merged and merged[key] != item:
+                raise ValueError('投递条件或重复通知设置不一致，请只提交一个明确的触发规则。')
+            merged[key] = item
+    rule = merged.get('condition')
+    if not rule or (isinstance(rule, dict) and set(rule) == {'digest'} and not str(rule['digest'] or '').strip()):
+        raise MissingDeliveryCondition('条件触发报告需要明确的触发条件。')
+    return {**result, 'trigger': merged}
+
+
 def normalize_trigger(value: dict, headers: list[str]) -> dict:
     """Validate a declarative trigger; no generated Python or model calls run here."""
-    if not isinstance(value, dict) or set(value) - {'condition', 'match', 'notify', 'cooldown_minutes'}:
-        raise ValueError('触发规则格式无效。')
+    value = _trigger_parts(value)
     match = value.get('match', 'any')
     decision = value.get('condition')
     model_rule = isinstance(decision, dict) and 'digest' in decision

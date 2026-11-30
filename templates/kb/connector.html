@@ -1,7 +1,7 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{% if editing_tracker %}{{ editing_tracker.kb.name }} · 投递计划{% else %}EnGenie · 自动更新 · SHDR RAG{% endif %}{% endblock %}
 {% block content %}
-<div id="connectorPage" {% if editing_tracker %}data-tracker-plan="{{ tracker_plan_id }}" data-create-url="{% url 'kb:tracker_delivery_action' editing_tracker.kb.slug tracker_plan_id %}" {% if tracker_thread %}data-thread-url="{% url 'kb:connector_thread' tracker_thread.pk %}"{% endif %}{% else %}data-create-url="{% url 'kb:connector_create' %}"{% endif %} data-resume-url="{% url 'kb:connector_resume' %}" data-clear-context-url="{% url 'kb:connector_clear_context' %}" data-feed-id="{{ editing_feed.pk|default:'' }}" data-test-auth-url="{% url 'kb:connector_test_auth' %}" data-forget-url="{% url 'kb:connector_forget' %}">
+<div id="connectorPage" {% if editing_tracker %}data-tracker-plan="{{ tracker_plan_id }}" data-activity-url="{% url 'kb:tracker_delivery_activity' editing_tracker.kb.slug tracker_plan_id %}" data-create-url="{% url 'kb:tracker_delivery_action' editing_tracker.kb.slug tracker_plan_id %}" {% if tracker_thread %}data-thread-url="{% url 'kb:connector_thread' tracker_thread.pk %}"{% endif %}{% else %}data-create-url="{% url 'kb:connector_create' %}"{% endif %} data-resume-url="{% url 'kb:connector_resume' %}" data-clear-context-url="{% url 'kb:connector_clear_context' %}" data-feed-id="{{ editing_feed.pk|default:'' }}" data-test-auth-url="{% url 'kb:connector_test_auth' %}" data-forget-url="{% url 'kb:connector_forget' %}">
   <header class="cx-header">
     {% if editing_tracker %}
     <div class="cx-heading"><a class="page-back" href="{% url 'kb:manage_detail' editing_tracker.kb.slug %}" translate="no">{{ editing_tracker.kb.name }}</a><h1>投递计划</h1></div>
@@ -16,9 +16,24 @@
     </div>
   </header>
   {% if editing_tracker %}
-  <p id="trackerDeliveryStatus" role="status" {% if not tracker_state.has_report %}hidden{% endif %}></p>
+  <div class="tracker-plan-panels">
+    <section class="tracker-plan-panel" aria-labelledby="currentPlanHeading">
+      <div class="tracker-panel-head"><h2 id="currentPlanHeading">当前计划</h2><span id="trackerPlanPhase" class="tracker-plan-phase"></span></div>
+      <div id="trackerPlanDefinition">{% if tracker_overview.title %}<h3 translate="no">{{ tracker_overview.title }}</h3>{% endif %}</div>
+      <p id="trackerDeliveryStatus" role="status" {% if not tracker_state.has_report %}hidden{% endif %}></p>
+    </section>
+    <section class="tracker-plan-panel" aria-labelledby="trackerHistoryHeading">
+      <div class="tracker-panel-head"><h2 id="trackerHistoryHeading">运行历史</h2>
+        <button type="button" class="btn sm outline" id="trackerRunsRefresh"{% if not tracker_plan %} disabled{% endif %}>刷新记录</button></div>
+      <ul id="trackerRunsList" class="tracker-runs"></ul><p id="trackerRunsEmpty" class="tracker-plan-note"{% if tracker_runs.items %} hidden{% endif %}>此计划还没有运行记录。</p>
+      <button type="button" class="btn sm outline" id="trackerRunsMore" hidden>加载更早的记录</button>
+      <p id="trackerRunsFeedback" class="tracker-plan-note" role="status"></p>
+    </section>
+  </div>
   {% include "kb/_tracker_delivery_settings.html" %}
   {{ tracker_state|json_script:"trackerDeliveryInitial" }}
+  {{ tracker_overview|json_script:"trackerPlanInitial" }}
+  {{ tracker_runs|json_script:"trackerRunsInitial" }}
   {% endif %}
   <section class="cx-shell">
     <template id="connectorAvatarTemplate">{% include 'kb/_assistant_avatar.html' %}</template>
@@ -41,6 +56,13 @@
       </div>
     </div>
     <div class="cx-composer">
+      <fieldset id="reportMode" class="cx-report-mode" {% if not can_choose_digest %}hidden{% endif %}
+                {% if editing_feed and not can_choose_digest %}data-readonly-feed="{{ editing_feed.pk }}"{% endif %}>
+        <legend class="cx-sr-only">报告处理方式</legend>
+        <label><input type="radio" name="reportMode" value="auto" checked><span>自动</span></label>
+        <label><input type="radio" name="reportMode" value="digest"><span>EnGenie Digest</span></label>
+      </fieldset>
+      <a id="digestSourceLink" class="cx-digest-link" href="{% url 'kb:digest_start' %}" target="_blank" rel="noopener" {% if can_choose_digest %}hidden{% endif %}>EnGenie Digest <span aria-hidden="true">↗</span></a>
       <form id="composerForm" class="cx-composer-box">
         {% csrf_token %}
         <textarea id="connectorPrompt" rows="1" maxlength="10000" placeholder="{% if editing_tracker %}描述数据范围、投递时间或触发条件…{% else %}告诉 EnGenie 要采集什么、多久更新一次…{% endif %}"></textarea>
@@ -51,6 +73,6 @@
   </section>
 </div>
 <link rel="stylesheet" href="{% static 'css/feeds.css' %}?v=5-digest-delivery">
-<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=tracker-delivery-time-3">
+<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=digest-choice-1">
 {% endblock %}
-{% block scripts %}{% if editing_tracker %}<script src="{% static 'js/tracker_delivery.js' %}?v=1" defer></script>{% endif %}<script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script src="{% static 'js/tool_disclosure.js' %}?v=4-record-time" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script><script src="{% static 'js/connector_reports.js' %}?v=12-credential-inputs" defer></script><script src="{% static 'js/connector.js' %}?v=tracker-delivery-time-3" defer></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script src="{% static 'js/tool_disclosure.js' %}?v=4-record-time" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if editing_tracker %}<script src="{% static 'js/feed_report_controls.js' %}?v=tracker-schedule" defer></script><script src="{% static 'js/tracker_delivery.js' %}?v=3-digest-status" defer></script>{% endif %}<script src="{% static 'js/connector_reports.js' %}?v=13-run-history" defer></script><script src="{% static 'js/connector.js' %}?v=digest-choice-1" defer></script>{% endblock %}

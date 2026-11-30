@@ -140,6 +140,7 @@
    const type=reply.headers?.get('content-type');
    if(type&&!type.includes('application/json'))throw Error('会话已失效或请求被拒绝，请刷新页面后重试。');
    const data=await reply.json();
+   if(data.status)globalThis.TrackerDelivery?.refresh?.();
    if(!reply.ok||!data.ok){if(data.status==='failed'){requests.delete(url);delete button.dataset.requestKey;}throw Error(data.error||'发送未完成');}
    if(data.status==='skipped'){
     requests.delete(url);delete button.dataset.requestKey;button.disabled=false;

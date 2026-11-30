@@ -6,14 +6,17 @@ import uuid
 
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
+from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.http import Http404, JsonResponse
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from . import access, collector_api, feed_reports, report_controls
 from .connector_views import _json, _response_language
-from .models import FeedReportPlan, KbTracker
-from .report_sources import TrackerReportSource
+from .models import FeedReportPlan, KbTracker, KnowledgeFeed
+from .report_sources import TrackerReportSource, scope_accessible
 
 
 def _tracker(user, slug, *, lock=False):
@@ -26,11 +29,107 @@ def _tracker(user, slug, *, lock=False):
     return tracker
 
 
+RUNS_PER_PAGE = 15
+
+
+@login_required
+@require_GET
+@never_cache
+def digest_start(request):
+    managed = access.managed_kbs(request.user)
+    trackers = managed.filter(tracker__enabled=True).order_by("name", "pk")
+    feeds = KnowledgeFeed.objects.filter(kb__in=managed.filter(is_folder=True),
+                                         created_by=request.user).order_by("kb__name", "name", "pk")
+    sources = [{"name": name, "kb": slug, "kind": "追踪表",
+                "url": reverse("kb:tracker_delivery", args=[slug], query={"edit": "digest"})}
+               for name, slug in trackers.values_list("name", "slug")]
+    sources.extend({"name": name, "library": library, "kb": slug, "kind": "自动任务",
+                    "url": reverse("kb:connector_builder", query={"feed": pk, "edit": "digest"})}
+                   for pk, name, library, slug in feeds.values_list("pk", "name", "kb__name", "kb__slug"))
+    scope = request.GET.get("kb")
+    scoped = [source for source in sources if source["kb"] == scope]
+    choices = scoped or sources
+    if len(choices) == 1 and (scoped or not scope):
+        return redirect(choices[0]["url"])
+    return render(request, "kb/digest_sources.html", {"sources": choices, "other_sources": bool(scope and not scoped and choices)})
+
+
+def _overview(source, state):
+    plan = source.plan
+    draft = plan.tracker_drafts.filter(user_id=plan.created_by_id, status="ready", spec__kind="report",
+                                      preview__valid=True).order_by("-created_at", "-pk").values(
+        "spec", scope=F("preview__tracker_scope")).first()
+    approved = state["has_report"]
+    spec = plan.spec if approved else (draft["spec"] if draft else {})
+    phase = "approved" if approved else "preview" if draft else "draft"
+    shown = feed_reports.visible_report_spec(source, spec) if spec else {}
+    if phase == "preview" and not scope_accessible(source, draft["scope"]):
+        shown = {}
+    destination = report_controls.selection(plan) if approved else (shown.get("delivery") or {})
+    return {
+        "phase": phase, "pending_changes": bool(approved and draft), "restricted": bool(spec and not shown),
+        "conditional": bool(spec.get("trigger")),
+        "title": shown.get("title", ""), "schedule": state["schedule"] if approved else shown.get("schedule", {}),
+        "range": shown.get("range", {}), "fields": feed_reports.output_headers(shown),
+        "digest_enabled": bool(shown.get("digest", {}).get("enabled")),
+        "trigger": shown.get("trigger"), "kind": destination.get("kind") or state.get("kind"),
+        "recipient": destination.get("recipient", state.get("recipient", "")),
+    }
+
+
+def _run_page(source, before=None):
+    runs = source.plan.deliveries.exclude(status="preview")
+    if before:
+        try:
+            cursor_id = uuid.UUID(before)
+        except (ValueError, TypeError):
+            raise Http404() from None
+        cursor = get_object_or_404(runs.only("pk", "created_at"), pk=cursor_id)
+        runs = runs.filter(Q(created_at__lt=cursor.created_at) | Q(created_at=cursor.created_at, pk__lt=cursor.pk))
+    # Fetch only the small audit fields. Attachments, tokens and full generated reports stay out of history.
+    rows = list(runs.order_by("-created_at", "-pk").values(
+        "pk", "created_at", "scheduled_for", "status", "request_key", "error", "tracker_scope",
+        decision_reason=F("digest__decision__reason"))[:RUNS_PER_PAGE + 1])
+    items, scopes = [], {}
+    for row in rows[:RUNS_PER_PAGE]:
+        scope = row["tracker_scope"] or {}
+        key = json.dumps(scope, sort_keys=True)
+        if key not in scopes:
+            scopes[key] = scope_accessible(source, scope)
+        visible = scopes[key]
+        items.append({
+            "id": str(row["pk"]), "created_at": row["created_at"].isoformat(),
+            "scheduled_for": row["scheduled_for"].isoformat() if row["scheduled_for"] else None,
+            "origin": "scheduled" if row["scheduled_for"] else "test" if row["request_key"].startswith("test:") else "manual",
+            "status": row["status"], "error": row["error"] if visible else "",
+            "reason": row["decision_reason"] if visible and isinstance(row["decision_reason"], str) else "",
+            "restricted": bool(scope and not visible),
+            "detail_unavailable": bool(not scope and (row["error"] or row["decision_reason"])),
+        })
+    return {"items": items, "next": items[-1]["id"] if len(rows) > RUNS_PER_PAGE else None}
+
+
+@login_required
+@require_GET
+def activity(request, slug, plan_id):
+    tracker = _tracker(request.user, slug)
+    plan = get_object_or_404(tracker.report_plans.select_related("tracker__kb", "created_by"),
+                             pk=plan_id, created_by=request.user)
+    source = TrackerReportSource(plan)
+    result = {"ok": True, "runs": _run_page(source, request.GET.get("before"))}
+    if not request.GET.get("before"):
+        state = report_controls.state(source, request.user)
+        result.update(report=state, overview=_overview(source, state))
+    return JsonResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
 @login_required
 @require_GET
 def page(request, slug):
     tracker = _tracker(request.user, slug)
-    plans = tracker.report_plans.filter(created_by=request.user).order_by("-updated_at", "pk")
+    plans = tracker.report_plans.filter(created_by=request.user).annotate(priority=Case(
+        When(enabled=True, then=Value(0)), When(spec__kind="report", then=Value(1)),
+        default=Value(2), output_field=IntegerField())).order_by("priority", "-updated_at", "pk")
     selected = request.GET.get("plan")
     if selected:
         try:
@@ -40,12 +139,15 @@ def page(request, slug):
         current = get_object_or_404(plans, pk=plan_id)
     else:
         current = None if request.GET.get("new") == "1" else plans.first()
-    latest = current.tracker_drafts.order_by("-created_at", "-pk").first() if current else None
+    latest = current.tracker_drafts.only("pk").order_by("-created_at", "-pk").first() if current else None
+    source = TrackerReportSource(current) if current else None
+    state = report_controls.state(source, request.user) if current else {}
     response = render(request, "kb/connector.html", {
-        "editing_tracker": tracker, "tracker_plans": plans, "tracker_plan": current,
+        "editing_tracker": tracker, "tracker_plans": plans, "tracker_plan": current, "can_choose_digest": True,
         "tracker_plan_id": current.pk if current else uuid.uuid4(),
         "tracker_thread": latest,
-        "tracker_state": report_controls.state(TrackerReportSource(current), request.user) if current else {},
+        "tracker_state": state, "tracker_overview": _overview(source, state) if current else {},
+        "tracker_runs": _run_page(source) if current else {"items": [], "next": None},
     })
     response["Cache-Control"] = "private, no-store"
     return response
@@ -77,7 +179,8 @@ def _change(request, slug, plan_id, data):
         return {"ok": True, "job": _json(job), "resume": True}
     job = collector_api.create_draft(user=request.user, kb=tracker.kb, tracker_plan=plan,
                                      requirement=data.get("prompt", ""), allow_private=False,
-                                     conversation=True, response_language=_response_language(request))
+                                     conversation=True, response_language=_response_language(request),
+                                     digest_requested=data.get("digest_requested"))
     return {"ok": True, "job": _json(job)}
 
 

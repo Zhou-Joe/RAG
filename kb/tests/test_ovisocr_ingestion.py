@@ -148,3 +148,56 @@ class OvisIngestionTests(TestCase):
         page = self.client.get(reverse('kb:evidence_page', args=[chunk.chunk_id]))
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page['Content-Type'], 'image/png')
+
+    def test_saved_form_values_and_popup_comments_reach_search_citations_and_tracker(self):
+        from django.core.files.base import ContentFile
+        from kb.models import KbTracker
+        from kb.provenance import load_content_list
+        from kb.pipeline import chroma_client, _chroma_collection_name
+        from kb.tracker import run_extraction
+        from kb.tests.pdf_samples import filled_form_pdf
+
+        self.doc.file.save("filled.pdf", ContentFile(filled_form_pdf()))
+        tracker = KbTracker.objects.create(kb=self.folder, enabled=True,
+                                           fields=[{"label": "Contract ID"}, {"label": "Review"}], schema_version=1)
+        config = SiteConfig.get()
+        config.ocr_api_base = "http://ocr.test"
+        config.save()
+        def template_only(request):
+            if request.url.path == "/tasks":
+                return httpx.Response(200, json={"tasks": ["document_markdown"]})
+            import base64
+            from kb.pdf_pages import PdfPages
+            sent = base64.b64decode(json.loads(request.content)["pages"][0]["b64"])
+            with PdfPages(self.doc.file.path) as source:
+                options = {"image_format": "PNG", "max_side": 2400, "scale_cap": 200 / 72}
+                self.assertEqual(sent, source.render(0, **options, draw_forms=False))
+                self.assertNotEqual(sent, source.render(0, **options, draw_forms=True))
+            return httpx.Response(200, json={"texts": ["# Contract review\n\nReference: ______", "# Comments"]})
+        self.process(template_only)
+        self.assertEqual(self.doc.status, Document.Status.COMPLETED, self.doc.error_msg)
+        saved = load_content_list(self.doc.pk)
+        field = next(row for row in saved if "FILLED42" in row.get("text", ""))
+        note = next(row for row in saved if "续约须在九月底前确认" in row.get("text", ""))
+        self.assertEqual((field["page_idx"], note["page_idx"]), (0, 1))
+        self.assertTrue(all(len(row["bbox"]) == 4 for row in (field, note)))
+        results = chroma_client(self.doc.kb.slug)
+        try:
+            indexed = "\n".join(results.get_collection(_chroma_collection_name(self.doc.kb.slug)).get()["documents"])
+        finally:
+            results.close()
+        import sqlite3
+        with sqlite3.connect(self.root / "data" / "keyword.db") as database:
+            keywords = "\n".join(row[0] for row in database.execute("SELECT text FROM chunk"))
+        for value in ("Contract ID：FILLED42", "Region：West", "Approved：Yes", "续约须在九月底前确认", "Review clause 4"):
+            for text in (self.doc.md_content, self.doc.html_content, indexed, keywords):
+                self.assertIn(value, text)
+        self.assertNotIn("OLDVALUE", self.doc.md_content)
+        self.assertNotIn("Blank：", self.doc.md_content)
+        def extract(prompt):
+            self.assertIn(field["text"], prompt)
+            self.assertIn(note["text"], prompt)
+            return json.dumps({"Contract ID": "FILLED42", "Review": "续约须在九月底前确认"}, ensure_ascii=False)
+        with patch("kb.tracker._llm_invoke", side_effect=extract):
+            self.assertTrue(run_extraction(self.doc.pk))
+        self.assertEqual(tracker.rows.get().values, {"Contract ID": "FILLED42", "Review": "续约须在九月底前确认"})

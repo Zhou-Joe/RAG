@@ -24,7 +24,7 @@
     <h1 class="dv-title" translate="no" title="{{ doc.original_name }}">{{ doc.original_name }}</h1>
   </div>
   {% if ask_record %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ ask_record.tracker.kb.slug|urlencode }}&amp;scope_row={{ ask_record.pk }}">询问此记录</a>{% else %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ reader_kb.slug|urlencode }}">询问此知识库</a>{% endif %}
-  {% if page_count %}<button type="button" class="btn sm outline doc-pages-toggle" data-doc-pages-toggle aria-pressed="true" title="显示或收起右侧的原文页">原文页</button>{% endif %}
+  {% if page_count and not gallery_pages %}<button type="button" class="btn sm outline doc-pages-toggle" data-doc-pages-toggle aria-pressed="true" title="显示或收起右侧的原文页">原文页</button>{% endif %}
 </header>
 
 {% if source_item %}
@@ -98,6 +98,13 @@
   </aside>
   {% endif %}
 </div>
+{% elif gallery_pages %}
+<div class="gallery-album" aria-label="PDF 图册">
+  {% for page in gallery_pages %}<figure>
+    <img src="{% url 'kb:document_page' doc.pk page %}" alt="{{ doc.original_name }} · {{ forloop.counter }}" loading="lazy" style="display:block;width:100%;height:auto">
+    <figcaption translate="no">{{ forloop.counter }} / {{ page_count }}</figcaption>
+  </figure>{% endfor %}
+</div>
 {% else %}
 <div class="fos-tag" style="margin-top:18px">
   <div class="th warn">⚠ 暂无内容 NOTICE<span class="stamp">空</span></div>
@@ -115,7 +122,7 @@
   if (current) files.scrollTop += Math.max(0, current.getBoundingClientRect().bottom - files.getBoundingClientRect().bottom + 3);
 }
 </script>{% endif %}
-{% if page_count %}<script src="{% static 'js/doc_pages.js' %}?v=20261129-outline" defer></script>{% endif %}
+{% if page_count and not gallery_pages %}<script src="{% static 'js/doc_pages.js' %}?v=20261129-outline" defer></script>{% endif %}
 {% if html_body %}<script src="{% static 'js/doc_reader.js' %}?v=20261129-outline" defer></script>{% endif %}
 {{ highlights|json_script:"hl-data" }}
 <script>

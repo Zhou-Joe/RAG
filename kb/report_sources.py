@@ -85,11 +85,20 @@ class TrackerReportScope:
 
 def scope_accessible(source, scope, *, public_viewer=None, download=False) -> bool:
     from .active_fields import visible_fields
-    allowed = set(visible_fields(source.kb, source.tracker)) | {"_record", "_source_id", "_collected_at", "_record_time"}
-    if not scope or not set(scope["fields"]) <= allowed:
+    if not isinstance(scope, dict):
         return False
-    libraries = KnowledgeBase.objects.filter(pk__in=scope["libraries"])
-    if libraries.filter(access.visible_q(source.plan.created_by)).count() != len(scope["libraries"]):
+    fields, library_ids = scope.get("fields"), scope.get("libraries")
+    if not isinstance(fields, list) or not isinstance(library_ids, list) or not library_ids:
+        return False
+    allowed = set(visible_fields(source.kb, source.tracker)) | {"_record", "_source_id", "_collected_at", "_record_time"}
+    if not all(isinstance(field, str) and field in allowed for field in fields):
+        return False
+    from django.core.exceptions import ValidationError
+    try:
+        libraries = KnowledgeBase.objects.filter(pk__in=library_ids)
+    except (ValidationError, TypeError, ValueError):
+        return False
+    if libraries.filter(access.visible_q(source.plan.created_by)).count() != len(library_ids):
         return False
     if download:
         private = libraries.filter(Q(visibility="individual") | Q(parent__visibility="individual"))

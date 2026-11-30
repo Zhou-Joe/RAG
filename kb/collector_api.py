@@ -98,8 +98,16 @@ def resolve_auth(user, url, *, authentication=_UNSET, credential=_UNSET, header_
 
 # ---------------------------------------------------------------- 生成任务
 
+def _digest_choice(value, *, inherited=False):
+    if value is None:
+        return inherited
+    if not isinstance(value, bool):
+        raise ValueError("请选择有效的报告处理方式。")
+    return value
+
 def create_draft(*, user, requirement, api_url="", authentication=_UNSET, credential=_UNSET,
-                 header_env=_UNSET, allow_private=True, sample=None, kb=None, created_via="web", conversation=False, response_language=None, tracker_plan=None):
+                 header_env=_UNSET, allow_private=True, sample=None, kb=None, created_via="web", conversation=False,
+                 response_language=None, tracker_plan=None, digest_requested=None):
     """创建采集脚本生成任务并在后台启动，立即返回草稿（不等生成结果）。
 
     认证三种给法：结构化的 `authentication={'type':'bearer','token':…}`（API/CLI/对话，
@@ -117,6 +125,9 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
         validate_url(api_url, allow_fragment=True)
     if kb is not None and not access.can_manage_kb(user, kb):
         raise ValueError("没有该知识库的管理权限。")
+    digest_requested = _digest_choice(digest_requested)
+    if digest_requested and tracker_plan is None:
+        raise ValueError("请先选择用于 EnGenie Digest 的追踪表或已有自动任务。")
     if tracker_plan is not None:
         from .report_sources import require_tracker_owner, TrackerReportSource
         from .feed_reports import capture_feedback
@@ -139,7 +150,7 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
     with transaction.atomic():
         job = ConnectorDraft.objects.create(
             user=user, kb=kb, prompt=redact(requirement, secrets), api_url=api_url,
-            tracker_plan=tracker_plan, retain_context=tracker_plan is not None,
+            tracker_plan=tracker_plan, retain_context=tracker_plan is not None, digest_requested=digest_requested,
             credential=credential, header_env=headers, allow_private=private,
             sample=redact(sample, secrets), created_via=created_via,
             response_language=normalize_response_language(response_language))
@@ -152,11 +163,15 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
 
 
 def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, header_env=_UNSET,
-                 allow_private=None, question_answers=None, response_language=None) -> ConnectorDraft:
+                 allow_private=None, question_answers=None, response_language=None, digest_requested=None) -> ConnectorDraft:
     """在同一对话里按自然语言反馈生成新候选；沿用已保存凭据，仍等待用户批准。"""
     authorize(job)
     if job.user_id != user.pk:
         raise ValueError("原任务不属于当前账号。")
+    digest_requested = _digest_choice(digest_requested, inherited=job.status == "needs_info" and job.digest_requested)
+    if digest_requested:
+        from .feed_reports import source_feed
+        access.require_feed_builder(user, source_feed(job))
     if job.status not in ("answered", "ready", "needs_info", "failed", "cancelled", "enabled"):
         raise ValueError("请等待当前预览完成后再调整；已启用的数据源请在数据源页面管理。")
     if ConnectorDraft.objects.filter(user=user, status="running").exists():
@@ -198,6 +213,7 @@ def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, h
             raise ValueError("该预览已被更新或启用，请查看最新任务。")
         child = ConnectorDraft.objects.create(
             user=user, kb=job.kb, parent=job, tracker_plan_id=job.tracker_plan_id,
+            digest_requested=digest_requested,
             feedback=feedback, prompt=job.prompt, api_url=url,
             header_env=headers, credential=credential, allow_private=private,
             sample=job.sample if url==job.api_url and credential==job.credential and headers==job.header_env else None,

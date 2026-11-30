@@ -84,6 +84,7 @@ def _json(job,*,after=None,before=None):
     latest=activity.order_by('-id').values_list('id',flat=True).first() or 0
     last=rows[-1].pk if rows else after or 0
     return {'id':str(job.pk),'status':job.status,'response_language':job.response_language,'prompt':job.prompt,'spec':spec,'preview':preview,
+        'digest_requested': job.digest_requested,
         'report_delivery':delivery_context(job),
         'events':events,'event_cursor':last,'latest_event_id':latest,'has_more_events':last<latest,
         'older_event_cursor':rows[0].pk if rows else None,
@@ -137,7 +138,7 @@ def index(request):
     feed=get_object_or_404(KnowledgeFeed,kb__in=libraries,pk=request.GET['feed']) if request.GET.get('feed') else None
     return render(request,'kb/connector.html',{'libraries':libraries,'departments':access.all_departments(),
         'is_global_admin':access.is_global_admin(request.user),
-        'editing_feed':feed,'drafts':[]})
+        'editing_feed':feed,'can_choose_digest':bool(feed and access.can_edit_feed(request.user, feed)),'drafts':[]})
 
 
 @login_required
@@ -241,7 +242,8 @@ def create(request):
         credential,headers=_credentials(request,data,url)
         job = collector_api.create_draft(user=request.user,requirement=data.get('prompt',''),api_url=url,
             credential=credential,header_env=headers,allow_private=data.get('allow_private',True),
-            sample=data.get('sample'),kb=kb,created_via='web',conversation=True,response_language=_response_language(request))
+            sample=data.get('sample'),kb=kb,created_via='web',conversation=True,response_language=_response_language(request),
+            digest_requested=data.get('digest_requested'))
         return JsonResponse({'ok':True,'job':_json(job)},status=202)
     except RequestDataTooBig: return JsonResponse({'ok':False,'error':'请求内容过大。'},status=413)
     except (ValueError,TypeError,AttributeError) as exc: return JsonResponse({'ok':False,'error':str(exc)},status=400)
@@ -403,7 +405,8 @@ def refine(request,job_id):
         if feed:remember_request_site(request.user,feed,request)
         feedback=data.get('feedback','')
         job=collector_api.refine_draft(user=request.user,job=previous,requirement=feedback,
-            allow_private=data.get('allow_private',True),question_answers=data.get('question_answers'),response_language=_response_language(request),**extra)
+            allow_private=data.get('allow_private',True),question_answers=data.get('question_answers'),response_language=_response_language(request),
+            digest_requested=data.get('digest_requested'),**extra)
         return JsonResponse({'ok':True,'job':_json(job)},status=202)
     except (ValueError,TypeError,AttributeError) as exc:return JsonResponse({'ok':False,'error':str(exc)},status=400)
 

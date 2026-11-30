@@ -753,7 +753,7 @@ def _image_ctx_text(lines: list[str], idx: int) -> str:
 
 
 def _image_chunks(md_content: str, source_name: str, doc_id,
-                  content_list: list | None = None) -> list[tuple[Any, Path]]:
+                  content_list: list | None = None, *, min_bytes=_IMG_MIN_BYTES) -> list[tuple[Any, Path]]:
     """提取文档图片 → (chunk, 图片文件路径) 列表。
 
     图片来源 = md 引用 ∪ content_list 的 image/chart 条目：OvisOCR3 对表格
@@ -778,7 +778,7 @@ def _image_chunks(md_content: str, source_name: str, doc_id,
         seen.add(name)
         p = d / name
         try:
-            if not p.is_file() or p.stat().st_size < _IMG_MIN_BYTES:
+            if not p.is_file() or p.stat().st_size < min_bytes:
                 return
         except OSError:
             return
@@ -825,7 +825,7 @@ def _image_chunks(md_content: str, source_name: str, doc_id,
 
 
 def _index_image_chunks(vs, img_items: list[tuple[Any, Path]], kb_slug: str,
-                        source_name: str, doc_id=None) -> int:
+                        source_name: str, doc_id=None, *, image_only=False) -> int:
     """把图片块用 WeMM 多模态嵌入（图 + 上下文）写入 Chroma。
 
     优先 content 图文交错编码；服务端不认该格式则退回 image_b64 单图编码；
@@ -854,10 +854,10 @@ def _index_image_chunks(vs, img_items: list[tuple[Any, Path]], kb_slug: str,
 
     inputs: list[list[dict]] = []
     for chunk, p in img_items:
-        inputs.append([
-            {"type": "text", "text": chunk.page_content},
-            {"type": "image", "image": _data_url(p)},
-        ])
+        parts = [{"type": "image", "image": _data_url(p)}]
+        if not image_only:
+            parts.insert(0, {"type": "text", "text": chunk.page_content})
+        inputs.append(parts)
     try:
         vecs = ef.embed_contents(inputs)
     except Exception as e:
@@ -870,7 +870,8 @@ def _index_image_chunks(vs, img_items: list[tuple[Any, Path]], kb_slug: str,
             return 0
     try:
         col = vs._collection  # langchain_chroma 暴露的原生 collection
-        col.add(
+        write = col.upsert if image_only else col.add
+        write(
             ids=[f"img-{doc_id}-{m['image']}" for _c, m in
                  ((c, c.metadata) for c, _p in img_items)],
             embeddings=vecs,
@@ -884,7 +885,7 @@ def _index_image_chunks(vs, img_items: list[tuple[Any, Path]], kb_slug: str,
 
 
 # ------------------------------------------------------------------
-# 视觉文档模式：整页渲染 + 页文本锚定的多模态块（图纸/扫描件用）
+# 视觉文档模式：整页渲染 + 页文本锚定的多模态块（适用于图纸或图片型 PDF）
 # ------------------------------------------------------------------
 # 渲染边长上限：Qwen 系视觉 patch=16，1024 边 ≈ 64×88 个 patch ≈ 5.6k 视觉
 # token——超出会挤爆嵌入上下文，再大也会被服务端缩回
@@ -991,11 +992,13 @@ def _index_page_chunks(vs, doc, kb_slug: str, content_list: list, *, page_count=
         if not usable:
             continue
         try:
-            batch_vecs = ef.embed_contents([
-                [{"type": "text", "text": c.page_content},
-                 {"type": "image", "image": u}]
-                for u, c, _p in usable
-            ])
+            inputs = []
+            for url, chunk, _page in usable:
+                parts = [{"type": "image", "image": url}]
+                if not doc.visual_album:
+                    parts.insert(0, {"type": "text", "text": chunk.page_content})
+                inputs.append(parts)
+            batch_vecs = ef.embed_contents(inputs)
         except Exception as e:
             log.warning("整页块嵌入失败（本批跳过 %d 页）: %s", len(usable), str(e)[:120])
             continue
@@ -1026,19 +1029,15 @@ def _remove_page_chunks(kb_slug: str, doc_id) -> int:
     """删除某文档的全部整页块（关闭视觉文档模式时）。返回删除向量数。"""
     from .models import ChunkProvenance
 
-    n = ChunkProvenance.objects.filter(document_id=doc_id,
-                                       chunk_id__startswith=f"page-{doc_id}-").delete()[0]
-    try:
-        with contextlib.closing(chroma_client(kb_slug)) as client:  # 用完即关
-            col = client.get_collection(_chroma_collection_name(kb_slug))
-            col.delete(where={"$and": [{"type": "image"},
-                                       {"source": {"$exists": True}},
-                                       {"page": {"$gte": 0}}]})
-    except Exception:
-        logging.getLogger(__name__).warning(
-            "整页块向量删除失败（溯源已清）kb=%s doc=%s", kb_slug, doc_id,
-            exc_info=True)
-    return n
+    pages = ChunkProvenance.objects.filter(document_id=doc_id, chunk_id__startswith=f"page-{doc_id}-")
+    ids = list(pages.values_list("chunk_id", flat=True))
+    if ids:
+        with contextlib.closing(chroma_client(kb_slug)) as client:
+            collection = client.get_collection(_chroma_collection_name(kb_slug))
+            for start in range(0, len(ids), 500):
+                collection.delete(ids=ids[start:start + 500])
+        pages.delete()
+    return len(ids)
 
 
 def _index_all_document_pages(vs, doc, kb_slug, content_list):
@@ -1047,7 +1046,7 @@ def _index_all_document_pages(vs, doc, kb_slug, content_list):
     with PdfPages(doc.file.path) as pdf:
         count = len(pdf)
     indexed = _index_page_chunks(vs, doc, kb_slug, content_list or [], page_count=count)
-    if indexed != count:
+    if not count or indexed != count:
         raise ValueError("整页视觉索引未完成。请检查站点的多模态向量服务后重试。")
     return indexed
 
@@ -1062,6 +1061,7 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
     且 content_list（OvisOCR3 版面条目）提供时为每个 chunk 写页码/坐标溯源
     （ChunkProvenance，证据面板与「第 N 页」引用的数据源）。
     """
+    source_doc = None
     if doc_id:
         from .models import Document
         from .spreadsheet_rows import is_table_query_kb
@@ -1071,30 +1071,30 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
     clean_md = _md_for_embedding(md_content)
     if md_content.strip() and not clean_md.strip():
         raise ValueError("解析内容清洗后为空，停止索引，请核对原文")
-    chunks = _section_aware_chunk(clean_md, source_name)
+    gallery_photo = bool(source_doc and source_doc.kb.purpose == "gallery" and source_doc.file_type == "image")
+    visual_only = gallery_photo or bool(source_doc and source_doc.visual_album)
+    chunks = [] if visual_only else _section_aware_chunk(clean_md, source_name)
     if not chunks and not doc_id:
         return 0
     with _chroma_writer(kb_slug) as vs:
         chunk_ids: list[str] = []
-        if chunks:
-            # Stable IDs are durable checkpoints shared by vectors, FTS and citations.
-            from .index_batches import write_batches
-            ef = vs._embedding_function
-            e = embedding_settings()
-            fingerprint = _embedding_fingerprint(e)
-            batch_size = getattr(ef, "chunk_size", getattr(ef, "_BATCH", 4))
+        if chunks or visual_only:
+            fingerprint = _embedding_fingerprint(embedding_settings())
             metadata = vs._collection.metadata or {}
             previous = metadata.get("embedding_fingerprint")
             if previous and previous != fingerprint:
                 raise ValueError("向量模型配置已变化，请重建该库，不能继续混用旧模型片段")
             if not previous:
                 vs._collection.modify(metadata={**metadata, "embedding_fingerprint": fingerprint})
+        if chunks:
+            from .index_batches import write_batches
+            from . import keyword_index
+            ef = vs._embedding_function
+            batch_size = getattr(ef, "chunk_size", getattr(ef, "_BATCH", 4))
             chunk_ids = write_batches(vs, chunks, identity=doc_id or (kb_slug, source_name),
                                       fingerprint=fingerprint, batch_size=batch_size,
                                       progress=on_progress)
-        # Publish keyword rows only after vectors succeed; failures remain retryable.
-        from . import keyword_index
-        if chunks:
+            # Publish keyword rows only after vectors succeed.
             keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True)
         n_img = 0
         img_names: list[str] = []
@@ -1104,9 +1104,9 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                 from .provenance import parse_content_list as _parse_cl
                 cl = _parse_cl(content_list) if content_list is not None else None
                 img_items = _image_chunks(md_content, source_name, doc_id,
-                                          content_list=cl)
+                                          content_list=cl, min_bytes=1 if gallery_photo else _IMG_MIN_BYTES)
                 n_img = _index_image_chunks(vs, img_items, kb_slug, source_name,
-                                            doc_id=doc_id)
+                                            doc_id=doc_id, image_only=gallery_photo)
                 img_names = [c.metadata.get("image", "") for c, _p in img_items]
             except Exception:
                 logging.getLogger(__name__).exception(
@@ -1124,7 +1124,7 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                     ChunkProvenance.objects.filter(document_id=doc_id).delete()
             except Exception:
                 logging.getLogger(__name__).exception("chunk 溯源写入失败（不影响向量入库）doc=%s", doc_id)
-            if source_doc and source_doc.file_type == "image" and source_doc.kb.purpose == "gallery" and not n_img:
+            if gallery_photo and not n_img:
                 raise ValueError("图片向量未写入。请检查站点的多模态向量服务后重试。")
             if source_doc and source_doc.page_embed and source_doc.file_type == "pdf":
                 if source_doc.kb.purpose:
@@ -1275,14 +1275,16 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
 
         doc.error_msg = ""
         _save_stage(doc, "error_msg")
-        if doc.md_content:
+        if doc.visual_album:
+            md, content_list = "", None
+        elif doc.md_content:
             # Resume indexing without another OCR request or overwriting edits.
             from .provenance import load_content_list
             md, content_list = doc.md_content, load_content_list(doc.id)
         else:
             # 阶段 1: OCR（PDF 同时取回图片并落盘）
             doc.status = Document.Status.OCR
-            doc.stage_detail = "开始 OCR…"
+            doc.stage_detail = "开始 OCR…" if doc.file_type == "pdf" else "正在读取文件…"
             _save_stage(doc, "status", "stage_detail")
             md, images, content_list = run_ocr_with_images(file_path, doc.file_type, on_progress=update_stage)
             # 在模型调用前保存版面数据，嵌入失败后仍可恢复原文定位。
@@ -1300,7 +1302,7 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
             _save_stage(doc, "md_content", "html_content", "html_built_at")
         parsed = monotonic()
         doc.status = Document.Status.INDEXING
-        doc.stage_detail = "正在切块 + 向量化…"
+        doc.stage_detail = "正在建立画面索引…" if doc.visual_album or doc.file_type == "image" else "正在切块 + 向量化…"
         _save_stage(doc, "status", "stage_detail")
         if index_lane is None:
             _finish_document(doc, md, content_list, started, parsed)

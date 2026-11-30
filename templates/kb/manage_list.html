@@ -43,29 +43,11 @@
       <legend id="kbPurposeName"></legend>
       <div class="field"><label for="kbCreateName">知识库名称</label>
         <input id="kbCreateName" name="name" required maxlength="80" autocomplete="off"></div>
-      <fieldset data-purposes="documents records" class="field">
-        <label for="kbPdfLayout">PDF 主要包含什么？</label>
-        <select id="kbPdfLayout" name="pdf_layout">
-          <option value="text">文字为主，按段落检索</option>
-          <option value="visual">扫描件或图纸，同时检索整页画面</option>
-        </select>
-      </fieldset>
       <fieldset data-purposes="records" class="field">
         <label for="kbRecordFields">每条记录需要登记哪些字段？</label>
         <textarea id="kbRecordFields" name="record_fields" rows="2" required aria-describedby="kbFieldHelp"></textarea>
         <small id="kbFieldHelp">用逗号或换行分隔字段名。材料入库后自动提取这些字段。</small>
       </fieldset>
-      <fieldset data-purposes="spreadsheets" class="field">
-        <label for="kbSheetMode">你希望怎样使用工作表？</label>
-        <select name="sheet_mode" id="kbSheetMode">
-          <option value="search">按含义搜索单元格里的知识</option>
-          <option value="rows">按行筛选、计数和汇总</option>
-        </select>
-        <small data-sheet-help="search">工作表内容会转换为可检索的文本片段。</small>
-        <small data-sheet-help="rows" hidden>首个非空行用作表头，每条记录保留工作表名和原始行号。</small>
-      </fieldset>
-      <p data-purposes="gallery" class="kb-create-note">照片使用图片向量检索，PDF 图册默认逐页建立视觉索引。图库以缩略图展示。</p>
-      <p id="kbVisualHelp" class="kb-create-note" hidden>画面检索需要站点的向量服务支持图片。</p>
       <div class="field"><label for="kbCreateDesc">描述（可选）</label>
         <input id="kbCreateDesc" name="description" maxlength="200" aria-describedby="kbDescHelp">
         <small id="kbDescHelp">留空时，首份文档入库后会自动生成一句描述。</small></div>
@@ -156,9 +138,8 @@
 .kb-purpose-card input{margin:3px 0 0;accent-color:var(--brand);flex:none}
 .kb-purpose-card strong,.kb-purpose-card small{display:block}
 .kb-purpose-card strong{font-size:14px}
-.kb-purpose-card small,.kb-create .field small,.kb-create-note{font-size:12px;line-height:1.5;color:var(--dim);margin-top:5px}
+.kb-purpose-card small,.kb-create .field small{font-size:12px;line-height:1.5;color:var(--dim);margin-top:5px}
 .kb-create .field textarea{min-height:54px}
-.kb-create-note{margin:0 0 14px}
 .kb-create [hidden],[data-kb-category][hidden]{display:none!important}
 .kb-create #kbCreateCancel{margin-right:auto}
 @media(max-width:520px){.kb-purpose-grid{grid-template-columns:1fr}.kb-purpose-card{padding:11px}.kb-create h2{margin-top:16px}}
@@ -256,5 +237,5 @@ document.addEventListener('click', async (event) => {
   }
 });
 </script>
-<script src="{% static 'js/kb_create.js' %}?v=1"></script>
+<script src="{% static 'js/kb_create.js' %}?v=2"></script>
 {% endblock %}

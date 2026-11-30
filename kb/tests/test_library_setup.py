@@ -50,11 +50,13 @@ class GuidedLibraryTests(TestCase):
         normal = self.create('documents')
         self.assertFalse(normal.default_page_embed)
         self.assertFalse(KbTracker.objects.filter(kb=normal).exists())
-        library = self.create('documents', pdf_layout='visual')
-        for filename in ('one.pdf', 'two.pdf'):
-            self.assertTrue(self.upload(library, filename, b'PDF').page_embed)
-        self.assertFalse(self.upload(library, 'three.pdf', b'PDF', page_embed='off').page_embed)
-        self.assertFalse(self.upload(library, 'note.txt', b'note').page_embed)
+        for purpose in ("documents", "records"):
+            options = {"record_fields": "Reference"} if purpose == "records" else {}
+            library = self.create(purpose, pdf_layout="visual", **options)
+            self.assertFalse(library.default_page_embed)
+            self.assertFalse(self.upload(library, "scan.pdf", b"PDF").page_embed)
+            self.assertTrue(self.upload(library, "drawing.pdf", b"PDF", page_embed="on").page_embed)
+            self.assertFalse(self.upload(library, "note.txt", b"note", page_embed="on").page_embed)
 
     def test_recurring_reports_fill_the_chosen_fields_on_the_parent_tracker(self):
         library = self.create('records', record_fields='Reference，Amount\nReference')
@@ -105,55 +107,91 @@ class GuidedLibraryTests(TestCase):
             finally:
                 book.close()
 
-    def test_spreadsheet_modes_dispatch_to_text_embeddings_or_source_rows(self):
-        data = b'Item,Summary\nA,Recurring maintenance\nB,New control\n'
-        for mode in ('search', 'rows'):
-            with self.subTest(mode=mode):
-                library = self.create('spreadsheets', sheet_mode=mode)
-                doc = self.upload(library, 'maintenance.csv', data)
-                self.assertEqual(doc.kb.table_query, mode == 'rows')
-                with patch('kb.pipeline.run_indexing', return_value=1) as index, patch(
-                    'kb.tracker.run_extraction_async'
-                ):
+    def test_spreadsheets_import_rows_without_ocr_or_vectors_even_with_an_old_form(self):
+        for options in ({}, {"sheet_mode": "search"}):
+            with self.subTest(options=options):
+                library = self.create("spreadsheets", **options)
+                self.assertTrue(library.table_query)
+                self.assertTrue(library.tracker.enabled)
+                doc = self.upload(library, "maintenance.csv", b"Item,Hours\nPump,3\nMotor,5\n")
+                with patch("kb.pipeline.run_indexing") as index, patch("kb.pipeline.run_ocr_with_images") as parse:
                     pipeline.process_document(str(doc.pk))
                 doc.refresh_from_db()
                 self.assertEqual(doc.status, Document.Status.COMPLETED, doc.error_msg)
-                if mode == 'search':
-                    self.assertIn('Recurring maintenance', index.call_args.args[0])
-                    self.assertFalse(KbTracker.objects.filter(kb=library).exists())
-                else:
-                    index.assert_not_called()
-                    self.assertEqual(set(library.tracker.rows.values_list('source_row', flat=True)), {2, 3})
+                index.assert_not_called()
+                parse.assert_not_called()
+                rows = list(library.tracker.rows.order_by("source_row"))
+                self.assertEqual([r.source_row for r in rows], [2, 3])
+                self.assertEqual([r.values["Item"] for r in rows], ["Pump", "Motor"])
 
-    def test_gallery_previews_follow_document_access_and_include_blank_album_pages(self):
-        library = self.create('gallery')
+    def test_visual_gallery_embeds_photos_and_album_pages_without_ocr_or_text_vectors(self):
+        from contextlib import nullcontext
+        from kb.models import ChunkProvenance
+
+        library = self.create("gallery")
         data = BytesIO()
-        Image.new('RGB', (32, 24), 'blue').save(data, 'PNG')
-        doc = self.upload(library, 'photo.png', data.getvalue())
-        with patch('kb.pipeline.run_indexing', return_value=2), patch('kb.tracker.run_extraction_async'):
-            pipeline.process_document(str(doc.pk))
-        doc.refresh_from_db()
-        preview = doc.gallery_preview_url
-        self.assertTrue(preview)
-        self.assertContains(self.client.get(reverse('kb:manage_detail', args=[library.slug])), preview)
-        status = self.client.get(reverse('kb:doc_status', args=[library.slug])).json()
-        self.assertEqual(status['docs'][0]['preview_url'], preview)
-        self.assertEqual(self.client.get(preview).headers['Content-Type'], 'image/jpeg')
-        album = self.upload(library, 'album.pdf', build_pdf([{}, {'image': [(10, 20, 50, 60)]}]))
+        Image.new("RGB", (32, 24), "blue").save(data, "PNG")
+        photo = self.upload(library, "photo.png", data.getvalue())
+        album = self.upload(library, "album.pdf", build_pdf([{}, {"image": [(10, 20, 50, 60)]}]))
         self.assertTrue(album.page_embed)
-        embeddings = MagicMock(spec=['embed_contents'])
-        embeddings.embed_contents.return_value = [[1., 2.], [2., 1.]]
         store = MagicMock()
-        with patch('kb.pipeline._embeddings', return_value=embeddings):
-            self.assertEqual(pipeline._index_all_document_pages(store, album, album.kb.slug, []), 2)
-        self.assertEqual([m['page'] for m in store._collection.upsert.call_args.kwargs['metadatas']], [0, 1])
-        self.client.force_login(get_user_model().objects.create_user('wizard-other'))
-        self.assertEqual(self.client.get(preview).status_code, 404)
+        store._collection.metadata = {}
+        embeddings = MagicMock(spec=["embed_contents"])
+        embeddings.embed_contents.side_effect = lambda batch: [[1., 2.] for _ in batch]
+        with (patch("kb.pipeline._embeddings", return_value=embeddings),
+              patch("kb.pipeline._chroma_writer", return_value=nullcontext(store)),
+              patch("kb.pipeline._ocr_pdf") as ocr, patch("kb.index_batches.write_batches") as texts,
+              patch("kb.tracker.run_extraction_async")):
+            for doc, expected in ((photo, 1), (album, 2)):
+                pipeline.process_document(str(doc.pk))
+                doc.refresh_from_db()
+                self.assertEqual(doc.status, Document.Status.COMPLETED, doc.error_msg)
+                self.assertEqual(doc.chunk_count, expected)
+                inputs = embeddings.embed_contents.call_args.args[0]
+                self.assertEqual(len(inputs), expected)
+                self.assertTrue(all([part["type"] for part in parts] == ["image"] for parts in inputs))
+            ocr.assert_not_called()
+            texts.assert_not_called()
+        self.assertCountEqual(ChunkProvenance.objects.filter(document=album).values_list("page_start", flat=True), [0, 1])
+        self.assertContains(self.client.get(reverse("kb:document_html", args=[album.pk])),
+                            reverse("kb:document_page", args=[album.pk, 1]))
+        self.assertContains(self.client.get(reverse("kb:manage_detail", args=[library.slug])), photo.gallery_preview_url)
+        image = self.client.get(photo.gallery_preview_url)
+        self.assertEqual(image.headers["Content-Type"], "image/jpeg")
+        image.close()
+        self.client.force_login(get_user_model().objects.create_user("wizard-other"))
+        self.assertEqual(self.client.get(photo.gallery_preview_url).status_code, 404)
+
+    def test_turning_off_album_visual_search_queues_ocr_and_only_removes_this_documents_pages(self):
+        from kb.models import ChunkProvenance
+        library = self.create("gallery")
+        album = self.upload(library, "album.pdf", build_pdf([{}]))
+        Document.objects.filter(pk=album.pk).update(status=Document.Status.COMPLETED, chunk_count=1)
+        other = Document.objects.create(kb=album.kb, original_name="other.pdf", page_embed=True)
+        for doc in (album, other):
+            ChunkProvenance.objects.create(document=doc, kb_slug=album.kb.slug, chunk_id=f"page-{doc.pk}-0")
+        store = MagicMock()
+        with (patch("kb.pipeline.chroma_client", return_value=store), patch("kb.pipeline.process_document_async") as queue,
+              self.captureOnCommitCallbacks(execute=True)):
+            response = self.client.post(reverse("kb:doc_page_embed", args=[library.slug, album.pk]), {"enable": "0"})
+        self.assertTrue(response.json()["queued"])
+        queue.assert_called_once_with(album.pk)
+        store.get_collection.return_value.delete.assert_called_once_with(ids=[f"page-{album.pk}-0"])
+        self.assertEqual(ChunkProvenance.objects.get().document_id, other.pk)
+        album.refresh_from_db()
+        self.assertFalse(album.page_embed)
+        self.assertEqual(album.status, Document.Status.PENDING)
+        with (patch("kb.pipeline._ocr_pdf", return_value=("Album text", {}, [])) as ocr,
+              patch("kb.pipeline.run_indexing", return_value=1), patch("kb.tracker.run_extraction_async")):
+            pipeline.process_document(str(album.pk))
+        ocr.assert_called_once()
+        album.refresh_from_db()
+        self.assertEqual(album.status, Document.Status.COMPLETED)
+        self.assertEqual(album.md_content, "Album text")
 
     def test_invalid_choices_leave_no_partially_configured_library(self):
         for data in ({'purpose': 'unknown'}, {'purpose': 'records', 'record_fields': ' , '},
-                     {'purpose': 'spreadsheets', 'sheet_mode': 'unknown'},
-                     {'purpose': 'documents', 'pdf_layout': 'unknown'}):
+                     {'purpose': 'records', 'record_fields': 'field<name>'}):
             with self.subTest(data=data):
                 response = self.client.post(reverse('kb:manage_list'), {
                     'action': 'create_kb', 'name': 'invalid', 'access_level': 'individual', **data,

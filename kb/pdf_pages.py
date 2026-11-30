@@ -71,6 +71,7 @@ class PdfPages:
         try:
             with _PDFIUM_LOCK:
                 self._pdf = pdfium.PdfDocument(source)
+                self._pdf.init_forms()
         except pdfium.PdfiumError as exc:
             locked = exc.err_code in (pdfium.raw.FPDF_ERR_PASSWORD, pdfium.raw.FPDF_ERR_SECURITY)
             raise (PdfPasswordError if locked else PdfError)(str(exc)) from exc
@@ -119,13 +120,13 @@ class PdfPages:
     @_pdfium_errors
     @_locked
     def render(self, number: int, *, image_format: str, max_side: float,
-               scale_cap: float = math.inf) -> bytes:
+               scale_cap: float = math.inf, draw_forms: bool = True) -> bytes:
         """整页位图（PNG / JPEG）。长边缩进 max_side 像素，放大不超过 scale_cap 倍。"""
         page = self._page(number)
         try:
             width, height = page.get_size()
             scale = min(scale_cap, max_side / max(width, height, 1))
-            bitmap = page.render(scale=scale)
+            bitmap = page.render(scale=scale, may_draw_forms=draw_forms)
             try:
                 # 位图与 PIL 图共享内存：位图必须活到编码结束
                 image = bitmap.to_pil()
@@ -140,6 +141,16 @@ class PdfPages:
         finally:
             page.close()
         return out.getvalue()
+
+    @_pdfium_errors
+    @_locked
+    def saved_inputs(self, number: int) -> list[dict]:
+        from .pdf_annotations import page_entries
+        page = self._page(number)
+        try:
+            return page_entries(page, number)
+        finally:
+            page.close()
 
     @_pdfium_errors
     @_locked

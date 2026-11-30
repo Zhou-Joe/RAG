@@ -167,19 +167,9 @@
     "电子表格": "Spreadsheets",
     "照片图库": "Photo gallery",
     "从手册、规范和说明书中查找答案与出处。": "Find answers and sources in manuals, specifications, and guides.",
-    "搜索工作表里的知识，或按行筛选、统计数据。": "Search worksheet content or filter and summarize rows.",
-    "浏览照片和 PDF 图册，按画面内容查找图片。": "Browse photos and PDF albums and search by visual content.",
-    "PDF 主要包含什么？": "What do your PDFs mostly contain?",
-    "文字为主，按段落检索": "Mostly text — search passages",
-    "扫描件或图纸，同时检索整页画面": "Scans or drawings — also index page images",
     "每份文件需要登记哪些字段？": "Which fields should each record capture?",
-    "你希望怎样使用工作表？": "How will you use your spreadsheets?",
-    "按含义搜索单元格里的知识": "Search cell content by meaning",
     "按行筛选、计数和汇总": "Filter, count, and aggregate rows",
-    "工作表内容会转换为可检索的文本片段。": "Worksheet content is embedded for semantic search.",
     "首个非空行用作表头，每条记录保留工作表名和原始行号。": "The first nonempty row supplies the headers. Records keep their sheet name and source row.",
-    "照片使用图片向量检索，PDF 图册默认逐页建立视觉索引。图库以缩略图展示。": "Browse thumbnails and search photos visually. PDF albums use full-page image indexing by default.",
-    "画面检索需要站点的向量服务支持图片。": "Visual search requires a site embedding service that supports images.",
     "记录编号": "Record ID",
     "记录日期": "Record date",
     "主题": "Subject",
@@ -708,8 +698,6 @@
     "点击选择文件": "Choose files",
     "可按住 Shift/Cmd 多选，或把整个文件夹拖到这里 · PDF / Markdown / TXT / CSV / XLSX / 图片 JPG·PNG·WebP，业务表自动识别": "Hold Shift/Cmd to select multiple files, or drop an entire folder here · PDF / Markdown / TXT / CSV / XLSX / JPG · PNG · WebP. Business tables are detected automatically.",
     "选择整个文件夹": "Choose a folder",
-    "图纸/扫描件类 PDF：OCR 文字少，整页视觉入库后可按自然语言搜到图纸页；普通文本手册无需开启": "For drawings or scanned PDFs with little OCR text, index full-page images to find drawing pages using natural language. Not needed for ordinary text manuals.",
-    "图纸 / 扫描件（整页视觉入库）": "Drawings / Scans (index full-page images)",
     "开始上传": "Start upload",
     "文档列表": "Documents",
     "视图模式": "View mode",
@@ -721,14 +709,12 @@
     "查看文档（含插图）": "View document with illustrations",
     "✓ 已完成": "✓ Completed",
     "个片段": "passages",
-    "整页视觉入库：每页渲染成图入多模态向量库": "Full-page visual indexing: render each page as an image for multimodal search",
     "视觉模式": "Visual mode",
     "✗ 失败": "✗ Failed",
     "⏳ 排队中": "⏳ Queued",
     "重试（继续进度）": "Retry (resume progress)",
     "更新文档描述（会展示给 AI 帮其判断文档相关性）": "Update the document description to help AI assess relevance",
     "更新描述": "Update description",
-    "图纸/扫描件类 PDF 开启：每页渲染成图 + 页面文本锚定入多模态向量库，自然语言可搜到图纸页": "For drawings or scanned PDFs: index each page as an image with text anchors so pages can be found using natural language",
     "关闭视觉模式": "Disable visual mode",
     "开启视觉模式": "Enable visual mode",
     "删除此文档及其向量": "Delete this document and its vectors",
@@ -1412,8 +1398,6 @@
     "最多显示 100 条": "Showing up to 100 records",
     "不适用": "Not applicable",
     "最新在前": "Newest first",
-    "」的每一页生成视觉向量（渲染 + 嵌入，页数多时需数分钟）。\n适合图纸/扫描件；普通文本手册不建议开启。": "” as visual vectors (rendering + embedding may take several minutes for large documents).\nRecommended for drawings and scans, not ordinary text manuals.",
-    "」的全部整页视觉向量（文本片段与插图不受影响）。": "” full-page visual vectors (text passages and illustrations are not affected).",
     "」？\n将同时删除其向量索引，且不可恢复。": "”?\nIts vector index will also be deleted. This cannot be undone.",
     "用户资料": "User profiles",
     "结构化数据记录": "Structured data records",
@@ -1515,10 +1499,24 @@
     "点击即保存，支持 HTTP / HTTPS。开启后，LLM、向量、重排和 OvisOCR3 可调用各自配置的远程地址，问题、资料片段或原文件会发送给对应服务。关闭后恢复 LLM 独立开关，其他服务恢复本机限制。": "Changes are saved immediately. Supports HTTP / HTTPS. When enabled, the answer model, embeddings, reranker, and OvisOCR3 can use their configured remote addresses; questions, source passages, or original files are sent to the corresponding service. When disabled, the answer model uses its own permission setting, and other services are limited to this computer.",
     "编辑 OvisOCR3 配置": "Edit OvisOCR3 settings",
     "填写 OvisOCR3 任务 API 根地址，或以 /v1 结尾的 OpenAI 兼容地址": "Enter the OvisOCR3 task API root, or an OpenAI-compatible URL ending in /v1",
-    "填写服务端的模型 ID，如 ATH-MaaS/OvisOCR3": "Enter the model ID served by your API, such as ATH-MaaS/OvisOCR3"
+    "填写服务端的模型 ID，如 ATH-MaaS/OvisOCR3": "Enter the model ID served by your API, such as ATH-MaaS/OvisOCR3",
+    "将工作表逐行导入追踪表，按字段筛选、计数和汇总。": "Import worksheet rows into the tracker to filter, count, and aggregate by field.",
+    "按画面搜索照片和 PDF 图册，照片按整图、图册按整页索引。": "Search photos and PDF albums visually. Each photo or album page is indexed as a whole image.",
+    "JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。": "JPG, PNG, and WebP photos are indexed as whole images. PDF albums are indexed page by page by default.",
+    "适用于以图纸或图片为主的 PDF，可按整页画面检索。文字型 PDF 默认通过 OCR 识别正文。": "Search drawings or image-based PDFs by the appearance of each page. Text documents use OCR by default.",
+    "图纸或图片型 PDF（整页视觉入库）": "Drawings or image-based PDFs (index full pages visually)",
+    "每页作为一张图片索引，可按画面内容检索。": "Each page is indexed as an image for visual search.",
+    "已加入 OCR 正文识别队列。": "Queued for OCR text indexing.",
+    "正在建立画面索引…": "Indexing images…",
+    "等待 OCR 正文识别": "Waiting for OCR text recognition",
+    "正在读取文件…": "Reading file…",
+    "PDF 图册": "PDF album"
   },
   "patterns": [
-    {"source": "{count} 个文件", "target": "{count} files"},
+    {
+      "source": "{count} 个文件",
+      "target": "{count} files"
+    },
     {
       "source": "排队中，前方有 {count} 个回答",
       "target": "Answers ahead: {count}"
@@ -1626,14 +1624,6 @@
     {
       "source": "删除配置「{name}」？",
       "target": "Delete configuration “{name}”?"
-    },
-    {
-      "source": "删除「{name}」的全部整页视觉向量（文本片段与插图不受影响）。",
-      "target": "Delete all full-page visual vectors for “{name}”? Text passages and illustrations will not be affected."
-    },
-    {
-      "source": "为「{name}」的每一页生成视觉向量（渲染 + 嵌入，页数多时需数分钟）。 适合图纸/扫描件；普通文本手册不建议开启。",
-      "target": "Create visual vectors for every page of “{name}”? Rendering and embedding may take several minutes. Recommended for drawings and scans, not ordinary text manuals."
     },
     {
       "source": "上传中 {current}/{total}…",
@@ -2352,6 +2342,18 @@
     {
       "source": "第 {current} 轮请求已发出，正在等待模型。",
       "target": "Round {current} request sent; waiting for the model."
+    },
+    {
+      "source": "为「{name}」逐页建立画面索引，适合按图纸或图片内容查找页面。文字型 PDF 默认使用 OCR 正文检索。",
+      "target": "Index each page of “{name}” as an image to search drawings or pictures by appearance. Text PDFs use OCR by default."
+    },
+    {
+      "source": "关闭「{name}」的整页画面检索？仍可搜索已入库的正文和插图。",
+      "target": "Turn off full-page visual search for “{name}”? Indexed text and illustrations will remain searchable."
+    },
+    {
+      "source": "将「{name}」切换为 OCR 正文检索，完成后可按文字查找。",
+      "target": "Switch “{name}” to OCR text search? Its text will be searchable once processing finishes."
     }
   ],
   "englishSource": {

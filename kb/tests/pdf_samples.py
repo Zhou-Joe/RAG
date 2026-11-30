@@ -85,3 +85,34 @@ def encrypted_pdf(user_password, owner_password=None) -> bytes:
     book.showPage()
     book.save()
     return out.getvalue()
+
+
+def filled_form_pdf():
+    """Two pages, including a saved value newer than its visible appearance."""
+    from io import BytesIO
+    from reportlab.pdfgen.canvas import Canvas
+
+    data = BytesIO()
+    page = Canvas(data, pagesize=(420, 300), pageCompression=0)
+    page.setFont("Helvetica", 16)
+    page.drawString(24, 265, "Contract review")
+    page.drawString(24, 207, "Reference")
+    page.acroForm.textfield(name="contract_id", tooltip="Contract ID", value="OLDVALUE",
+                            x=145, y=195, width=185, height=26)
+    page.acroForm.checkbox(name="Approved", checked=True, x=145, y=143, size=16)
+    page.drawString(24, 145, "Approved")
+    page.acroForm.choice(name="Region", options=["East", "West"], value="West",
+                         x=145, y=90, width=185, height=26)
+    page.drawString(24, 98, "Region")
+    page.acroForm.textfield(name="Blank", value="", x=145, y=48, width=185, height=26)
+    page.drawString(24, 55, "Notes")
+    page.showPage()
+    page.drawString(24, 260, "Reviewer comments")
+    page.textAnnotation("续约须在九月底前确认", Rect=(32, 186, 52, 206))
+    page.highlightAnnotation("Review clause 4", Rect=(24, 230, 138, 246))
+    page.showPage()
+    page.save()
+    pdf = data.getvalue()
+    assert pdf.count(b"/V (OLDVALUE)") == 1
+    # Keep byte offsets and the original appearance intact, as some form editors do.
+    return pdf.replace(b"/V (OLDVALUE)", b"/V (FILLED42)")

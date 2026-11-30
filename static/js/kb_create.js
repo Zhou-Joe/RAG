@@ -15,11 +15,6 @@
       group.hidden = !group.dataset.purposes.split(' ').includes(purpose);
       if (group.tagName === 'FIELDSET') group.disabled = group.hidden;
     }
-    for (const hint of setup.querySelectorAll('[data-sheet-help]')) {
-      hint.hidden = hint.dataset.sheetHelp !== form.elements.sheet_mode.value;
-    }
-    byId('kbVisualHelp').hidden = !(purpose === 'gallery' ||
-      (['documents', 'records'].includes(purpose) && form.elements.pdf_layout.value === 'visual'));
   }
 
   function showSetup(on) {
