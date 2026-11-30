@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+"""首轮知识库清单只包含当前账号、当前来源范围内的导航信息。"""
+
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+
+from kb.agent import _build_agent
+from kb.models import Document, KnowledgeBase
+from kb.prompt_context import CATALOG_CHARS, CATALOG_END, CATALOG_LIMIT, CATALOG_START
+from kb.tests.test_memory_oneshot import prompt_data
+
+
+class PromptCatalogTests(TestCase):
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("catalog-owner")
+        self.peer = get_user_model().objects.create_user("catalog-peer")
+        self.shared = KnowledgeBase.objects.create(name="公共手册", slug="public-manual", description="日常保养和检修。")
+        self.private = KnowledgeBase.objects.create(name="本人资料", slug="own-private", visibility="individual", created_by=self.owner)
+        self.hidden = KnowledgeBase.objects.create(name="PEER_PRIVATE_LIBRARY", slug="peer-private", visibility="individual", created_by=self.peer)
+        self.department = KnowledgeBase.objects.create(name="OTHER_DEPARTMENT_LIBRARY", slug="other-department", department="机械")
+
+    def prompt(self, **kwargs) -> str:
+        with patch("langchain.agents.create_agent") as create, patch("kb.agent._get_llm"):
+            _build_agent("", "catalog-test", {}, 5, None, relationship_user_id=self.owner.pk, **kwargs)
+        return create.call_args.kwargs["system_prompt"]
+
+    def test_first_prompt_lists_public_and_own_libraries_without_body_or_other_accounts(self):
+        Document.objects.create(kb=self.shared, original_name="manual.pdf", status="completed", md_content="DOCUMENT_BODY_NOT_PRELOADED")
+        prompt = self.prompt()
+        rows = prompt_data(prompt, CATALOG_START, CATALOG_END)
+        self.assertTrue(rows["complete"])
+        self.assertEqual({row["kb_slug"] for row in rows["libraries"]}, {self.shared.slug, self.private.slug})
+        self.assertIn("日常保养和检修", prompt)
+        for secret in (self.hidden.name, self.hidden.slug, self.department.name, self.department.slug, "DOCUMENT_BODY_NOT_PRELOADED"):
+            self.assertNotIn(secret, prompt)
+
+    def test_global_admin_still_cannot_see_another_users_private_library(self):
+        self.owner.is_staff = True
+        self.owner.save(update_fields=["is_staff"])
+        prompt = self.prompt()
+        self.assertIn(self.department.slug, prompt)
+        self.assertNotIn(self.hidden.slug, prompt)
+
+    def test_prompt_refreshes_permissions_and_respects_an_explicit_selected_library(self):
+        prompt = self.prompt(allowed_kb_slugs=[self.private.slug, self.hidden.slug])
+        data = prompt_data(prompt, CATALOG_START, CATALOG_END)
+        self.assertEqual([row["kb_slug"] for row in data["libraries"]], [self.private.slug])
+        self.private.created_by = self.peer
+        self.private.save(update_fields=["created_by"])
+        data = prompt_data(self.prompt(), CATALOG_START, CATALOG_END)
+        self.assertNotIn(self.private.slug, [row["kb_slug"] for row in data["libraries"]])
+
+    def test_parent_outside_the_explicit_scope_and_hidden_field_descriptions_are_not_injected(self):
+        folder = KnowledgeBase.objects.create(name="范围外的父库", slug="outside-parent", is_folder=True)
+        child = KnowledgeBase.objects.create(name="可查询台账", slug="selected-child", parent=folder, category="business",
+            active_fields=["公开字段"], description="HIDDEN_FIELD_VALUE")
+        prompt = self.prompt(allowed_kb_slugs=[child.slug])
+        rows = prompt_data(prompt, CATALOG_START, CATALOG_END)["libraries"]
+        self.assertEqual(rows, [{"name": child.name, "kb_slug": child.slug, "type": "library", "query_mode": "table"}])
+        self.assertNotIn(folder.slug, prompt)
+        self.assertNotIn("HIDDEN_FIELD_VALUE", prompt)
+
+    def test_record_bound_chat_does_not_receive_a_broader_library_catalog(self):
+        prompt = self.prompt(allowed_kb_slugs=[self.private.slug], search_scope={"kb": self.private.slug, "row": 1, "name": "指定记录"})
+        self.assertNotIn(CATALOG_START, prompt)
+        self.assertNotIn(self.shared.slug, prompt)
+
+    def test_large_library_catalog_has_explicit_bounds_and_a_discovery_fallback(self):
+        KnowledgeBase.objects.bulk_create([KnowledgeBase(name=f"导航 {index:03d}", slug=f"large-catalog-{index}",
+            description="当前库的主题说明。" * 40) for index in range(CATALOG_LIMIT + 10)])
+        data = prompt_data(self.prompt(), CATALOG_START, CATALOG_END)
+        self.assertFalse(data["complete"])
+        self.assertLessEqual(len(data["libraries"]), CATALOG_LIMIT)
+        import json
+        self.assertLess(len(json.dumps(data, ensure_ascii=False, separators=(",", ":"))), CATALOG_CHARS + 300)

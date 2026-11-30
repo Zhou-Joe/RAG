@@ -193,10 +193,6 @@ def _save(user_id: int, text: str, kind: str, *, item: Entry | None = None, sour
         existing = addresses[0] if addresses else None
     else:
         existing = Entry.objects.filter(user_id=user_id, key=key).first()
-        if collapse_addresses and item and (item.key == ADDRESS_KEY or preferred_name(item.text)):
-            previous = _address_entries(list_entries(user_id))
-            if previous and previous[0].pk == item.pk:
-                addresses = previous
     if item and existing and existing.pk != item.pk:
         raise MemoryConflict("已有一条相同的记忆。")
     if existing and item is None and source is None and (existing.text, existing.kind) != (text, kind):
@@ -294,7 +290,7 @@ def save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, 
                        *, statement="", lookup_revisions=None):
     """Commit a standalone teaching or a legacy excerpt against the reviewed version."""
     source = teaching_source(user_id, conversation_id, message_id, user_text, quote if not statement else "")
-    if kind not in Entry.Kind.values:
+    if kind is not None and kind not in Entry.Kind.values:
         raise ValueError("Choose knowledge or preference.")
     _lock_owner(user_id)
     if lookup_revisions is not None and not target and catalog_revisions(user_id) != lookup_revisions:
@@ -311,28 +307,29 @@ def save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, 
         if not item or (str(item.revision) != target["revision"] and
                         not (item.source_message_id == source.pk and item.text == text)):
             raise MemoryConflict("This memory changed in another session. Leave the newer version in place.")
-        if (item.key == ADDRESS_KEY or preferred_name(item.text)) and not preferred_name(text):
-            raise ValueError("Write the complete preferred-name statement, e.g. “Please call me ….” or “请称呼我为「…」。”")
-        kind = item.kind
+        kind = kind or item.kind
     else:
         existing = Entry.objects.filter(user_id=user_id, key=_key(text)).first()
         if existing and _normal(existing.text) != _normal(text):
             raise MemoryConflict("Use the matching memory's ref to correct it.")
         if existing:
             item, text, kind = existing, existing.text, existing.kind
-    saved = _save(user_id, text, Entry.Kind.PREFERENCE if preferred_name(text) else kind, item=item, source=source)
+    saved = _save(user_id, text, Entry.Kind.PREFERENCE if preferred_name(text) else (kind or Entry.Kind.KNOWLEDGE),
+                  item=item, source=source)
     return entry_snapshot(saved)
 
 
 @retry_on_db_lock(base_delay=0.04, message="个人记忆正在更新，请稍后重试。")
 @transaction.atomic
-def maintain_entries(user_id, action, snapshots, statement=""):
+def maintain_entries(user_id, action, snapshots, statement="", *, kind=None):
     """Apply one editorial change to exactly the entries and revisions the tool read."""
     ids = [note["entry_id"] for note in snapshots]
     if (not ids or len(set(ids)) != len(ids) or action not in {"delete", "merge", "rewrite"}
             or (action == "rewrite" and (len(ids) != 1 or not statement))
             or (action == "merge" and len(ids) < 2)):
         raise ValueError("Rewrite one ref with a statement, merge at least two distinct refs, or delete specific refs.")
+    if kind is not None and kind not in Entry.Kind.values:
+        raise ValueError("Choose knowledge or preference.")
     _lock_owner(user_id)
     items = {str(row.pk): row for row in Entry.objects.filter(user_id=user_id, pk__in=ids).defer("embedding")}
     if any(key not in items or str(items[key].revision) != note["revision"] for key, note in zip(ids, snapshots)):
@@ -345,11 +342,9 @@ def maintain_entries(user_id, action, snapshots, statement=""):
         existing_address = next((row for row in items.values() if row.key == ADDRESS_KEY), None)
         text = _complete_note(statement or (existing_address or items[ids[0]]).text)
         key = _key(text)
-        if any(row.key == ADDRESS_KEY or preferred_name(row.text) for row in items.values()) and not preferred_name(text):
-            raise ValueError("Preserve the user's preferred name in a complete preferred-name statement.")
         # Keep the existing identity of the canonical entry even if refs arrived in the opposite order.
         keep = next((items[i] for i in ids if items[i].key == key), items[ids[0]])
-        kind = Entry.Kind.PREFERENCE if key == ADDRESS_KEY else keep.kind
+        kind = Entry.Kind.PREFERENCE if key == ADDRESS_KEY else (kind or keep.kind)
         kept = entry_snapshot(_save(user_id, text, kind, item=keep, source=keep.source_message, collapse_addresses=False))
         if kept["revision"] == invalidated[kept["entry_id"]]:
             del invalidated[kept["entry_id"]]
@@ -482,7 +477,7 @@ def apply_teaching(source: Message, instruction: Teaching, *, english: bool) -> 
     return saved_prefix + saved.text
 
 
-def recall(user_id: int, question: str, previous=()) -> list[dict]:
+def recall(user_id: int, question: str, previous=(), *, limit=4, max_chars=3000, include_all=False) -> list[dict]:
     """取少量常用偏好和与本轮主题匹配的知识，无需额外的推理请求。"""
     query = _normal(question)
     terms = [t for t in query_terms(query) if t not in {"什么", "我们", "一个", "怎么", "the", "what", "for", "and", "how", "is", "my"}]
@@ -502,14 +497,14 @@ def recall(user_id: int, question: str, previous=()) -> list[dict]:
             score += 32
         if str(item.pk) in previous_ids:
             score += 2
-        if is_address or score or item.kind == Entry.Kind.PREFERENCE:
+        if include_all or is_address or score or item.kind == Entry.Kind.PREFERENCE:
             ranked.append((is_address, score, item.kind == Entry.Kind.PREFERENCE, item))
     ranked.sort(key=lambda row: row[:3], reverse=True)
     result, chars = [], 0
     for _, _, _, item in ranked:
-        if len(result) >= 4:
+        if len(result) >= limit:
             break
-        if chars + len(item.text) <= 3000:
+        if chars + len(item.text) <= max_chars:
             result.append(entry_snapshot(item))
             chars += len(item.text)
     return result

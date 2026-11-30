@@ -148,7 +148,7 @@ class MemoryChatTests(TransactionTestCase):
         with patch("kb.config.llm_settings", return_value={"qa_enhance": False}), patch("kb.agent._get_llm", return_value=model):
             self.login(self.owner)
             self.ask("请查工单编号。", "separate-login")
-            notes = [m.content for m in model.seen[-1] if m.additional_kwargs.get("engenie_personal_memory")]
+            notes = [m.content for m in model.seen[-1] if m.type == "system" and "【当前账号的个人记忆】" in m.content]
             self.assertIn("请称呼我为「出生」", str(notes))
             self.login(self.other)
             self.ask("应该怎么称呼我？", "other-login")
@@ -201,16 +201,16 @@ class MemoryChatTests(TransactionTestCase):
             AIMessage(content="好的，发膏特。"), AIMessage(content="发膏特。")])
         with patch("kb.config.llm_settings", return_value={"qa_enhance": False}), patch("kb.agent._get_llm", return_value=model):
             wire = self.ask("不对，发膏特", "desktop-name-change")
-            self.assertIn("taught_in_previous_user_turn", str(model.seen[0][1:]))
+            self.assertIn("taught_in_previous_user_turn", str(model.seen[0]))
             self.assertIn(corrected, wire)
             item = Entry.objects.get()
             self.assertEqual((item.pk, item.kind, item.key, item.text), (old.pk, "preference", ADDRESS_KEY, corrected))
             self.assertEqual(item.source_message.content, "不对，发膏特")
             self.assertNotEqual(item.revision, old.revision)
             self.ask("你怎么称呼我？", "new-web-chat")
-        self.assertIn(corrected, str(model.seen[-1][1:]))
-        self.assertNotIn("不对，发膏特", str(model.seen[-1][1:]))
-        self.assertNotIn("松子", str(model.seen[-1][1:]))
+        self.assertIn(corrected, str(model.seen[-1]))
+        self.assertNotIn("不对，发膏特", str(model.seen[-1]))
+        self.assertNotIn("松子", str(model.seen[-1]))
 
     def test_ordinary_cleanup_merges_legacy_fragment_without_repeating_either_note(self):
         from kb.personal_memory import edit_entries
@@ -231,7 +231,7 @@ class MemoryChatTests(TransactionTestCase):
             self.assertEqual(wire.count('"memory_receipt": true'), 1)
             self.assertIn(str(stale.pk), Message.objects.get(conversation__thread_id="tidy", role="ai").personal_memory_refs)
             self.ask("还记得我叫什么吗？", "tidy")
-        self.assertNotIn(fragment, str(model.seen[-1][1:]))
+        self.assertNotIn(fragment, str(model.seen[-1]))
         self.assertContains(self.client.get(reverse("accounts:agent_md")), canonical.text)
         self.assertNotContains(self.client.get(reverse("accounts:agent_md")), fragment)
         self.assertCountEqual(Entry.objects.filter(user=self.owner).values_list("text", flat=True),
@@ -294,7 +294,7 @@ class MemoryChatTests(TransactionTestCase):
             self.assertEqual(answer.personal_memory_refs, {str(saved.pk): str(saved.revision)})
             self.login(self.owner)
             self.ask("碰头的时候由谁主持？", "web-followup")
-            self.assertIn(fact, str(model.seen[-1][1:]))
+            self.assertIn(fact, str(model.seen[-1]))
             self.assertContains(self.client.get(reverse("accounts:agent_md")), fact)
             self.login(self.other)
             self.ask("碰头的时候由谁主持？", "other-followup", user_id=self.owner.pk)
@@ -320,11 +320,11 @@ class MemoryChatTests(TransactionTestCase):
             self.assertEqual(entry.text, updated)
             self.assertContains(self.client.get(reverse("accounts:agent_md")), updated)
             self.ask("再告诉我集合点在哪里。", "semantic-update")
-            self.assertIn(updated, str(model.seen[-1][1:]))
-            self.assertNotIn("木棉厅", str(model.seen[-1][1:]))
+            self.assertIn(updated, str(model.seen[-1]))
+            self.assertNotIn("木棉厅", str(model.seen[-1]))
             self.client.post(reverse("accounts:memory"), {"action": "delete", "id": entry.pk, "revision": entry.revision})
             self.ask("还记得集合点在哪里吗？", "semantic-update")
-            self.assertNotIn("山茶厅", str(model.seen[-1][1:]))
+            self.assertNotIn("山茶厅", str(model.seen[-1]))
 
     def test_search_in_a_fresh_chat_is_verified_and_deletion_invalidates_both_clients_history(self):
         from kb.tests.test_memory_search import ARCHIVE, QUESTION, OTHER_NOTES, add_note, configure_fixture, native_embedding_fixture
@@ -350,7 +350,7 @@ class MemoryChatTests(TransactionTestCase):
                 self.assertTrue(Message.objects.get(role="ai").verified)
                 self.client.post(reverse("accounts:memory"), {"action": "delete", "id": old.pk, "revision": old.revision})
                 self.ask("上次说放在哪里？", "desktop-look-up")
-                self.assertNotIn("北楼蓝柜", str(model.seen[-1][1:]))
+                self.assertNotIn("北楼蓝柜", str(model.seen[-1]))
 
     def test_write_preflight_exposes_an_older_note_without_receipt_then_commits_one_correction(self):
         from kb.tests.test_memory_search import ARCHIVE, OTHER_NOTES, add_note, configure_fixture, native_embedding_fixture
@@ -374,8 +374,8 @@ class MemoryChatTests(TransactionTestCase):
                 self.assertEqual(old.text, new)
                 self.assertEqual(Entry.objects.filter(user=self.owner).count(), len(OTHER_NOTES)+1)
                 self.ask("那张纸送哪里？", "web-review")
-                self.assertNotIn(ARCHIVE, str(model.seen[-1][1:]))
-                self.assertIn(new, str(model.seen[-1][1:]))
+                self.assertNotIn(ARCHIVE, str(model.seen[-1]))
+                self.assertIn(new, str(model.seen[-1]))
 
     def test_general_preference_tool_is_idempotent_and_available_in_verified_mode(self):
         fact = "我看巡检摘要习惯按楼层从高到低读。"
@@ -399,7 +399,8 @@ class MemoryChatTests(TransactionTestCase):
         model = ConversationModel(responses=[AIMessage(content="", tool_calls=calls), AIMessage(content="")])
         with patch("kb.config.llm_settings", return_value={"qa_enhance": False}), patch("kb.agent._get_llm", return_value=model):
             wire = self.ask("".join(facts), "two-facts")
-        self.assertCountEqual(Entry.objects.values_list("text", flat=True), facts)
+        self.assertCountEqual(Entry.objects.values_list("text", flat=True), facts,
+                              [m.content for messages in model.seen for m in messages if m.type == "tool"])
         self.assertEqual(wire.count('"memory_receipt": true'), 2, wire)
         self.assertNotIn("event: error", wire)
         answer = Message.objects.get(role="ai")
@@ -442,7 +443,7 @@ class MemoryChatTests(TransactionTestCase):
         fake = ConversationModel(responses=[AIMessage(content=old), AIMessage(content=new), AIMessage(content="请说明这个简称。")])
         with patch("kb.config.llm_settings", return_value={"qa_enhance": False}), patch("kb.agent._get_llm", return_value=fake):
             self.assertIn(old, self.ask("蓝二指什么？", "desktop-ask"))
-            self.assertIn(old, str(fake.seen[-1][1:]))
+            self.assertIn(old, str(fake.seen[-1]))
             conv = Conversation.objects.get(thread_id="desktop-ask")
             self.assertTrue(conv.agent_context["personal_memory_refs"])
             self.assertNotIn("当前账号的个人记忆", str(conv.agent_context["messages"]))
@@ -508,8 +509,8 @@ class MemoryChatTests(TransactionTestCase):
         model = ConversationModel(responses=[AIMessage(content="按你的约定，是蓝湾飞舟二号车。")])
         with patch("kb.config.llm_settings",return_value={"qa_enhance":False}), patch("kb.agent._get_llm",return_value=model):
             self.ask("蓝二是指哪个设备？", "new-web-chat")
-        self.assertIn("蓝湾飞舟二号车", str(model.seen[0][1:]))
-        self.assertNotIn("站台", str(model.seen[0][1:]))
+        self.assertIn("蓝湾飞舟二号车", str(model.seen[0]))
+        self.assertNotIn("站台", str(model.seen[0]))
 
     def test_elliptical_correction_uses_the_last_question_and_is_available_to_a_pronoun_followup(self):
         model = ConversationModel(responses=[AIMessage(content="蓝二指旧站台。"), AIMessage(content="青松二号车。")])
@@ -518,7 +519,7 @@ class MemoryChatTests(TransactionTestCase):
             self.assertIn("已记入", self.ask("不对，不是旧站台，是青松二号车。", "same"))
             self.ask("那它呢？", "same")
         self.assertEqual(Entry.objects.get().text, "蓝二指青松二号车")
-        latest = [m.content for m in model.seen[-1] if m.additional_kwargs.get("engenie_personal_memory")]
+        latest = [m.content for m in model.seen[-1] if m.type == "system" and "【当前账号的个人记忆】" in m.content]
         self.assertIn("青松二号车", str(latest))
         self.assertNotIn("旧站台", str(latest))
 
@@ -586,7 +587,7 @@ class MemoryChatTests(TransactionTestCase):
         fake = ConversationModel(responses=[AIMessage(content="请提供工单编号。")])
         with patch("kb.config.llm_settings", return_value={"qa_enhance":False}), patch("kb.agent._get_llm", return_value=fake):
             self.ask("今天有几份工单？", "desktop-report")
-        self.assertIn("项目符号", str(fake.seen[0][1:]))
+        self.assertIn("项目符号", str(fake.seen[0]))
         self.assertEqual(Message.objects.filter(role="ai").last().citations, [])
 
     def test_mixed_teaching_answers_remaining_question_and_checks_private_source_in_enhanced_mode(self):
