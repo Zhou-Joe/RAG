@@ -23,6 +23,7 @@
     {% if kb.table_query %}<p class="kb-table-query-help">表格按行保存，支持通过 EnGenie 进行条件查询和统计，不对整张表做向量化。首个非空行为表头，可包含多个 Sheet。</p>{% endif %}
   </div>
   <div class="page-actions">
+    {% if kb.purpose == "sharepoint" and not kb.parent_id and can_manage and kb.created_by_id == request.user.pk %}<a class="btn outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">文件夹同步</a>{% endif %}
     {% if can_upload and not kb.table_query and not is_document_feed %}<a class="btn primary" id="addTrackerRecord" href="#uploadForm"{% if not tracker.enabled %} hidden{% endif %}>提交新记录</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
     <a class="btn outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>

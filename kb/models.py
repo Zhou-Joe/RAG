@@ -36,6 +36,7 @@ class KnowledgeBase(models.Model):
         RECORDS = "records", "记录追踪"
         SHEETS = "spreadsheets", "电子表格"
         GALLERY = "gallery", "照片图库"
+        SHAREPOINT = "sharepoint", "SharePoint 文件夹"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField("名称", max_length=100)
@@ -283,6 +284,48 @@ class Document(models.Model):
     def badge_label(self) -> str:
         return {"pdf": "PDF", "doc": "DOC", "xls": "XLS", "txt": "TXT",
                 "img": "IMG", "mail": "MAIL"}.get(self.badge_kind, "FILE")
+
+
+class SharePointSource(models.Model):
+    kb = models.OneToOneField(KnowledgeBase, on_delete=models.CASCADE, related_name="sharepoint_source")
+    provider = models.CharField(max_length=12, default="sharepoint")
+    folder = models.CharField(max_length=500, blank=True)
+    auth_mode = models.CharField(max_length=12, default="application")
+    # Flow URLs can contain signed query parameters. Encrypt them alongside credentials.
+    connection = models.TextField(blank=True)
+    interval_minutes = models.PositiveIntegerField(default=60)
+    mirror_deletes = models.BooleanField(default=False)
+    enabled = models.BooleanField(default=False)
+    next_run_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    requested = models.CharField(max_length=12, blank=True)
+    lease = models.UUIDField(null=True, blank=True)
+    lease_until = models.DateTimeField(null=True, blank=True)
+
+
+class SharePointFile(models.Model):
+    source = models.ForeignKey(SharePointSource, on_delete=models.CASCADE, related_name="files")
+    remote_id = models.CharField(max_length=64)  # SHA-256 of the provider's stable identifier
+    current = models.OneToOneField(Document, null=True, on_delete=models.SET_NULL, related_name="+")
+    pending = models.OneToOneField(Document, null=True, on_delete=models.SET_NULL, related_name="+")
+    current_version = models.CharField(max_length=64, blank=True)
+    pending_version = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "remote_id"], name="unique_sp_folder_file")]
+
+
+class SharePointRun(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    source = models.ForeignKey(SharePointSource, on_delete=models.CASCADE, related_name="runs")
+    trigger = models.CharField(max_length=12)
+    status = models.CharField(max_length=12, default="running")
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True)
+    counts = models.JSONField(default=dict)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]
 
 
 class ChunkProvenance(models.Model):

@@ -173,6 +173,8 @@ macOS 后续可双击 [start_engenie.command](start_engenie.command)，自动执
 
 写入方式与接入方式独立。**追加历史**（`append`，默认）保留每次成功采集的观察值，适合趋势对比。**更新当前记录**（`upsert`）按同一数据源的稳定 ID 更新，适合当前设备清单。单次漏采的条目会保留，已完成批次用相同 ID 重送不会再追加一遍。
 
+新建知识库时选择“SharePoint 文件夹”，可以通过 Power Automate 从内网服务器定时读取 SharePoint 文档库或企业 OneDrive。建库表单提供流包生成器、连接测试和访问范围设置。已有目录流可以配对独立的文件内容流。知识库详情中的“文件夹同步”可查看每次运行并暂停或恢复。部署时执行数据库迁移，并运行下述调度器、`run_report_scheduler` 或现有的 `sync_feeds --due` 定时任务。备份连接配置时，同时保存数据库和服务器的 `data/secrets/feed-credentials.key`。
+
 定时拉取需要独立运行调度器。激活项目环境后，在另一终端运行 `python manage.py run_feed_scheduler --interval 30`，或由系统计划任务定期执行 `python manage.py sync_feeds --due`。网页采集还需要可用的 Chromium 或 Edge，可通过 `FOS_BROWSER_EXECUTABLE` 指定现有浏览器，或执行 `python -m playwright install chromium` 安装。数据源页可检查最近调度、运行结果并暂停或恢复任务。[采集配置、认证与故障排查](docs/knowledge-feeds.md) · [批次协议](docs/schemas/knowledge-feed-v1.schema.json) · [示例数据](scripts/connectors/example_feed.json)
 
 ## 知识图谱

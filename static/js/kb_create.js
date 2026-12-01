@@ -7,6 +7,9 @@
   const error = byId('kbCreateErr');
   const t = text => window.FOSI18n?.t(text) || text;
   let saving = false;
+  let lastPurpose = '';
+  const accessField = form.elements.access_level;
+  const defaultAccess = accessField.value;
 
   function updateOptions() {
     const purpose = form.elements.purpose.value;
@@ -25,6 +28,12 @@
     error.hidden = true;
     updateOptions();
     if (on) {
+      const purpose = form.elements.purpose.value;
+      if (purpose !== lastPurpose && (purpose === 'sharepoint' || lastPurpose === 'sharepoint')) {
+        accessField.value = purpose === 'sharepoint' ? 'individual' : defaultAccess;
+        window.KBAccessFields?.sync(form);
+      }
+      lastPurpose = purpose;
       byId('kbPurposeName').textContent = form.querySelector('[name="purpose"]:checked').closest('label').querySelector('strong').textContent;
       byId('kbCreateName').focus();
     } else {
@@ -35,6 +44,7 @@
 
   byId('openKbCreate').addEventListener('click', () => {
     form.reset();
+    lastPurpose = '';
     byId('kbRecordFields').value = ['记录编号', '记录日期', '主题'].map(t).join(', ');
     window.KBAccessFields?.sync(form);
     dialog.showModal();
@@ -61,6 +71,7 @@
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(t(data.message || '创建失败'));
       created = true;
+      if (data.url) { location.assign(data.url); return; }
       dialog.close();
       await refreshLibrarySections();
       document.querySelector('.kb-list-card[data-slug="' + CSS.escape(data.slug) + '"] .kb-list-actions a')?.focus();
@@ -73,8 +84,16 @@
       submit.disabled = back.disabled = byId('kbCreateCancel').disabled = false;
     }
   });
-  if (window.location?.hash === '#new') {
-    history.replaceState(null, '', location.pathname + location.search);
+  const entry = new URL(location.href);
+  const openFolder = entry.searchParams.get('template') === 'sharepoint';
+  if (openFolder || entry.hash === '#new') {
+    if (openFolder) entry.searchParams.delete('template');
+    if (entry.hash === '#new') entry.hash = '';
+    history.replaceState(null, '', entry.pathname + entry.search + entry.hash);
     byId('openKbCreate').click();
+    if (openFolder) {
+      choose.querySelector('[value=sharepoint]').checked = true;
+      showSetup(true);
+    }
   }
 })();

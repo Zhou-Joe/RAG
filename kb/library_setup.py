@@ -10,6 +10,7 @@ PURPOSE_HINTS = {
     Purpose.RECORDS: "每条记录可关联一份或多份文件，按你设置的字段登记。",
     Purpose.SHEETS: "将工作表逐行导入追踪表，按字段筛选、计数和汇总。",
     Purpose.GALLERY: "按画面搜索照片和 PDF 图册，照片按整图、图册按整页索引。",
+    Purpose.SHAREPOINT: "通过 Power Automate 定时同步 SharePoint 或企业 OneDrive 文件夹。",
 }
 
 

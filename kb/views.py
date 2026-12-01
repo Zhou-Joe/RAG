@@ -18,6 +18,7 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.views.decorators.http import require_http_methods, require_POST
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.debug import sensitive_post_parameters
 from django.shortcuts import get_object_or_404, redirect, render
 
 from .models import Conversation, DescriptionState, Document, KnowledgeBase, KnowledgeFeed, Message
@@ -122,11 +123,20 @@ def _feed_owned_child_ids(kb: KnowledgeBase, user=None) -> set:
     ids = _scope_kb_ids(kb, user)
     linked = FeedRecord.objects.filter(kb_id__in=ids).values_list('kb_id', flat=True)
     legacy = KnowledgeBase.objects.filter(pk__in=ids, slug__startswith='syncitem-').values_list('pk', flat=True)
-    return set(linked) | set(legacy)
+    ids_managed = set(linked) | set(legacy)
+    if kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        from .models import SharePointFile
+        pairs = SharePointFile.objects.filter(source__kb_id=kb.parent_id or kb.pk).values_list("current__kb_id", "pending__kb_id")
+        ids_managed.update(pk for pair in pairs for pk in pair if pk)
+    return ids_managed
 
 
 def _feed_owned_document(doc: Document) -> bool:
     from .models import FeedRecord
+    if doc.kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        from .models import SharePointFile
+        if SharePointFile.objects.filter(Q(current=doc) | Q(pending=doc)).exists():
+            return True
     return (doc.kb.slug.startswith('syncitem-')
             or FeedRecord.objects.filter(kb_id=doc.kb_id).exists())
 
@@ -199,7 +209,7 @@ def _recount(kb: KnowledgeBase) -> None:
 
 @retry_on_db_lock()
 def _create_manual_document(kb: KnowledgeBase, upload, user,
-                            page_embed: bool | None = None) -> Document:
+                            page_embed: bool | None = None, *, child_slug=None) -> Document:
     """把文件上传到指定知识库；文件夹库自动创建隔离的子文档库。
 
     page_embed：视觉文档模式（图纸或图片型 PDF）——PDF 每页渲染成图入多模态
@@ -229,7 +239,7 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
         if kb.is_folder:
             target_kb = KnowledgeBase.objects.create(
                 name=fname[:80],
-                slug=_derive_unique_slug(fname),
+                slug=child_slug or _derive_unique_slug(fname),
                 is_folder=False,
                 parent=kb,
                 category=kb.category,
@@ -292,6 +302,7 @@ def _apply_shared_departments(request, kb):
 
 @_is_manager
 @login_required
+@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url")
 def manage_list(request):
     """统一资料上传中心 + 手册库管理。
 
@@ -309,8 +320,11 @@ def manage_list(request):
             from .models import KbTracker
             slug = ""
             try:
-                scope = kb_access.creation_fields(request.user, request.POST.get("access_level"), department)
                 options, fields = library_settings(request.POST)
+                level = request.POST.get("access_level")
+                if not level and options["purpose"] == KnowledgeBase.Purpose.SHAREPOINT:
+                    level = "individual"
+                scope = kb_access.creation_fields(request.user, level, department)
                 if not name or len(name) > 80:
                     raise ValueError("请填写不超过 80 个字符的知识库名称。")
                 with transaction.atomic():
@@ -323,12 +337,21 @@ def manage_list(request):
                     shared_error = _apply_shared_departments(request, kb_new)
                     if shared_error:
                         raise ValueError(shared_error)
+                    if kb_new.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+                        from .sharepoint_views import configure
+                        configure(kb_new, request.POST)
                     if fields or kb_new.table_query:
                         KbTracker.objects.create(kb=kb_new, enabled=True, fields=fields, schema_version=1 if fields else 0)
                 slug = kb_new.slug
                 ok, msg = True, "知识库已创建。"
             except ValueError as exc:
                 ok, msg = False, str(exc)
+            if ok and kb_new.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+                from django.urls import reverse
+                url = reverse("kb:sharepoint_settings", args=[slug])
+                if request.headers.get("x-requested-with") == "XMLHttpRequest":
+                    return JsonResponse({"ok": True, "message": msg, "slug": slug, "url": url})
+                return redirect(url)
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
                 return JsonResponse({"ok": ok, "message": msg, "slug": slug}, status=200 if ok else 400)
             (messages.success if ok else messages.error)(request, msg)

@@ -106,7 +106,7 @@ def environment_headers(mapping):
     return result
 
 
-def read_url(url,*,allow_private=False,headers=None,method='GET',json_body=None,form_body=None,limit=MAX_BYTES):
+def read_url(url,*,allow_private=False,headers=None,method='GET',json_body=None,form_body=None,limit=MAX_BYTES,timeout_seconds=None):
     """供连接器工具使用的有限请求，复用地址校验与固定 DNS 连接。"""
     host,address=resolve_target(url,allow_private);original=httpx.URL(url)
     values={'Accept-Encoding':'identity','User-Agent':'FOS-Connector-Agent/1',**(headers or {}),'Host':original.netloc.decode('ascii')}
@@ -114,11 +114,11 @@ def read_url(url,*,allow_private=False,headers=None,method='GET',json_body=None,
     if json_body is not None and form_body is not None:raise ValueError('请求体不能同时使用 JSON 和表单。')
     body={'data':form_body} if form_body is not None else {'json':json_body}
     try:
-        with httpx.Client(timeout=httpx.Timeout(20,connect=5),follow_redirects=False,trust_env=False) as client:
+        with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 20,connect=5),follow_redirects=False,trust_env=False) as client:
             with client.stream(method,original.copy_with(host=address),headers=values,**body,extensions={'sni_hostname':host}) as response:
                 if response.headers.get('content-encoding','identity').lower() not in ('','identity'):raise ValueError('服务返回压缩内容，无法进行有界采样。')
                 for chunk in response.iter_raw():
-                    if time.monotonic()-start>30:raise ValueError('工具请求超过30秒。')
+                    if time.monotonic()-start>(timeout_seconds or 30):raise ValueError('工具请求超时。')
                     data.extend(chunk)
                     if len(data)>limit:raise ValueError('工具响应超过大小限制。')
                 return response.status_code,dict(response.headers),bytes(data)

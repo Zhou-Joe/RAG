@@ -1,0 +1,29 @@
+<header class="sp-section-head"><h2>同步活动</h2><span class="sp-state" data-sp-busy="{% if busy or queued %}1{% else %}0{% endif %}">{% if busy %}同步中{% elif queued %}等待同步{% elif source.enabled %}定时同步已开启{% else %}定时同步已暂停{% endif %}</span></header>
+<dl class="sp-metrics">
+  <div><dt>已入库</dt><dd>{{ file_count }}</dd></div>
+  <div><dt>待完成入库</dt><dd>{{ pending_count }}</dd></div>
+  <div><dt>下次同步</dt><dd>{% if source.next_run_at %}{{ source.next_run_at|date:"m-d H:i" }}{% else %}—{% endif %}</dd></div>
+</dl>
+<form method="post" action="{% url 'kb:sharepoint_settings' kb.slug %}" class="sp-actions">{% csrf_token %}
+  <button class="btn primary" name="action" value="sync"{% if busy or queued %} disabled{% endif %}>立即同步</button>
+  {% if source.enabled %}<button class="btn outline" name="action" value="pause"{% if busy %} disabled{% endif %}>暂停定时同步</button>
+  {% else %}<button class="btn outline" name="action" value="resume"{% if busy %} disabled{% endif %}>恢复定时同步</button>{% endif %}
+</form>
+<h3>最近运行</h3>
+{% for run in runs %}
+  <article class="sp-run">
+    <div class="sp-section-head"><time>{{ run.started_at|date:"Y-m-d H:i:s" }}</time>
+      <span>{% if run.status == 'done' %}同步完成{% elif run.status == 'failed' %}同步失败{% else %}同步中{% endif %}</span></div>
+    <small>{% if run.trigger == 'initial' %}首次同步{% elif run.trigger == 'schedule' %}定时同步{% else %}手动同步{% endif %}</small>
+    {% if run.counts %}<div class="sp-counts">
+      <span><b>{{ run.counts.created }}</b> <span>新增</span></span><span><b>{{ run.counts.updated }}</b> <span>更新</span></span>
+      <span><b>{{ run.counts.unchanged }}</b> <span>无变化</span></span>
+      {% if run.counts.removed %}<span><b>{{ run.counts.removed }}</b> <span>已移除</span></span>{% endif %}
+      {% if run.counts.skipped %}<span><b>{{ run.counts.skipped }}</b> <span>格式已跳过</span></span>{% endif %}
+      {% if run.counts.waiting %}<span><b>{{ run.counts.waiting }}</b> <span>等待上一版本入库</span></span>{% endif %}
+      {% if run.counts.retried %}<span><b>{{ run.counts.retried }}</b> <span>重新入库</span></span>{% endif %}
+      {% if run.counts.failed %}<span><b>{{ run.counts.failed }}</b> <span>读取失败</span></span>{% endif %}
+    </div>{% endif %}
+    {% if run.error %}<p class="sp-error">{{ run.error }}</p>{% endif %}
+  </article>
+{% empty %}<p class="sp-empty">首次同步后，这里会列出每次运行的时间和文件变更。</p>{% endfor %}

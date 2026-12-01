@@ -1,0 +1,43 @@
+<div class="sp-fields" data-sp-fields data-preview-url="{% if source %}{% url 'kb:sharepoint_test' kb.slug %}{% else %}{% url 'kb:sharepoint_preview' %}{% endif %}">
+  <div class="sp-field-row">
+    <label>文件来源<select name="sp_provider"><option value="sharepoint">SharePoint 文档库</option><option value="onedrive"{% if source.provider == 'onedrive' %} selected{% endif %}>OneDrive for Business</option></select></label>
+    <label>工作流数量<select name="sp_layout"><option value="single">一个工作流处理目录和内容</option><option value="separate"{% if layout == 'separate' %} selected{% endif %}>目录和内容分别使用工作流</option></select></label>
+  </div>
+  <label>目录工作流 URL<input type="url" name="sp_list_url" autocomplete="off" spellcheck="false" {% if has_list %}placeholder="已保存，留空保留"{% endif %}></label>
+  <fieldset data-sp-when="separate"><label>文件内容工作流 URL<input type="url" name="sp_content_url" autocomplete="off" spellcheck="false" {% if has_content %}placeholder="已保存，留空保留"{% endif %}></label></fieldset>
+  <a class="sp-guide-link" href="{% url 'kb:sharepoint_guide' %}" target="_blank" rel="noopener">如何在 Power Automate 设置工作流 ↗</a>
+  <details data-sp-identity><summary>切换连接身份</summary>
+    <label>连接身份<select name="sp_auth">
+      <option value="bearer"{% if not source or source.auth_mode == 'bearer' %} selected{% endif %}>公司工作账号</option>
+      <option value="application"{% if source.auth_mode == 'application' %} selected{% endif %}>Entra 应用（自动获取令牌）</option>
+      {% if source.auth_mode == 'signed' %}<option value="signed" selected>已签发的工作流 URL</option>{% endif %}
+    </select></label>
+  </details>
+  <fieldset data-sp-when="bearer"{% if source and source.auth_mode != 'bearer' %} hidden disabled{% endif %}>
+    <label>公司工作账号访问令牌<input type="password" name="sp_token" autocomplete="new-password" {% if has_secret and source.auth_mode == 'bearer' %}placeholder="已保存，留空保留"{% endif %}></label>
+    <small>填写用于调用 Power Automate 的令牌，到期后需更换。</small>
+  </fieldset>
+  <fieldset data-sp-when="application"{% if source.auth_mode != 'application' %} hidden disabled{% endif %}>
+    <legend>Entra 应用</legend>
+    <div class="sp-field-row">
+      <label>租户 ID<input name="sp_tenant_id" value="{{ tenant }}" autocomplete="off" spellcheck="false"></label>
+      <label>应用 ID<input name="sp_client_id" value="{{ app_id }}" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <label>客户端密钥值<input type="password" name="sp_secret" autocomplete="new-password" {% if has_secret and source.auth_mode == 'application' %}placeholder="已保存，留空保留"{% endif %}></label>
+  </fieldset>
+  {% if source.auth_mode == 'signed' %}<fieldset data-sp-when="signed"><legend>已签发的工作流 URL</legend></fieldset>{% endif %}
+  <div class="sp-test"><button class="btn outline" type="button" data-sp-test>测试目录和文件读取</button><output data-sp-result aria-live="polite"></output></div>
+  <label>同步频率<select name="sp_interval">
+    <option value="15"{% if source.interval_minutes == 15 %} selected{% endif %}>每 15 分钟</option>
+    <option value="30"{% if source.interval_minutes == 30 %} selected{% endif %}>每 30 分钟</option>
+    <option value="60"{% if not source or source.interval_minutes == 60 %} selected{% endif %}>每小时</option>
+    <option value="360"{% if source.interval_minutes == 360 %} selected{% endif %}>每 6 小时</option>
+    <option value="1440"{% if source.interval_minutes == 1440 %} selected{% endif %}>每天</option>
+  </select></label>
+  <details><summary>文件夹范围与移除规则</summary>
+    <label>只同步此路径下的文件（可选）<input name="sp_folder" maxlength="500" value="{{ source.folder }}" autocomplete="off"></label>
+    <small>默认同步工作流选中的整个文件夹。需要缩小范围时，填写清单中显示的完整目录路径。</small>
+    <label class="sp-check"><input type="checkbox" name="sp_mirror"{% if source.mirror_deletes %} checked{% endif %}>源文件移出文件夹时，同时移除知识库中的同步副本</label>
+  </details>
+  <label class="sp-check"><input type="checkbox" name="sp_start"{% if not source or source.enabled %} checked{% endif %}>保存后开始定时同步</label>
+</div>

@@ -7,6 +7,7 @@ from django.core.management.base import BaseCommand,CommandError
 from django.db import close_old_connections
 from django.utils import timezone
 from kb.models import FeedSchedulerState
+from kb.sharepoint_sync import run_due as run_folders_due, watch_folders
 from kb.feeds import run_due
 from kb.feed_reports import run_due as run_reports_due,watch_reports
 
@@ -22,10 +23,13 @@ class Command(BaseCommand):
         if not 5<=options['interval']<=60:raise CommandError('扫描间隔必须为5至60秒。')
         self.stdout.write('Knowledge feed and independent report schedulers started.')
         stop=Event();reports=None
-        if options['once']:run_reports_due()
+        if options['once']:
+            run_reports_due()
+            run_folders_due()
         else:
             reports=Thread(target=watch_reports,args=(stop,options['interval'],self.stderr.write),name='report-scheduler',daemon=True)
             reports.start()
+            folders = watch_folders(stop, options["interval"])
         try:
             while True:
                 close_old_connections()
@@ -39,4 +43,6 @@ class Command(BaseCommand):
         except KeyboardInterrupt:self.stdout.write('Scheduler stopped.')
         finally:
             stop.set()
-            if reports:reports.join(timeout=2)
+            if reports:
+                reports.join(timeout=2)
+                folders.join(timeout=2)

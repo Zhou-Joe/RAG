@@ -1,0 +1,266 @@
+"""Durable folder scans. Publish a new file version only after indexing succeeds."""
+import hashlib
+import logging
+import shutil
+import uuid
+from datetime import timedelta
+from pathlib import Path
+from threading import BoundedSemaphore, Thread
+
+from django.conf import settings
+from django.core.files.base import ContentFile
+from django.db import close_old_connections, transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from . import access
+from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource
+from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable, unpack
+
+logger = logging.getLogger(__name__)
+LEASE_TIME = timedelta(minutes=5)
+_interactive_slots = BoundedSemaphore(2)
+BUSY = (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING)
+
+
+def can_configure(user, kb):
+    return (kb.parent_id is None and kb.purpose == KnowledgeBase.Purpose.SHAREPOINT
+            and kb.created_by_id == getattr(user, "pk", None) and access.can_manage_kb(user, kb))
+
+
+def available(now):
+    return Q(lease__isnull=True) | Q(lease_until__lte=now)
+
+
+def _claim(source_id):
+    now, token = timezone.now(), uuid.uuid4()
+    with transaction.atomic():
+        due = SharePointSource.objects.filter(available(now), pk=source_id, next_run_at__lte=now)
+        if not due.update(lease=token, lease_until=now + LEASE_TIME):
+            return None
+        source = SharePointSource.objects.select_related("kb__created_by").get(pk=source_id)
+        source.runs.filter(status="running").update(status="failed", finished_at=now,
+                                                   error="上次同步中断，已重新扫描。")
+        return SharePointRun.objects.create(pk=token, source=source, trigger=source.requested or "schedule")
+
+
+def _fence(run):
+    now = timezone.now()
+    if not SharePointSource.objects.filter(pk=run.source_id, lease=run.pk, lease_until__gt=now).update(
+            lease_until=now + LEASE_TIME):
+        raise FolderError("同步已由另一轮任务接管。")
+
+
+def _wake_document(pk):
+    from .pipeline import process_document_async
+    transaction.on_commit(lambda: process_document_async(pk), robust=True)
+
+
+def _discard(doc):
+    """Each synchronized revision has its own index namespace, even when names match."""
+    kb = doc.kb
+    name = doc.original_name
+    doc.delete()
+    empty = kb.parent_id is not None and not kb.documents.exists()
+    slug = kb.slug
+    if empty:
+        kb.delete()
+
+    def cleanup():
+        from . import keyword_index
+        from .retriever import delete_doc_vectors, reset_kb_collection
+        if empty:
+            keyword_index.delete_kb(slug)
+            shutil.rmtree(Path(settings.MD_ROOT) / slug, ignore_errors=True)
+            reset_kb_collection(slug)
+        else:
+            delete_doc_vectors(slug, name)
+    transaction.on_commit(cleanup, robust=True)
+
+
+def publish(doc):
+    """Called inside the indexing transaction; pending failures leave the old version live."""
+    if doc.kb.purpose != KnowledgeBase.Purpose.SHAREPOINT:
+        return
+    item = SharePointFile.objects.select_for_update().select_related("current__kb").filter(pending=doc).first()
+    if item is None:
+        return
+    old = item.current
+    item.current, item.current_version = doc, item.pending_version
+    item.pending, item.pending_version = None, ""
+    item.save(update_fields=["current", "current_version", "pending", "pending_version"])
+    if old:
+        _discard(old)
+
+
+def _existing(item, version):
+    if not item:
+        return None
+    if item.pending_id:
+        if version and item.pending_version == version:
+            if item.pending.status == Document.Status.FAILED:
+                Document.objects.filter(pk=item.pending_id, status=Document.Status.FAILED).update(
+                    status=Document.Status.PENDING, error_msg="", stage_detail="等待重试")
+                _wake_document(item.pending_id)
+                return "retried"
+            return "unchanged"
+        if item.pending.status in BUSY:
+            # Do not remove a file an ingestion worker is reading.
+            return "waiting"
+    if version and item.current_id and item.current_version == version:
+        if item.pending_id:
+            _discard(item.pending)
+            item.pending, item.pending_version = None, ""
+            item.save(update_fields=["pending", "pending_version"])
+        return "unchanged"
+    return None
+
+
+def _mapping(run, file):
+    return SharePointFile.objects.select_related("pending__kb").filter(source_id=run.source_id, remote_id=file.key).first()
+
+
+def _stage(run, client, file):
+    from .views import _create_manual_document
+    if file.version:
+        with transaction.atomic():
+            _fence(run)
+            action = _existing(_mapping(run, file), file.version)
+            if action:
+                return action
+    raw = client.content(file)
+    version = file.version or hashlib.sha256(file.name.encode() + b"\0" + raw).hexdigest()
+    saved_file = None
+    try:
+        with transaction.atomic():
+            _fence(run)
+            item = _mapping(run, file)
+            action = _existing(item, version)
+            if action:
+                return action
+            if item is None:
+                item = SharePointFile(source_id=run.source_id, remote_id=file.key)
+            elif item.pending_id:
+                _discard(item.pending)
+            kb = run.source.kb
+            revision = uuid.uuid4().hex
+            upload = ContentFile(raw, name=f"sharepoint/{revision}/{file.name}")
+            doc = _create_manual_document(kb, upload, kb.created_by, child_slug="spfile-" + revision)
+            saved_file = doc.file
+            item.pending, item.pending_version = doc, version
+            item.save()
+            _wake_document(doc.pk)
+            return "updated" if item.current_id else "created"
+    except Exception:
+        if saved_file:
+            saved_file.delete(save=False)
+        raise
+
+
+def _remove_missing(run, seen, counts):
+    # Compare only entries managed by this source; a manual upload has no such row.
+    keys = set(run.source.files.values_list("remote_id", flat=True)) - seen
+    for key in keys:
+        with transaction.atomic():
+            _fence(run)
+            item = run.source.files.select_related("pending__kb", "current__kb").filter(remote_id=key).first()
+            if item is None:
+                continue
+            if item.pending_id and item.pending.status in BUSY:
+                counts["waiting"] += 1
+                continue
+            if item.pending_id:
+                _discard(item.pending)
+            if item.current_id:
+                _discard(item.current)
+            item.delete()
+            counts["removed"] += 1
+
+
+def execute(source_id):
+    run = _claim(source_id)
+    if run is None:
+        return None
+    counts = dict.fromkeys(("created", "updated", "unchanged", "retried", "waiting", "skipped", "removed", "failed"), 0)
+    error = ""
+    try:
+        source = run.source
+        if not can_configure(source.kb.created_by, source.kb):
+            raise FolderError("知识库所有者已失去管理权限，请检查账号状态。")
+        client = FolderClient(unpack(source), source.auth_mode)
+        files = client.listing(source.provider, source.folder, lambda: _fence(run))
+        for file in files.values():
+            if not file.supported:
+                counts["skipped"] += 1
+                continue
+            _fence(run)
+            try:
+                counts[_stage(run, client, file)] += 1
+            except FolderError as exc:
+                counts["failed"] += 1
+                if not error:
+                    error = f"{file.name} · {exc}"
+                # A bad file need not prevent independent files from being imported.
+                # Access failures apply to the endpoint, so avoid hammering the tenant.
+                if isinstance(exc, WorkflowUnavailable):
+                    break
+        if source.mirror_deletes and not error:
+            _remove_missing(run, set(files), counts)
+    except FolderError as exc:
+        error = str(exc)
+    except Exception:
+        logger.exception("SharePoint folder sync failed for run %s", run.pk)
+        error = "同步未完成，请查看服务器日志并重试。"
+    now = timezone.now()
+    with transaction.atomic():
+        source = run.source
+        if SharePointSource.objects.filter(pk=source_id, lease=run.pk).update(
+                lease=None, lease_until=None, requested="",
+                next_run_at=now + timedelta(minutes=source.interval_minutes) if source.enabled else None):
+            run.finished_at, run.status, run.counts, run.error = now, "failed" if error else "done", counts, error
+            run.save(update_fields=["finished_at", "status", "counts", "error"])
+    return run
+
+
+def run_due():
+    due = SharePointSource.objects.filter(available(timezone.now()), next_run_at__lte=timezone.now())
+    return [run for pk in list(due.order_by("next_run_at").values_list("pk", flat=True))
+            if (run := execute(pk)) is not None]
+
+
+def wake(source_id):
+    """Start promptly after an interactive request; the scheduler can recover the same job."""
+    if not _interactive_slots.acquire(blocking=False):
+        return  # Already persisted; the scheduler will pick up this request.
+
+    def worker():
+        close_old_connections()
+        try:
+            execute(source_id)
+        except Exception:
+            logger.exception("Could not start SharePoint sync for source %s", source_id)
+        finally:
+            close_old_connections()
+            _interactive_slots.release()
+    try:
+        Thread(target=worker, name="sharepoint-folder-sync", daemon=True).start()
+    except RuntimeError:
+        _interactive_slots.release()
+        raise
+
+
+def watch_folders(stop, interval):
+    # Keep folder downloads off the deadline-sensitive report loop. Starting both
+    # server schedulers is safe because they compete for the same database lease.
+    def loop():
+        while not stop.wait(interval):
+            try:
+                close_old_connections()
+                run_due()
+            except Exception:
+                logger.exception("SharePoint scheduler tick failed")
+            finally:
+                close_old_connections()
+    thread = Thread(target=loop, name="sharepoint-scheduler", daemon=True)
+    thread.start()
+    return thread

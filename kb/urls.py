@@ -5,7 +5,7 @@ from django.urls.converters import SlugConverter
 
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
-from . import report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
+from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -16,6 +16,11 @@ register_converter(LibrarySlugConverter, "kbslug")
 app_name = "kb"
 
 urlpatterns = [
+    path("sharepoint/guide/", sharepoint_views.guide, name="sharepoint_guide"),
+    path("sharepoint/preview/", sharepoint_views.preview, name="sharepoint_preview"),
+    path("manage/<kbslug:slug>/sharepoint/", sharepoint_views.settings, name="sharepoint_settings"),
+    path("manage/<kbslug:slug>/sharepoint/preview/", sharepoint_views.preview, name="sharepoint_test"),
+    path("manage/<kbslug:slug>/sharepoint/activity/", sharepoint_views.activity, name="sharepoint_activity"),
     path('desktop/libraries/', desktop.libraries, name='desktop_libraries'),
     path('desktop/progress/', desktop.progress, name='desktop_progress'),
     path('desktop/<slug:slug>/upload/<uuid:key>/', desktop.upload, name='desktop_upload'),

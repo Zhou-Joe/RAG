@@ -1,5 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}知识库中心 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=1">{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
@@ -43,6 +44,7 @@
       <legend id="kbPurposeName"></legend>
       <div class="field"><label for="kbCreateName">知识库名称</label>
         <input id="kbCreateName" name="name" required maxlength="80" autocomplete="off"></div>
+      <fieldset data-purposes="sharepoint" hidden disabled>{% include "kb/_sharepoint_fields.html" %}</fieldset>
       <fieldset data-purposes="records" class="field">
         <label for="kbRecordFields">每条记录需要登记哪些字段？</label>
         <textarea id="kbRecordFields" name="record_fields" rows="2" required aria-describedby="kbFieldHelp"></textarea>
@@ -51,6 +53,7 @@
       <div class="field"><label for="kbCreateDesc">描述（可选）</label>
         <input id="kbCreateDesc" name="description" maxlength="200" aria-describedby="kbDescHelp">
         <small id="kbDescHelp">留空时，首份文档入库后会自动生成一句描述。</small></div>
+      <small data-purposes="sharepoint" hidden>同步文件按知识库的访问范围共享。请选择可以读取这些文件的成员范围。</small>
       {% include "kb/_access_fields.html" %}
     </fieldset>
     <div class="dialog-err" id="kbCreateErr" role="alert" hidden></div>
@@ -237,5 +240,6 @@ document.addEventListener('click', async (event) => {
   }
 });
 </script>
-<script src="{% static 'js/kb_create.js' %}?v=20261201"></script>
+<script defer src="{% static 'js/sharepoint.js' %}?v=2"></script>
+<script src="{% static 'js/kb_create.js' %}?v=20261202"></script>
 {% endblock %}

@@ -1232,6 +1232,8 @@ def _publish_document(doc, *fields):
         _refresh_ingestion_counts(doc.kb)
         if not finalize_feed_document(doc):
             return False
+        from .sharepoint_sync import publish
+        publish(doc)
         enqueue_import(doc)
         return True
 
