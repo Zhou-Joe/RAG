@@ -20,15 +20,15 @@
 {% if rows %}
 {# 表格布局：fixed 列宽 + 单元格省略号（悬停提示全文），点击行展开完整值明细；#}
 {# 首列/表头冻结，列多时横向滚动——不再出现逐字竖排撑爆行高 #}
-<div class="trk-table-wrap">
-<table class="trk-table">
+<div class="trk-table-wrap" role="region" aria-label="追踪记录" tabindex="0">
+<table class="trk-table" aria-label="追踪记录">
   <thead>
     <tr>
-      <th class="c-doc">记录</th>
-      <th class="c-status">状态</th>
-      {% for label in displayed_fields %}<th class="c-field" translate="no">{{ label }}</th>{% endfor %}
-      <th class="c-time">记录时间</th>
-    {% if can_manage %}<th class="c-acts">操作</th>{% endif %}
+      <th scope="col" class="c-doc">记录</th>
+      <th scope="col" class="c-status">状态</th>
+      {% for label in displayed_fields %}<th scope="col" class="c-field" translate="no">{{ label }}</th>{% endfor %}
+      <th scope="col" class="c-time">记录时间</th>
+    {% if can_manage %}<th scope="col" class="c-acts">操作</th>{% endif %}
     </tr>
   </thead>
   <tbody>

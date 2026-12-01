@@ -99,7 +99,7 @@ class StructuredDataTests(TestCase):
         )
         self.client.force_login(user)
         upload_page = self.client.get(reverse("kb:manage_list"))
-        self.assertContains(upload_page, "资料上传中心")
+        self.assertContains(upload_page, "<h1>知识库中心</h1>", html=True)
         self.assertContains(upload_page, "业务数据")
 
         # 业务关联导入是显式操作；知识库文件上传保留原始文档。
@@ -182,6 +182,8 @@ class SemanticSearchSectionTests(TestCase):
         ]
 
     def test_section_renders_image_and_text_hits_with_dept_filter(self):
+        reader = get_user_model().objects.create_user(username="general-reader")
+        self.client.force_login(reader)
         with patch("kb.retriever.search_folder", return_value=self._hits()) as sf:
             r = self.client.get(reverse("kb:search"), {"q": "结构图纸"})
         self.assertEqual(r.status_code, 200)

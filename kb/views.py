@@ -3056,17 +3056,25 @@ def settings_test(request):
 
 
 def home(request):
-    """落地页：品牌 + 一句话说明 + 三项能力 + 真实库数据统计。"""
+    """工作台首页：问候 + 向 EnGenie 提问 + 模块入口 + 最近对话 / 置顶库 + 真实库数据统计。"""
     from django.db.models import Sum
+    from django.utils import timezone
 
-    from .models import Document, KnowledgeBase
+    from .models import Conversation, Document, KnowledgeBase
     from . import access
     visible = KnowledgeBase.objects.filter(access.kb_q(request.user) if request.user.is_authenticated else access.shared_q())
     pinned = visible.none()
+    recent = Conversation.objects.none()
     if request.user.is_authenticated:
         pinned = (visible.filter(parent=None, user_pins__user=request.user)
-                  .only("name", "slug").order_by("-user_pins__created_at", "pk")[:6])
+                  .only("name", "slug", "description").order_by("-user_pins__created_at", "pk")[:6])
+        recent = (Conversation.objects.filter(user=request.user).filter(access.conversation_q(request.user))
+                  .select_related("kb").only("thread_id", "title", "updated_at", "kb__name")[:5])
+    hour = timezone.localtime().hour
+    greeting = "晚上好" if hour < 5 or hour >= 18 else "早上好" if hour < 11 else "中午好" if hour < 13 else "下午好"
     return render(request, "home.html", {
+        "greeting": greeting,
+        "recent_conversations": recent,
         "pinned_libraries": pinned,
         "kb_count": visible.filter(is_folder=True).count(),
         "doc_count": Document.objects.filter(kb__in=visible,status=Document.Status.COMPLETED).count(),

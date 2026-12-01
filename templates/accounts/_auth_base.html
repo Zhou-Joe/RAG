@@ -5,124 +5,32 @@
 <meta charset="UTF-8">
 <script>window.APP_BASE="{{ APP_BASE_PATH }}";</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-{% include '_interface_language.html' %}
-<title>{% block title %}SHDR RAG{% endblock %}</title>
-<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261124-sendicon">
-<link rel="icon" href="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" type="image/svg+xml">
 <script>
 (function(){var t=null;try{t=localStorage.getItem('fos-theme');}catch(e){}
 if(t!=='dark'&&t!=='light'){t=(window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';}
 document.documentElement.dataset.theme=t;})();
 </script>
-<style>
-  /* 认证页：左侧品牌面板（与工作台侧栏同色系）+ 右侧 logo 与 auth-card */
-  :root{--brand-grad:linear-gradient(135deg,#3B82F6 0%,#0052D9 55%,#4338CA 100%)}
-  .auth-split{display:grid;grid-template-columns:minmax(420px,44%) 1fr;min-height:100vh;min-height:100dvh}
-  .auth-panel{position:relative;overflow:hidden;isolation:isolate;display:flex;flex-direction:column;
-    padding:44px 52px;color:#C9D3E6;background:linear-gradient(160deg,#0B1324 0%,#0F1B36 60%,#142456 100%)}
-  .auth-panel::before{content:"";position:absolute;inset:0;z-index:-1;
-    background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);
-    background-size:32px 32px;
-    -webkit-mask-image:radial-gradient(ellipse 80% 70% at 30% 40%,#000 0,transparent 75%);
-            mask-image:radial-gradient(ellipse 80% 70% at 30% 40%,#000 0,transparent 75%)}
-  .auth-panel::after{content:"";position:absolute;z-index:-1;width:520px;height:520px;right:-180px;bottom:-200px;border-radius:50%;
-    background:radial-gradient(circle,rgba(59,130,246,.45),rgba(67,56,202,.18) 45%,transparent 70%);filter:blur(10px)}
-  .auth-logo{display:flex;align-items:center;gap:12px;color:#fff;font-weight:700;font-size:17px;letter-spacing:.02em}
-  .auth-logo img{display:block;width:40px;height:40px;flex-shrink:0;border-radius:9px;
-    box-shadow:0 10px 24px -8px rgba(106,92,246,.6)}
-  .auth-logo .dot{color:#60A5FA;margin:0 3px}
-  .auth-pitch{margin:auto 0;max-width:440px}
-  .auth-kicker{display:inline-flex;align-items:center;gap:8px;padding:5px 12px;margin-bottom:22px;border-radius:999px;
-    font-size:12px;font-weight:600;letter-spacing:.06em;color:#BFDBFE;background:rgba(59,130,246,.14);box-shadow:inset 0 0 0 1px rgba(96,165,250,.28)}
-  .auth-kicker::before{content:"";width:6px;height:6px;border-radius:50%;background:#60A5FA;box-shadow:0 0 10px #3B82F6}
-  .auth-pitch h2{font-size:34px;line-height:1.25;font-weight:700;letter-spacing:-.02em;color:#fff;margin:0 0 14px}
-  .auth-pitch h2 em{font-style:normal;background:linear-gradient(90deg,#93C5FD,#A5B4FC);-webkit-background-clip:text;background-clip:text;color:transparent}
-  .auth-pitch p{font-size:14.5px;line-height:1.75;color:#94A3B8;margin:0 0 30px}
-  .auth-feats{list-style:none;display:flex;flex-direction:column;gap:14px;margin:0;padding:0}
-  .auth-feats li{display:flex;align-items:flex-start;gap:12px;font-size:14px;color:#CBD5E1}
-  .auth-feats b{display:block;color:#fff;font-weight:600;margin-bottom:1px}
-  .auth-feats span{font-size:13px;color:#8391A8}
-  .auth-feats i{width:30px;height:30px;flex-shrink:0;display:grid;place-items:center;border-radius:9px;
-    background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);color:#93C5FD}
-  .auth-feats svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-  .auth-legal{font-size:12px;color:#64708A}
-
-  .auth-wrap{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;min-height:0;
-    background:radial-gradient(700px 360px at 80% -120px,rgba(0,82,217,.10),transparent 70%),var(--paper)}
-  .auth-mark{display:flex;flex-direction:column;align-items:center;gap:2px;user-select:none}
-  .auth-mark svg{width:200px;height:auto}
-  .auth-brandline{font-size:11px;font-weight:600;letter-spacing:.32em;color:var(--mute)}
-  .auth-card .btn.primary{min-height:42px;border:0;border-radius:10px;font-weight:600;background:var(--brand-grad);
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 8px 18px -8px rgba(0,82,217,.7)}
-  .auth-card .btn.primary:hover{background:var(--brand-grad);filter:brightness(1.08)}
-  .auth-card :where(input){min-height:42px;border-radius:10px}
-  .auth-foot a{color:var(--brand)}
-  @media (max-width:960px){
-    .auth-split{grid-template-columns:1fr}
-    .auth-panel{display:none}
-  }
-  @media (max-height:760px){.auth-mark svg{width:160px}.auth-wrap{gap:14px}}
-
-  /* 动效：漂移光球、星点、入场编排、主按钮流光 */
-  .auth-stars{position:absolute;inset:0;z-index:-1;pointer-events:none;
-    background-image:
-      radial-gradient(1.4px 1.4px at 12% 18%,#fff 50%,transparent),radial-gradient(1px 1px at 38% 9%,#BFDBFE 50%,transparent),
-      radial-gradient(1.6px 1.6px at 78% 14%,#fff 50%,transparent),radial-gradient(1px 1px at 88% 44%,#C7D2FE 50%,transparent),
-      radial-gradient(1.3px 1.3px at 62% 72%,#fff 50%,transparent),radial-gradient(1px 1px at 22% 82%,#BFDBFE 50%,transparent),
-      radial-gradient(1.5px 1.5px at 46% 52%,#fff 50%,transparent),radial-gradient(1px 1px at 92% 88%,#fff 50%,transparent);
-    animation:authTwinkle 4.6s ease-in-out infinite alternate}
-  @keyframes authTwinkle{from{opacity:.2}to{opacity:.75}}
-  .auth-panel::after{animation:authOrb 18s ease-in-out infinite alternate}
-  @keyframes authOrb{to{transform:translate(-90px,-70px) scale(1.18)}}
-  .auth-pitch h2 em{background:linear-gradient(90deg,#93C5FD,#C4B5FD,#F9A8D4,#93C5FD);background-size:300% 100%;
-    -webkit-background-clip:text;background-clip:text;animation:authSheen 7s linear infinite}
-  @keyframes authSheen{to{background-position:300% 0}}
-  .auth-feats i{transition:transform .5s cubic-bezier(.34,1.56,.64,1),background .2s}
-  .auth-feats li:hover i{transform:rotate(-10deg) scale(1.12);background:rgba(96,165,250,.18)}
-  .auth-card .btn.primary{position:relative;overflow:hidden;isolation:isolate;transition:transform .3s cubic-bezier(.34,1.56,.64,1),filter .15s}
-  .auth-card .btn.primary::after{content:"";position:absolute;z-index:-1;top:0;bottom:0;left:-70%;width:45%;opacity:0;
-    background:linear-gradient(100deg,transparent,rgba(255,255,255,.5),transparent);transform:skewX(-20deg)}
-  .auth-card .btn.primary:hover::after{animation:authShine .9s cubic-bezier(.2,.8,.2,1)}
-  .auth-card .btn.primary:active{transform:scale(.97)}
-  @keyframes authShine{from{opacity:1;transform:skewX(-20deg) translateX(0)}to{opacity:1;transform:skewX(-20deg) translateX(480%)}}
-  @keyframes authRise{from{opacity:0;transform:translateY(16px)}}
-  .auth-pitch>*,.auth-feats li,.auth-card,.auth-logo{animation:authRise .8s cubic-bezier(.2,.8,.2,1) backwards}
-  .auth-pitch>:nth-child(2){animation-delay:.08s}.auth-pitch>:nth-child(3){animation-delay:.16s}
-  .auth-feats li:nth-child(1){animation-delay:.28s}.auth-feats li:nth-child(2){animation-delay:.36s}.auth-feats li:nth-child(3){animation-delay:.44s}
-  .auth-card{animation-delay:.2s}
-  @media (prefers-reduced-motion: reduce){
-    .auth-mark{opacity:.9}
-    .auth-stars,.auth-panel::after,.auth-pitch h2 em,.auth-pitch>*,.auth-feats li,.auth-card,.auth-logo,.auth-card .btn.primary::after{animation:none}
-  }
-</style>
+{% include '_interface_language.html' %}
+<title>{% block title %}EnGenie{% endblock %}</title>
+<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261201-unified-2">
+<link rel="icon" href="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" type="image/svg+xml">
+<link rel="stylesheet" href="{% static 'css/auth.css' %}?v=1">
+<script src="{% static 'js/fos_theme.js' %}?v=1" defer></script>
 </head>
-<body>
-<div class="auth-language"><button class="language-btn" type="button" data-language-toggle translate="no" aria-label="切换到英文" title="切换到英文"><span data-language="en">EN</span><span aria-hidden="true">/</span><span data-language="zh-hans" class="language-current">CN</span></button></div>
-<div class="auth-split">
-  <section class="auth-panel" aria-hidden="true">
-    <span class="auth-stars"></span>
-    <div class="auth-logo"><img src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="40" height="40" alt=""><span>SHDR<span class="dot">·</span>RAG</span></div>
-    <div class="auth-pitch">
-      <span class="auth-kicker">游乐设施维护知识库</span>
-      <h2>每一份手册，<br>都能<em>问出有出处的答案</em></h2>
-      <p>上传标准、图纸与维护手册，系统自动解析入库；提问时同时检索原文与业务数据，并标出答案来自哪一页。</p>
-      <ul class="auth-feats">
-        <li><i><svg viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/></svg></i><div><b>解析入库</b><span>PDF、Markdown、图片与表格自动分块索引</span></div></li>
-        <li><i><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></i><div><b>混合检索</b><span>语义与关键词双路召回，重排后作答</span></div></li>
-        <li><i><svg viewBox="0 0 24 24"><path d="M7 3.5h7l4.5 4.5v11A1.5 1.5 0 0 1 17 20.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5z"/><path d="M9 13h6M9 16.5h4"/></svg></i><div><b>原文溯源</b><span>回答附来源切片，一键定位原文页</span></div></li>
-      </ul>
-    </div>
-    <div class="auth-legal">SHDR · RAG 知识库工作台</div>
+<body class="auth-page">
+{% include 'kb/_ui_icons.html' %}
+<header class="auth-tools">
+  <a class="auth-logo" href="{{ APP_BASE_PATH }}/"><img src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="32" height="32" alt=""><span translate="no">SHDR · EnGenie</span></a>
+  <div><button type="button" id="themeBtn" class="btn ghost auth-theme" aria-label="切换亮暗主题"><svg aria-hidden="true" width="18" height="18"><use href="#i-sun"/></svg><svg aria-hidden="true" width="18" height="18"><use href="#i-moon"/></svg></button>
+  <button class="language-btn" type="button" data-language-toggle translate="no" aria-label="切换到英文"><span data-language="en">EN</span><span aria-hidden="true">/</span><span data-language="zh-hans">CN</span></button></div>
+</header>
+<main class="auth-layout">
+  <section class="auth-brand-panel">
+    {% include "_loop_mark.html" with mark_class="auth-mark" %}
+    <h2>工程知识工作台</h2>
+    <p>检索各部门上传的手册、文档与业务数据，回答附原文出处。</p>
   </section>
-  <div class="auth-wrap">
-    <div class="auth-mark">
-      {% include "_loop_mark.html" with mark_class="" %}
-      <span class="auth-brandline">SHDR · RAG</span>
-    </div>
-    <div class="auth-card">
-      {% block auth_card %}{% endblock %}
-    </div>
-  </div>
-</div>
+  <section class="auth-card">{% block auth_card %}{% endblock %}</section>
+</main>
 </body>
 </html>

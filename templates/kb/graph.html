@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}
 {% load static %}
-{% block title %}知识图谱 · SHDR RAG{% endblock %}
+{% block title %}文档知识 · EnGenie{% endblock %}
 {% block content %}
 <div id="graphPage" class="graph-page" data-graph-url="{% url 'kb:graph_documents' %}" data-action-url="{% url 'kb:graph_action' %}" data-document="{{ selected_document.pk|default:'' }}" data-hierarchy-url="{% url 'kb:knowledge_structure' %}" data-hierarchy-action="{% url 'kb:knowledge_action' %}" data-hierarchy-scope="{{ hierarchy_scope.slug|default:'' }}">
 <header class="page-head">
@@ -91,7 +91,7 @@
 <script src="{% static 'js/graph_explorer.js' %}?v=20261117-basepath"></script>
 <script src="{% static 'js/tool_disclosure.js' %}?v=2-english-tool-activity"></script>
 <script src="{% static 'js/graph_live.js' %}?v=20261117-basepath"></script>
-<script src="{% static 'js/knowledge_hierarchy.js' %}"></script>
+<script src="{% static 'js/knowledge_hierarchy.js' %}?v=20261201"></script>
 <link rel="stylesheet" href="{% static 'css/knowledge_hierarchy.css' %}">
 <link rel="stylesheet" href="{% static 'css/graph_explorer.css' %}">
 <style>

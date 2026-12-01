@@ -1,14 +1,14 @@
 {% extends "accounts/_auth_base.html" %}
-{% block title %}登录 · SHDR RAG{% endblock %}
+{% block title %}登录 · EnGenie{% endblock %}
 {% block auth_card %}
-<div class="ah">登录</div>
+<h1 class="ah">登录</h1>
 <div class="ab">
-  {% if form.errors %}<div class="auth-error">用户名或密码不正确。</div>{% endif %}
-  {% if next %}{% if user.is_authenticated %}<div class="auth-error">当前账号无权访问该页面，请换账号登录。</div>{% endif %}{% endif %}
+  {% if form.errors %}<div class="auth-error" role="alert">用户名或密码不正确。</div>{% endif %}
+  {% if next %}{% if user.is_authenticated %}<div class="auth-error" role="alert">当前账号无权访问该页面，请换账号登录。</div>{% endif %}{% endif %}
   <form method="post">
     {% csrf_token %}
-    <div class="field"><label>用户名</label><input name="username" autofocus required></div>
-    <div class="field"><label>密码</label><input name="password" type="password" required></div>
+    <div class="field"><label for="id_username">用户名</label><input id="id_username" name="username" autocomplete="username" value="{{ form.username.value|default_if_none:'' }}" autofocus required></div>
+    <div class="field"><label for="id_password">密码</label><input id="id_password" name="password" autocomplete="current-password" type="password" required></div>
     <button class="btn primary" type="submit">登录</button>
   </form>
   <div class="auth-foot">没有账号？<a href="{{ APP_BASE_PATH }}/accounts/register/">注册</a></div>

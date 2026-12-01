@@ -1,0 +1,7 @@
+.restore-workspace{max-width:880px;display:grid;gap:14px}
+.restore-card,.restore-note{padding:clamp(14px,2.5vw,22px);overflow-wrap:anywhere}
+.restore-note{border:1px solid color-mix(in srgb,var(--warn) 35%,var(--rule));border-radius:var(--radius);background:var(--warn-soft);color:var(--warn-text)}
+.restore-card h2{font-size:var(--fs-lg);margin:0 0 6px}.restore-card p,.restore-meta,#status{font-size:var(--fs-sm);color:var(--dim)}
+.restore-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:16px 0 12px}
+.restore-actions input[type=file]{flex:1 1 220px;min-width:0;max-width:100%}
+.restore-card progress{display:block;width:100%;height:7px;margin-bottom:5px;accent-color:var(--brand)}

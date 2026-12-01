@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}
 {% load static %}
-{% block title %}EnGenie · SHDR RAG{% endblock %}
+{% block title %}EnGenie{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{% static 'css/assistant_activity.css' %}?v=1">
 <link rel="stylesheet" href="{% static 'css/chat_attachments.css' %}?v=1">
@@ -456,7 +456,7 @@ except ImportError:
 
       doc.save(filename || 'analysis.pdf');
     } catch(e) {
-      alert('PDF 导出失败：' + (e.message || e));
+      window.fosToast('PDF 导出失败：' + (e.message || e), 'err');
     }
   }
 
@@ -728,7 +728,7 @@ except ImportError:
       if (currentThreadId !== thread) return;
       if (activeTurn) activeTurn.abort('已请求停止回答。');
       restoreConversation(thread);
-    } catch(error) { alert(error.message); }
+    } catch(error) { window.fosToast(error.message, 'err'); }
     finally { stopBtn.disabled = false; }
   });
   window.addEventListener('pagehide', cancelCurrentTurn);
@@ -799,7 +799,19 @@ except ImportError:
     if (parent !== window) parent.postMessage({type:'rag-chat:scope-cleared'}, location.origin);
     input.focus();
   });
-  window.FosAsk={newConversation,openConversation(thread){restoreConversation(thread);},focusInput(){input.focus();}};
+  function askFromOutside(text, {fresh = false} = {}){
+    text = String(text || '').trim();
+    if (!text) return false;
+    if (busy || clearingChatHistory || attachmentUI.isUploading() || attachmentUI.hasFiles() || input.value.trim()) {
+      window.fosToast('问题已保留。请先处理当前对话，再从原入口发送。', 'info');
+      return false;
+    }
+    if (fresh) newConversation();
+    input.value = text; input.dispatchEvent(new Event('input'));
+    submit();
+    return true;
+  }
+  window.FosAsk={newConversation,openConversation(thread){restoreConversation(thread);},focusInput(){input.focus();},ask:askFromOutside};
 
   /* ---------- 删除会话历史 ---------- */
   // 从 cookie 取 CSRF token（Django 默认 csrftoken cookie 对 JS 可见）
@@ -843,7 +855,7 @@ except ImportError:
       if (window.parent !== window) window.parent.postMessage({type:'rag-chat:history-cleared'}, window.location.origin);
       closeDrawer(); input.focus();
     } catch(error) {
-      alert(chatHistoryText('清空失败：') + (error.message || error));
+      window.fosToast(chatHistoryText('清空失败：') + (error.message || error), 'err');
     } finally {
       clearingChatHistory = false;
       btn.disabled = false; btn.textContent = chatHistoryText('清空所有聊天记录');
@@ -890,7 +902,7 @@ except ImportError:
     } catch(err) {
       btn.dataset.deleting = '';
       btn.disabled = false;
-      alert('删除失败：' + (err.message || err));
+      window.fosToast('删除失败：' + (err.message || err), 'err');
     }
   }
 
@@ -991,7 +1003,7 @@ except ImportError:
     if (el) el.click();else restoreConversation(thread);
   })();
   {% else %}
-  const rememberedThread = FosAnswerRecovery.recalled(recoveryKey);
+  const rememberedThread = new URLSearchParams(location.search).get('new') === '1' ? '' : FosAnswerRecovery.recalled(recoveryKey);
   if (rememberedThread) restoreConversation(rememberedThread);
   else newConversation();
   {% endif %}
@@ -1339,5 +1351,5 @@ except ImportError:
   });
 })();
 </script>
-{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261129-desktop" data-user="{{ user.pk }}" defer></script>{% endif %}
+{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261201-ask" data-user="{{ user.pk }}" defer></script>{% endif %}
 {% endblock %}

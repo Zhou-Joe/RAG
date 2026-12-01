@@ -19,7 +19,7 @@
       title="追踪字段在该文档登记后有过变更，可点「重试」按新字段补齐">字段已变更</span>{% endif %}
   </td>
   {% for p in r.pairs %}
-  <td class="c-val{% if p.changed %} chg{% endif %}" title="{{ p.label }}：{{ p.value }}">{{ p.value }}</td>
+  <td translate="no" class="c-val{% if p.changed %} chg{% endif %}" title="{{ p.label }}：{{ p.value }}">{{ p.value }}</td>
   {% endfor %}
   <td class="c-time" translate="no">{% if r.record_time != None %}{{ r.record_time|default:"—" }}{% else %}{{ r.updated_at|date:"m-d H:i" }}{% endif %}</td>
   {% if can_manage %}
@@ -46,7 +46,7 @@
     {% if r.error %}<div class="trk-err-full">✗ {{ r.error }}</div>{% endif %}
     <dl>
       {% for p in r.pairs %}
-      <div><dt>{{ p.label }}</dt><dd>{{ p.value|default:"—" }}{% for source in p.links %}<a class="trk-field-source" href="{{ source.url }}" target="_blank" rel="noopener" title="{{ source.quote }}" translate="no">{{ source.name }}{% if source.page %} · P{{ source.page }}{% endif %}</a>{% endfor %}</dd></div>
+      <div><dt translate="no">{{ p.label }}</dt><dd translate="no">{{ p.value|default:"—" }}{% for source in p.links %}<a class="trk-field-source" href="{{ source.url }}" target="_blank" rel="noopener" title="{{ source.quote }}" translate="no">{{ source.name }}{% if source.page %} · P{{ source.page }}{% endif %}</a>{% endfor %}</dd></div>
       {% endfor %}
     </dl>
   </td>

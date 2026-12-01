@@ -75,7 +75,7 @@ function fillSelect(select, nodes, empty) {
 }
 
 async function init(root) {
-  const {BubbleCanvas} = await import('./kb_connection_canvas.js?v=20261130-atlas1');
+  const {BubbleCanvas} = await import('./kb_connection_canvas.js?v=20261201');
   const get = id => document.getElementById(id);
   const focus = get('klFocus'), start = get('klStart'), end = get('klEnd'), route = get('klPath');
   const dialog = get('klDialog'), form = get('klForm'), left = get('klLeft'), right = get('klRight');

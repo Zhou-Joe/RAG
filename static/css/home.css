@@ -1,0 +1,118 @@
+/* 工作台首页（home.html）：问候 + 提问框 + 模块入口 + 最近对话 / 置顶库。只用 fos.css 的 token。 */
+
+.home-hero{
+  position:relative;overflow:hidden;isolation:isolate;
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,300px);gap:clamp(24px,4vw,56px);align-items:center;
+  padding:clamp(28px,4vw,48px);margin-bottom:24px;
+  border:1px solid var(--rule-soft);border-radius:var(--radius-xl);box-shadow:var(--shadow-sm);
+  background:
+    radial-gradient(60% 90% at 100% 0%,rgba(126,162,255,.22),transparent 70%),
+    radial-gradient(50% 80% at 82% 100%,rgba(192,132,252,.14),transparent 70%),
+    var(--surface);
+}
+html[data-theme="dark"] .home-hero{
+  background:
+    radial-gradient(60% 90% at 100% 0%,rgba(91,134,255,.20),transparent 70%),
+    radial-gradient(50% 80% at 82% 100%,rgba(168,85,247,.14),transparent 70%),
+    var(--surface);
+}
+.home-hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background-image:radial-gradient(color-mix(in srgb,var(--brand) 22%,transparent) 1px,transparent 1.2px);background-size:18px 18px;
+  -webkit-mask:radial-gradient(70% 90% at 100% 0%,#000,transparent 70%);mask:radial-gradient(70% 90% at 100% 0%,#000,transparent 70%)}
+.home-hero-copy{min-width:0}
+.home-kick{display:flex;align-items:center;gap:8px;margin-bottom:14px;font-size:var(--fs-xs);font-weight:600;letter-spacing:.04em;color:var(--brand)}
+.home-kick .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+.home-kick time{color:var(--mute);font-weight:500;letter-spacing:0}
+.home-hero h1{margin:0 0 10px;font-size:clamp(1.75rem,3.2vw,2.5rem);line-height:1.15;letter-spacing:-.025em}
+.home-name{background:var(--brand-grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.home-desc{max-width:56ch;margin:0 0 24px;font-size:var(--fs-lg);color:var(--dim)}
+
+/* 提问框：提交后在 EnGenie 里开新对话 */
+.home-ask{display:flex;align-items:center;gap:10px;max-width:660px;padding:7px 7px 7px 12px;
+  border:1px solid var(--rule);border-radius:16px;background:var(--surface);box-shadow:var(--shadow-md);
+  transition:border-color var(--dur-2),box-shadow var(--dur-2)}
+.home-ask:hover{border-color:var(--rule-strong)}
+.home-ask:focus-within{border-color:color-mix(in srgb,var(--brand) 55%,var(--rule));box-shadow:var(--shadow-md),0 0 0 4px var(--brand-ring)}
+.home-ask-avatar{display:grid;place-items:center;width:34px;height:34px;flex:none}
+.home-ask-avatar svg{width:34px;height:34px}
+.home-ask input{flex:1;min-width:0;height:42px;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:var(--fs-lg);color:var(--text)}
+.home-ask input:hover{border:0}
+.home-ask input:focus,.home-ask input:focus-visible{outline:none;box-shadow:none}
+.home-ask input::placeholder{color:var(--mute)}
+.home-ask .btn{height:42px;padding:0 18px;border-radius:12px;font-size:var(--fs-md)}
+.home-ask .btn .ic{width:16px;height:16px}
+.home-suggest{display:flex;flex-wrap:wrap;gap:8px;max-width:700px;margin-top:14px}
+.home-suggest button{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:6px 12px;
+  border:1px solid var(--rule);border-radius:var(--radius-pill);background:color-mix(in srgb,var(--surface) 75%,transparent);
+  color:var(--dim);font:500 var(--fs-sm)/1.35 var(--fb);text-align:left;cursor:pointer;
+  transition:border-color var(--dur-1),background var(--dur-1),color var(--dur-1)}
+.home-suggest button .ic{width:14px;height:14px;color:var(--brand);opacity:.8}
+.home-suggest button:hover{border-color:color-mix(in srgb,var(--brand) 40%,var(--rule));background:var(--brand-soft);color:var(--brand)}
+.home-hint{display:flex;align-items:center;gap:6px;margin-top:14px;font-size:var(--fs-xs);color:var(--mute)}
+.home-hint kbd{font-size:10px}
+
+.home-stats{display:flex;flex-wrap:wrap;gap:12px 32px;margin-top:28px;padding-top:20px;border-top:1px solid var(--rule-soft)}
+.home-stats .n{font-size:1.5rem;font-weight:700;line-height:1.1;letter-spacing:-.02em;color:var(--text)}
+.home-stats .l{margin-top:3px;font-size:var(--fs-xs);color:var(--mute)}
+.home-mark{justify-self:center;width:100%;max-width:300px}
+
+/* 模块入口 */
+.home-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:24px}
+.home-tile{position:relative;overflow:hidden;display:flex;flex-direction:column;gap:4px;padding:18px 18px 16px;
+  border:1px solid var(--rule-soft);border-radius:var(--radius-lg);background:var(--surface);box-shadow:var(--shadow-xs);color:var(--text);
+  transition:border-color var(--dur-2),box-shadow var(--dur-2),transform var(--dur-3) var(--ease-out)}
+.home-tile:hover{border-color:color-mix(in srgb,var(--t2) 30%,var(--rule));box-shadow:var(--shadow-md);transform:translateY(-2px)}
+.home-tile:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.ht-ico{display:grid;place-items:center;width:38px;height:38px;margin-bottom:10px;border-radius:11px;color:#fff;
+  background:linear-gradient(140deg,var(--t1),var(--t2));box-shadow:0 8px 18px -10px var(--t2),inset 0 1px 0 rgba(255,255,255,.3)}
+.ht-ico .ic{width:19px;height:19px}
+.home-tile b{font-size:var(--fs-md);font-weight:650}
+.home-tile small{font-size:var(--fs-sm);line-height:1.5;color:var(--mute)}
+.ht-go{position:absolute;top:18px;right:16px;width:18px;height:18px;color:var(--mute);opacity:0;translate:-4px 4px;
+  transition:opacity var(--dur-2),translate var(--dur-2),color var(--dur-2)}
+.home-tile:hover .ht-go,.home-tile:focus-visible .ht-go{opacity:1;translate:0 0;color:var(--t2)}
+html[data-theme="dark"] .home-tile:hover .ht-go{color:var(--t1)}
+.ht-keys{display:flex;gap:3px;margin-top:10px;opacity:.75}
+.ht-keys kbd{font-size:10px}
+
+/* 继续工作：最近对话 + 置顶库 */
+.home-columns{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:14px}
+.home-panel{padding:6px;border:1px solid var(--rule-soft);border-radius:var(--radius-lg);background:var(--surface);box-shadow:var(--shadow-xs)}
+.home-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px 8px}
+.home-panel-head h2{display:flex;align-items:center;gap:8px;margin:0;font-size:var(--fs-md);font-weight:650}
+.home-panel-head h2 .ic{width:16px;height:16px;color:var(--mute)}
+.home-panel-head a,.home-panel-head button{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;
+  color:var(--brand);font:500 var(--fs-sm) var(--fb);cursor:pointer}
+.home-panel-head a .ic,.home-panel-head button .ic{width:14px;height:14px}
+.home-list{list-style:none;margin:0;padding:0 0 4px}
+.home-list a{display:flex;align-items:center;gap:12px;padding:9px 12px;border-radius:var(--radius);color:var(--text);transition:background var(--dur-1)}
+.home-list a:hover{background:var(--surface-3)}
+.hl-ico{display:grid;place-items:center;width:32px;height:32px;flex:none;border-radius:9px;background:var(--brand-soft);color:var(--brand)}
+.hl-ico .ic{width:16px;height:16px}
+.hl-ico.is-kb{background:color-mix(in srgb,var(--violet) 12%,transparent);color:var(--violet)}
+.hl-main{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.35}
+.hl-main b{overflow:hidden;font-size:var(--fs-md);font-weight:550;text-overflow:ellipsis;white-space:nowrap}
+.hl-main small{overflow:hidden;font-size:var(--fs-xs);color:var(--mute);text-overflow:ellipsis;white-space:nowrap}
+.home-list .chev{width:16px;height:16px;color:var(--mute);opacity:0;transition:opacity var(--dur-1)}
+.home-list a:hover .chev{opacity:1}
+.home-empty{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:12px 12px 18px;font-size:var(--fs-sm);color:var(--mute)}
+.home-foot{margin:40px 0 0;text-align:center;font-size:var(--fs-xs);color:var(--mute)}
+
+@media (max-width:1240px){.home-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){
+  .home-hero{grid-template-columns:1fr}
+  .home-hero .home-mark{display:none}
+  .home-columns{grid-template-columns:1fr}
+}
+@media (max-width:520px){
+  .home-tiles{grid-template-columns:1fr}
+  .home-ask{gap:6px;padding:5px 5px 5px 10px}
+  .home-ask-avatar{display:none}
+  .home-ask input{flex:1;min-width:0;padding:0;font-size:16px}
+  .home-ask .btn{flex:none;min-height:44px;padding:0 12px}
+}
+@media (prefers-reduced-motion:reduce){.home-tile,.ht-go{transition:none}}
+
+@media(hover:none),(max-width:600px){.home-hint,.ht-keys{display:none}}
+
+@media(pointer:coarse){.home-suggest button{min-height:44px}}

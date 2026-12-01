@@ -68,8 +68,16 @@
     }
     async function reload(){
       request?.abort();request=new AbortController();const ticket=++sequence;
+      const query=params();
+      if (!query.get('kb')) {
+        detailRequest?.abort(); ++detailSequence;
+        selected=selectedNode=null; fingerprint='';
+        objects.replaceChildren(); tree.replaceChildren(); inspector.replaceChildren();
+        count.textContent=''; notice.textContent='请选择资料以查看对象知识。';
+        return;
+      }
       try{
-        const data=await read(params(),request.signal);if(disposed || ticket!==sequence)return;
+        const data=await read(query,request.signal);if(disposed || ticket!==sequence)return;
         selected=data.selected;
         count.textContent=data.objects.length+' 个对象 · 当前对象 '+data.count+' 条内容';
         if(data.truncated)notice.textContent='当前显示达到上限，请通过状态、关键词或本次结果缩小范围。';

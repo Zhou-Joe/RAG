@@ -1,6 +1,6 @@
 {% load static %}
 <div class="rag-assistant" id="ragAssistant" data-user="{{ user.pk }}" data-chat-url="{% url 'kb:ask' %}" data-auto-open="{{ assistant_auto_open|yesno:'true,false' }}" data-thread="{{ assistant_thread|default:'' }}">
-  <button type="button" id="ragChatLauncher" class="rag-chat-launcher" aria-label="打开 EnGenie 工程助手" aria-controls="ragChatPanel" aria-haspopup="dialog" aria-expanded="false" title="打开 EnGenie 聊天">
+  <button type="button" id="ragChatLauncher" class="rag-chat-launcher" aria-label="打开 EnGenie 工程助手" aria-controls="ragChatPanel" aria-haspopup="dialog" aria-expanded="false" data-tip="打开 EnGenie 聊天" aria-keyshortcuts="Control+J Meta+J">
     {% include 'kb/_assistant_avatar.html' with avatar_pose='launcher' %}<span class="rag-chat-badge" id="ragChatBadge" hidden></span><span class="rag-chat-launcher-label"><strong>EnGenie</strong><small id="ragChatLauncherStatus">随时提问</small></span><svg class="rag-chat-launcher-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m7 5 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </button>
   <div class="rag-chat-backdrop" id="ragChatBackdrop" hidden></div>
@@ -17,5 +17,5 @@
   </section>
   <span class="rag-chat-sr-only" id="ragChatLive" role="status" aria-live="polite"></span>
 </div>
-<link rel="stylesheet" href="{% static 'css/assistant_widget.css' %}?v=20261107d">
-<script src="{% static 'js/assistant_widget.js' %}?v=20261129-scope2" defer></script>
+<link rel="stylesheet" href="{% static 'css/assistant_widget.css' %}?v=20261201-dock">
+<script src="{% static 'js/assistant_widget.js' %}?v=20261201-dock" defer></script>

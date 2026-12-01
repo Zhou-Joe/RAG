@@ -5,7 +5,7 @@ from django.urls.converters import SlugConverter
 
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
-from . import report_views, tracker_delivery_views, analysis_exports, desktop
+from . import report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -114,6 +114,9 @@ urlpatterns = [
 
     # 旧图纸关联地址（跳转至综合搜索）
     path("assets/", views.asset_lookup, name="asset_lookup"),
+
+    # 命令面板候选数据（Ctrl/⌘ K）
+    path("palette/", palette_views.palette, name="palette"),
 
     # 问答页面（所有登录用户）
     path("ask/", views.ask, name="ask"),

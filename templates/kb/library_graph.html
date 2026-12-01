@@ -1,7 +1,7 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}知识图谱 · EnGenie{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="{% static 'css/kb_connections.css' %}?v=20261130-atlas1">
+<link rel="stylesheet" href="{% static 'css/kb_connections.css' %}?v=unified-2">
 <div id="kbConnections" data-url="{% url 'kb:graph_connections' %}" data-suggestions="{% url 'kb:graph_suggestions' '__slug__' %}" data-fact="{% url 'kb:graph_fact' '__fact__' %}" data-focus="{{ focus_slug }}">
   <header class="page-head">
     <div class="page-head-main"><h1>知识图谱</h1><p class="page-desc">查看哪些知识库互相引用、依赖或共用标识。</p></div>
@@ -76,4 +76,4 @@
   </dialog>
 </div>
 {% endblock %}
-{% block scripts %}<script type="module" src="{% static 'js/kb_connections.js' %}?v=20261130-atlas1"></script>{% endblock %}
+{% block scripts %}<script type="module" src="{% static 'js/kb_connections.js' %}?v=20261201"></script>{% endblock %}

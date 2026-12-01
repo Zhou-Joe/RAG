@@ -1,9 +1,10 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}EnGenie Digest{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=unified-2">{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=digest-choice-1">
 <section class="digest-sources">
-  <header class="page-head"><div class="page-head-main">
+  <header class="page-head" data-tone="indigo"><div class="page-head-main">
+    <a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>
     <h1>EnGenie Digest</h1>
     <p class="page-desc">{% if other_sources %}当前知识库没有可配置的投递来源。请选择其他追踪表或自动任务。{% elif sources %}选择要分析的追踪表或自动任务。{% else %}先在你管理的知识库启用追踪表，或创建自动任务。{% endif %}</p>
   </div></header>
@@ -11,7 +12,7 @@
   <ul class="digest-source-list">{% for source in sources %}
     <li><a href="{{ source.url }}">
       <span><strong translate="no">{{ source.name }}</strong>{% if source.library and source.library != source.name %}<small translate="no">{{ source.library }}</small>{% endif %}</span>
-      <span class="digest-source-kind">{{ source.kind }}</span>
+      <span class="digest-source-kind">{{ source.kind }} <span aria-hidden="true">→</span></span>
     </a></li>
   {% endfor %}</ul>
   {% else %}<a class="btn outline" href="{% url 'kb:manage_list' %}">知识库中心</a>{% endif %}

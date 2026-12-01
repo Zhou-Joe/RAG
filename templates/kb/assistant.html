@@ -1,7 +1,8 @@
 {% extends 'kb/_base.html' %}
-{% block title %}EnGenie · SHDR RAG{% endblock %}
+{% block title %}EnGenie{% endblock %}
 {% block content %}
-<section class="assistant-entry">
+{# data-assistant-dock：助手面板在本页铺满内容区；以下内容只在脚本未运行时可见 #}
+<section class="assistant-entry" data-assistant-dock>
   <div class="assistant-entry-icon">{% include 'kb/_assistant_avatar.html' with avatar_pose='welcome' %}</div>
   <h1>EnGenie，工程知识助手</h1>
   <p>查找工程资料、对比参数与要求，或分析追踪表数据。浏览工作台时，随时从右下角继续对话。</p>

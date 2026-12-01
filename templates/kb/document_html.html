@@ -222,12 +222,7 @@
   }
   if (missed.length){
     // 部分片段未定位：非阻断提示
-    var t = document.createElement('div');
-    t.className = 'toast toast-err show';
-    t.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%)';
-    t.textContent = missed.length + ' 个片段未在文档中精确定位（可能被改写）';
-    document.body.appendChild(t);
-    setTimeout(function(){ t.classList.remove('show'); setTimeout(function(){ t.remove(); }, 300); }, 3500);
+    window.fosToast(missed.length + ' 个片段未在文档中精确定位（可能被改写）', 'warn');
   }
 })();
 </script>

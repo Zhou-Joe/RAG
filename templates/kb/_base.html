@@ -5,122 +5,173 @@
 <meta charset="UTF-8">
 <script>window.APP_BASE="{{ APP_BASE_PATH }}";</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 {% include '_interface_language.html' %}
 <script>
-/* 主题预置：在样式表加载前应用，避免暗色用户看到闪白（FOUC）。
-   localStorage 优先；未设置时跟随系统偏好。 */
+/* 主题与侧栏形态预置：在样式表加载前应用，避免暗色用户看到闪白（FOUC）与侧栏宽度跳变。
+   主题 localStorage 优先，未设置时跟随系统偏好；侧栏 rail 只在宽屏生效（由 CSS 判断）。 */
 (function(){
-  var t = null;
-  try { t = localStorage.getItem('fos-theme'); } catch(e) {}
+  var root = document.documentElement, t = null, s = null;
+  try { t = localStorage.getItem('fos-theme'); s = localStorage.getItem('fos-side'); } catch(e) {}
   if (t !== 'dark' && t !== 'light') {
     t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
   }
-  document.documentElement.dataset.theme = t;
+  root.dataset.theme = t;
+  if (s === 'rail') root.classList.add('side-rail');
   if (!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
-    document.documentElement.classList.add('fx-enter');
+    root.classList.add('fx-enter');
   }
 })();
 </script>
 <link rel="icon" href="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" type="image/svg+xml">
-<title>{% block title %}SHDR RAG{% endblock %}</title>
-<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261129-outline">
-<link rel="stylesheet" href="{% static 'css/fos_shell.css' %}?v=20261129-sidebar">
-<link rel="stylesheet" href="{% static 'css/fos_fx.css' %}?v=20261129-sidebar">
-<script src="{% static 'js/fos_vibe.js' %}?v=20261129-sidebar" defer></script>
-<style>
-  /* Back-compat aliases so existing child templates keep working.
-     Child pages use the old variable names; we map them to the new tokens. */
-  :root{
-    --bg:var(--paper);--panel:var(--paper);--card:var(--surface);--elev:var(--surface);
-    --border:var(--rule-soft);--border-hi:var(--rule);
-    --accent:var(--brand);--accent2:var(--warn);--soft:var(--brand-soft);
-    --green:var(--ok);--red:var(--danger);--amber:var(--warn);
-  }
-</style>
+<title>{% block title %}EnGenie{% endblock %}</title>
+<link rel="preload" href="{% static 'fonts/inter/InterVariable-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261201-unified-2">
+<link rel="stylesheet" href="{% static 'css/fos_shell.css' %}?v=20261201-unified-2">
+<link rel="stylesheet" href="{% static 'css/fos_fx.css' %}?v=20261201-unified-2">
+<script src="{% static 'js/fos_vibe.js' %}?v=20261201-unified-2" defer></script>
+<script src="{% static 'js/fos_theme.js' %}?v=1" defer></script>
+<script src="{% static 'js/fos_shell.js' %}?v=20261201-unified-2" defer></script>
 <link rel="stylesheet" href="{% static 'css/genie_arrival.css' %}?v=3">
 <script src="{% static 'js/genie_arrival.js' %}?v=3" defer></script>
+{% if user.is_authenticated and not chat_embedded %}
+<script type="speculationrules">
+{"prefetch":[{"where":{"and":[{"selector_matches":"#nav a[href], .home-tiles a[href]"},{"not":{"href_matches":"{{ APP_BASE_PATH|escapejs }}/admin/*"}}]},"eagerness":"moderate"}]}
+</script>
+{% endif %}
 {% block extra_head %}{% endblock %}
 </head>
 <body{% if chat_embedded %} class="rag-chat-embedded"{% endif %}>
+{% include 'kb/_ui_icons.html' %}
 <div class="fx-aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 {% if not chat_embedded %}
+<a class="skip-content" href="#pageContent">跳到主要内容</a>
 <aside class="fos-sidebar" id="sidebar" aria-label="侧边栏">
-  <span class="side-stars" aria-hidden="true"><i></i></span>
-  <a class="side-brand" href="{{ APP_BASE_PATH }}/">
-    <span class="side-logo"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="40" height="40" alt="" aria-hidden="true"></span>
-    <span class="side-name"><span translate="no">SHDR<span class="dot">·</span>EnGenie</span><small>知识库工作台</small></span>
-  </a>
+  <div class="side-head">
+    <a class="side-brand" aria-label="EnGenie" href="{{ APP_BASE_PATH }}/">
+      <span class="side-logo"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="36" height="36" alt="" aria-hidden="true"></span>
+      <span class="side-name"><span translate="no">SHDR<span class="dot">·</span>EnGenie</span><small>知识库工作台</small></span>
+    </a>
+    <button type="button" class="icon-btn drawer-close" id="drawerClose" aria-label="关闭菜单"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <button type="button" class="icon-btn side-collapse" id="sideCollapse" aria-label="收起侧栏" aria-pressed="false" aria-controls="sidebar" data-tip="收起侧栏" aria-keyshortcuts="[">
+      <svg class="ic ic-collapse" aria-hidden="true"><use href="#i-panel-left-close"/></svg><svg class="ic ic-expand" aria-hidden="true"><use href="#i-panel-left-open"/></svg>
+    </button>
+  </div>
+  {% if user.is_authenticated %}
+  <button type="button" class="side-search" aria-label="搜索或跳转" data-cmdk-open aria-keyshortcuts="Control+K Meta+K">
+    <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>搜索或跳转…</span><kbd data-kbd-mod="K" aria-hidden="true">Ctrl K</kbd>
+  </button>
+  {% endif %}
   <nav id="nav" aria-label="主导航">
     <div class="nav-group" data-group="工作台">
       <div class="nav-label">工作台</div>
-      {% if user.is_authenticated %}<a class="nav-item" href="{{ APP_BASE_PATH }}/kb/manage/" data-tone="blue" data-nav-also="/kb/doc/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 15.5v-5M9.8 12.6 12 10.4l2.2 2.2"/></svg><span>知识库中心</span></a>
-      <a class="nav-item" href="{% url 'kb:feeds' %}" data-tone="teal"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9"/></svg><span>自主数据引擎</span></a>{% endif %}
-      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/search/" data-tone="cyan" data-nav-also="/kb/assets/"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>综合搜索</span></a>
-      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/graph/" data-tone="violet"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.4 7.6 15.6 6.4M7.2 9.2l3.6 6.6M16.9 8.3l-3.7 7.5"/></svg><span>知识图谱</span></a>
-      <button type="button" class="nav-item rag-chat-nav" data-tone="indigo" data-rag-chat-open>{% include 'kb/_assistant_avatar.html' with avatar_class='ni' %}<span>EnGenie</span></button>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/" data-tone="slate" data-nav-home aria-label="首页"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .7-1.5l7-6a2 2 0 0 1 2.6 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>首页</span></a>
+      {% if user.is_authenticated %}<a class="nav-item" href="{{ APP_BASE_PATH }}/kb/manage/" data-tone="blue" data-nav-also="/kb/doc/" aria-label="知识库中心"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 15.5v-5M9.8 12.6 12 10.4l2.2 2.2"/></svg><span>知识库中心</span></a>
+      <a class="nav-item" href="{% url 'kb:feeds' %}" data-tone="teal" aria-label="自主数据引擎"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9"/></svg><span>自主数据引擎</span></a>{% endif %}
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/search/" data-tone="cyan" data-nav-also="/kb/assets/" aria-label="综合搜索"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span>综合搜索</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/graph/" data-tone="violet" aria-label="知识图谱"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.4 7.6 15.6 6.4M7.2 9.2l3.6 6.6M16.9 8.3l-3.7 7.5"/></svg><span>知识图谱</span></a>
+      <a href="{% url 'kb:ask' %}" data-rag-chat-page class="nav-item rag-chat-nav" data-tone="indigo" data-rag-chat-open aria-label="EnGenie">{% include 'kb/_assistant_avatar.html' with avatar_class='ni' %}<span>EnGenie</span></a>
     </div>
     <div class="nav-group" data-group="运营">
       <div class="nav-label">运营</div>
-      <a class="nav-item" href="{{ APP_BASE_PATH }}/dashboard/" data-tone="green"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></svg><span>运行日志</span></a>
-      {% if user_is_staff or user_is_manager %}<a class="nav-item" href="{{ APP_BASE_PATH }}/accounts/users/" data-tone="amber"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3.5 3.5 0 0 1 0 7M21 20c0-2.5-1.5-4.6-3.7-5.5"/></svg><span>用户管理</span></a>{% endif %}
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/dashboard/" data-tone="green" aria-label="运行日志"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></svg><span>运行日志</span></a>
+      {% if user_is_staff or user_is_manager %}<a class="nav-item" href="{{ APP_BASE_PATH }}/accounts/users/" data-tone="amber" aria-label="用户管理"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3.5 3.5 0 0 1 0 7M21 20c0-2.5-1.5-4.6-3.7-5.5"/></svg><span>用户管理</span></a>{% endif %}
     </div>
     {% if user_is_staff %}
     <div class="nav-group" data-group="系统">
       <div class="nav-label">系统</div>
-      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/settings/" data-tone="indigo"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>站点配置</span></a>
-      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/eval/" data-tone="teal"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg><span>检索评估</span></a>
-      <a class="nav-item" href="{{ APP_BASE_PATH }}/admin/" data-tone="rose"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.6c0 4.2-2.9 7.6-7 8.9-4.1-1.3-7-4.7-7-8.9V6z"/></svg><span>后台管理</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/settings/" data-tone="slate" aria-label="站点配置"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>站点配置</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/kb/eval/" data-tone="pink" aria-label="检索评估"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg><span>检索评估</span></a>
+      <a class="nav-item" href="{{ APP_BASE_PATH }}/admin/" data-tone="rose" aria-label="后台管理"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 19 6v5.6c0 4.2-2.9 7.6-7 8.9-4.1-1.3-7-4.7-7-8.9V6z"/></svg><span>后台管理</span></a>
     </div>
     {% endif %}
   </nav>
   <div class="side-foot">
-    {% if user.is_authenticated %}
-    <a class="side-user" href="{% url 'accounts:profile' %}" title="个人信息">
-      {% firstof user.get_full_name user.username as side_who %}<span class="side-ava" aria-hidden="true" translate="no">{{ side_who|first|upper }}</span>
-      <span class="side-who"><b translate="no">{{ side_who }}</b><small{% if user_departments|length > 1 %} title='{{ user_departments|join:"、" }}'{% endif %}>{{ user_department_label|default:"已登录" }}</small></span>
-    </a>
-    {% else %}
-    <a class="side-user" href="{{ APP_BASE_PATH }}/accounts/login/"><span class="side-ava" aria-hidden="true">?</span><span class="side-who"><b>登录</b><small>访问知识库</small></span></a>
-    {% endif %}
     <div class="side-tools">
-      <button class="theme-btn" id="themeBtn" type="button" aria-label="切换亮暗主题" title="切换亮暗主题">
+      <button class="theme-btn" id="themeBtn" type="button" aria-label="切换亮暗主题" data-tip="切换亮暗主题">
         <svg class="ico-sun" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M15.7 4.3l-1.4 1.4M5.7 14.3l-1.4 1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="10" cy="10" r="3.4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
         <svg class="ico-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 12.4A7 7 0 0 1 7.6 3.5a7 7 0 1 0 8.9 8.9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
       </button>
       <button class="language-btn" type="button" data-language-toggle translate="no" aria-label="切换到英文" title="切换到英文"><span data-language="en">EN</span><span aria-hidden="true">/</span><span data-language="zh-hans" class="language-current">CN</span></button>
-      {% if user.is_authenticated %}<form class="logout-form" method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button type="submit" class="side-icon-btn" aria-label="退出登录" title="退出登录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h3.5A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5H14M10 16l-4-4 4-4M6 12h10"/></svg></button></form>{% endif %}
+      {% if user.is_authenticated %}<span class="sp"></span><button type="button" class="side-icon-btn" data-shortcuts-open aria-label="键盘快捷键" data-tip="键盘快捷键" aria-keyshortcuts="?"><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg></button>{% endif %}
+    </div>
+    <div class="side-account">
+      {% if user.is_authenticated %}
+      {% firstof user.get_full_name user.username as side_who %}
+      <a class="side-user" aria-label="个人信息" href="{% url 'accounts:profile' %}" title="个人信息">
+        <span class="side-ava" aria-hidden="true" translate="no">{{ side_who|first|upper }}</span>
+        <span class="side-who"><b translate="no">{{ side_who }}</b><small{% if user_departments|length > 1 %} title='{{ user_departments|join:"、" }}'{% endif %}>{{ user_department_label|default:"已登录" }}</small></span>
+      </a>
+      <button type="button" class="side-icon-btn side-more" id="userMenuBtn" popovertarget="userMenu" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu" aria-label="账号与设置" data-tip="账号与设置">
+        <svg class="ic" aria-hidden="true"><use href="#i-chevrons-up-down"/></svg>
+      </button>
+      <div class="fos-menu" id="userMenu" popover>
+        <div class="fos-menu-head">
+          <span class="side-ava" aria-hidden="true" translate="no">{{ side_who|first|upper }}</span>
+          <div><b translate="no">{{ side_who }}</b><small>{{ user_department_label|default:"已登录" }}</small></div>
+        </div>
+        <div focusgroup="menu nomemory" aria-label="账号与设置">
+          <a href="{% url 'accounts:profile' %}"><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg>个人信息</a>
+          <a href="{% url 'accounts:services' %}"><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg>个人 AI 服务</a>
+          <a href="{% url 'accounts:memory' %}"><svg class="ic" aria-hidden="true"><use href="#i-brain"/></svg>我的记忆</a>
+          {% if not MYID_DOOR %}<button type="button" class="pw-open"><svg class="ic" aria-hidden="true"><use href="#i-key-round"/></svg>修改密码</button>{% endif %}
+          <hr>
+          <button type="button" data-language-toggle><svg class="ic" aria-hidden="true"><use href="#i-languages"/></svg>切换界面语言</button>
+          <button type="button" data-theme-toggle><svg class="ic" aria-hidden="true"><use href="#i-moon"/></svg>切换亮暗主题</button>
+          <button type="button" data-shortcuts-open><svg class="ic" aria-hidden="true"><use href="#i-keyboard"/></svg>键盘快捷键<kbd class="hint" aria-hidden="true">?</kbd></button>
+          <hr>
+          <button type="submit" form="logoutForm" class="is-danger"><svg class="ic" aria-hidden="true"><use href="#i-log-out"/></svg>退出登录</button>
+        </div>
+      </div>
+      <form id="logoutForm" class="logout-form" method="post" action="{% url 'accounts:logout' %}" hidden>{% csrf_token %}</form>
+      {% else %}
+      <a class="side-user" href="{{ APP_BASE_PATH }}/accounts/login/" aria-label="登录"><span class="side-ava" aria-hidden="true">?</span><span class="side-who"><b>登录</b><small>访问知识库</small></span></a>
+      {% endif %}
     </div>
   </div>
 </aside>
 <div class="fos-scrim" id="navScrim" hidden></div>
 <header class="fos-topbar">
   <button class="fos-nav-toggle" id="navToggle" aria-label="菜单" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-  <a class="brand" href="{{ APP_BASE_PATH }}/" translate="no"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="30" height="30" alt="" aria-hidden="true">SHDR<span class="dot">·</span>EnGenie</a>
+  <a class="brand" href="{{ APP_BASE_PATH }}/" translate="no"><img class="brand-mark" src="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" width="28" height="28" alt="" aria-hidden="true">SHDR<span class="dot">·</span>EnGenie</a>
+  <span class="sp"></span>
+  {% if user.is_authenticated %}<button type="button" class="icon-btn" data-cmdk-open aria-label="搜索或跳转"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button>{% endif %}
 </header>
 {% endif %}
-<div class="fos-container">
-  {% block content %}{% endblock %}
-</div>
-{% block scripts %}{% endblock %}
 <div id="toastHost" aria-live="polite"></div>
 {# Django messages → toast（escapejs 保证 </script> 等无法逃逸 JSON 字符串） #}
 <script id="dj-msgs" type="application/json">[{% for m in messages %}{"text":"{{ m|escapejs }}","tag":"{{ m.tags|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
 <script>
 /* 全局 Toast：fosToast(text, type, opts)
-   type: ok | err | warn | info；opts.sticky=true 时不自动消失（点击关闭） */
+   type: ok | err | warn | info；opts.sticky=true 时不自动消失（点击关闭）。
+   指针停留时暂停倒计时，移开后按剩余时间继续。 */
 window.fosToast = function(text, type, opts){
   type = type || 'ok'; opts = opts || {};
   var host = document.getElementById('toastHost');
   if (!host) return;
   var t = document.createElement('div');
   t.className = 'toast toast-' + type + (opts.sticky ? ' sticky' : '');
+  if (type === 'err') t.setAttribute('role', 'alert');
   t.textContent = text;
+  if (opts.sticky) {
+    var dismiss = document.createElement('button');
+    dismiss.type='button'; dismiss.className='toast-dismiss'; dismiss.setAttribute('aria-label','关闭'); dismiss.textContent='×'; t.appendChild(dismiss);
+  }
   host.appendChild(t);
   requestAnimationFrame(function(){ t.classList.add('show'); });
-  var kill = function(){ t.classList.remove('show'); setTimeout(function(){ t.remove(); }, 300); };
+  var kill = function(){ clearTimeout(timer); t.classList.remove('show'); setTimeout(function(){ t.remove(); }, 300); };
   t.addEventListener('click', kill);
-  if (!opts.sticky) setTimeout(kill, type === 'warn' ? 8000 : 4000);
+  if (opts.sticky) return;
+  var left = type === 'warn' ? 8000 : 4000, started = Date.now(), timer = setTimeout(kill, left);
+  t.addEventListener('pointerenter', function(){ clearTimeout(timer); left -= Date.now() - started; });
+  t.addEventListener('pointerleave', function(){ started = Date.now(); timer = setTimeout(kill, Math.max(left, 1200)); });
 };
+</script>
+<main class="fos-container" id="pageContent" tabindex="-1">
+  {% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+<script>
 (function(){
   var raw = document.getElementById('dj-msgs');
   if (!raw) return;
@@ -159,7 +210,6 @@ window.fosToast = function(text, type, opts){
     ok.type = 'submit'; ok.className = 'btn ' + (danger ? 'danger' : 'primary');
     ok.textContent = esc(confirmText || '确定');
     ok.value = 'ok';  // method=dialog：按钮 value 即 dialog.returnValue，缺了会恒为“取消”
-    ok.style.marginLeft = '8px';
     row.appendChild(cancel); row.appendChild(ok);
     form.appendChild(row);
     cancel.addEventListener('click', function(){ d.close('cancel'); });
@@ -178,7 +228,7 @@ window.fosToast = function(text, type, opts){
       actionRow(d, opts.confirmText, opts.danger !== false);  // 默认危险样式（红）
       d.addEventListener('close', function(){
         resolve(d.returnValue === 'ok');  // method=dialog：点提交按钮 value=ok
-        d.remove();
+        setTimeout(function(){ d.remove(); }, 260);
       });
       d.showModal();
     });
@@ -203,6 +253,8 @@ window.fosToast = function(text, type, opts){
         input = document.createElement('input');
         input.type = 'text';
       }
+      input.id = 'fosPrompt' + Date.now();
+      label.htmlFor = input.id;
       input.value = esc(opts.value || '');
       if (opts.placeholder) input.placeholder = opts.placeholder;
       field.appendChild(label); field.appendChild(input);
@@ -221,7 +273,7 @@ window.fosToast = function(text, type, opts){
         resolve(input.value);
       });
       d.addEventListener('close', function(){
-        d.remove();
+        setTimeout(function(){ d.remove(); }, 260);
         if (!settled) resolve(null);  // 取消 / Esc / 遮罩
       });
       d.showModal();
@@ -251,80 +303,49 @@ window.fosToast = function(text, type, opts){
 })();
 </script>
 <script>
-// 窄屏侧栏抽屉
-(function(){
-  var t=document.getElementById('navToggle'),s=document.getElementById('navScrim');if(!t)return;
-  function set(o){document.body.classList.toggle('nav-open',o);t.setAttribute('aria-expanded',o?'true':'false');if(s)s.hidden=!o;}
-  t.addEventListener('click',function(){set(!document.body.classList.contains('nav-open'));});
-  if(s)s.addEventListener('click',function(){set(false);});
-  document.addEventListener('keydown',function(e){if(e.key==='Escape')set(false);});
-  document.querySelectorAll('#nav .nav-item').forEach(function(a){a.addEventListener('click',function(){set(false);});});
-})();
-// 当前页导航高亮：按最长路径前缀匹配 href 与 data-nav-also
+// 当前页导航高亮：按最长路径前缀匹配 href 与 data-nav-also；首页只精确匹配
 (function(){
   var base=window.APP_BASE||'';   // /uc<NN>/ 部署下剥前缀再比对
-  var path=location.pathname.slice(base.length),best=null,bestLen=0;
+  var path=location.pathname.slice(base.length)||'/',best=null,bestLen=0;
   document.querySelectorAll('#nav a[href]').forEach(function(a){
     var href=a.getAttribute('href');
     var prefixes=[base && href.startsWith(base+'/') ? href.slice(base.length) : href].concat((a.dataset.navAlso||'').split(' ').filter(Boolean));
-    prefixes.forEach(function(p){if(p!=='/'&&path.indexOf(p)===0&&p.length>bestLen){best=a;bestLen=p.length;}});
+    prefixes.forEach(function(p){
+      var hit=p==='/'?path==='/':path.indexOf(p)===0;
+      if(hit&&p.length>bestLen){best=a;bestLen=p.length;}
+    });
   });
   if(best){best.classList.add('active');best.setAttribute('aria-current','page');}
   var main=document.querySelector('.fos-container .page-head .page-head-main');
-  if(best&&main&&!main.querySelector('.page-back')){
-    var g=best.closest('.nav-group'),eb=document.createElement('div');
-    eb.className='page-eyebrow';
-    eb.textContent=(g?g.dataset.group+' / ':'')+best.textContent.trim();
-    main.insertBefore(eb,main.firstChild);
-  }
   // 页头徽章：复用当前导航项的图标与色相（无匹配时用品牌标记）
   var head=main&&main.parentElement;
   if(head&&!head.querySelector(':scope>.page-emblem')){
     var src=best&&best.querySelector('.ni')||document.querySelector('.side-logo .brand-mark');
     if(src){
-      var em=document.createElement('span'),orbit=document.createElement('i'),tile=document.createElement('span'),ico=src.cloneNode(true);
+      var em=document.createElement('span'),tile=document.createElement('span'),ico=src.cloneNode(true);
       em.className='page-emblem';em.setAttribute('aria-hidden','true');
-      orbit.className='pe-orbit';tile.className='pe-tile';
+      tile.className='pe-tile';
       if(ico.classList.contains('ni'))ico.removeAttribute('class');
-      tile.appendChild(ico);em.appendChild(orbit);em.appendChild(tile);
+      tile.appendChild(ico);em.appendChild(tile);
       head.insertBefore(em,head.firstChild);
-      head.dataset.tone=(best&&best.dataset.tone)||'blue';
+      if(!head.dataset.tone)head.dataset.tone=(best&&best.dataset.tone)||'blue';
     }
   }
 })();
-// theme toggle（亮暗互切，localStorage 持久化）
-(function(){
-  var b=document.getElementById('themeBtn');if(!b)return;
-  b.addEventListener('click',function(){
-    var root=document.documentElement,cur=root.dataset.theme==='dark'?'light':'dark';
-    function apply(){root.dataset.theme=cur;try{localStorage.setItem('fos-theme',cur);}catch(e){}}
-    if(!document.startViewTransition||matchMedia('(prefers-reduced-motion: reduce)').matches){apply();return;}
-    // 从按钮位置圆形展开新主题
-    var r=b.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,
-        R=Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y));
-    root.classList.add('fx-theme-vt');
-    var vt=document.startViewTransition(apply);
-    vt.ready.then(function(){
-      root.animate({clipPath:['circle(0px at '+x+'px '+y+'px)','circle('+R+'px at '+x+'px '+y+'px)']},
-        {duration:620,easing:'cubic-bezier(.4,0,.2,1)',pseudoElement:'::view-transition-new(root)'});
-    }).catch(function(){});
-    vt.finished.finally(function(){root.classList.remove('fx-theme-vt');});
-  });
-})();
 </script>
 {% if user.is_authenticated and not MYID_DOOR %}
-{# 自助改密弹窗：个人信息页与用户管理页「改密」按钮共用 #}
-<dialog id="pwdDialog" class="fos-dialog">
+{# 自助改密弹窗：个人信息页、用户管理页与账号菜单的「修改密码」共用 #}
+<dialog id="pwdDialog" class="fos-dialog" aria-labelledby="pwdTitle">
   <form id="pwdForm">
     {% csrf_token %}
-    <div class="dialog-title">修改密码</div>
-    <div class="field"><label>当前密码</label>
-      <input type="password" name="old_password" autocomplete="current-password" required></div>
-    <div class="field"><label>新密码（至少 6 位）</label>
-      <input type="password" name="new_password1" autocomplete="new-password" minlength="6" required></div>
-    <div class="field"><label>确认新密码</label>
-      <input type="password" name="new_password2" autocomplete="new-password" minlength="6" required></div>
-    <div class="dialog-err" id="pwdErr" hidden></div>
+    <div class="dialog-title" id="pwdTitle">修改密码</div>
+    <div class="field"><label for="pwdOld">当前密码</label>
+      <input id="pwdOld" type="password" name="old_password" autocomplete="current-password" required></div>
+    <div class="field"><label for="pwdNew1">新密码（至少 6 位）</label>
+      <input id="pwdNew1" type="password" name="new_password1" autocomplete="new-password" minlength="6" required></div>
+    <div class="field"><label for="pwdNew2">确认新密码</label>
+      <input id="pwdNew2" type="password" name="new_password2" autocomplete="new-password" minlength="6" required></div>
+    <div class="dialog-err" id="pwdErr" role="alert" hidden></div>
     <div class="dialog-actions">
       <button type="button" class="btn outline" id="pwdCancel">取消</button>
       <button type="submit" class="btn primary" id="pwdSubmit">保存修改</button>
@@ -349,6 +370,7 @@ document.addEventListener('click', function(e){
   var d = document.getElementById('pwdDialog');
   if (!d) return;
   document.getElementById('pwdCancel').addEventListener('click', function(){ d.close(); });
+  d.addEventListener('click', function(e){ if (e.target === d) d.close(); });
   document.getElementById('pwdForm').addEventListener('submit', async function(e){
     e.preventDefault();
     var err = document.getElementById('pwdErr');

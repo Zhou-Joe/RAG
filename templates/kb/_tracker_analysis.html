@@ -1,5 +1,5 @@
 {% load static %}
-<link rel="stylesheet" href="{% static 'css/tracker_analysis.css' %}?v=20261113-hover">
+<link rel="stylesheet" href="{% static 'css/tracker_analysis.css' %}?v=20261201">
 <section class="ta-panel" id="trackerAnalysis" data-url="{% url 'kb:tracker_analysis' kb.slug %}" aria-labelledby="taHeading">
   <header class="ta-header">
     <div><span class="ta-kicker">业务数据 · 趋势洞察</span><h2 id="taHeading">采集参数分析</h2>
@@ -26,7 +26,7 @@
     <div class="ta-chart-head"><div><h3 id="taChartTitle">参数趋势</h3><p id="taChartHint"></p></div>
       <div class="ta-view-controls">
         <label class="ta-metric" for="taMetric">统计指标<select id="taMetric"><option value="avg">均值</option><option value="latest">期末有效值</option><option value="sum">合计</option><option value="min">最低值</option><option value="max">最高值</option></select></label>
-        <div class="ta-view-switch" role="group" aria-label="分析视图">
+        <div class="ta-view-switch fos-segmented" role="group" aria-label="分析视图">
           <button type="button" data-ta-view="table" aria-pressed="true" aria-controls="taTableWrap"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M2 6h12M2 10h12M7 2v12"/></svg>表格</button>
           <button type="button" data-ta-view="chart" aria-pressed="false" aria-controls="taChartWrap"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2v12h12M4 10l3-4 3 2 4-5"/></svg>图表</button>
         </div>

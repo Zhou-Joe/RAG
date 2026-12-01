@@ -53,7 +53,7 @@
 #trackerConfiguration>summary{width:fit-content;cursor:pointer;color:var(--brand);font-weight:600}
 #trackerConfiguration[open]>summary{margin-bottom:8px}
 /* 表格布局：fixed 列宽 + 省略号单元格，首列与表头冻结，横向滚动 */
-.trk-table-wrap{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-sm);
+.trk-table-wrap{min-width:0;max-width:100%;overscroll-behavior-x:contain;background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-sm);
   overflow:auto;max-height:calc(100vh - 240px);min-height:120px}
 /* 分页条：与表格同宽、轻量样式，不抢内容视线 */
 .trk-pager{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:10px;font-size:12px}

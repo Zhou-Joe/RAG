@@ -23,6 +23,7 @@ function setup({confirm = true, response, failure, language = 'en'} = {}) {
       createElement() { return {}; }, querySelectorAll() { return list.children.filter(item => item.dataset); },
     },
     window:{
+      fosToast(message, severity) { assert.equal(severity, 'err'); calls.errors.push(message); },
       FOSI18n:{t(text) { return language === 'en' ? catalog[text] || text : text; }},
       location:{href:'https://engenie.test/kb/ask/?embed=1&conv=saved-chat'},
       history:{replaceState(_state, _title, url) { calls.urls.push(String(url)); }},
@@ -38,7 +39,6 @@ function setup({confirm = true, response, failure, language = 'en'} = {}) {
     newConversation() { assert.equal(scope.clearingChatHistory, false); calls.fresh++; scope.currentThreadId='new-chat'; scope.busy=false; scope.sendBtn.disabled=false; },
     restoreConversation(thread) { calls.restored.push(thread); scope.busy=false; scope.sendBtn.disabled=false; },
     closeDrawer() { calls.closed++; }, input:{focus() { calls.focused++; }},
-    alert(message) { calls.errors.push(message); },
   };
   scope.window.location.origin = 'https://engenie.test';
   scope.window.parent = scope.window;

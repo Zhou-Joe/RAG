@@ -1,12 +1,17 @@
 {% extends "kb/_base.html" %}{% load static %}
-{% block title %}{% if editing_tracker %}{{ editing_tracker.kb.name }} · 投递计划{% else %}EnGenie · 自动更新 · SHDR RAG{% endif %}{% endblock %}
+{% block title %}{% if editing_tracker %}{{ editing_tracker.kb.name }} · 投递计划{% else %}自动任务 · EnGenie{% endif %}{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'css/feeds.css' %}?v=5-digest-delivery">
+<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=unified-2">
+{% endblock %}
 {% block content %}
 <div id="connectorPage" {% if editing_tracker %}data-tracker-plan="{{ tracker_plan_id }}" data-activity-url="{% url 'kb:tracker_delivery_activity' editing_tracker.kb.slug tracker_plan_id %}" data-create-url="{% url 'kb:tracker_delivery_action' editing_tracker.kb.slug tracker_plan_id %}" {% if tracker_thread %}data-thread-url="{% url 'kb:connector_thread' tracker_thread.pk %}"{% endif %}{% else %}data-create-url="{% url 'kb:connector_create' %}"{% endif %} data-resume-url="{% url 'kb:connector_resume' %}" data-clear-context-url="{% url 'kb:connector_clear_context' %}" data-feed-id="{{ editing_feed.pk|default:'' }}" data-test-auth-url="{% url 'kb:connector_test_auth' %}" data-forget-url="{% url 'kb:connector_forget' %}">
-  <header class="cx-header">
+  <header class="page-head cx-header" data-tone="teal">
     {% if editing_tracker %}
-    <div class="cx-heading"><a class="page-back" href="{% url 'kb:manage_detail' editing_tracker.kb.slug %}" translate="no">{{ editing_tracker.kb.name }}</a><h1>投递计划</h1></div>
-    {% else %}<div class="cx-heading"><a class="page-back" href="{% url 'kb:feeds' %}">自主数据引擎</a><h1>EnGenie · {% if editing_feed %}{{ editing_feed.kb.name }}{% else %}自动任务{% endif %}</h1><p>{% if editing_feed %}对话随此任务保存。告诉 EnGenie 想调整什么，查看新样例并确认后更新任务。{% else %}告诉我数据在哪，剩下的我们一起完成。{% endif %}</p></div>{% endif %}
-    <div class="cx-header-actions">
+    <div class="page-head-main cx-heading"><a class="page-back" href="{% url 'kb:manage_detail' editing_tracker.kb.slug %}" translate="no">{{ editing_tracker.kb.name }}</a><h1>投递计划</h1></div>
+    {% else %}<div class="page-head-main cx-heading"><a class="page-back" href="{% url 'kb:feeds' %}">自主数据引擎</a><h1>EnGenie · {% if editing_feed %}{{ editing_feed.kb.name }}{% else %}自动任务{% endif %}</h1><p class="page-desc">{% if editing_feed %}对话随此任务保存。告诉 EnGenie 想调整什么，查看新样例并确认后更新任务。{% else %}告诉我数据在哪，剩下的我们一起完成。{% endif %}</p></div>{% endif %}
+    <div class="page-actions cx-header-actions">
+      <a href="{% url 'kb:ask' %}" class="btn ghost cx-assistant-open" data-rag-chat-open><svg class="ic" aria-hidden="true"><use href="#i-message-square-text"/></svg>知识问答</a>
       {% if editing_tracker %}
       <select id="trackerPlanSelect" aria-label="选择投递计划"><option value="" {% if not tracker_plan %}selected{% endif %}>新建投递计划</option>{% for plan in tracker_plans %}<option value="{{ plan.pk }}" {% if tracker_plan.pk == plan.pk %}selected{% endif %}{% if plan.spec.title %} translate="no"{% endif %}>{{ plan.spec.title|default:"投递草稿" }}</option>{% endfor %}</select>
       <button type="button" id="trackerDeliveryToggle" class="btn outline" data-action="{% if tracker_state.enabled %}pause{% else %}resume{% endif %}"{% if not tracker_state.has_report or tracker_state.schedule.mode == 'manual' %} hidden{% endif %}>{% if tracker_state.enabled %}暂停投递{% else %}恢复投递{% endif %}</button>
@@ -56,7 +61,7 @@
       </div>
     </div>
     <div class="cx-composer">
-      <fieldset id="reportMode" class="cx-report-mode" {% if not can_choose_digest %}hidden{% endif %}
+      <fieldset id="reportMode" class="fos-segmented cx-report-mode" {% if not can_choose_digest %}hidden{% endif %}
                 {% if editing_feed and not can_choose_digest %}data-readonly-feed="{{ editing_feed.pk }}"{% endif %}>
         <legend class="cx-sr-only">报告处理方式</legend>
         <label><input type="radio" name="reportMode" value="auto" checked><span>自动</span></label>
@@ -72,7 +77,5 @@
     </div>
   </section>
 </div>
-<link rel="stylesheet" href="{% static 'css/feeds.css' %}?v=5-digest-delivery">
-<link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=digest-choice-1">
 {% endblock %}
 {% block scripts %}<script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script src="{% static 'js/tool_disclosure.js' %}?v=4-record-time" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if editing_tracker %}<script src="{% static 'js/feed_report_controls.js' %}?v=tracker-schedule" defer></script><script src="{% static 'js/tracker_delivery.js' %}?v=3-digest-status" defer></script>{% endif %}<script src="{% static 'js/connector_reports.js' %}?v=13-run-history" defer></script><script src="{% static 'js/connector.js' %}?v=digest-choice-1" defer></script>{% endblock %}

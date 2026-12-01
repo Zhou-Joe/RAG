@@ -73,7 +73,7 @@ export class BubbleCanvas {
     window.addEventListener('blur',()=>{this.touches.clear();this.pinch=null;this.suppressTouch=false;this.cancelGesture();});
     this.intersection=new IntersectionObserver(entries=>{this.onScreen=entries[0].isIntersecting;if(this.onScreen)this.startMotion();else this.stopMotion();});this.intersection.observe(this.host);
     document.addEventListener('visibilitychange',()=>{if(document.hidden)this.stopMotion();else this.startMotion();});
-    document.addEventListener('fos:languagechange',()=>{this.renderLegend();this.scheduleLabels();});
+    document.addEventListener('fos:languagechange',()=>{this.localizeDescriptions();this.renderLegend();this.scheduleLabels();});
     window.addEventListener('pagehide',()=>{this.cancelGesture();this.stopMotion();this.observer.disconnect();this.intersection.disconnect();});
   }
 
@@ -122,12 +122,11 @@ export class BubbleCanvas {
       bubble.style.width=size+'px';bubble.style.height=size+'px';
       if(settling.has(item.slug)){bubble.classList.add('is-settling');setTimeout(()=>bubble.classList.remove('is-settling'),1800);}
       const body=node('button','kl-bubble-body');body.type='button';body.dataset.kbBody=item.slug;
-      const count=Math.max(0,Number(item.category==='business' ? item.record_count : item.document_count)||0),volume=new Intl.NumberFormat(globalThis.FOSI18n?.locale || 'zh-CN').format(count)+(item.category==='business' ? ' 条记录' : ' 份文档');
-      body.title=item.name+' · '+volume;body.setAttribute('aria-label',`选择知识库：${item.name}，${volume}`);body.setAttribute('aria-pressed','false');
+      body.setAttribute('aria-pressed','false');
       const icon=svg('svg',{viewBox:'0 0 24 24','aria-hidden':'true'});
       icon.append(svg('path',{d:item.category==='business' ? 'M4 4h16v16H4zM4 9h16M4 14h16M10 4v16' : 'M4 5c3-1 5-1 8 1 3-2 5-2 8-1v14c-3-1-5-1-8 1-3-2-5-2-8-1zM12 6v14'}));
       const name=node('span','kl-bubble-name',item.name);name.translate=false;
-      body.append(icon,name,node('span','kl-bubble-count',volume));
+      body.append(icon,name,node('span','kl-bubble-count'));
       const hover = () => {if(!this.gesture){this.hoverNode=item.slug;this.emphasize();}};
       body.addEventListener('pointerenter',event=>{if(event.pointerType==='mouse')hover();});
       body.addEventListener('pointerleave',()=>{if(this.hoverNode===item.slug){this.hoverNode=null;this.emphasize();}});
@@ -152,21 +151,20 @@ export class BubbleCanvas {
     for(const link of links) {
       if(!this.map.has(link.left)||!this.map.has(link.right))continue;
       const type=this.types[link.kind];
-      const names=[this.map.get(link.left).name,type.label,this.map.get(link.right).name].join(' ');
-      const group=svg('g',{class:`kl-edge${newLinks.includes(link) ? ' is-new' : ''}`,tabindex:'0',role:'button','data-edge':link.id,'data-kind':link.kind,'aria-label':names});
+      const group=svg('g',{class:`kl-edge${newLinks.includes(link) ? ' is-new' : ''}`,tabindex:'0',role:'button','data-edge':link.id,'data-kind':link.kind});
       if(newLinks.includes(link))setTimeout(()=>group.classList.remove('is-new'),1800);
       const line=svg('path',{class:'kl-edge-line','vector-effect':'non-scaling-stroke'}),hit=svg('path',{class:'kl-edge-hit','vector-effect':'non-scaling-stroke'});
       const glow=svg('path',{class:'kl-edge-glow','vector-effect':'non-scaling-stroke'});
       if(type.directed)line.setAttribute('marker-end','url(#klArrow-'+link.kind+')');
-      group.append(svg('title',{},[names,link.summary].filter(Boolean).join('\n')),glow,line,hit);
+      group.append(svg('title',{'data-i18n-ignore':''}),glow,line,hit);
       const caption=svg('g',{class:'kl-edge-label','aria-hidden':'true',hidden:''});
       const badge=svg('rect',{y:-9.5,height:19,rx:7});
       const text=svg('text',{'text-anchor':'middle',y:3.5},type.label);
       caption.append(badge,text);group.append(caption);
-      const toolbar=node('div','kl-wire-toolbar');toolbar.hidden=true;toolbar.dataset.wireToolbar=link.id;toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label',`${names} 的关联操作`);
-      const edit=node('button','kl-wire-edit');edit.type='button';edit.dataset.linkEdit=link.id;edit.title='编辑关联备注';edit.setAttribute('aria-label',`编辑「${names}」的关联备注`);
+      const toolbar=node('div','kl-wire-toolbar');toolbar.hidden=true;toolbar.dataset.wireToolbar=link.id;toolbar.setAttribute('role','group');
+      const edit=node('button','kl-wire-edit');edit.type='button';edit.dataset.linkEdit=link.id;edit.title='编辑关联备注';
       const pen=svg('svg',{viewBox:'0 0 20 20','aria-hidden':'true'});pen.append(svg('path',{d:'M12.5 3.5l4 4M4 12l9-9 4 4-9 9-5 1z'}));edit.append(pen);
-      const remove=node('button','kl-wire-delete');remove.type='button';remove.dataset.linkDelete=link.id;remove.title='删除这条关联';remove.setAttribute('aria-label',`删除「${names}」的关联`);
+      const remove=node('button','kl-wire-delete');remove.type='button';remove.dataset.linkDelete=link.id;remove.title='删除这条关联';
       const trash=svg('svg',{viewBox:'0 0 20 20','aria-hidden':'true'});trash.append(svg('path',{d:'M3.5 5h13M7 5V3h6v2M5 5l1 12h8l1-12M8 8v6M12 8v6'}));remove.append(trash);
       if(link.can_edit){toolbar.append(edit,remove);this.wireControls.append(toolbar);this.toolbars.set(link.id,toolbar);}
       const inspect=()=>{this.selectEdge(link.id);this.onInspect(link.id);};
@@ -192,7 +190,7 @@ export class BubbleCanvas {
     });
     const singles=components.filter(group=>group.length===1).flat();
     if(singles.length){const chip=node('button','',`未关联 · ${singles.length}`);chip.type='button';chip.setAttribute('aria-pressed','false');chip.addEventListener('click',()=>this.focusGroup(chip,singles));this.chips.append(chip);}
-    this.minimap.setData(nodes,links);this.renderLegend();this.syncMinimap();this.emphasize();
+    this.localizeDescriptions();this.minimap.setData(nodes,links);this.renderLegend();this.syncMinimap();this.emphasize();
     document.getElementById('klMapEmpty').hidden=nodes.length>0;
     for(const id of ['klZoomIn','klZoomOut','klFit','klArrange','klMapToggle'])document.getElementById(id).disabled=!nodes.length;
     this.draw();this.startMotion();this.selection.hidden=true;
@@ -324,6 +322,29 @@ export class BubbleCanvas {
     for(const [id,p] of placeEdgeLabels(candidates,obstacles,viewport)){
       const label=this.edgeElements.get(id).caption;
       label.removeAttribute('hidden');label.setAttribute('transform',`translate(${(p.x-x)/zoom} ${(p.y-y)/zoom}) scale(${1/zoom})`);
+    }
+  }
+  localizeDescriptions() {
+    const t=source=>globalThis.FOSI18n?.t(source)||source;
+    const formatter=new Intl.NumberFormat(globalThis.FOSI18n?.locale || 'zh-CN');
+    for(const [slug,bubble] of this.elements){
+      const item=this.map.get(slug),business=item.category==='business';
+      const count=formatter.format(Math.max(0,Number(business ? item.record_count : item.document_count)||0));
+      const volume=count+(business ? ' 条记录' : ' 份文档'),body=bubble.querySelector('.kl-bubble-body');
+      bubble.querySelector('.kl-bubble-count').textContent=t(volume);
+      body.title=item.name+' · '+t(volume);
+      body.setAttribute('aria-label',t(`选择知识库：${item.name}，${volume}`));
+    }
+    for(const [id,{link,group}] of this.edgeElements){
+      const names=[this.map.get(link.left).name,t(this.types[link.kind].label),this.map.get(link.right).name].join(' ');
+      group.setAttribute('aria-label',names);
+      group.querySelector('title').textContent=[names,link.summary].filter(Boolean).join('\n');
+      const toolbar=this.toolbars.get(id);
+      if(toolbar){
+        toolbar.setAttribute('aria-label',t(`${names} 的关联操作`));
+        toolbar.querySelector('.kl-wire-edit').setAttribute('aria-label',t(`编辑「${names}」的关联备注`));
+        toolbar.querySelector('.kl-wire-delete').setAttribute('aria-label',t(`删除「${names}」的关联`));
+      }
     }
   }
   renderLegend() {

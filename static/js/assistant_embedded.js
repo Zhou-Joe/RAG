@@ -41,6 +41,10 @@
   else if(data.type==='rag-chat:mode')modal=data.modal===true;
   else if(data.type==='rag-chat:evidence-local'&&typeof data.chunkId==='string')localEvidence(data.chunkId,{chunks:data.chunks||[]});
   else if(data.type==='rag-chat:new')window.FosAsk.newConversation();
+  else if(data.type==='rag-chat:ask'&&typeof data.text==='string'){
+   const accepted=window.FosAsk.ask(data.text.slice(0,4000),{fresh:data.fresh===true});
+   post({type:'rag-chat:ask-result',accepted,text:data.text,source:data.source});
+  }
   else if(data.type==='rag-chat:thread'&&/^[\w-]{1,100}$/.test(data.thread))window.FosAsk.openConversation(data.thread);
   else if(data.type==='rag-chat:focus'){
    if(data.edge==='last')focusables().at(-1)?.focus();else input.focus();

@@ -73,4 +73,8 @@
       submit.disabled = back.disabled = byId('kbCreateCancel').disabled = false;
     }
   });
+  if (window.location?.hash === '#new') {
+    history.replaceState(null, '', location.pathname + location.search);
+    byId('openKbCreate').click();
+  }
 })();

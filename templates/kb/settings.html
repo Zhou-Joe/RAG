@@ -1,5 +1,5 @@
 {% extends "kb/_base.html" %}
-{% block title %}站点配置 · SHDR RAG{% endblock %}
+{% block title %}站点配置 · EnGenie{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
@@ -36,13 +36,13 @@
       <div class="cfg-left">
         <div class="cfg-cat">LLM 大模型</div>
         <div class="cfg-model">{{ eff.llm.model|default:"（未配置）" }}
-          <span class="cfg-sub">{{ eff.llm.base_url|default:"（无地址）" }} · 温度 {{ eff.llm.temperature }}{% if eff.llm.vision %} · 视觉{% endif %}{% if eff.llm.qa_enhance %} · 规划+核实{% endif %}</span></div>
+          <span class="cfg-sub"><span>{{ eff.llm.base_url|default:"（无地址）" }}</span> · <span>温度</span> {{ eff.llm.temperature }}{% if eff.llm.vision %} · <span>视觉</span>{% endif %}{% if eff.llm.qa_enhance %} · <span>规划+核实</span>{% endif %}</span></div>
         <form method="post" class="cfg-remote-control" style="margin-top:12px">
           {% csrf_token %}
           <input type="hidden" name="action" value="llm_remote_toggle">
           <input type="hidden" name="enabled" value="{% if eff.llm.remote_enabled %}0{% else %}1{% endif %}">
           <button type="submit" {% if eff.llm.all_remote_enabled %}disabled title="由页面顶部全部 API 总开关控制"{% endif %} class="btn sm {% if eff.llm.remote_enabled %}primary{% else %}outline{% endif %}" aria-pressed="{{ eff.llm.remote_enabled|yesno:'true,false' }}">
-            {% if eff.llm.all_remote_enabled %}由顶部总开关开启{% else %}远程／局域网 API：{% if eff.llm.remote_enabled %}已开启 · 点击关闭{% else %}已关闭 · 点击开启{% endif %}{% endif %}
+            {% if eff.llm.all_remote_enabled %}由顶部总开关开启{% else %}<span>远程／局域网 API：</span>{% if eff.llm.remote_enabled %}已开启 · 点击关闭{% else %}已关闭 · 点击开启{% endif %}{% endif %}
           </button>
           <div class="cfg-sub" style="margin-top:6px">点击即保存；支持 HTTP / HTTPS。开启后，问题、历史和检索资料会发送到上方配置的服务。地址、密钥与模型请点「编辑」。</div>
         </form>
@@ -68,7 +68,7 @@
       <div class="cfg-left">
         <div class="cfg-cat">向量模型 <span class="cfg-note">换模型后需重建索引</span></div>
         <div class="cfg-model">{{ eff.embedding.model|default:"（未配置）" }}
-          <span class="cfg-sub">{{ eff.embedding.base_url|default:"（无地址）" }}{% if eff.embedding.dimensions %} · {{ eff.embedding.dimensions }} 维{% endif %}</span></div>
+          <span class="cfg-sub"><span>{{ eff.embedding.base_url|default:"（无地址）" }}</span>{% if eff.embedding.dimensions %} · {{ eff.embedding.dimensions }} <span>维</span>{% endif %}</span></div>
       </div>
       <div class="cfg-right">
         <span class="cfg-preset-badge">{% if active.embedding %}配置：{{ active.embedding }}{% else %}自定义{% endif %}</span>
@@ -135,7 +135,7 @@
       <div class="cfg-left">
         <div class="cfg-cat">重排序 Rerank</div>
         <div class="cfg-model">{{ eff.rerank.model|default:"（未配置）" }}
-          <span class="cfg-sub">{{ eff.rerank.base_url|default:"（无地址）" }} · {{ eff.rerank.enabled|yesno:"启用,关闭" }}</span></div>
+          <span class="cfg-sub"><span>{{ eff.rerank.base_url|default:"（无地址）" }}</span> · <span>{{ eff.rerank.enabled|yesno:"启用,关闭" }}</span></span></div>
       </div>
       <div class="cfg-right">
         <span class="cfg-preset-badge">{% if active.rerank %}配置：{{ active.rerank }}{% else %}自定义{% endif %}</span>
@@ -273,8 +273,8 @@ function openEdit(cat, opts = {}){
     const hint = f.hint ? ` title="${f.hint}"` : '';
     if (f.type === 'checkbox'){
       // switch 开关：整行可点，hint 挂在文字上（悬停可见，不占版面）
-      return `<div class="field"><label class="sw"><input name="${f.name}" type="checkbox" ${v ? 'checked' : ''}>
-       <span class="track"></span><span class="sw-txt"${hint}>${f.label}</span></label></div>`;
+      return `<div class="field"><label class="sw fos-switch"><input name="${f.name}" type="checkbox" ${v ? 'checked' : ''}>
+       <span class="fos-switch-track" aria-hidden="true"></span><span class="sw-txt"${hint}>${f.label}</span></label></div>`;
     }
     return `<div class="field"><label>${f.label}</label>
      <input name="${f.name}" type="${f.type}" ${f.step?`step="${f.step}"`:''}${hint} value="${String(v ?? '').replace(/"/g,'&quot;')}"></div>`;
@@ -453,12 +453,6 @@ document.addEventListener('change', async (e) => {
 /* 编辑弹窗内的开关（checkbox 字段）：整行可点。
    .fos-dialog .field label{display:block} 优先级 0-2-1，压过 label.sw——必须同级对拼 */
 label.sw, .fos-dialog label.sw{display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none}
-.sw input{position:absolute;opacity:0;width:0!important;height:0!important;pointer-events:none}
-.sw .track{flex-shrink:0;display:inline-block;width:38px;height:22px;border-radius:999px;background:var(--rule-soft);position:relative;transition:background .18s ease}
-.sw .track::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .18s ease}
-.sw input:checked + .track{background:var(--brand)}
-.sw input:checked + .track::after{transform:translateX(16px)}
-.sw input:focus-visible + .track{outline:2px solid var(--brand);outline-offset:2px}
 .sw .sw-txt{font:500 13px var(--fb);color:var(--text)}
 .pc-del.del-cur{border:0;background:none;cursor:pointer;font:600 16px var(--fb);color:var(--mute);width:26px;height:26px;border-radius:6px;line-height:1}
 .pc-del.del-cur:hover{color:var(--danger);background:var(--err-soft)}

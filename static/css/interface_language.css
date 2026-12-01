@@ -8,13 +8,8 @@ html.fx-theme-vt .fos-sidebar,html.fx-theme-vt .rag-chat-launcher{view-transitio
 .language-btn:hover{background:var(--brand-soft,rgba(59,130,246,.15));color:var(--text,#e2e8f0)}
 .language-btn:focus-visible{outline:2px solid var(--brand,#3b82f6);outline-offset:3px}
 .language-btn .language-current{color:var(--brand,#3b82f6)}
-.fos-sidebar .language-btn{border-color:rgba(148,163,184,.23);color:#91a0b8}
-.fos-sidebar .language-btn .language-current{color:#c8d9ff}
 .side-tools{flex-shrink:0;gap:5px}
 .fos-sidebar .side-tools{gap:2px}
-.fos-sidebar .side-user{gap:7px;padding-inline:0}
-.fos-sidebar .side-tools .theme-btn,.fos-sidebar .side-tools .side-icon-btn{width:28px;height:32px;min-width:28px;padding:4px}
-.fos-sidebar .side-tools .language-btn{min-width:51px;padding-inline:4px;font-size:10px}
 body.nav-open .rag-chat-launcher{visibility:hidden}
 .side-user{min-width:0}.side-who{min-width:0}.side-who b,.side-who small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .auth-language{position:fixed;right:22px;top:18px;z-index:20;background:var(--surface,#fff)}

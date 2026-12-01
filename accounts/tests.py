@@ -165,7 +165,7 @@ class PersonalInfoTests(TestCase):
 
     def test_account_name_opens_personal_page_and_password_action_moves_there(self):
         page = self.client.get(reverse('kb:search'))
-        self.assertContains(page, '<a class="side-user" href="'+self.url+'" title="个人信息">')
+        self.assertContains(page, 'href="'+self.url+'" title="个人信息"')
         self.assertNotContains(page, 'class="side-user pw-open"')
         profile = self.client.get(self.url)
         self.assertContains(profile, 'class="btn outline pw-open">修改密码</button>')

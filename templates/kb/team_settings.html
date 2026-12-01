@@ -1,15 +1,16 @@
 {% extends "kb/_base.html" %}
 {% block title %}{{ kb.name }} · 管理贡献者{% endblock %}
 {% block content %}
-<header class="page-head"><div>
+<header class="page-head"><div class="page-head-main">
   <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
   <h1>管理贡献者</h1>
 </div></header>
 <style>
-.team-settings{max-width:780px;padding:20px;border:1px solid var(--rule);border-radius:12px;background:var(--surface)}
-.team-settings p{color:var(--dim);margin:0 0 14px}.team-member{display:flex;gap:12px;align-items:center;margin:8px 0}.team-member select{flex:1;min-width:0;padding:8px}
+.team-settings{max-width:780px;padding:clamp(14px,3vw,24px)}
+.team-settings [role=alert]{padding:10px 13px;margin-bottom:12px;border-radius:var(--radius);background:var(--err-soft);color:var(--danger)}
+.team-settings p{color:var(--dim);margin:0 0 14px}.team-member{display:flex;gap:12px;align-items:center;margin:8px 0}.team-member span{flex:1;min-width:0;overflow-wrap:anywhere}.team-member select{flex:1;min-width:0;padding:8px}
 </style>
-<div class="team-settings">
+<div class="card team-settings">
 {% if error %}<div role="alert">{{ error }}</div>{% endif %}
 {% if accepts_uploads %}<p>贡献者可以上传文件和提交新记录。只有知识库所有者可以添加或移除贡献者。</p>{% endif %}
 {% for member in contributors %}<form method="post" class="team-member">{% csrf_token %}<span translate="no">{{ member.username }}</span>

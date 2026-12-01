@@ -25,8 +25,9 @@
     fill:var(--brand);text-anchor:middle}
   .ring16[data-rp="rp16a"] .trch,.ring16[data-rp="rp16b"] .trch{font-size:11px}
   .lm-dust circle{fill:var(--brand)}
+  @media(prefers-reduced-motion:reduce){.loop-mark .dust{animation:none;opacity:.55}}
 </style>
-<div class="loop-mark {{ mark_class|default:'' }}" aria-hidden="true">
+<div class="loop-mark {{ mark_class|default:'' }}" aria-hidden="true" translate="no">
   <svg viewBox="70 42 320 280">
     <defs>
       <path id="rp16a" d="M120,146 a46,46 0 1,1 92,0 a46,46 0 1,1 -92,0"/>
@@ -64,9 +65,17 @@
   </svg>
 </div>
 <script>
-(function(){
-  const root = document.currentScript.previousElementSibling;
-  const svg = root && root.querySelector('svg');
+(function whenVisible(root, draw){
+  if (root.getBoundingClientRect().width > 0) { draw(root); return; }
+  if (!('ResizeObserver' in window)) return;
+  const observer = new ResizeObserver(() => {
+    if (!root.getBoundingClientRect().width) return;
+    observer.disconnect();
+    draw(root);
+  });
+  observer.observe(root);
+})(document.currentScript.previousElementSibling, function draw(root){
+  const svg = root.querySelector('svg');
   if (!svg) return;
   const NS = 'http://www.w3.org/2000/svg';
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -122,11 +131,11 @@
     tp.setAttribute('href', '#' + el.dataset.rp);
     t.appendChild(tp); el.appendChild(t);
     const unit = BASE[idx] + ' · ';
-    let str = unit;
-    tp.textContent = str;
+    tp.textContent = unit;
     const one = t.getComputedTextLength();
     const need = 2 * Math.PI * radius * 1.18;
-    while (one * (str.length / unit.length) < need) str += unit;
+    const copies = one > 0 ? Math.min(32, Math.ceil(need / one)) : 1;
+    const str = unit.repeat(copies);
     tp.textContent = str;
     const chars = [];
     try {
@@ -321,5 +330,5 @@
   }
   frame(0);
   start();
-})();
+});
 </script>

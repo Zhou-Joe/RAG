@@ -1,14 +1,14 @@
 {% extends "accounts/_auth_base.html" %}
-{% block title %}注册 · SHDR RAG{% endblock %}
+{% block title %}注册 · EnGenie{% endblock %}
 {% block auth_card %}
-<div class="ah">注册</div>
+<h1 class="ah">注册</h1>
 <div class="ab">
-  {% if form.errors %}<div class="auth-error">注册信息有误</div>{% endif %}
+  {% if form.errors %}<div class="auth-error" role="alert">注册信息有误</div>{% endif %}
   <form method="post">
     {% csrf_token %}
-    <div class="field"><label>用户名</label><input name="username" autofocus required></div>
-    <div class="field"><label>密码</label><input name="password1" type="password" required></div>
-    <div class="field"><label>确认密码</label><input name="password2" type="password" required></div>
+    <div class="field"><label for="id_username">用户名</label><input id="id_username" name="username" autocomplete="username" value="{{ form.username.value|default_if_none:'' }}" autofocus{% if form.username.errors %} aria-invalid="true" aria-describedby="id_username_error"{% endif %} required>{{ form.username.errors }}</div>
+    <div class="field"><label for="id_password1">密码</label><input id="id_password1" name="password1" autocomplete="new-password" type="password"{% if form.password1.errors %} aria-invalid="true" aria-describedby="id_password1_error"{% endif %} required>{{ form.password1.errors }}</div>
+    <div class="field"><label for="id_password2">确认密码</label><input id="id_password2" name="password2" autocomplete="new-password" type="password"{% if form.password2.errors %} aria-invalid="true" aria-describedby="id_password2_error"{% endif %} required>{{ form.password2.errors }}</div>
     <button class="btn primary" type="submit">注册</button>
   </form>
   <div class="auth-foot">已有账号？<a href="{{ APP_BASE_PATH }}/accounts/login/">登录</a></div>
