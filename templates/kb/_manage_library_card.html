@@ -1,5 +1,4 @@
 {% load static %}
-{% with counts=kb.aggregate_counts %}
 <article class="kb-list-card{% if kb.is_pinned %} is-pinned{% endif %}{% if kb.auto_collected %} is-auto-collected{% endif %}" data-slug="{{ kb.slug }}">
   <div class="kb-list-card-head">
     <span class="kb-list-glyph{% if kb.auto_collected %} kb-auto-glyph{% endif %}" aria-hidden="true" translate="no">{% if not kb.auto_collected %}{{ kb.name|first|upper }}{% endif %}</span>
@@ -19,10 +18,9 @@
   {% if kb.is_pinned and kb.description %}<p class="kb-list-desc" title="{{ kb.description }}" translate="no">{{ kb.description }}</p>{% endif %}
   <div class="kb-list-meta">
     {% if kb.category == 'business' %}<span>{{ kb.business_row_count }} 条记录</span>
-    {% else %}<span>{{ counts.0 }} 份文档</span>{% endif %}
+    {% else %}<span>{{ kb.list_doc_count }} 份文档</span>{% endif %}
   </div>
   <div class="kb-list-actions">
     <a class="btn sm primary" href="{% url 'kb:manage_detail' kb.slug %}">知识库主页</a>
   </div>
 </article>
-{% endwith %}

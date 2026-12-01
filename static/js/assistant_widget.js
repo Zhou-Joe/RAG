@@ -20,7 +20,7 @@
  function signal(){launcher.classList.toggle('is-busy',busy);badge.hidden=!unread;launcher.setAttribute('aria-label',busy?'EnGenie 正在回答，点击打开':unread?'EnGenie 有新回答，点击打开':'打开 EnGenie 工程助手');document.getElementById('ragChatLauncherStatus').textContent=busy?'正在回答…':unread?'有一条新回答':'随时提问';store();}
  function theme(){tell({type:'rag-chat:theme',theme:document.documentElement.dataset.theme||'light'});}
  function viewport(){const view=window.visualViewport;root.style.setProperty('--rag-chat-viewport-height',(view?.height||innerHeight)+'px');root.style.setProperty('--rag-chat-viewport-top',(view?.offsetTop||0)+'px');}
- function layout(){panel.classList.toggle('is-expanded',expanded);if(!dock)panel.setAttribute('aria-modal',String(opened&&modal()));expand.setAttribute('aria-pressed',String(expanded));expand.setAttribute('aria-label',expanded?'恢复紧凑聊天面板':'展开聊天面板');expand.title=expand.getAttribute('aria-label');backdrop.hidden=!opened||!modal();document.body.classList.toggle('rag-chat-modal-open',opened&&modal());tell({type:'rag-chat:mode',modal:modal()});viewport();store();}
+ function layout(){panel.classList.toggle('is-expanded',expanded);if(!dock)panel.setAttribute('aria-modal',String(opened&&modal()));expand.setAttribute('aria-pressed',String(expanded));expand.setAttribute('aria-label',expanded?'恢复紧凑聊天面板':'展开聊天面板');expand.title=expand.getAttribute('aria-label');backdrop.hidden=!opened||!modal();document.body.classList.toggle('rag-chat-modal-open',opened&&modal());tell({type:'rag-chat:mode',modal:modal(),open:opened});viewport();store();}
  function ensureFrame(){
   if(frame)return;
   frame=document.createElement('iframe');frame.title='EnGenie 工程助手对话';frame.id='ragChatFrame';frame.setAttribute('allow','clipboard-write');
@@ -129,13 +129,17 @@
  });
  new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
  window.addEventListener('resize',layout);window.visualViewport?.addEventListener('resize',viewport);window.visualViewport?.addEventListener('scroll',viewport);
+ let backgroundPolling=false;
  async function watchBackground(){
-  if(frame||!busy)return;
+  clearTimeout(pollTimer);
+  if(frame||!busy||document.hidden||backgroundPolling)return;
+  backgroundPolling=true;
   try{const response=await fetch((globalThis.APP_BASE||'')+'/kb/conv/states/',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!response.ok||response.redirected)return;const data=await response.json();let thread='';try{thread=sessionStorage.getItem('rag-ask-'+root.dataset.user)||'';}catch(_){}
    const row=(data.conversations||[]).find(item=>item.thread_id===thread);if(row){busy=row.running===true;if(!busy)unread=row.unread===true;signal();}
-  }catch(_){}finally{if(busy&&!frame)pollTimer=setTimeout(watchBackground,3000);}
+  }catch(_){}finally{backgroundPolling=false;if(busy&&!frame&&!document.hidden)pollTimer=setTimeout(watchBackground,3000);}
  }
- window.addEventListener('pagehide',()=>{clearTimeout(pollTimer);store();});window.addEventListener('pageshow',()=>{if(opened)layout();});
+ document.addEventListener('visibilitychange',watchBackground);
+ window.addEventListener('pagehide',()=>{clearTimeout(pollTimer);store();});window.addEventListener('pageshow',()=>{if(opened)layout();watchBackground();});
  /* 对外入口：fosAssistant.open({prompt, thread, fresh}) —— prompt 默认开新对话提问，带 thread 时在该会话里续问 */
  window.fosAssistant={
   open(options={}){

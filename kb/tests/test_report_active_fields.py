@@ -53,6 +53,15 @@ class ReportActiveFieldsTests(TestCase):
         self.kb.save(update_fields=['active_fields', 'category'])
         self.assertIn('Hidden', reports.available(self.feed)['fields'])
 
+    def test_saved_empty_feed_schema_excludes_hidden_and_removed_fields(self):
+        self.row.delete()
+        self.feed.report_fields = ['Hidden', 'Retired', 'Device']
+        self.feed.save(update_fields=['report_fields'])
+        fields = reports.available(self.feed)['fields']
+        self.assertIn('Device', fields)
+        self.assertNotIn('Hidden', fields)
+        self.assertNotIn('Retired', fields)
+
     def test_table_query_libraries_and_document_children_use_the_selected_field_policy(self):
         child = KnowledgeBase.objects.create(name='Child Document', slug='report-field-child', parent=self.kb)
         child_feed = KnowledgeFeed.objects.create(kb=child, name=child.name, created_by=self.user, mode='push')

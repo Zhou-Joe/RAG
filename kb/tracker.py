@@ -229,9 +229,7 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
         claimed = pending.update(status=TrackerRow.Status.RUNNING, error="", updated_at=started)
         if not claimed:
             return False
-    active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, item_id=doc.tracker_item_id)
-    if doc.tracker_item_id:
-        active = active.filter(updated_at=started)
+    active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, updated_at=started, **identity)
     # 重试场景：把旧值带进提示词（保旧优先），差异走人工确认
     prior = dict(row.values) if row.values else None
 
@@ -270,7 +268,9 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
             # Serialize the terminal write with document-version publication.
             # Otherwise an old AI call can recreate an upsert row after its
             # document was replaced while the model was still responding.
-            current_doc = Document.objects.only("pk", "status").get(pk=doc.pk)
+            current_doc = Document.objects.only("pk", "status").filter(pk=doc.pk).first()
+            if current_doc is None:
+                return False
             record = (FeedRecord.objects.select_for_update().select_related("feed")
                       .filter(kb_id=doc.kb_id).first())
             if not extraction_allowed(current_doc, record):

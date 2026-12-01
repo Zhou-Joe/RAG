@@ -275,7 +275,7 @@ def start_trigger_send(plan, delivery) -> None:
             raise ValueError('触发报告配置已变更或停用，本次发送已取消。')
         state.pop('reserved_delivery', None)
         state.update(notified_for_match=True, last_notified_at=timezone.now().isoformat(), last_reason='sending')
-        if not current.deliveries.filter(pk=delivery.pk, status='preparing').update(status='sending'):
+        if not current.deliveries.filter(pk=delivery.pk, status='preparing').update(status='sending', processing_started_at=timezone.now()):
             raise ValueError('触发检查已取消，本次未发送。')
         if not FeedReportPlan.objects.filter(pk=current.pk, trigger_state=current.trigger_state).update(trigger_state=state):
             raise ValueError('触发检查状态已变更，本次未发送。')

@@ -12,4 +12,4 @@ while true; do
     python manage.py run_feed_scheduler --interval 30 || echo "feed scheduler exited (code $?), restarting in 5s" >&2
     sleep 5
 done &
-exec python manage.py runserver 0.0.0.0:8080 --noreload
+exec daphne -b 0.0.0.0 -p 8080 fos_rag.container_asgi:application

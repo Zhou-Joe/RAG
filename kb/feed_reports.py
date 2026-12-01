@@ -385,6 +385,10 @@ def available(feed):
     fields={'_collected_at','_record_time','_source_id','_record'}
     if isinstance(feed, TrackerReportSource):
         fields.update(selected)
+    else:
+        from .active_fields import visible_fields
+        registered = visible_fields(feed.kb, getattr(feed.kb, 'tracker', None))
+        fields.update(set(registered).intersection(feed.report_fields))
     profiles={}
     for values in qs.values_list('values',flat=True).iterator(chunk_size=500):
         values = project_report_values(values, selected)
@@ -863,14 +867,16 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
     try:require_feed(plan.created_by,source)
     except ValueError as exc:
         if delivery is None:raise
-        delivery.status='failed';delivery.error=str(exc);delivery.save(update_fields=['status','error']);return delivery
+        FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(status='failed', error=str(exc))
+        delivery.refresh_from_db(fields=['status', 'error'])
+        return delivery
     if run is not None and (not plan.enabled or run.status!='completed' or run.feed_id!=plan.feed_id):return None
     scheduled=delivery is not None
     if delivery is None:
         key=request_key or ('run:'+str(run.pk) if run else 'test:'+secrets.token_hex(16))
         delivery,created=FeedReportDelivery.objects.get_or_create(plan=plan,request_key=key,defaults={'run':run})
         if not created:return delivery
-    if not FeedReportDelivery.objects.filter(pk=delivery.pk,status='pending').update(status='preparing'):return FeedReportDelivery.objects.get(pk=delivery.pk)
+    if not FeedReportDelivery.objects.filter(pk=delivery.pk,status='pending').update(status='preparing',processing_started_at=timezone.now()):return FeedReportDelivery.objects.get(pk=delivery.pk)
     delivery.status='preparing';trigger=None
     try:
         spec=normalize(spec or plan.spec,source,legacy=plan.schedule_mode=='after_collection')
@@ -932,7 +938,7 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
         if scheduled and trigger:
             from .report_conditions import start_trigger_send
             start_trigger_send(plan,delivery)
-        elif not FeedReportDelivery.objects.filter(pk=delivery.pk,status='preparing').update(status='sending'):
+        elif not FeedReportDelivery.objects.filter(pk=delivery.pk,status='preparing').update(status='sending',processing_started_at=timezone.now()):
             raise ValueError('报告发送已取消，本次未发送。')
         delivery.status='sending'
         post_workflow(config,body);delivery.status='accepted'
@@ -955,11 +961,32 @@ def after_run(run):
 def run_due(now=None):
     """Claim each report occurrence once; never run or depend on a collection."""
     from .feed_cron import CronSchedule
+    from django.db.models import Exists, OuterRef, Q
     now=now or timezone.now();results=[]
     stale=now-timedelta(minutes=10)
-    FeedReportDelivery.objects.filter(status='sending',created_at__lte=stale).update(status='unknown',error='发送进程中断，结果未知；请检查工作流记录，不自动重试。')
-    FeedReportDelivery.objects.filter(status='preparing',created_at__lte=stale).update(status='failed',error='报告生成进程中断；本次未发送。')
-    ids=list(FeedReportPlan.objects.filter(enabled=True,schedule_mode='cron',next_run_at__lte=now).order_by('next_run_at','pk').values_list('pk',flat=True)[:100])
+    expired = Q(processing_started_at__lte=stale) | Q(processing_started_at__isnull=True, created_at__lte=stale)
+    FeedReportDelivery.objects.filter(expired, status='sending').update(status='unknown',error='发送进程中断，结果未知；请检查工作流记录，不自动重试。')
+    FeedReportDelivery.objects.filter(expired, status='preparing').update(status='failed',error='报告生成进程中断；本次未发送。')
+    # Registration and dispatch are separated by a commit. Only pending
+    # occurrences are known to have made no outbound attempt.
+    pending = (FeedReportDelivery.objects.filter(status='pending', scheduled_for__isnull=False)
+               .select_related('plan__tracker__kb', 'plan__feed__kb', 'plan__created_by')
+               .defer('content', 'html_content', 'digest')
+               .order_by('scheduled_for', 'pk')[:100])
+    for delivery in list(pending):
+        plan = delivery.plan
+        changed = (plan.updated_at != delivery.plan_revision if delivery.plan_revision is not None
+                   else plan.updated_at > delivery.created_at)
+        if changed or not plan.enabled or plan.schedule_mode != 'cron':
+            if FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(
+                    status='failed', error='报告配置已变更或停用，本次发送已取消。'):
+                delivery.refresh_from_db(fields=['status', 'error'])
+                results.append(delivery)
+            continue
+        results.append(send(plan, delivery=delivery, as_of=delivery.scheduled_for))
+    outstanding = FeedReportDelivery.objects.filter(plan_id=OuterRef('pk'), status='pending', scheduled_for__isnull=False)
+    ids = list(FeedReportPlan.objects.filter(~Exists(outstanding), enabled=True, schedule_mode='cron', next_run_at__lte=now)
+               .order_by('next_run_at', 'pk').values_list('pk', flat=True)[:100])
     for plan_id in ids:
         with transaction.atomic():
             plan=FeedReportPlan.objects.select_for_update(of=('self',)).select_related('feed__kb','tracker__kb','created_by').filter(pk=plan_id).first()
@@ -973,7 +1000,7 @@ def run_due(now=None):
             except ValueError as exc:next_at=None;error=str(exc)
             moved=FeedReportPlan.objects.filter(pk=plan.pk,enabled=True,schedule_mode='cron',next_run_at=due).update(next_run_at=next_at,**({'enabled':False} if error else {}))
             if not moved:continue
-            delivery,created=FeedReportDelivery.objects.get_or_create(plan=plan,request_key='schedule:'+due.isoformat(),defaults={'scheduled_for':due})
+            delivery,created=FeedReportDelivery.objects.get_or_create(plan=plan,request_key='schedule:'+due.isoformat(),defaults={'scheduled_for':due, 'plan_revision':plan.updated_at})
         if not created:continue
         if error:
             delivery.status='failed';delivery.error=error;delivery.save(update_fields=['status','error'])

@@ -234,3 +234,54 @@ class SemanticSearchSectionTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertNotContains(r, "仅支持 CSV")
         self.assertNotContains(r, "已导入")
+
+
+class IndexedOriginalLinesTests(TestCase):
+    def setUp(self):
+        self.kb = KnowledgeBase.objects.create(name="Manuals", slug="indexed-manuals")
+
+    def matches(self, text):
+        return lookup_related(text)["manual_matches"]
+
+    def test_literal_filename_heading_context_and_unicode_match(self):
+        Document.objects.create(kb=self.kb, original_name="M-12.pdf", status="completed",
+            md_content="# <b>M-12</b>\nabove\n<b>M</b>-12 Ångström 轴承 5%_\n\nbelow")
+        matches = self.matches("m-12")
+        self.assertEqual([(hit["line_no"], hit["match_type"]) for hit in matches], [(0, "filename"), (3, "content")])
+        self.assertEqual(matches[1]["context"], "# M-12\nabove\nM-12 Ångström 轴承 5%_\nbelow")
+        self.assertEqual(matches[1]["section"], "M-12")
+        for query in ["轴", "轴承", "5%_", "ÅNGSTRÖM"]:
+            self.assertEqual([m["line_no"] for m in self.matches(query)], [3])
+        self.assertEqual(self.matches("5X_"), [])
+
+    def test_bulk_change_repairs_missing_index_and_deletion_removes_hits(self):
+        doc = Document(kb=self.kb, original_name="fixture", status="completed", md_content="first token")
+        Document.objects.bulk_create([doc])
+        self.assertEqual(self.matches("first")[0]["doc_id"], str(doc.pk))
+        Document.objects.filter(pk=doc.pk).update(md_content="second token", original_name="new display")
+        self.assertEqual(self.matches("first"), [])
+        self.assertEqual(self.matches("second")[0]["doc_name"], "new display")
+        self.assertEqual(self.matches("display")[0]["line_no"], 0)
+        doc.delete()
+        self.assertEqual(self.matches("second"), [])
+
+    def test_no_hit_does_not_select_document_bodies(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        Document.objects.create(kb=self.kb, original_name="fixture", status="completed",
+                                md_content="No matching items here.")
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(self.matches("unrelated"), [])
+        self.assertFalse(any('"md_content"' in item["sql"] for item in queries))
+
+    def test_optional_fts_can_be_disabled_and_rebuilt_after_restore(self):
+        from kb.search_trigrams import configure_trigrams
+
+        doc = Document.objects.create(kb=self.kb, original_name="fixture", status="completed", md_content="before")
+        with patch("kb.search_trigrams.supports_trigrams", return_value=False):
+            configure_trigrams(None, "default")
+        Document.objects.filter(pk=doc.pk).update(md_content="after restore")
+        self.assertEqual(self.matches("after restore")[0]["line_no"], 1)
+        configure_trigrams(None, "default")
+        self.assertEqual(self.matches("before"), [])
+        self.assertEqual(self.matches("after restore")[0]["line_no"], 1)

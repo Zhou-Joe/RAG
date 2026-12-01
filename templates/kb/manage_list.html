@@ -104,7 +104,6 @@
   </div>
   <ul class="public-list">
     {% for kb in read_kbs %}
-    {% with counts=kb.aggregate_counts %}
     <li>
       <button type="button" class="kb-pin-toggle kb-pin-inline" data-pin-url="{% url 'kb:kb_pin' kb.slug %}" data-pin-state="0" aria-pressed="false" aria-label="置顶" title="置顶">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M9 3h6l-.9 5.4 2.9 2.9v1.8H7v-1.8l2.9-2.9L9 3Z"/><path d="M12 13.1V21"/></svg>
@@ -117,12 +116,11 @@
         {% if kb.category == 'business' %}
         · <span class="pl-num">{{ kb.business_row_count }}</span> <span>条记录</span>
         {% else %}
-        · <span class="pl-num">{{ counts.0 }}</span> <span>文档</span>
+        · <span class="pl-num">{{ kb.list_doc_count }}</span> <span>文档</span>
         {% endif %}
       </span>
       <a class="pl-open" href="{% url 'kb:manage_detail' kb.slug %}">打开</a>
     </li>
-    {% endwith %}
     {% endfor %}
   </ul>
 </section>

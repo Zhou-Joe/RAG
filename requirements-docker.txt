@@ -2,6 +2,7 @@
 # operations_workbench 的依赖已拍平进来（Dockerfile 依赖层只拷本文件，-r 引用会找不到路径）
 Django==6.0.6
 daphne==4.2.2
+starlette==1.10.0  # Stream collected static assets in the container's ASGI process.
 python-dotenv==1.2.1
 httpx==0.28.1
 cryptography==50.0.0  # 页面凭据加密；复用现有运行环境

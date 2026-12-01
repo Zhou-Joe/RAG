@@ -1,7 +1,7 @@
 /* Read cursors acknowledge only the completion visible when the user clicks. */
 (function(root) {
   root.FosConversationBadges = {
-    create({csrf, onState, fetchImpl = root.fetch, interval = 2000}) {
+    create({csrf, onState, fetchImpl = root.fetch, interval = 2000, idleInterval = 15000}) {
       let paused = true, epoch = 0, timer, controller;
       const states = new Map(), readThrough = new Map();
       function display(row) {
@@ -12,16 +12,21 @@
         if (paused || version !== epoch) return;
         controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
+        let delay = idleInterval;
         try {
           const response = await fetchImpl((globalThis.APP_BASE||'')+'/kb/conv/states/', {cache:'no-store',signal:controller.signal});
           if (!response.ok) throw new Error('会话状态读取失败');
           const data = await response.json();
           if (paused || version !== epoch) return;
-          for (const row of data.conversations) { states.set(row.thread_id,row); display(row); }
+          if (data.conversations.some(row => row.running)) delay = interval;
+          for (const row of data.conversations) {
+            states.set(row.thread_id,row);
+            display(row);
+          }
         } catch (_) { /* Keep the previous badge and retry; never fake completion. */ }
         finally {
           clearTimeout(timeout);
-          if (!paused && version === epoch) timer = setTimeout(() => poll(version),interval);
+          if (!paused && version === epoch) timer = setTimeout(() => poll(version),delay);
         }
       }
       return {

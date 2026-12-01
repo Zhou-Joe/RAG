@@ -90,6 +90,19 @@ class LibraryGraphTests(TestCase):
         self.assertEqual(edge["basis"], "changed")
         self.assertNotIn("reasons", edge)
 
+    def test_edited_suggestion_and_legacy_mismatched_edge_show_as_manual(self):
+        proposal, = self.proposals(self.log).json()["suggestions"]
+        for kind in ("references", "depends_on"):
+            saved = self.save(left=self.manual.slug, right=self.log.slug,
+                              kind=kind, stamp=proposal["stamp"])
+            self.assertEqual(saved.json()["links"][0]["basis"], "manual")
+            self.assertEqual(KnowledgeBaseLink.objects.get().evidence_stamp, "")
+            KnowledgeBaseLink.objects.update(evidence_stamp=proposal["stamp"])
+            legacy, = self.client.get(self.url).json()["links"]
+            self.assertEqual(legacy["basis"], "manual")
+            self.assertNotIn("reasons", legacy)
+            KnowledgeBaseLink.objects.all().delete()
+
     def test_suggestions_exclude_hidden_fields_and_generic_column_names(self):
         second = KnowledgeBase.objects.create(name="复核台账", slug="audit", category="business")
         fields = [{"label": name} for name in ("Device ID", "ID", "Fluid", "名称", "私有编号")]

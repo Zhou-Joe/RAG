@@ -47,6 +47,7 @@ RUN python /tmp/browser_smoke.py /usr/bin/chromium /usr/share/fonts/truetype/wqy
 
 # 代码
 COPY . /app
+RUN python manage.py collectstatic --noinput
 # 平台规则 11：COPY 保留源权限，限制性 umask 下文件会 root-only，
 # 非 root 容器读不了自己的代码
 RUN chmod -R a+rX /app

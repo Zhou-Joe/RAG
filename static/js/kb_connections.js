@@ -308,7 +308,13 @@ async function init(root) {
     return state.links.find(link => (link.left === left.value && link.right === right.value) ||
       (link.right === left.value && link.left === right.value));
   }
+  function matchesProposal() {
+    return proposed && proposed.kind === kind.value &&
+      (!state.types[kind.value].directed || (proposed.left === left.value && proposed.right === right.value));
+  }
   function preview() {
+    get('klEvidence').hidden = !matchesProposal();
+    get('klDialogTitle').textContent = edit ? '编辑知识库关联' : matchesProposal() ? '审核关联建议' : '连接知识库';
     get('klReading').replaceChildren(relation(left.value, right.value, state.types[kind.value].label));
   }
   function populatePair(source, target, candidate) {
@@ -317,8 +323,6 @@ async function init(root) {
     if (edit) { left.value = edit.left; right.value = edit.right; }
     kind.value = edit?.kind || proposed?.kind || 'related';
     summary.value = edit?.summary || '';
-    get('klDialogTitle').textContent = edit ? '编辑知识库关联' : proposed ? '审核关联建议' : '连接知识库';
-    get('klEvidence').hidden = !proposed;
     get('klEvidence').replaceChildren(...(proposed ? [evidence(proposed.reasons)] : []));
     preview();
   }
@@ -406,7 +410,7 @@ async function init(root) {
     save.disabled = true; error.hidden = true;
     const payload = {action: 'save', left: left.value, right: right.value, kind: kind.value, summary: summary.value.trim()};
     if (edit) payload.version = edit.version;
-    else if (proposed) payload.stamp = proposed.stamp;
+    else if (matchesProposal()) payload.stamp = proposed.stamp;
     else payload.create_only = true;
     try {
       const updated = await request(root.dataset.url, payload);

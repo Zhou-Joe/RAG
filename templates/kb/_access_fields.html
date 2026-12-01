@@ -1,20 +1,21 @@
 <div data-kb-access>
-  <div class="field"><label>访问范围</label><select name="access_level" data-access-level {% if scope_edit and kb.parent_id %}disabled{% endif %}>
+  <div class="field"><label for="kbAccessLevel">访问范围</label><select id="kbAccessLevel" name="access_level" data-access-level {% if scope_edit and kb.parent_id %}disabled{% endif %}>
     <option value="individual" {% if kb.access_level == 'individual' or default_access_level == 'individual' %}selected{% endif %} {% if scope_edit and kb.created_by_id != user.pk %}disabled{% endif %}>个人（仅本人）</option>
     {% if shared_manager %}
     <option value="department" {% if kb.access_level == 'department' or default_access_level == 'department' %}selected{% endif %}>部门</option>
     {% if is_global_admin or user_department == '通用' %}<option value="general" {% if kb.access_level == 'general' or default_access_level == 'general' %}selected{% endif %}>通用（所有用户）</option>{% endif %}
     {% endif %}
   </select><small>个人知识库仅创建者可查看、检索和管理。</small></div>
-  <div class="field" data-access-department><label>所属部门</label>
-    {% if is_global_admin %}<select name="department">{% for d in departments %}{% if d != '通用' %}<option value="{{ d }}" {% if d == kb.department %}selected{% endif %}>{{ d }}</option>{% endif %}{% endfor %}</select>
-    {% elif my_departments and my_departments|length > 1 %}<select name="department">{% for d in my_departments %}<option value="{{ d }}"{% if d == user_department or d == kb.department %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+  <div class="field" data-access-department>
+    {% if is_global_admin or my_departments|length > 1 %}<label for="kbAccessDepartment">所属部门</label>{% else %}<span>所属部门</span>{% endif %}
+    {% if is_global_admin %}<select id="kbAccessDepartment" name="department">{% for d in departments %}{% if d != '通用' %}<option value="{{ d }}" {% if d == kb.department %}selected{% endif %}>{{ d }}</option>{% endif %}{% endfor %}</select>
+    {% elif my_departments and my_departments|length > 1 %}<select id="kbAccessDepartment" name="department">{% for d in my_departments %}<option value="{{ d }}"{% if d == user_department or d == kb.department %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
     {% elif my_departments|length == 1 %}<input type="hidden" name="department" value="{{ my_departments.0 }}"><span class="dept-badge">{{ my_departments.0 }}</span>
     {% else %}<input type="hidden" name="department" value="{{ user_department }}"><span class="dept-badge">{{ user_department }}</span>{% endif %}
     {% if not is_global_admin and my_departments and my_departments|length > 1 %}<small>你属于多个部门，部门库可以建到其中任何一个。</small>{% endif %}
   </div>
   {% if is_global_admin %}
-  <div class="field" data-access-shared><label>共享部门（多选）</label>
+  <div class="field" data-access-shared role="group" aria-labelledby="kbSharedDepartments"><span id="kbSharedDepartments">共享部门（多选）</span>
     <input type="hidden" name="shared_departments_present" value="1">
     <style>
       .sd-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
@@ -33,7 +34,7 @@
         <label class="sd-chip"><input type="checkbox" name="shared_departments" value="{{ d }}"{% if d in kb_shared %} checked{% endif %}><span>{{ d }}</span></label>
       {% endif %}{% endfor %}
     </div>
-    <small>点亮后这些部门也能**查看/检索**本库；上传与管理仍限主部门。「通用」= 全员可见，无需点亮。</small>
+    <small>选中的部门可以查看和检索本库。</small>
   </div>
   {% endif %}
 </div>

@@ -18,6 +18,13 @@ from .models import KnowledgeAssertion, KnowledgeBase, KnowledgeBaseLink
 
 Kind = KnowledgeBaseLink.Kind
 INVERSE = {Kind.REFERENCES: "被引用", Kind.DEPENDS_ON: "被依赖", Kind.SUPPLEMENTS: "被补充"}
+
+
+def matches_suggestion(proposal, kind, source_slug, target_slug):
+    """Symmetric relationships can be confirmed in either reading order."""
+    return (proposal["kind"] == kind and
+            (kind not in INVERSE or (proposal["left"], proposal["right"]) == (source_slug, target_slug)))
+
 _MODEL_CODE = re.compile(r"(?<![A-Z0-9_-])[A-Z][A-Z0-9]{0,11}(?:[-_][A-Z0-9]{1,12})+(?![A-Z0-9_-])", re.I | re.ASCII)
 _KEY_FIELD = re.compile(r"(?:编号|编码|序列号|型号|图号|单号|合同号|资产号|设备号|料号|(?<![a-z0-9])(?:id|code|number|no\.?))$", re.I)
 

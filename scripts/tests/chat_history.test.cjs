@@ -35,6 +35,7 @@ function setup({confirm = true, response, failure, language = 'en'} = {}) {
       return response ? await response : {ok:true, status:200, async json() { return {ok:true, deleted:2}; }};
     },
     getCSRFToken() { return 'csrf-token'; },
+    drafts:{clear(){}},
     cancelCurrentTurn() { calls.cancelled++; },
     newConversation() { assert.equal(scope.clearingChatHistory, false); calls.fresh++; scope.currentThreadId='new-chat'; scope.busy=false; scope.sendBtn.disabled=false; },
     restoreConversation(thread) { calls.restored.push(thread); scope.busy=false; scope.sendBtn.disabled=false; },

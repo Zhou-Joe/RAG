@@ -18,3 +18,32 @@ test('late status response does not update a page after leaving',async()=>{
  let resolve;const badge=FosConversationBadges.create({csrf:()=>'',onState:()=>assert.fail(),fetchImpl:()=>new Promise(r=>resolve=r)});
  badge.start();badge.pause();resolve({ok:true,json:async()=>({conversations:[{thread_id:'x'}]})});await tick();
 });
+
+test('idle badge polling backs off and polling pauses until resumed',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let calls=0, running=false;
+  const finish=()=>new Promise(resolve=>setImmediate(resolve));
+  const badge=FosConversationBadges.create({csrf:()=>'', onState:()=>{}, interval:2000, idleInterval:15000,
+    fetchImpl:async()=>{
+      calls++;
+      return {ok:true,json:async()=>({conversations:[{thread_id:'test',running}]})};
+    }});
+  badge.start();
+  await finish();
+  t.mock.timers.tick(14999);
+  assert.equal(calls,1);
+  running=true;
+  t.mock.timers.tick(1);
+  await finish();
+  assert.equal(calls,2);
+  t.mock.timers.tick(2000);
+  await finish();
+  assert.equal(calls,3);
+  badge.pause();
+  t.mock.timers.tick(30000);
+  assert.equal(calls,3);
+  badge.start();
+  await finish();
+  assert.equal(calls,4);
+  badge.pause();
+});

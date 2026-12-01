@@ -42,3 +42,16 @@ class ConversationBadgeTests(TestCase):
         self.client.force_login(other)
         self.assertEqual(self.client.get(reverse('kb:conv_states')).json()['conversations'],[])
         self.assertEqual(self.client.post(reverse('kb:conv_read',args=['badge']),{'answer_id':1}).status_code,404)
+
+    def test_badge_poll_excludes_message_content_and_model_context(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.conv.agent_context = {"messages": ["private"]}
+        self.conv.save(update_fields=["agent_context"])
+        self.conv.messages.create(role="ai", content="text", completion_status="running")
+        with CaptureQueriesContext(connection) as queries:
+            result = self.client.get(reverse("kb:conv_states")).json()
+        self.assertTrue(result["conversations"][0]["running"])
+        sql = " ".join(entry["sql"] for entry in queries)
+        self.assertNotIn('"agent_context"', sql)
+        self.assertNotIn('"kb_message"."content"', sql)

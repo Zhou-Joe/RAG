@@ -1,5 +1,10 @@
 {
   "messages": {
+    "已跳过的文件": "Skipped files",
+    "已在队列中": "Already in the queue",
+    "无法读取": "Could not read",
+    "不支持此文件类型": "Unsupported file type",
+    "选中的部门可以查看和检索本库。": "Selected departments can read and search this library.",
     "查看哪些知识库互相引用、依赖或共用标识。": "Explore references, dependencies, and shared identifiers between knowledge bases.",
     "文档知识": "Document knowledge",
     "查看库间关联": "Explore KB connections",

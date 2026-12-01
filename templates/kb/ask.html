@@ -12,6 +12,10 @@
 <link rel="stylesheet" href="{% static 'css/conversation_list.css' %}?v=1">
 <style>
 @keyframes answerPulse { 0%,100% {opacity:1} 50% {opacity:.38} }
+.chat-jump-wrap{height:0;position:relative;z-index:1;align-self:center}
+#chatJumpLatest{position:absolute;bottom:6px;left:50%;transform:translateX(-50%);white-space:nowrap;background:var(--surface)}
+#chatJumpLatest[hidden]{display:none}
+.chat-retry-draft{margin-inline-start:8px;padding:4px 8px;border:0;background:transparent;color:var(--brand);font:inherit;text-decoration:underline;cursor:pointer}
 .answer.thinking {animation:answerPulse 1.6s ease-in-out infinite}
 .conv-sidebar .conv-clear {flex-shrink:0;justify-content:center;margin-top:12px;width:100%}
 .qa-head .memory-link,.qa-head .digest-link{flex:none;font-size:12px;white-space:nowrap}
@@ -71,6 +75,7 @@
         <div class="msg ai"><div class="msg-who"><span class="who-ava">{% include 'kb/_assistant_avatar.html' %}</span><span class="who-name">EnGenie</span></div><div class="bubble"><div class="answer" data-i18n-ui>向 EnGenie 提问，查找工程知识与原文依据。</div></div></div>
       </div>
 
+      <div class="chat-jump-wrap"><button class="btn outline sm" type="button" id="chatJumpLatest" aria-controls="messages" hidden>回到最新</button></div>
       {{ initial_scope|json_script:"initialChatScope" }}
       <div class="chat-source" id="chatSource" hidden>
         <span>查询范围</span><strong id="chatSourceName" translate="no"></strong>
@@ -80,7 +85,7 @@
         <div class="chat-attachment-tray" id="chatAttachmentPending" aria-label="待发送附件" aria-live="polite" hidden></div>
         <button class="chat-attach-button" id="chatAttachBtn" type="button" aria-label="添加照片或文件" title="可添加照片或文件，仅用于本次对话；最多 5 个，每个 10 MB，总计 25 MB。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 12 5.8-5.8a3 3 0 0 1 4.2 4.2l-8.1 8.1a5 5 0 0 1-7.1-7.1L12 3.3a1 1 0 0 1 1.4 1.4L5.3 12.8a3 3 0 0 0 4.2 4.2l8.1-8.1a1 1 0 0 0-1.4-1.4L10.4 13a1 1 0 0 0 1.4 1.4l4.1-4.1"/></svg></button>
         <input type="file" id="chatAttachmentPicker" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.txt,.md,.csv,.tsv,.xlsx,.xlsm" multiple hidden>
-        <textarea id="input" rows="1"></textarea>
+        <textarea id="input" rows="1" aria-label="向 EnGenie 提问"></textarea>
         <button class="btn primary" id="sendBtn" aria-label="发送" title="发送"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg></button>
         <button class="btn primary" id="stopBtn" type="button" aria-label="停止回答" title="停止回答" style="display:none" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg></button>
         <p class="chat-attachment-error" id="chatAttachmentError" role="alert" hidden></p>
@@ -102,12 +107,13 @@
 <script src="{% static 'js/chat_visualizations.js' %}?v=20261117-label"></script>
 <script src="{% static 'js/chat_table_cards.js' %}?v=2-expanded-tables"></script>
 <script src="{% static 'js/chat_citations.js' %}?v=20261129-page-sources"></script>
-<script src="{% static 'js/chat_attachments.js' %}?v=1"></script>
-<script src="{% static 'js/chat_stream.js' %}?v=20261113-attachments"></script>
+<script src="{% static 'js/chat_attachments.js' %}?v=2"></script>
+<script src="{% static 'js/chat_drafts.js' %}"></script>
+<script src="{% static 'js/chat_stream.js' %}?v=20261202-ack"></script>
 <script src="{% static 'js/tool_disclosure.js' %}?v=20261129-memory-search"></script>
-<script src="{% static 'js/assistant_activity.js' %}?v=20261129-memory-search"></script>
+<script src="{% static 'js/assistant_activity.js' %}?v=20261202-stream"></script>
 <script src="{% static 'js/chat_recovery.js' %}?v=20261117-basepath"></script>
-<script src="{% static 'js/conversation_badges.js' %}?v=20261117-basepath"></script>
+<script src="{% static 'js/conversation_badges.js' %}?v=2"></script>
 <script src="{% static 'js/vendor/jspdf.umd.min.js' %}" defer></script>
 <script src="{% static 'js/vendor/jspdf.plugin.autotable.min.js' %}" defer></script>
 <script>
@@ -346,8 +352,21 @@ except ImportError:
   const attachmentUI = FosChatAttachments.create({input,
     picker: document.getElementById('chatAttachmentPicker'), button: document.getElementById('chatAttachBtn'),
     pending: document.getElementById('chatAttachmentPending'), error: document.getElementById('chatAttachmentError'),
-    dropZone: document.querySelector('.chat-col')});
-  window.addEventListener('pagehide', () => attachmentUI.clear());
+    dropZone: document.querySelector('.chat-col'), retry:submit});
+  const drafts = FosChatDrafts.create('{{ user.pk|escapejs }}', input, attachmentUI);
+  const jumpLatest = document.getElementById('chatJumpLatest');
+  let followAnswer = true;
+  function jumpToLatest() {
+    followAnswer = true;
+    jumpLatest.hidden = true;
+    messages.scrollTop = messages.scrollHeight;
+  }
+  messages.addEventListener('scroll', () => {
+    followAnswer = messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 64;
+    jumpLatest.hidden = followAnswer;
+  }, {passive:true});
+  jumpLatest.addEventListener('click', jumpToLatest);
+
 
   // Enter 发送：桌面快捷键。两个例外——中文输入法选词的 Enter（isComposing）
   // 不能触发发送；触屏设备 Enter 一律换行（虚拟键盘上误触率高，发送走按钮）。
@@ -685,8 +704,11 @@ except ImportError:
   let historyRevision = 0;
   let clearingChatHistory = false;
   const badges = FosConversationBadges.create({csrf:getCSRFToken, onState(row) {
-    const item = Array.from(document.querySelectorAll('.conv-item')).find(el => el.dataset.thread === row.thread_id);
+    const item = document.querySelector('.conv-item[data-thread="' + CSS.escape(row.thread_id) + '"]');
     if (!item) return;
+    const status = row.running ? 'running' : row.unread ? 'unread' : 'read';
+    if (item.dataset.badgeStatus === status) return;
+    item.dataset.badgeStatus = status;
     item.classList.toggle('is-generating', row.running);
     item.classList.toggle('has-unread', !!row.unread && !row.running);
     let indicator = item.querySelector('.conv-state');
@@ -704,9 +726,22 @@ except ImportError:
       indicator.title = '回答已完成，点击会话标为已读'; indicator.appendChild(dot);
     }
   }});
-  badges.start();
+  let panelOpen = true;
+  function syncBadgePolling() {
+    if (panelOpen && !document.hidden) badges.start();
+    else badges.pause();
+  }
+  window.addEventListener('message', event => {
+    if (parent === window || event.source !== parent || event.origin !== location.origin) return;
+    if (event.data?.type === 'rag-chat:mode' && typeof event.data.open === 'boolean') {
+      panelOpen = event.data.open;
+      syncBadgePolling();
+    }
+  });
+  syncBadgePolling();
+  document.addEventListener('visibilitychange', syncBadgePolling);
   window.addEventListener('pagehide', () => badges.pause());
-  window.addEventListener('pageshow', () => badges.start());
+  window.addEventListener('pageshow', syncBadgePolling);
   let recovery = null;
   const recoveryKey = "rag-ask-{{ user.pk }}";
   const stopBtn = document.getElementById('stopBtn');
@@ -733,7 +768,7 @@ except ImportError:
   });
   window.addEventListener('pagehide', cancelCurrentTurn);
   window.addEventListener('pageshow', event => {
-    if (event.persisted && currentThreadId) restoreConversation(currentThreadId);
+    if (event.persisted && currentThreadId && FosAnswerRecovery.recalled(recoveryKey) === currentThreadId) restoreConversation(currentThreadId);
   });
   const convTitleEl = document.getElementById('convTitle');
   // 当前会话累计 token 用量（输入/输出），跨多轮累加；切会话/新建时重置
@@ -767,15 +802,14 @@ except ImportError:
   }
 
   function genThreadId(){ return 't_' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
-  function newConversation({keepDraft = false} = {}){
+  function newConversation({keepDraft = false, scope = null} = {}){
     if (clearingChatHistory) return;
-    const draft = keepDraft ? input.value : '';
-    setSearchScope(null);
     cancelCurrentTurn();
+    setSearchScope(scope);
+    drafts.select('new/' + (scope?.kb || '') + '/' + (scope?.row || ''), keepDraft);
     window.EnGenieChatVisualizations?.destroy(messages);
     window.EnGenieChatTableCards?.destroy(messages);
     window.EnGenieChatCitations?.destroy(messages);
-    if (!keepDraft || attachmentUI.isUploading()) attachmentUI.clear();
     historyRevision++;
     FosAnswerRecovery.remember(recoveryKey, '');
     currentThreadId = genThreadId();   // 预生成；服务端 get_or_create 时落地
@@ -785,7 +819,7 @@ except ImportError:
     messages.innerHTML = AI_WHO + '<div class="msg ai"><div class="bubble"><div class="answer" data-i18n-ui>输入问题。</div></div></div>';
     const welcome=document.getElementById('ragChatWelcomeTemplate');
     if(welcome)messages.replaceChildren(welcome.content.cloneNode(true));
-    input.value=draft;input.dispatchEvent(new Event('input'));
+    jumpToLatest();
     // 取消侧边栏高亮
     document.querySelectorAll('.conv-item').forEach(el => el.classList.remove('active'));
   }
@@ -806,7 +840,13 @@ except ImportError:
       window.fosToast('问题已保留。请先处理当前对话，再从原入口发送。', 'info');
       return false;
     }
-    if (fresh) newConversation();
+    if (fresh) {
+      newConversation();
+      if (attachmentUI.hasFiles() || input.value.trim()) {
+        window.fosToast('问题已保留。请先处理当前对话，再从原入口发送。', 'info');
+        return false;
+      }
+    }
     input.value = text; input.dispatchEvent(new Event('input'));
     submit();
     return true;
@@ -847,6 +887,7 @@ except ImportError:
       empty.className = 'conv-empty'; empty.textContent = chatHistoryText('还没有会话');
       document.getElementById('convList').replaceChildren(empty);
       clearingChatHistory = false;
+      drafts.clear();
       newConversation();
       const url = new URL(window.location.href);
       url.searchParams.delete('conv');
@@ -891,6 +932,7 @@ except ImportError:
       const item = btn.closest('.conv-item');
       if (item) item.remove();
       // 若删的是当前会话 → 进入新对话
+      drafts.remove('thread/' + thread);
       if (thread === currentThreadId) newConversation();
       // 列表空了 → 显示空态
       const list = document.getElementById('convList');
@@ -919,7 +961,12 @@ except ImportError:
   function restoreConversation(thread) {
     if (clearingChatHistory) return;
     cancelCurrentTurn();
-    if (thread !== currentThreadId) { attachmentUI.clear(); setSearchScope(null); }
+    const switched = thread !== currentThreadId;
+    if (switched) {
+      setSearchScope(null);
+      drafts.select('thread/' + thread);
+      jumpToLatest();
+    }
     const revision = ++historyRevision;
     currentThreadId = thread;
     busy = true; sendBtn.disabled = true;
@@ -937,6 +984,7 @@ except ImportError:
         const view = JSON.stringify([data.messages, data.active_answer?.stage, !!data.active_answer]);
         if (view === lastHistoryView) return;
         lastHistoryView = view;
+        const previousTop = messages.scrollTop;
         window.EnGenieChatVisualizations?.destroy(messages);
         window.EnGenieChatTableCards?.destroy(messages);
         window.EnGenieChatCitations?.destroy(messages);
@@ -974,7 +1022,8 @@ except ImportError:
         if (!messages.children.length) {
           messages.innerHTML = AI_WHO + '<div class="msg ai"><div class="bubble"><div class="answer" data-i18n-ui>（无历史消息）</div></div></div>';
         }
-        messages.scrollTop = messages.scrollHeight;
+        if (followAnswer) jumpToLatest();
+        else messages.scrollTop = previousTop;
     }, onError(error) {
       if (revision !== historyRevision) return;
       if ([401,403,404].includes(error.status)) {
@@ -994,8 +1043,7 @@ except ImportError:
 
   // 若 URL 指定了 conv，进入时自动加载该会话
   {% if initial_scope %}
-  newConversation();
-  setSearchScope(JSON.parse(document.getElementById('initialChatScope').textContent));
+  newConversation({scope:JSON.parse(document.getElementById('initialChatScope').textContent)});
   {% elif active_thread %}
   (async () => {
     const thread='{{ active_thread|escapejs }}';
@@ -1122,32 +1170,39 @@ except ImportError:
 
   /* ---------- 提交问答 ---------- */
   async function submit() {
-    const typedText = input.value.trim();
+    const originalText = input.value;
+    const typedText = originalText.trim();
     if ((!typedText && !attachmentUI.hasFiles()) || busy || clearingChatHistory || attachmentUI.isUploading()) return;
     const uploadBatch = attachmentUI.beginUpload();
     if (!uploadBatch) return;
     const hasAttachments = uploadBatch.entries.length > 0;
-    let attachmentsAccepted = !hasAttachments;
-    let attachmentDraftRestored = false;
-    function restoreAttachmentDraft() {
-      if (attachmentDraftRestored) return;
+    let accepted = false, draftRestored = false;
+    function acknowledgeTurn() {
+      if (accepted) return;
+      accepted = true;
+      drafts.select('thread/' + submittedThread, true);
+      FosAnswerRecovery.remember(recoveryKey, submittedThread);
+      if (!document.querySelector('.conv-item[data-thread="'+submittedThread+'"]')) addConvItem(submittedThread, text.slice(0,30), '');
+    }
+    function restoreDraft() {
+      if (draftRestored || accepted) return;
       const nextDraft = input.value;
-      if (!nextDraft.trim()) input.value = typedText;
-      else if (typedText && nextDraft !== typedText) input.value = typedText + '\n\n' + nextDraft;
+      if (!nextDraft.trim()) input.value = originalText;
+      else if (typedText && nextDraft !== typedText) input.value = originalText + '\n\n' + nextDraft;
       input.dispatchEvent(new Event('input'));
-      attachmentDraftRestored = true;
+      draftRestored = true;
     }
     const text = typedText || FosChatAttachments.FALLBACK_MESSAGE;
     attachmentUI.showError('');
     if (!currentThreadId) currentThreadId = genThreadId();
     if (recovery) recovery.stop();
-    FosAnswerRecovery.remember(recoveryKey, currentThreadId);
     input.value = '';
     input.dispatchEvent(new Event('input'));
     busy = true; sendBtn.disabled = true; stopBtn.hidden = false; stopBtn.style.display = '';
     historyRevision++;
     const submittedThread = currentThreadId;
-    messages.querySelector('.rag-chat-welcome')?.remove();
+    const welcome = messages.querySelector('.rag-chat-welcome');
+    welcome?.remove();
 
     // user msg
     const um = document.createElement('div'); um.className = 'msg user';
@@ -1165,7 +1220,7 @@ except ImportError:
     const activity = FosToolActivity.create(toolArea);
     let firstToken = true;
     let turnCitations = [];  // 本轮检索的来源出处（citations 事件累积）
-    messages.scrollTop = messages.scrollHeight;
+    jumpToLatest();
 
     const url = (window.APP_BASE||'')+'/kb/stream/';
     const body = hasAttachments ? FosChatAttachments.buildBody(text, submittedThread, uploadBatch) : new URLSearchParams({
@@ -1178,10 +1233,14 @@ except ImportError:
       if (searchScope.row) body.set('scope_row', String(searchScope.row));
     }
 
-    let mdBuffer = '';
+    let mdBuffer = '', rendered = null, frame = null;
     // LLM 输出可能引用文档原文（含恶意 HTML）→ marked 渲染后必须 DOMPurify 消毒；
     // marked 缺失时兜底整体转义（此前直插原文是 XSS 面）
     const renderMd = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      if (rendered === mdBuffer) return;
+      rendered = mdBuffer;
       if (window.marked && window.DOMPurify) {
         answerEl.innerHTML = DOMPurify.sanitize(window.marked.parse(mdBuffer));
       } else {
@@ -1189,14 +1248,16 @@ except ImportError:
       }
       window.EnGenieChatTableCards?.mount(answerEl, {language: window.FOSI18n?.language});
       window.EnGenieChatCitations?.render(am, turnCitations, {language: window.FOSI18n?.language});
-      messages.scrollTop = messages.scrollHeight;
+      if (followAnswer) jumpToLatest();
     };
 
-    const stream = FosChatStream.create({onAbort(error) {
+    const stream = FosChatStream.create({onOpen() {
+      // The server commits this message before returning the SSE response.
+      if (!hasAttachments && activeTurn === stream) acknowledgeTurn();
+    }, onAbort(error) {
       if (activeTurn !== stream) return;
-      if (hasAttachments && !attachmentsAccepted && !/已切换/.test(error.message)) {
-        restoreAttachmentDraft();
-      }
+      if (frame !== null) cancelAnimationFrame(frame);
+      restoreDraft();
       answerEl.classList.remove('thinking');
       activity.finish(/已停止|已切换/.test(error.message) ? 'stopped' : 'error', error.message);
       busy = false; sendBtn.disabled = false;
@@ -1204,22 +1265,26 @@ except ImportError:
     }, onEvent(etype, payload) {
       if (activeTurn !== stream || currentThreadId !== submittedThread) return;
       activity.update(etype, payload);
+      if (!hasAttachments && (etype === 'heartbeat' || etype === 'token')) acknowledgeTurn();
       if (etype === 'attachments') {
-        if (hasAttachments && !attachmentsAccepted && Array.isArray(payload.attachments) && payload.attachments.length === uploadBatch.entries.length &&
+        if (payload.message_id && !um.dataset.messageId && Array.isArray(payload.attachments) &&
+            payload.attachments.length === uploadBatch.entries.length &&
             payload.attachments.every(item => FosChatAttachments.protectedURL(item.url))) {
-          attachmentUI.renderMessage(userBubble, payload.attachments);
-          attachmentsAccepted = attachmentUI.acceptUpload(uploadBatch);
-          if (payload.message_id) um.dataset.messageId = String(payload.message_id);
+          if (hasAttachments) {
+            attachmentUI.renderMessage(userBubble, payload.attachments);
+            attachmentUI.acceptUpload(uploadBatch);
+          }
+          um.dataset.messageId = String(payload.message_id);
+          acknowledgeTurn();
         }
-      } else if (etype === 'heartbeat') {
-        if (!document.querySelector('.conv-item[data-thread="'+submittedThread+'"]')) addConvItem(submittedThread, text.slice(0,30), '');
       } else if (etype === 'token') {
         // 首个 token 到达后显示正文，工具状态继续由活动视图更新。
         if (firstToken) {
           firstToken = false;
           answerEl.classList.remove('thinking');
         }
-        mdBuffer += payload.text || ''; renderMd();
+        mdBuffer += payload.text || '';
+        if (frame === null) frame = requestAnimationFrame(renderMd);
       } else if (etype === 'code_run') {
         // 在浏览器 Pyodide 沙箱执行 agent 生成的代码
         renderMd();
@@ -1245,9 +1310,10 @@ except ImportError:
           card.innerHTML = '<div class="vr-title">⚠ 本次未能形成已核实的结论</div>' +
             (issues ? '<ul class="vr-issues">' + issues + '</ul>' : '');
           bubble.insertBefore(card, answerEl);
-          answerEl.textContent = '';
+          mdBuffer = '';
+          renderMd();
           answerEl.style.display = '';
-          messages.scrollTop = messages.scrollHeight;
+          if (followAnswer) jumpToLatest();
         } else {
           const vb = document.createElement('div');
           const warns = payload.warn || [];
@@ -1281,14 +1347,18 @@ except ImportError:
         headers: { 'X-CSRFToken': getCSRFToken() },
         body,
       });
-      if (hasAttachments && !attachmentsAccepted) throw new Error('附件尚未确认接收，已保留供重试。');
-      if (activeTurn === stream) renderMd();
+      if (hasAttachments && !accepted) throw new Error('附件尚未确认接收，已保留供重试。');
+      if (activeTurn === stream) {
+        acknowledgeTurn();
+        renderMd();
+      }
     } catch(e) {
       if (activeTurn !== stream || currentThreadId !== submittedThread) return;
-      if (hasAttachments && !attachmentsAccepted) {
-        restoreAttachmentDraft();
+      if (!accepted) {
+        restoreDraft();
         um.remove(); am.remove();
-        attachmentUI.showError(e.message || '附件尚未确认接收，已保留供重试。');
+        if (welcome) messages.appendChild(welcome);
+        attachmentUI.showError(e.message || '发送失败，草稿已保留。', true);
         return;
       }
       needsRecovery = true;
@@ -1307,9 +1377,6 @@ except ImportError:
         busy = false; sendBtn.disabled = false; stopBtn.hidden = true; stopBtn.style.display = 'none';
         answerEl.classList.remove('thinking');
         if (turnCitations.length) renderCitations(am, turnCitations);
-        if ((!hasAttachments || attachmentsAccepted) && !document.querySelector('.conv-item[data-thread="'+submittedThread+'"]')) {
-          addConvItem(submittedThread, text.slice(0,30), '');
-        }
         if (needsRecovery) restoreConversation(submittedThread);
       }
     }
@@ -1351,5 +1418,5 @@ except ImportError:
   });
 })();
 </script>
-{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261201-ask" data-user="{{ user.pk }}" defer></script>{% endif %}
+{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261202-drafts" data-user="{{ user.pk }}" defer></script>{% endif %}
 {% endblock %}

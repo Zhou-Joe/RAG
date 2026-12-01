@@ -8,8 +8,13 @@ class KbConfig(AppConfig):
     def ready(self):
         from .chat_attachments import register_cleanup_signals
         register_cleanup_signals()
-        from django.db.models.signals import post_delete
+        from django.db.models.signals import post_delete, post_save, post_migrate, pre_migrate
         from .models import Document
+        from .search_trigrams import configure_trigrams
+        pre_migrate.connect(configure_trigrams, sender=self, dispatch_uid="prepare_original_line_search")
+        post_migrate.connect(configure_trigrams, sender=self, dispatch_uid="configure_original_line_search")
+        from .document_search import document_saved
+        post_save.connect(document_saved, sender=Document, dispatch_uid="index_original_lines")
         from .tracker_items import source_removed
         post_delete.connect(source_removed, sender=Document, dispatch_uid="tracker_item_source_removed")
         post_delete.connect(_remove_outline, sender=Document, dispatch_uid="document_outline_removed")

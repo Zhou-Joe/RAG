@@ -11,7 +11,7 @@ from django.db.models.functions import Coalesce
 from django.urls import reverse
 
 from . import access
-from .link_discovery import INVERSE, public_description, reviewed_objects, suggestion
+from .link_discovery import INVERSE, matches_suggestion, public_description, reviewed_objects, suggestion
 from .models import Conversation, Document, KnowledgeBase, KnowledgeBaseLink
 
 
@@ -50,7 +50,8 @@ def graph_state(user, *, managed_only: bool = False) -> dict:
         if link.evidence_stamp:
             current = suggestion(left, right, objects, editable)
             if current and current["stamp"] == link.evidence_stamp:
-                row.update(basis="confirmed", reasons=current["reasons"])
+                if matches_suggestion(current, link.kind, source.slug, target.slug):
+                    row.update(basis="confirmed", reasons=current["reasons"])
             else:
                 row["basis"] = "changed"
         links.append(row)

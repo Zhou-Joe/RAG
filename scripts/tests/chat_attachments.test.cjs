@@ -260,6 +260,7 @@ function submitFixture(run) {
     renderMessage:(container,items,options)=>attachments.renderMessage(container,items,{...options,document:dom})};
   const context = {input, sendBtn:{}, stopBtn, messages, attachmentUI, FosChatAttachments:attachments,
     busy:false, clearingChatHistory:false, searchScope:null, currentThreadId:'t_attachment-test', recovery:null, historyRevision:0, activeTurn:null,
+    drafts:{select(){}}, followAnswer:true, jumpToLatest(){}, requestAnimationFrame(){return 1;}, cancelAnimationFrame(){},
     recoveryKey:'unit', genThreadId:()=> 'generated', getCSRFToken:()=> 'csrf', AI_WHO:'', document:dom,
     FosAnswerRecovery:{remember(){}}, window:{}, URLSearchParams, Event, sessionTokens:{in:0,out:0},sessionMax:{in:0,out:0},
     FosToolActivity:{create:()=>({update(){},finish(){}})}, addConvItem(){throw new Error('Unexpected phantom conversation');},

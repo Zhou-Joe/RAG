@@ -13,7 +13,7 @@ from django.views.decorators.http import require_http_methods
 
 from . import access
 from .kb_links import graph_state, managed_kbs
-from .link_discovery import INVERSE, reviewed_objects, suggestion
+from .link_discovery import INVERSE, matches_suggestion, reviewed_objects, suggestion
 from .models import KnowledgeBaseLink
 
 
@@ -108,7 +108,8 @@ def connections(request, *, managed_only: bool = True) -> JsonResponse:
             current = suggestion(left, right, reviewed_objects(request.user, editable), editable)
             if not current or current["stamp"] != body["stamp"]:
                 return _conflict("建议依据已变化，请重新查看建议。")
-            changes["evidence_stamp"] = current["stamp"]
+            matching = matches_suggestion(current, changes.get("kind"), pair[0].slug, pair[1].slug)
+            changes["evidence_stamp"] = current["stamp"] if matching else ""
         defaults = {**changes, "created_by": request.user}
         if "version" in body:
             link = KnowledgeBaseLink.objects.filter(left=left, right=right).first()

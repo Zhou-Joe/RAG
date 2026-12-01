@@ -383,6 +383,48 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         self.assertFalse(tracker.rows.exists())
         self.assertEqual(Document.objects.filter(kb__parent=self.kb, tracker_item__isnull=True).count(), 2)
 
+    def test_folder_paths_distinguish_equal_size_files_and_show_skipped_paths(self):
+        with TemporaryDirectory() as temp, self.browser_page() as page:
+            page.set_viewport_size({"width":390, "height":844})
+            folder = Path(temp) / "Reports"
+            for sub, content in (("A", "one"), ("B", "two")):
+                (folder / sub).mkdir(parents=True)
+                (folder / sub / "report.txt").write_text(content)
+            (folder / "ignored.bin").write_bytes(b"bin")
+            page.locator("#dirInput").set_input_files(str(folder))
+            names = page.locator(".uq-file-name")
+            expect(names).to_have_count(2)
+            self.assertEqual(set(names.all_text_contents()), {"Reports/A/report.txt", "Reports/B/report.txt"})
+            page.locator("#uploadSkipped summary").click()
+            expect(page.locator("#uploadSkipped ul")).to_contain_text("Reports/ignored.bin · 不支持此文件类型")
+            page.locator("#dirInput").set_input_files(str(folder))
+            expect(names).to_have_count(2)
+            expect(page.locator("#uploadSkipped ul")).to_contain_text("Reports/B/report.txt · 已在队列中")
+            page.locator("#uploadBtn").click()
+            expect(names).to_have_count(0)
+            page.locator(".upload-area").evaluate("""area => {
+              const file = data => ({name:'report.txt',isFile:true,file:ok=>ok(new File([data], 'report.txt'))});
+              const dir = (name, children) => ({name,isFile:false,createReader() {
+                let read = false;
+                return {readEntries(ok) {
+                  const batch = read ? [] : children;
+                  read = true;
+                  queueMicrotask(() => ok(batch));
+                }};
+              }});
+              const root = dir('Drop', [dir('A', [file('one')]), dir('B', [file('two')])]);
+              const event = new Event('drop', {bubbles:true,cancelable:true});
+              Object.defineProperty(event,'dataTransfer',{value:{items:[{webkitGetAsEntry:()=>root}]}});
+              area.dispatchEvent(event);
+            }""")
+            expect(names).to_have_count(2)
+            self.assertEqual(set(names.all_text_contents()), {"Drop/A/report.txt", "Drop/B/report.txt"})
+        contents = []
+        for doc in Document.objects.filter(kb__parent=self.kb):
+            with doc.file.open("rb") as uploaded:
+                contents.append(uploaded.read())
+        self.assertCountEqual(contents, [b"one", b"two"])
+
     def test_separate_upload_does_not_enable_the_tracker(self):
         with self.browser_page() as page:
             self.drop(page, 'part-a.txt', 'part-b.txt')

@@ -119,37 +119,47 @@ def _swap_db_stage() -> None:
     data_root = Path(settings.DATA_ROOT)
     data_dir = Path(settings.DATA_DIR)
     stage = _restore_root() / "stage_db"
-    bak = _restore_root() / "old_db"
-    if (stage / "db.sqlite3").exists():  # 换库才清上一份备份；只换密钥/索引时留着它
-        shutil.rmtree(bak, ignore_errors=True)
-        bak.mkdir(parents=True, exist_ok=True)
-        for old, name in ((data_root / "db.sqlite3", "db.sqlite3"),
-                          (data_root / "db.sqlite3-wal", "db.sqlite3-wal"),
-                          (data_root / "db.sqlite3-shm", "db.sqlite3-shm")):
-            if old.exists():
-                old.rename(bak / name)
-        (stage / "db.sqlite3").rename(data_root / "db.sqlite3")
-        if (stage / "keyword.db").exists():
-            for suffix in ("", "-wal", "-shm"):  # 旧库的 WAL/SHM 要一起挪走，否则会回放到换入的库上
-                old = data_dir / f"keyword.db{suffix}"
-                if old.exists():
-                    old.rename(bak / f"keyword.db{suffix}")
-            (stage / "keyword.db").rename(data_dir / "keyword.db")
-    bak.mkdir(parents=True, exist_ok=True)
+    if not stage.is_dir():
+        raise RuntimeError("数据库恢复暂存目录不存在")
     data_dir.mkdir(parents=True, exist_ok=True)
-    for sub in _DATA_SUBDIRS:
-        src = stage / "data" / sub
-        if not src.exists():
-            continue
-        dst = data_dir / sub
-        previous = bak / sub
-        if previous.is_dir():
-            shutil.rmtree(previous)
-        elif previous.exists():
-            previous.unlink()
-        if dst.exists():
-            dst.rename(previous)
-        src.rename(dst)
+    bak = _restore_root() / "old_db"
+    started = stage / ".swapping"
+    main = stage / "db.sqlite3"
+    keyword = stage / "keyword.db"
+    parts = [sub for sub in _DATA_SUBDIRS if (stage / "data" / sub).is_dir()]
+    if not started.exists():
+        if not (main.is_file() or keyword.is_file() or parts):
+            raise RuntimeError("数据库恢复暂存目录为空")
+        if main.is_file() and bak.exists():
+            shutil.rmtree(bak)
+        bak.mkdir(parents=True, exist_ok=True)
+        # A key-only restore keeps the previous database backup. Clear just the
+        # slots we are about to use, before moving anything out of live storage.
+        for name in parts:
+            previous = bak / name
+            if previous.is_dir():
+                shutil.rmtree(previous)
+            elif previous.exists():
+                previous.unlink()
+        started.touch()
+
+    def install(staged, target):
+        if not staged.exists():
+            return  # This entry was already moved on a previous startup.
+        previous = bak / target.name
+        if target.exists():
+            target.rename(previous)
+        staged.rename(target)
+
+    for staged, target in ((main, data_root / "db.sqlite3"), (keyword, data_dir / "keyword.db")):
+        if staged.is_file():
+            for suffix in ("-wal", "-shm"):
+                sidecar = target.with_name(target.name + suffix)
+                if sidecar.exists():
+                    sidecar.rename(bak / sidecar.name)
+            install(staged, target)
+    for name in parts:
+        install(stage / "data" / name, data_dir / name)
 
 
 def _apply_media_zip(zip_path: Path) -> None:
@@ -177,6 +187,7 @@ def _swap_media_stage() -> None:
     """把 stage_media 合并进 MEDIA_ROOT（仅由 finalize_restore 启动期调用）。"""
     media_root = Path(settings.MEDIA_ROOT)
     src_root = _restore_root() / "stage_media" / "media"
+    media_root.mkdir(parents=True, exist_ok=True)
     for item in src_root.iterdir():
         target = media_root / item.name
         if target.exists():

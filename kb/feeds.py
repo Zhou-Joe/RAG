@@ -369,7 +369,8 @@ def execute(run_id):
             # Fencing update acquires a database write lock before publishing.
             if not KnowledgeFeed.objects.filter(pk=feed.pk,lease_token=run.lease_token,lease_until__gt=timezone.now()).update(updated_at=timezone.now()):raise ValueError('执行锁已失效。')
             current.refresh_from_db(fields=['timestamp_rule'])
-            tracker=None if document_mode else _ensure_tracker(feed,_tracker_labels(feed,payload))
+            labels = [] if document_mode else _tracker_labels(feed, payload)
+            tracker = None if document_mode else _ensure_tracker(feed, labels)
             queued=[]
             for record,item,fingerprint,stamp in actions:
                 if document_mode:
@@ -417,6 +418,9 @@ def execute(run_id):
                             status=Document.Status.PENDING,error_msg='',stage_detail='等待重试')
                     queued.append(pending.pk)
             fields={'lease_token':'','lease_until':None}
+            report_fields = sorted(set(current.report_fields).union(field['label'] for field in labels))
+            if report_fields != current.report_fields:
+                fields['report_fields'] = report_fields
             if payload is not None and 'cursor' in payload:fields['cursor']=payload['cursor']
             if feed.mode=='pull':fields['etag']=etag
             KnowledgeFeed.objects.filter(pk=feed.pk,lease_token=run.lease_token).update(**fields)

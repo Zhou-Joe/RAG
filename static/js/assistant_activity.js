@@ -113,7 +113,10 @@
     }
     render();
     if(options.ticking!==false)timer=setInterval(()=>{if(!rootEl.isConnected){clearInterval(timer);timer=null;return;}render();},250);
-    return {state,update(type,payload){state.update(type,payload);render();},
+    return {state,update(type,payload){
+      if(type==='token' && state.answering && state.label==='Generating answer' && !state.note)return;
+      state.update(type,payload);render();
+    },
       finish(status,note){state.finish(status,note);render();},dispose(){if(timer!=null)clearInterval(timer);timer=null;}};
   }
   root.FosToolActivity={create,ActivityState};

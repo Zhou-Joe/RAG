@@ -1,7 +1,7 @@
 """Knowledge-base permissions: shared by department, or individual and owner-only."""
 from __future__ import annotations
 from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q
 from .models import DEPARTMENT_GENERAL,Document,KnowledgeBase
 
 
@@ -59,7 +59,8 @@ def kb_accessible(user,kb):
     mine=set(user_departments(user))  # 已含「通用」
     if root.visibility=='individual':return root.created_by_id==user.pk
     if kb.visibility=='individual':return kb.created_by_id==user.pk and (is_global_admin(user) or _dept_visible(root,mine))
-    return is_global_admin(user) or (_dept_visible(root,mine) and _dept_visible(kb,mine))
+    return is_global_admin(user) or (_dept_visible(root, mine) and
+                                     (kb.department == root.department or _dept_visible(kb, mine)))
 
 
 def can_manage_kb(user,kb):
@@ -108,7 +109,13 @@ def _permission_q(user,prefix='',manage=False,admin_all=True):
         return value
     top=Q(**{prefix+'parent__isnull':True})&(private(prefix)|shared(prefix))
     parent_private=Q(**{prefix+'parent__isnull':False})&private(prefix+'parent__')
-    children=shared(prefix+'parent__')&(private(prefix)|shared(prefix))
+    child_scope = private(prefix) | shared(prefix)
+    if not manage:
+        # Uploaded documents inherit the folder's grants. Separately scoped
+        # children must still pass their own department check as well.
+        child_scope |= Q(**{prefix+'visibility': 'shared',
+                            prefix+'department': F(prefix+'parent__department')})
+    children = shared(prefix+'parent__') & child_scope
     return top|parent_private|children
 
 
@@ -159,7 +166,7 @@ def visible_kbs(user,prefix=''):
 
     管理页用它列表：「通用」库对所有部门可见（只读），写入口由 can_manage 控制。
     """
-    rows=list(KnowledgeBase.objects.filter(parent__isnull=True).filter(visible_q(user,prefix)).order_by('name'))
+    rows=list(KnowledgeBase.objects.filter(parent__isnull=True).filter(visible_q(user,prefix)).prefetch_related('shared_departments').order_by('name'))
     writable=set(KnowledgeBase.objects.filter(managed_q(user,prefix)).filter(
         pk__in=[r.pk for r in rows]).values_list('pk',flat=True))
     for row in rows:

@@ -315,110 +315,6 @@ def _direct_lookup_query(normalized: str, partial: bool = False) -> Q:
     return query
 
 
-def search_in_content(
-    query: str,
-    docs: list,
-    limit: int = 50,
-) -> list[dict]:
-    """在多份文档的 md_content 中做模糊搜索。
-
-    参数:
-        query: 搜索关键词（图纸号、部件名称等）
-        docs: Document 对象列表（需有 md_content, original_name, kb）
-        limit: 最多返回结果数
-
-    返回: [{"doc_name","kb_name","doc_id","line_no","snippet","context","section"}, ...]
-    """
-    if not query or not query.strip():
-        return []
-
-    query = query.strip()
-    query_lower = query.lower()
-
-    results: list[dict] = []
-    for doc in docs:
-        md = doc.md_content or ""
-        if not md:
-            continue
-
-        doc_id = str(doc.id)
-        doc_name = doc.original_name
-        kb_name = doc.kb.name if doc.kb else ""
-
-        # 先在文件名中搜索
-        if query_lower in doc_name.lower():
-            results.append({
-                "doc_name": doc_name,
-                "kb_name": kb_name,
-                "doc_id": doc_id,
-                "line_no": 0,
-                "snippet": f"文件名匹配: {doc_name}",
-                # 文件名命中：正文里未必含该词，用检索词做高亮锚点（命中与否由查看页提示）
-                "highlight": query,
-                "highlight_short": query,
-                "context": "",
-                "section": "",
-                "match_type": "filename",
-            })
-
-        # 在内容中搜索（逐行）
-        lines = md.split("\n")
-        current_section = ""
-
-        for i, line in enumerate(lines):
-            heading_m = re.match(r"^#+\s+(.*)$", line)
-            if heading_m:
-                current_section = re.sub(r"<[^>]+>", "", heading_m.group(1)).strip()
-                continue
-
-            clean_line = re.sub(r"<[^>]+>", "", line).strip()
-            if not clean_line:
-                continue
-
-            if query_lower in clean_line.lower():
-                context_lines = []
-                for j in range(max(0, i - 2), min(len(lines), i + 3)):
-                    cl = re.sub(r"<[^>]+>", "", lines[j]).strip()
-                    if cl:
-                        context_lines.append(cl)
-                context = "\n".join(context_lines)[:300]
-
-                idx = clean_line.lower().index(query_lower)
-                start = max(0, idx - 30)
-                end = min(len(clean_line), idx + len(query) + 30)
-                snippet = clean_line[start:end]
-                if start > 0:
-                    snippet = "…" + snippet
-                if end < len(clean_line):
-                    snippet = snippet + "…"
-
-                # 短锚点：查询词 ±10 字。文档查看页的高亮只能在【单个文本节点】内匹配，
-                # 长锚点（±30 字）跨表格单元格/跨标签时匹配不上；短锚点几乎必落在
-                # 一个节点内，作为滚动定位的兜底（chip 传 h=长&h=短 两个参数）。
-                s2 = max(0, idx - 10)
-                e2 = min(len(clean_line), idx + len(query) + 10)
-                highlight_short = clean_line[s2:e2]
-
-                results.append({
-                    "doc_name": doc_name,
-                    "kb_name": kb_name,
-                    "doc_id": doc_id,
-                    "line_no": i + 1,
-                    "snippet": snippet,
-                    # 文档查看页 ?h= 高亮锚点：去掉首尾省略号后是文档原文的连续子串
-                    "highlight": snippet.strip("…"),
-                    "highlight_short": highlight_short,
-                    "context": context,
-                    "section": current_section,
-                    "match_type": "content",
-                })
-
-                if len(results) >= limit:
-                    return results
-
-    return results
-
-
 def lookup_related(query_text: str, department="", *, user=None) -> dict[str, Any]:
     """统一搜索业务键，并沿关联键进行最多三轮确定性跨表关联。
 
@@ -485,10 +381,8 @@ def lookup_related(query_text: str, department="", *, user=None) -> dict[str, An
 
     doc_qs = Document.objects.filter(status=Document.Status.COMPLETED)
     doc_qs=doc_qs.filter(kb__in=allowed)
-    docs = list(
-        doc_qs.select_related("kb").only("id", "original_name", "md_content", "kb__name")
-    )
-    manual_matches = search_in_content(query_text, docs, limit=30)
+    from .document_search import search_documents
+    manual_matches = search_documents(query_text, doc_qs, limit=30)
 
     display_keys = {
         FIELD_LABELS[field]: sorted(values)

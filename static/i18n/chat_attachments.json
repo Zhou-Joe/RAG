@@ -1,5 +1,7 @@
 {
   "messages": {
+    "回到最新": "Jump to latest",
+    "发送失败，草稿已保留。": "Could not send. Your draft has been kept.",
     "添加照片或文件": "Attach Photos or Files",
     "待发送附件": "Pending Attachments",
     "移除附件": "Remove Attachment",

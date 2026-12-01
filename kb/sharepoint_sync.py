@@ -14,7 +14,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from . import access
-from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource
+from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, KbTracker, TrackerRow
 from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable, unpack
 
 logger = logging.getLogger(__name__)
@@ -90,7 +90,44 @@ def publish(doc):
     item.pending, item.pending_version = None, ""
     item.save(update_fields=["current", "current_version", "pending", "pending_version"])
     if old:
+        _transfer_tracker_records(old, doc)
         _discard(old)
+
+
+def _transfer_tracker_records(old, doc):
+    # The index and original file are revision-specific, the user's record is not.
+    if not KbTracker.objects.filter(kb=doc.kb).exists():
+        KbTracker.objects.filter(kb=old.kb).update(kb=doc.kb)
+    rows = TrackerRow.objects.filter(document=old)
+    if old.tracker_item_id:
+        Document.objects.filter(pk=doc.pk).update(tracker_item_id=old.tracker_item_id)
+        doc.tracker_item_id = old.tracker_item_id
+        rows = rows | TrackerRow.objects.filter(item_id=old.tracker_item_id)
+        # Deleting the retired revision should not invoke the source removal
+        # workflow for a group we just retained.
+        Document.objects.filter(pk=old.pk).update(tracker_item=None)
+        old.tracker_item_id = None
+    for row in rows.select_for_update().select_related("tracker"):
+        if row.document_id == old.pk:
+            row.document = doc
+        # Quotes for other members are still valid. A null source denotes a
+        # human correction and must survive even when it has no source file.
+        retained = {}
+        for field, refs in row.field_sources.items():
+            if refs is None:
+                retained[field] = None
+            elif isinstance(refs, list):
+                valid = [ref for ref in refs if isinstance(ref, dict) and ref.get("doc_id") != str(old.pk)]
+                if valid:
+                    retained[field] = valid
+        row.field_sources = retained
+        row.proposed_values = {}
+        row.proposed_sources = {}
+        row.error = ""
+        row.status = (TrackerRow.Status.PENDING if row.tracker.enabled and row.tracker.fields
+                      else TrackerRow.Status.DONE)
+        row.save(update_fields=["document", "field_sources", "proposed_values", "proposed_sources",
+                                "status", "error", "updated_at"])
 
 
 def _existing(item, version):
@@ -120,9 +157,9 @@ def _mapping(run, file):
     return SharePointFile.objects.select_related("pending__kb").filter(source_id=run.source_id, remote_id=file.key).first()
 
 
-def _stage(run, client, file):
+def _stage(run, client, file, *, has_pending):
     from .views import _create_manual_document
-    if file.version:
+    if file.version and has_pending:
         with transaction.atomic():
             _fence(run)
             action = _existing(_mapping(run, file), file.version)
@@ -188,14 +225,29 @@ def execute(source_id):
         if not can_configure(source.kb.created_by, source.kb):
             raise FolderError("知识库所有者已失去管理权限，请检查账号状态。")
         client = FolderClient(unpack(source), source.auth_mode)
-        files = client.listing(source.provider, source.folder, lambda: _fence(run))
+        renew_at = source.lease_until - 2 * LEASE_TIME / 3
+
+        def checkpoint():
+            nonlocal renew_at
+            now = timezone.now()
+            if now >= renew_at:
+                _fence(run)
+                renew_at = now + LEASE_TIME / 3
+
+        files = client.listing(source.provider, source.folder, checkpoint)
+        versions = {key: (current, version, pending) for key, current, version, pending in
+                    source.files.values_list("remote_id", "current_id", "current_version", "pending_id")}
         for file in files.values():
             if not file.supported:
                 counts["skipped"] += 1
                 continue
-            _fence(run)
+            checkpoint()
+            current, version, pending = versions.get(file.key, (None, "", None))
+            if current and not pending and file.version and file.version == version:
+                counts["unchanged"] += 1
+                continue
             try:
-                counts[_stage(run, client, file)] += 1
+                counts[_stage(run, client, file, has_pending=bool(pending))] += 1
             except FolderError as exc:
                 counts["failed"] += 1
                 if not error:

@@ -15,7 +15,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from kb import sharepoint_sync as sync
-from kb.models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource
+from kb.models import Document, KbTracker, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, TrackerItem, TrackerRow
 from kb.sharepoint_client import FolderClient, FolderError, flow_url, form_config, pack, remote_file, unpack
 from kb.sharepoint_package import build_package
 
@@ -197,6 +197,82 @@ class SyncTests(TestCase):
         run, _ = self.scan(reply({"value": []}))
         self.assertEqual((run.counts["removed"], self.source.files.count()), (1, 0))
         self.assertTrue(Document.objects.filter(pk=manual.pk).exists())
+
+    def test_replacement_keeps_corrected_record_and_proposes_changes(self):
+        from kb.tracker import run_extraction
+        tracker = KbTracker.objects.create(kb=self.kb, fields=[{"label": "Expiry"}], enabled=True)
+        self.scan(reply([ROW]), reply(b"first"))
+        first = self.source.files.get().pending
+        self.index(first)
+        row = TrackerRow.objects.create(tracker=tracker, document=first, status="done",
+                                        values={"Expiry": "2030"}, field_sources={"Expiry": None})
+        self.scan(reply([{**ROW, "ETag": "v2"}]), reply(b"later"))
+        second = self.source.files.get().pending
+        self.index(second)
+        row.refresh_from_db()
+        self.assertEqual((row.document_id, row.status, row.values, row.field_sources),
+                         (second.pk, "pending", {"Expiry": "2030"}, {"Expiry": None}))
+        with patch("kb.tracker._llm_invoke", return_value='{"Expiry":"2031"}'):
+            self.assertTrue(run_extraction(second.pk))
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.values, row.proposed_values),
+                         ("proposed", {"Expiry": "2030"}, {"Expiry": "2031"}))
+
+    def test_retired_revision_cannot_fail_the_new_extraction(self):
+        from kb.tracker import run_extraction
+        tracker = KbTracker.objects.create(kb=self.kb, fields=[{"label": "Expiry"}], enabled=True)
+        self.scan(reply([ROW]), reply(b"first"))
+        old = self.source.files.get().pending
+        self.index(old)
+        row = TrackerRow.objects.create(tracker=tracker, document=old, status="pending", values={"Expiry": "2030"})
+        self.scan(reply([{**ROW, "ETag": "v2"}]), reply(b"later"))
+        new = self.source.files.get().pending
+
+        def replace_during_model_call(prompt):
+            self.index(new)
+            # Another worker claimed the carried-over row before the first model reply arrived.
+            TrackerRow.objects.filter(pk=row.pk).update(status="running", updated_at=timezone.now())
+            return '{"Expiry":"1990"}'
+
+        with patch("kb.tracker._llm_invoke", side_effect=replace_during_model_call):
+            self.assertFalse(run_extraction(old.pk))
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.document_id, row.values), ("running", new.pk, {"Expiry": "2030"}))
+
+    def test_replacement_preserves_group_and_invalidates_retired_citations(self):
+        tracker = KbTracker.objects.create(kb=self.kb, fields=[{"label": "Expiry"}], enabled=True)
+        self.scan(reply([ROW]), reply(b"first"))
+        old = self.source.files.get().pending
+        self.index(old)
+        group = TrackerItem.objects.create(tracker=tracker, name="Contract")
+        old.tracker_item = group
+        old.save(update_fields=["tracker_item"])
+        other = Document.objects.create(kb=self.kb, tracker_item=group, original_name="second.txt", status="completed")
+        ref = {"doc_id": str(other.pk), "quote": "retained"}
+        row = TrackerRow.objects.create(tracker=tracker, item=group, status="running", values={"Expiry": "2030"},
+                                        field_sources={"Expiry": [ref, {"doc_id": str(old.pk)}]})
+        self.scan(reply([{**ROW, "ETag": "v2"}]), reply(b"later"))
+        new = self.source.files.get().pending
+        self.index(new)
+        row.refresh_from_db()
+        self.assertEqual((row.item_id, new.tracker_item_id, row.values, row.field_sources),
+                         (group.pk, group.pk, {"Expiry": "2030"}, {"Expiry": [ref]}))
+        self.assertEqual(set(group.documents.values_list("pk", flat=True)), {other.pk, new.pk})
+
+    def test_unchanged_scan_bulk_reads_versions_without_per_file_writes(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        rows = [{**ROW, "Id": str(i)} for i in range(25)]
+        self.scan(reply(rows), *[reply(b"hello") for _ in rows])
+        for item in self.source.files.all():
+            SharePointFile.objects.filter(pk=item.pk).update(current=item.pending, current_version=item.pending_version,
+                                                             pending=None, pending_version="")
+        with CaptureQueriesContext(connection) as queries:
+            run, http = self.scan(reply(rows))
+        updates = [q for q in queries if q["sql"].startswith('UPDATE "kb_sharepointsource"')]
+        self.assertLessEqual(len(updates), 3)
+        self.assertLessEqual(sum(q["sql"].startswith("SELECT ") for q in queries), 5)
+        self.assertEqual((run.counts["unchanged"], http.call_count), (25, 1))
 
     def test_binary_file_preserved_and_failure_keeps_current_version(self):
         binary = b"%PDF-1.7\nfixture\x00\xff"

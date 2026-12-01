@@ -155,7 +155,8 @@ test('actual streamed Markdown is sanitized before compact tables and numbered r
     assert.equal(message, h.ai); assert.equal(sources, citations); order.push('citations');
   }};
   Object.assign(h.scope, {answerEl:answer, am:h.ai, turnCitations:citations,
-    mdBuffer:'Supported claim [1]', messages:{scrollHeight:50}});
+    mdBuffer:'Supported claim [1]', rendered:null, frame:null, followAnswer:true, messages:{scrollHeight:50},
+    jumpToLatest(){h.scope.messages.scrollTop=h.scope.messages.scrollHeight;}});
   const render = vm.runInContext(between('    const renderMd = () => {', '\n    const stream = FosChatStream.create') + '\nrenderMd;', h.scope);
   render();
   assert.deepEqual(order, ['markdown','sanitize','tables','citations']);

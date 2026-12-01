@@ -107,6 +107,8 @@ class KnowledgeBase(models.Model):
     def shared_department_names(self) -> list[str]:
         """共享部门名列表（按名称排序；个人库恒为空）。"""
         if self.visibility=='individual':return []
+        if self.parent_id and self.department == self.parent.department:
+            return self.parent.shared_department_names
         prefetched = getattr(self, "_prefetched_objects_cache", {}).get("shared_departments")
         if prefetched is not None:
             return sorted(department.name for department in prefetched)
@@ -284,6 +286,19 @@ class Document(models.Model):
     def badge_label(self) -> str:
         return {"pdf": "PDF", "doc": "DOC", "xls": "XLS", "txt": "TXT",
                 "img": "IMG", "mail": "MAIL"}.get(self.badge_kind, "FILE")
+
+
+class DocumentSearchLine(models.Model):
+    document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name="search_lines", db_index=False)
+    number = models.PositiveIntegerField()
+    text = models.TextField()
+    folded = models.TextField()
+    section = models.TextField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["document", "number"], name="kb_search_doc_line")
+        ]
 
 
 class SharePointSource(models.Model):
@@ -1046,6 +1061,7 @@ class KnowledgeFeed(models.Model):
     header_env = models.JSONField('请求头环境变量', default=dict, blank=True)
     credential = models.ForeignKey(FeedCredential, null=True, blank=True, on_delete=models.SET_NULL, related_name='feeds')
     adapter_spec = models.JSONField('API 转换配置', default=dict, blank=True)
+    report_fields = models.JSONField('已采集的报告字段', default=list, blank=True)
     timestamp_rule = models.JSONField('记录时间字段和格式', default=dict, blank=True)
     allow_private = models.BooleanField('允许内网 API', default=False)
     cron = models.CharField('Cron 表达式', max_length=100, default='0 * * * *')
@@ -1202,6 +1218,8 @@ class FeedReportDelivery(models.Model):
     run = models.ForeignKey(FeedRun, null=True, blank=True, on_delete=models.SET_NULL)
     request_key = models.CharField(max_length=180)
     scheduled_for = models.DateTimeField(null=True, blank=True, db_index=True)
+    plan_revision = models.DateTimeField(null=True, blank=True)
+    processing_started_at = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=20, default='pending')
     error = models.CharField(max_length=400, blank=True)
     filename = models.CharField(max_length=100, blank=True)
@@ -1215,6 +1233,7 @@ class FeedReportDelivery(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['plan', 'request_key'], name='unique_feed_report_delivery')]
+        indexes = [models.Index(fields=['status', 'scheduled_for'], name='report_delivery_queue')]
 
 
 class DesktopUpload(models.Model):

@@ -378,6 +378,49 @@ class ReportWorkflowTests(TestCase):
         self.assertIsNone(deliveries[0].run_id)
         self.assertEqual(post.call_count,1);collect.assert_not_called();execute_collect.assert_not_called()
 
+    def test_restart_resumes_registered_occurrence_once_with_original_cutoff(self):
+        from datetime import timedelta
+        due = self.due_report()
+        with patch('kb.feed_reports.send', side_effect=SystemExit), self.assertRaises(SystemExit):
+            reports.run_due()
+        self.assertEqual(self.plan.deliveries.get().status, 'pending')
+        with patch('kb.feed_reports.post_workflow', return_value=202) as post:
+            resumed = reports.run_due(timezone.now() + timedelta(minutes=15))
+            self.assertEqual([(row.status, row.scheduled_for) for row in resumed], [('accepted', due)])
+            self.assertEqual(reports.run_due(timezone.now() + timedelta(minutes=16)), [])
+            self.assertEqual(post.call_count, 1)
+
+    def test_restart_does_not_send_with_changed_plan(self):
+        self.due_report()
+        with patch('kb.feed_reports.send', side_effect=SystemExit), self.assertRaises(SystemExit):
+            reports.run_due()
+        self.plan.refresh_from_db()
+        self.plan.save(update_fields=['updated_at'])
+        with patch('kb.feed_reports.post_workflow') as post:
+            self.assertEqual(reports.run_due()[0].status, 'failed')
+            post.assert_not_called()
+
+    def test_pending_backlog_runs_in_order_before_a_new_occurrence(self):
+        from datetime import timedelta
+        due = self.due_report()
+        times = [due - timedelta(hours=remaining) for remaining in range(101, 0, -1)]
+        FeedReportDelivery.objects.bulk_create([
+            FeedReportDelivery(plan=self.plan, request_key='schedule:' + at.isoformat(),
+                               scheduled_for=at, plan_revision=self.plan.updated_at) for at in times
+        ])
+
+        def finish(plan, *, delivery, as_of):
+            self.assertEqual(as_of, delivery.scheduled_for)
+            delivery.status = 'skipped'
+            delivery.save(update_fields=['status'])
+            return delivery
+
+        with patch('kb.feed_reports.send', side_effect=finish):
+            self.assertEqual([run.scheduled_for for run in reports.run_due()], times[:100])
+            self.plan.refresh_from_db()
+            self.assertEqual(self.plan.next_run_at, due)
+            self.assertEqual([run.scheduled_for for run in reports.run_due()], [times[-1], due])
+
     def test_overlapping_ticks_claim_scheduled_occurrence_once(self):
         self.due_report();now=timezone.now()
         with patch('kb.feed_reports.post_workflow',return_value=202) as post:

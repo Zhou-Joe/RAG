@@ -142,6 +142,18 @@ class ReportTriggerTests(TestCase):
             self.assertEqual(self.tick(2)[0].status, 'accepted')
         self.assertEqual(post.call_count, 2)
 
+    def test_empty_feed_rearms_condition_and_preserves_authorized_fields(self):
+        self.enable()
+        with patch('kb.feed_reports.post_workflow', return_value=202) as post:
+            self.assertEqual(self.tick()[0].status, 'accepted')
+            run, _ = claim(self.feed.pk, trigger='push', payload={
+                'schema': 'fos-rag-feed/v1', 'items': [], 'deleted': ['ride-1']})
+            self.assertEqual(execute(run.pk).status, 'completed')
+            self.assertEqual(self.tick(1)[0].error, 'condition_not_met')
+            self.publish('65')
+            self.assertEqual(self.tick(2)[0].status, 'accepted')
+            self.assertEqual(post.call_count, 2)
+
     def test_every_match_obeys_cooldown(self):
         self.spec['trigger'].update(notify='every_match', cooldown_minutes=5)
         self.enable()

@@ -55,8 +55,10 @@ class PaletteTests(TestCase):
 
 class ShellBrowserTests(StaticLiveServerTestCase):
     @contextmanager
-    def workspace(self, width):
+    def workspace(self, width, *, threads=()):
         user = get_user_model().objects.create_user("workspace-browser")
+        for thread in threads:
+            Conversation.objects.create(user=user, thread_id=thread, title=thread.upper())
         self.client.force_login(user)
         cookie = self.client.cookies[settings.SESSION_COOKIE_NAME].value
         with sync_playwright() as pw:
@@ -113,6 +115,88 @@ class ShellBrowserTests(StaticLiveServerTestCase):
             page.get_by_role("option", name="新建知识库", exact=True).click()
             expect(page.locator("#kbCreateDialog")).to_be_visible()
             self.assertEqual(page.url, self.live_server_url + reverse("kb:manage_list"))
+
+    def test_mobile_chat_separates_drafts_and_recovers_a_rejected_first_turn(self):
+        with self.workspace(390, threads=("a", "b")) as (page, _):
+            page.set_viewport_size({"width":390, "height":844})
+            page.goto(self.live_server_url + reverse("kb:ask") + "?embed=1&conv=a")
+            composer = page.locator("#input")
+            expect(page.locator("#convTitle")).to_have_text("A")
+            composer.fill("Draft for A")
+            page.locator("#chatAttachmentPicker").set_input_files(
+                {"name":"a.txt","mimeType":"text/plain","buffer":b"Private draft A"})
+            def switch(key):
+                page.locator("#histBtn").click()
+                page.locator(f'.conv-item[data-thread="{key}"] .conv-title').click()
+                expect(page.locator("#convTitle")).to_have_text(key.upper())
+            switch("b")
+            expect(composer).to_have_value("")
+            expect(page.locator("#chatAttachmentPending")).to_be_hidden()
+            composer.fill("Draft for B")
+            switch("a")
+            expect(composer).to_have_value("Draft for A")
+            expect(page.locator("#chatAttachmentPending")).to_contain_text("a.txt")
+            switch("b")
+            expect(composer).to_have_value("Draft for B")
+            expect(page.locator("#chatAttachmentPending")).to_be_hidden()
+
+            page.locator("#histBtn").click()
+            page.locator("#newChatBtn").click()
+            composer.fill("First question")
+            page.route("**/kb/stream/", lambda route: route.fulfill(status=503, body="busy"))
+            page.locator("#sendBtn").click()
+            expect(page.locator("#chatAttachmentError")).to_contain_text("503")
+            expect(composer).to_have_value("First question")
+            expect(page.locator(".rag-chat-welcome")).to_be_visible()
+            expect(page.locator(".conv-item")).to_have_count(2)
+            expect(page.locator("#sendBtn")).to_be_enabled()
+            page.unroute("**/kb/stream/")
+            requests = []
+            def accept(route):
+                requests.append(parse_qs(route.request.post_data))
+                route.fulfill(content_type="text/event-stream",
+                              body='event: attachments\ndata: {"message_id":5,"attachments":[]}\n\nevent: done\ndata: {}\n\n')
+            page.route("**/kb/stream/", accept)
+            page.locator("#chatAttachmentError button").click()
+            expect(page.locator(".conv-item")).to_have_count(3)
+            expect(page.locator(".msg.user")).to_have_attribute("data-message-id", "5")
+            expect(composer).to_have_value("")
+            self.assertEqual([req["message"] for req in requests], [["First question"]])
+
+    def test_mobile_reader_can_leave_and_resume_following_a_streamed_answer(self):
+        with self.workspace(390) as (page, _):
+            page.set_viewport_size({"width":390, "height":844})
+            page.add_init_script("""const originalFetch=window.fetch;
+                window.fetch=(url,...args) => {
+                  if (!String(url).endsWith('/kb/stream/')) return originalFetch(url,...args);
+                  return Promise.resolve(new Response(new ReadableStream({start(controller) {
+                    const encoder = new TextEncoder();
+                    window.emitToken = text => controller.enqueue(encoder.encode(
+                      'event: token\\ndata: ' + JSON.stringify({text}) + '\\n\\n'));
+                  }}), {headers:{'Content-Type':'text/event-stream'}}));
+                };""")
+            page.goto(self.live_server_url + reverse("kb:ask") + "?embed=1&new=1")
+            page.locator("#input").fill("Read a long answer")
+            page.locator("#sendBtn").click()
+            page.wait_for_function("typeof emitToken === 'function'")
+            page.evaluate("""() => {
+              window.renderCount = 0;
+              const parse = marked.parse;
+              marked.parse = (...args) => { renderCount++; return parse(...args); };
+              for (let i = 0; i < 160; i++) emitToken('Paragraph.\\n\\n');
+            }""")
+            messages = page.locator("#messages")
+            expect(messages.locator(".answer p")).to_have_count(160)
+            self.assertLess(page.evaluate("renderCount"), 160)
+            messages.evaluate("el => { el.scrollTop = 0; }")
+            jump = page.locator("#chatJumpLatest")
+            expect(jump).to_be_visible()
+            page.evaluate("emitToken('Final paragraph.')")
+            expect(messages.locator(".answer")).to_contain_text("Final paragraph.")
+            self.assertLess(messages.evaluate("el => el.scrollTop"), 2)
+            jump.click()
+            expect(jump).to_be_hidden()
+            self.assertLess(messages.evaluate("el => el.scrollHeight-el.clientHeight-el.scrollTop"), 2)
 
     def test_home_question_starts_once_without_overwriting_a_draft(self):
         with self.workspace(1280) as (page, user):

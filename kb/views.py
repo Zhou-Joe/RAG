@@ -247,8 +247,6 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
                 department=kb.department,  # 子库继承父库部门，保持检索可见性一致
                 created_by=user,
             )
-            if kb.visibility == "shared":
-                target_kb.shared_departments.set(kb.shared_departments.all())
         else:
             target_kb = kb
         return Document.objects.create(
@@ -416,6 +414,11 @@ def manage_list(request):
         KnowledgeBasePin.objects.filter(user=request.user, kb_id__in=_visible_pks)
         .order_by('-created_at', '-pk').values_list('kb_id', flat=True))}
     from django.db.models import Count, Q
+    from django.db.models import Sum
+    folders = [kb.pk for kb in _visible if kb.is_folder and kb.category != 'business']
+    child_counts = dict(KnowledgeBase.objects.filter(parent_id__in=folders, is_folder=False)
+                        .filter(kb_access.visible_q(request.user)).order_by().values('parent_id')
+                        .annotate(total=Sum('doc_count')).values_list('parent_id', 'total'))
     _business_rows = {kb.pk: kb.business_row_count for kb in
                       KnowledgeBase.objects.filter(pk__in=_visible_pks, category='business')
                       .annotate(business_row_count=Count(
@@ -425,6 +428,7 @@ def manage_list(request):
     for kb in _visible:
         kb.can_upload = kb.pk in _uploadable
         kb.business_row_count = _business_rows.get(kb.pk, 0)
+        kb.list_doc_count = child_counts.get(kb.pk, 0) if kb.is_folder else kb.doc_count
         kb.auto_collected = kb.pk in _auto_kbs
         kb.is_pinned = kb.pk in _pinned_rank
         if kb.is_pinned:
@@ -2382,8 +2386,9 @@ def conversation_states(request):
     from . import access as kb_access
     from .answer_tasks import ACTIVE, reconcile
     conversations = Conversation.objects.filter(user=request.user).filter(kb_access.conversation_q(request.user))
-    reconcile(list(Message.objects.filter(conversation__in=conversations, completion_status__in=ACTIVE)))
-    rows = conversations.annotate(
+    active = Message.objects.filter(conversation__in=conversations, completion_status__in=ACTIVE)
+    reconcile(active.only('pk', 'created_at', 'completion_status').iterator())
+    rows = conversations.only('thread_id', 'title', 'last_read_answer_id', 'updated_at').annotate(
         latest_answer=Max('messages__id', filter=Q(messages__role='ai', messages__completion_status='complete')),
         active_answer=Max('messages__id', filter=Q(messages__completion_status__in=ACTIVE)),
     )

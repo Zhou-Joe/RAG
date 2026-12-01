@@ -101,7 +101,7 @@ def _library_sources(library, *, audience=None):
                         | Q(shared_departments__name__in=(department, DEPARTMENT_GENERAL))).values("pk")
                     covers &= Q(pk__in=readable)
                 permitted |= covers
-            children = children.filter(permitted, visibility="shared")
+            children = children.filter(permitted | Q(department=library.department), visibility="shared")
     return docs.filter(kb__in=children)
 
 

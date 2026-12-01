@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
   root.FosChatStream = {
-    create({onEvent, onAbort, idleMs = 45000, totalMs = 270000, fetchImpl = root.fetch} = {}) {
+    create({onEvent, onAbort, onOpen, idleMs = 45000, totalMs = 270000, fetchImpl = root.fetch} = {}) {
       const controller = new AbortController();
       let reader, idleTimer, totalTimer, failure, rejectAbort;
       const aborted = new Promise((_, reject) => { rejectAbort = reject; });
@@ -39,6 +39,7 @@
             throw new Error('未收到问答数据流，请确认登录状态后重试。');
           }
           if (!response.body) throw new Error('服务未返回数据流，本次回答未完成。');
+          onOpen?.();
           reader = response.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';

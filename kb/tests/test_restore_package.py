@@ -5,7 +5,9 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
+from django.core.management import call_command, CommandError
 from django.test import SimpleTestCase, override_settings
 
 from kb import restore
@@ -52,6 +54,31 @@ class RestorePackageTests(SimpleTestCase):
         old = self.root / 'restore' / 'old_db'
         self.assertEqual((old / 'secrets' / 'feed-credentials.key').read_bytes(), b'OLD-KEY')
         self.assertEqual((old / 'doc_meta' / 'd1').read_bytes(), b'{}')
+
+    def test_fresh_destination_accepts_the_database_and_keyword_index(self):
+        destination = self.root / 'fresh-data'
+        with override_settings(DATA_DIR=destination):
+            self._apply({})
+        self.assertEqual((destination / 'keyword.db').read_bytes(), b'new kw')
+
+    def test_restart_after_partial_swap_keeps_backup_and_finishes_restore(self):
+        package = self.root / 'db.zip'
+        _package(package, {'db/db.sqlite3': b'new db', 'db/keyword.db': b'new kw'})
+        restore._apply_db_zip(package)
+        rename = Path.rename
+        def fail_keyword_install(path, dest):
+            if path == self.root / 'restore/stage_db/keyword.db':
+                raise OSError('locked destination')
+            return rename(path, dest)
+
+        with patch.object(Path, 'rename', fail_keyword_install), self.assertRaises(CommandError):
+            call_command('finalize_restore', verbosity=0)
+        self.assertTrue((self.root / 'restore/PENDING_db').exists())
+        call_command('finalize_restore', verbosity=0)
+        self.assertFalse((self.root / 'restore/PENDING_db').exists())
+        self.assertEqual((self.root / 'restore/old_db/db.sqlite3').read_bytes(), b'old db')
+        self.assertEqual((self.root / 'restore/old_db/keyword.db').read_bytes(), b'old kw')
+        self.assertEqual((self.root / 'data/keyword.db').read_bytes(), b'new kw')
 
     def test_package_without_data_keeps_local_index_and_key(self):
         self._apply({})

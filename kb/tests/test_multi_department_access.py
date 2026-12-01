@@ -161,6 +161,30 @@ class CreateLibraryTests(MultiDepartmentFixture):
         self.assertEqual((kb.visibility, kb.department), ('individual', RSE))
 
 
+class FolderSharingTests(MultiDepartmentFixture):
+    def test_existing_documents_follow_new_and_revoked_folder_grants(self):
+        from kb.models import Document
+        from kb.views import _scope_docs
+
+        root = self.afe_lib
+        child = KnowledgeBase.objects.create(parent=root, name="Existing file", slug="existing-file",
+                                             department=root.department)
+        Document.objects.create(kb=child, original_name="existing.txt", status="completed")
+        restricted = KnowledgeBase.objects.create(parent=root, name="Restricted", slug="restricted-file",
+                                                  department="Another department")
+        Document.objects.create(kb=restricted, original_name="restricted.txt", status="completed")
+        self.client.force_login(self.gadmin)
+        for grants, names in (([RSE], ["existing.txt"]), ([], [])):
+            response = self.client.post(reverse("kb:kb_rename", args=[root.slug]), {
+                "name": root.name, "shared_departments_present": "1", "shared_departments": grants,
+            }, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertEqual(response.status_code, 200)
+            child.refresh_from_db()
+            self.assertEqual(access.kb_accessible(self.rse, child), bool(grants))
+            self.assertEqual(list(_scope_docs(root, self.rse).values_list("original_name", flat=True)), names)
+            self.assertFalse(access.can_manage_kb(self.rse, child))
+
+
 class AgentScopeTests(SimpleTestCase):
     """不访库：只验部门参数归一化与「只有通用」的范围判定。"""
 

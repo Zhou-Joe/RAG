@@ -90,3 +90,16 @@ class KnowledgeBasePinTests(TestCase):
         self.assertNotContains(self.client.get("/"), reverse("kb:manage_detail", args=[self.general.slug]))
         self.assertEqual(self.pin(self.general, "0").status_code, 404)
         self.assertTrue(KnowledgeBasePin.objects.filter(user=self.reader, kb=self.general).exists())
+
+    def test_folder_card_counts_are_computed_in_one_query(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.child.doc_count = 7
+        self.child.save(update_fields=["doc_count"])
+        extra = KnowledgeBase.objects.create(name="Another manual", slug="pin-another", is_folder=True)
+        KnowledgeBase.objects.create(name="Other file", slug="pin-other-file", parent=extra, doc_count=3)
+        with CaptureQueriesContext(connection) as queries:
+            page = self.client.get(reverse("kb:manage_list"))
+        rows = {row.pk: row.list_doc_count for row in page.context["read_kbs"]}
+        self.assertEqual((rows[self.general.pk], rows[extra.pk]), (7, 3))
+        self.assertEqual(sum('SUM(' in entry["sql"] for entry in queries), 1)

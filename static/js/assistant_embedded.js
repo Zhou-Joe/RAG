@@ -1,14 +1,11 @@
 (()=>{
  'use strict';if(window.parent===window)return;
- const user=document.currentScript.dataset.user,input=document.getElementById('input'),stop=document.getElementById('stopBtn');
- const draftKey='rag-assistant-draft-'+user,post=data=>parent.postMessage(data,location.origin);
+ const input=document.getElementById('input'),stop=document.getElementById('stopBtn');
+ const post=data=>parent.postMessage(data,location.origin);
  const visible=node=>node.getClientRects().length&&!node.disabled&&!node.closest('[inert]');
  const focusables=()=>[...document.querySelectorAll('button,input,textarea,a[href],[tabindex="0"]')].filter(visible);
  // 发送 / 停止的图标在页面模板里（直接打开 ?embed=1 时也要有），这里不再注入
  input.placeholder='向 EnGenie 提问…';input.setAttribute('aria-label','向 EnGenie 提问');
- try{if(!input.value)input.value=sessionStorage.getItem(draftKey)||'';}catch(_){}
- input.dispatchEvent(new Event('input'));
- input.addEventListener('input',()=>{try{sessionStorage.setItem(draftKey,input.value);}catch(_){}});
  const drawer=document.getElementById('convDrawer');
  function drawerState(){drawer.inert=matchMedia('(max-width:859px)').matches&&!drawer.classList.contains('open');}
  new MutationObserver(drawerState).observe(drawer,{attributes:true,attributeFilter:['class']});window.addEventListener('resize',drawerState);drawerState();

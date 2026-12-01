@@ -66,7 +66,9 @@
 
   function protectedURL(value) {
     const url = String(value || '');
-    return /^\/kb\/chat\/attachments\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:\?[^#]*)?$/i.test(url) ? url : '';
+    const prefix = String(root.APP_BASE || '').replace(/\/$/, '');
+    const path = prefix && url.startsWith(prefix + '/') ? url.slice(prefix.length) : url;
+    return /^\/kb\/chat\/attachments\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(?:\?[^#]*)?$/i.test(path) ? url : '';
   }
 
   function renderMessage(container, attachments, {pending = false, document = root.document} = {}) {
@@ -89,9 +91,19 @@
     container.appendChild(list);
   }
 
-  function create({input, picker, button, pending, error, dropZone, document = root.document, urlAPI = root.URL,
+  function create({input, picker, button, pending, error, dropZone, retry, document = root.document, urlAPI = root.URL,
     translate = value => root.FOSI18n?.t(value) || value} = {}) {
-    function showError(message) { error.textContent = translate(message); error.hidden = !message; }
+    function showError(message, canRetry = false) {
+      error.textContent = translate(message);
+      error.hidden = !message;
+      if (message && canRetry && retry) {
+        const action = document.createElement('button');
+        action.type = 'button'; action.className = 'chat-retry-draft';
+        action.textContent = translate('重试');
+        action.addEventListener('click', retry);
+        error.appendChild(action);
+      }
+    }
     const queue = createQueue({urlAPI, onError: showError, onChange(entries, uploading) {
       pending.replaceChildren(); pending.hidden = !entries.length;
       button.disabled = uploading; picker.disabled = uploading;

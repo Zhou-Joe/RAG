@@ -91,6 +91,8 @@
 .uq-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uq-state{display:inline-flex;align-items:center;gap:4px}
 .uq-state .kb-ui-icon{width:13px;height:13px}
+#uploadSkipped{font-size:13px;color:var(--dim)}
+#uploadSkipped ul{max-height:12rem;overflow:auto;overflow-wrap:anywhere}
 </style>
 <dialog id="kbEditDialog" class="fos-dialog">
   <form id="descForm">
@@ -152,7 +154,8 @@
         图纸或图片型 PDF（整页视觉入库）
       </label>
     </div>
-    <div id="fileName" style="margin-top:8px;font-size:12px;color:var(--dim)"></div>
+    <div id="fileName" role="status" style="margin-top:8px;font-size:12px;color:var(--dim)"></div>
+    <details id="uploadSkipped" hidden><summary>已跳过的文件</summary><ul></ul></details>
     <ul class="upload-queue" id="uploadQueue" hidden></ul>
     <div id="recordUploadSlot">{% if item_upload %}{% include "kb/_record_upload_options.html" %}{% endif %}</div>
     <div id="itemUploadError" role="alert"></div>
@@ -333,7 +336,14 @@ function kbIcon(name){
 }
 
 /* ---------- 批量上传：多选 / 选文件夹 / 拖拽（含文件夹递归） ---------- */
-let pendingFiles = [];   // 待上传队列（去重按 name+size）
+let pendingFiles = [];
+const droppedPaths = new WeakMap();
+function relativePath(file) { return file.webkitRelativePath || droppedPaths.get(file) || ''; }
+function displayPath(file) { return relativePath(file) || file.name; }
+function fileIdentity(file) {
+  const path = relativePath(file);
+  return path ? JSON.stringify([path, file.size, file.lastModified]) : file;
+}
 let recordOptionsVersion = 0;
 
 async function refreshRecordUploadOptions(){
@@ -403,26 +413,42 @@ function syncUploadChoices(){
     ? '开始上传（' + pendingFiles.length + ' 个文件）' : '开始上传';
 }
 
-function addFiles(list){
+function addFiles(list, skipped = []){
   if (uploadBtn.disabled) return;
-  let added = 0, skipped = 0;
+  const known = new Set(pendingFiles.map(fileIdentity));
+  let added = 0;
   const extensions = new Set(fileInput.accept.split(','));
-  for (const f of list){
-    const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
-    if (!extensions.has(ext) || f.name === '.DS_Store'){ skipped++; continue; }
-    if (pendingFiles.some(x => x.name === f.name && x.size === f.size)){ skipped++; continue; }
-    pendingFiles.push(f); added++;
+  for (const file of list){
+    const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+    const identity = fileIdentity(file);
+    if (!extensions.has(ext) || known.has(identity)) {
+      skipped.push([displayPath(file), extensions.has(ext) ? '已在队列中' : '不支持此文件类型']);
+      continue;
+    }
+    known.add(identity);
+    pendingFiles.push(file);
+    added++;
   }
   renderQueue();
-  const parts = [];
-  if (added) parts.push('已选 ' + pendingFiles.length + ' 个文件');
-  if (skipped) parts.push('跳过 ' + skipped + ' 个（不支持的类型或重复）');
-  fileName.textContent = parts.join(' · ');
+  const translate = text => window.FOSI18n?.t(text) || text;
+  const details = document.getElementById('uploadSkipped');
+  const rows = skipped.map(([path, reason]) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.translate = false;
+    name.textContent = path;
+    li.append(name, ' · ', translate(reason));
+    return li;
+  });
+  details.querySelector('ul').replaceChildren(...rows);
+  details.hidden = !rows.length;
   syncUploadChoices();
   if (added) refreshRecordUploadOptions();
 }
 
 function renderQueue(){
+  const count = '已选 ' + pendingFiles.length + ' 个文件';
+  fileName.textContent = pendingFiles.length ? (window.FOSI18n?.t(count) || count) : '';
   if (!pendingFiles.length){ uploadQueue.hidden = true; uploadQueue.innerHTML = ''; return; }
   uploadQueue.hidden = false;
   uploadQueue.innerHTML = '';
@@ -432,18 +458,19 @@ function renderQueue(){
     li.dataset.idx = i;
     const kb = f.size > 1048576 ? (f.size/1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size/1024)) + ' KB';
     li.innerHTML = `<span class="uq-name">${kbIcon('file')}<span class="uq-file-name"></span></span><span class="uq-size"></span><span class="uq-state">${kbIcon('clock')}<span>待上传</span></span>`;
-    li.querySelector('.uq-file-name').textContent = f.name;
+    li.querySelector('.uq-file-name').textContent = displayPath(f);
+    li.querySelector('.uq-file-name').title = displayPath(f);
+    li.querySelector('.uq-file-name').translate = false;
     li.querySelector('.uq-size').textContent = kb;
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'uq-remove';
     remove.textContent = window.FOSI18n?.t('移除') || '移除';
-    remove.setAttribute('aria-label', remove.textContent + ' ' + f.name);
+    remove.setAttribute('aria-label', remove.textContent + ' ' + displayPath(f));
     remove.addEventListener('click', () => {
       if (uploadBtn.disabled) return;
       pendingFiles.splice(i, 1);
       renderQueue();
-      fileName.textContent = '';
       document.getElementById('itemUploadError').textContent = '';
       syncUploadChoices();
       (uploadQueue.querySelectorAll('.uq-remove')[Math.min(i, pendingFiles.length - 1)] || fileInput).focus();
@@ -463,22 +490,27 @@ function setQueueState(i, state, text){
 }
 
 // 拖拽：文件夹 → webkitGetAsEntry 递归展开（dataTransfer.files 不含目录内容）
-function scanEntry(entry){
+function scanEntry(entry, skipped, prefix = ''){
+  const path = prefix + entry.name;
+  const unreadable = resolve => { skipped.push([path, '无法读取']); resolve([]); };
   if (entry.isFile){
-    return new Promise(res => entry.file(f => res([f]), () => res([])));
+    return new Promise(res => entry.file(file => {
+      if (prefix) droppedPaths.set(file, path);
+      res([file]);
+    }, () => unreadable(res)));
   }
   return new Promise(res => {
     const reader = entry.createReader();
     const collected = [];
     const readBatch = () => reader.readEntries(async batch => {
       if (!batch.length){
-        const nested = await Promise.all(collected.map(scanEntry));
+        const nested = await Promise.all(collected.map(child => scanEntry(child, skipped, path + '/')));
         res(nested.flat());
         return;
       }
       collected.push(...batch);
       readBatch();  // readEntries 单次最多返回 100 条，循环读到空
-    }, () => res([]));
+    }, () => unreadable(res));
     readBatch();
   });
 }
@@ -496,8 +528,9 @@ function scanEntry(entry){
     const items = Array.from(e.dataTransfer.items || []);
     const entries = items.map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
     if (entries.length){
-      const files = (await Promise.all(entries.map(scanEntry))).flat();
-      addFiles(files);
+      const skipped = [];
+      const files = (await Promise.all(entries.map(entry => scanEntry(entry, skipped)))).flat();
+      addFiles(files, skipped);
     } else {
       addFiles(e.dataTransfer.files);
     }
@@ -524,7 +557,7 @@ const uploadSleep = ms => new Promise(res => setTimeout(res, ms));
 async function sendUpload(f, pageEmbed){
   const fd = new FormData();
   fd.append('csrfmiddlewaretoken', getCSRFToken());
-  fd.append('file', f);
+  fd.append('file', f, f.name);
   if (/\.zip$/i.test(f.name)) {
     const key = uploadForm.elements.tracker_upload_key;
     if (!key) throw new Error('请先启用文档追踪表。');
@@ -571,7 +604,7 @@ uploadForm.addEventListener('submit', async (e) => {
     error.textContent = '';
     const key = uploadForm.elements.tracker_upload_key;
     const attempt = JSON.stringify([uploadForm.elements.record_mode.value, uploadForm.elements.item_name.value.trim(),
-      uploadForm.elements.target_row?.value, pageEmbed, pendingFiles.map(f => [f.name, f.size, f.lastModified])]);
+      uploadForm.elements.target_row?.value, pageEmbed, pendingFiles.map(f => [displayPath(f), f.size, f.lastModified])]);
     if (lastGroupAttempt && lastGroupAttempt !== attempt) {
       key.value = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     }
@@ -579,7 +612,7 @@ uploadForm.addEventListener('submit', async (e) => {
     const data = new FormData(uploadForm);
     data.delete('file');
     data.set('page_embed', pageEmbed);
-    for (const file of pendingFiles) data.append('file', file);
+    for (const file of pendingFiles) data.append('file', file, file.name);
     try {
       const response = await fetch(location.pathname, {method:'POST', body:data, headers:{'X-Requested-With':'XMLHttpRequest'}});
       const result = await response.json();
@@ -626,7 +659,7 @@ uploadForm.addEventListener('submit', async (e) => {
       return;
     }
     archiveError.textContent = [...failText].map(([i, why]) =>
-      pendingFiles[i].name + ' · ' + (window.FOSI18n?.t(why) || why)).join(' / ');
+      displayPath(pendingFiles[i]) + ' · ' + (window.FOSI18n?.t(why) || why)).join(' / ');
   }
   const failN = failText.size;
   if (window.fosToast){
@@ -638,7 +671,6 @@ uploadForm.addEventListener('submit', async (e) => {
   pendingFiles = pendingFiles.filter((file, index) => failText.has(index));
   renderQueue();
   [...failText.values()].forEach((reason, index) => setQueueState(index, 'fail', reason));
-  fileName.textContent = '';
   fileInput.value = '';
   dirInput.value = '';
   syncUploadChoices();

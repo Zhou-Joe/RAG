@@ -191,6 +191,33 @@ class TrackerDeliveryTests(TestCase):
         self.tracker.set_enabled(True)
         self.assertFalse(self.tracker.report_plans.filter(enabled=True).exists())
 
+    def test_document_feed_extractions_keep_tracker_schema_when_empty(self):
+        from kb.feeds import claim, execute
+        from kb.pipeline import process_document
+        from kb.tracker import run_extraction
+        self.enterContext(override_settings(MEDIA_ROOT=Path(self.enterContext(tempfile.TemporaryDirectory()))))
+        feed = KnowledgeFeed.objects.create(kb=self.kb, name="Contract feed", mode="push", created_by=self.owner,
+                                           adapter_spec={"ingest_mode": "documents"})
+        source = TrackerReportSource(self.plan())
+        def collect(items, deleted=()):
+            run, _ = claim(feed.pk, trigger="push", payload={"schema": "fos-rag-feed/v1", "items": items,
+                                                            "deleted": list(deleted)})
+            self.assertEqual(execute(run.pk).status, "completed")
+        collect([{"id": "lease", "title": "Lease A", "content": "Expires in 2030"}])
+        doc = feed.records.get().pending_document
+        with patch("kb.tracker.run_extraction_async"), patch("kb.tracker._llm_invoke",
+                                                             return_value='{"Contract":"A", "Expiry":"2030"}'):
+            process_document(str(doc.pk))
+            self.assertTrue(run_extraction(doc.pk))
+        spec = daily_spec(columns=[{"field": "Expiry", "label": "Expiry"}],
+                          trigger={"condition": {"field": "Expiry", "op": "eq", "value": "2030"}})
+        approved = reports.normalize(spec, source)
+        self.assertEqual(reports.table(source, approved)[1], [{"Expiry": "2030"}])
+        collect([], deleted=["lease"])
+        renewed = reports.normalize(approved, source)
+        self.assertEqual(reports.table(source, renewed, allow_empty=True)[1], [])
+        self.assertIn("Expiry", reports.available(source)["fields"])
+
     def test_custom_digest_makes_one_decision_per_check_over_current_records(self):
         from kb.tests.test_report_digest import CONFIG
         for index in range(7):
