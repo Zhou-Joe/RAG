@@ -98,7 +98,8 @@ def _transfer_tracker_records(old, doc):
     # The index and original file are revision-specific, the user's record is not.
     if not KbTracker.objects.filter(kb=doc.kb).exists():
         KbTracker.objects.filter(kb=old.kb).update(kb=doc.kb)
-    rows = TrackerRow.objects.filter(document=old)
+    # The new workbook imports its own sheet positions. Only user records follow the source.
+    rows = TrackerRow.objects.filter(document=old, source_row__isnull=True)
     if old.tracker_item_id:
         Document.objects.filter(pk=doc.pk).update(tracker_item_id=old.tracker_item_id)
         doc.tracker_item_id = old.tracker_item_id
@@ -177,12 +178,15 @@ def _stage(run, client, file, *, has_pending):
                 return action
             if item is None:
                 item = SharePointFile(source_id=run.source_id, remote_id=file.key)
-            elif item.pending_id:
+            previous = item.pending if item.pending_id else item.current
+            sheet_mode = previous.spreadsheet_mode if previous and previous.is_spreadsheet else ""
+            if item.pending_id:
                 _discard(item.pending)
             kb = run.source.kb
             revision = uuid.uuid4().hex
             upload = ContentFile(raw, name=f"sharepoint/{revision}/{file.name}")
-            doc = _create_manual_document(kb, upload, kb.created_by, child_slug="spfile-" + revision)
+            doc = _create_manual_document(kb, upload, kb.created_by, child_slug="spfile-" + revision,
+                                          spreadsheet_mode=sheet_mode)
             saved_file = doc.file
             item.pending, item.pending_version = doc, version
             item.save()

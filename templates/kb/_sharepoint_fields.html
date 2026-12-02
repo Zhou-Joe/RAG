@@ -4,20 +4,19 @@
     <label>工作流数量<select name="sp_layout"><option value="single">一个工作流处理目录和内容</option><option value="separate"{% if layout == 'separate' %} selected{% endif %}>目录和内容分别使用工作流</option></select></label>
   </div>
   <label>目录工作流 URL<input type="url" name="sp_list_url" autocomplete="off" spellcheck="false" {% if has_list %}placeholder="已保存，留空保留"{% endif %}></label>
-  <fieldset data-sp-when="separate"><label>文件内容工作流 URL<input type="url" name="sp_content_url" autocomplete="off" spellcheck="false" {% if has_content %}placeholder="已保存，留空保留"{% endif %}></label></fieldset>
-  <a class="sp-guide-link" data-sp-guide href="{% url 'kb:sharepoint_guide' %}?provider={% if provider == 'onedrive' %}onedrive{% else %}sharepoint{% endif %}" target="_blank" rel="noopener">配置并下载 Dataverse 解决方案 ↗</a>
+  <fieldset data-sp-when="separate"{% if layout != 'separate' %} hidden disabled{% endif %}><label>文件内容工作流 URL<input type="url" name="sp_content_url" autocomplete="off" spellcheck="false" {% if has_content %}placeholder="已保存，留空保留"{% endif %}></label></fieldset>
   <details data-sp-identity><summary>切换连接身份</summary>
     <label>连接身份<select name="sp_auth">
-      <option value="bearer"{% if not source or source.auth_mode == 'bearer' %} selected{% endif %}>公司工作账号</option>
-      <option value="application"{% if source.auth_mode == 'application' %} selected{% endif %}>Entra 应用（自动获取令牌）</option>
+      <option value="application"{% if not source or source.auth_mode == 'application' %} selected{% endif %}>Entra 应用（自动获取令牌）</option>
+      <option value="bearer"{% if source.auth_mode == 'bearer' %} selected{% endif %}>公司工作账号</option>
       {% if source.auth_mode == 'signed' %}<option value="signed" selected>已签发的工作流 URL</option>{% endif %}
     </select></label>
   </details>
-  <fieldset data-sp-when="bearer"{% if source and source.auth_mode != 'bearer' %} hidden disabled{% endif %}>
+  <fieldset data-sp-when="bearer"{% if source.auth_mode != 'bearer' %} hidden disabled{% endif %}>
     <label>公司工作账号访问令牌<input type="password" name="sp_token" autocomplete="new-password" {% if has_secret and source.auth_mode == 'bearer' %}placeholder="已保存，留空保留"{% endif %}></label>
     <small>填写用于调用 Power Automate 的令牌，到期后需更换。</small>
   </fieldset>
-  <fieldset data-sp-when="application"{% if source.auth_mode != 'application' %} hidden disabled{% endif %}>
+  <fieldset data-sp-when="application"{% if source and source.auth_mode != 'application' %} hidden disabled{% endif %}>
     <legend>Entra 应用</legend>
     <div class="sp-field-row">
       <label>租户 ID<input name="sp_tenant_id" value="{{ tenant }}" autocomplete="off" spellcheck="false"></label>

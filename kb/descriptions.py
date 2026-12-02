@@ -57,7 +57,7 @@ def short_sentence(text, limit=MAX_SENTENCE):
 
 
 def _file_needs_description(doc, library):
-    if library.table_query:
+    if doc.uses_spreadsheet_rows or library.table_query:
         # Spreadsheet rows use a tracker internally; each workbook still needs a catalogue entry.
         return True
     if (doc.tracker_item_id or library.category != "manual"
@@ -197,17 +197,18 @@ def _evidence(library, document, automatic):
     sources, examples = [], []
     sample_count = 1 if automatic or document else 4
     scan = FILE_SCAN if document is not None or library.table_query else 1500
-    samples = docs.annotate(sample=Substr("md_content", 1, scan)).values(
-        "pk", "original_name", "sample", "kb__active_fields")
-    if not library.table_query:
-        samples = samples.annotate(ending=Right("md_content", 1800 if document is not None else 350))
+    from .spreadsheet_rows import row_documents_q
+    samples = docs.annotate(is_sheet=Case(When(row_documents_q(), then=True), default=False),
+                            sample=Substr("md_content", 1, scan),
+                            ending=Right("md_content", 1800 if document is not None else 350)).values(
+        "pk", "original_name", "sample", "ending", "is_sheet", "kb__active_fields")
     for source in samples[:sample_count]:
         entry = {"file": source["original_name"]}
         selected = library.active_fields
         if source["kb__active_fields"] is not None:
             child_fields = source["kb__active_fields"]
             selected = child_fields if selected is None else set(selected).intersection(child_fields)
-        if library.table_query:
+        if source["is_sheet"]:
             entry["worksheets"] = _sheet_schema(source, selected)
         elif selected is not None:
             entry["fields"] = [label[:48] for label in sorted(selected)[:16]]

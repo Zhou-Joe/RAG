@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}知识库中心 · EnGenie{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=1">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=2">{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
@@ -49,6 +49,7 @@
         <label for="kbRecordFields">每条记录需要登记哪些字段？</label>
         <textarea id="kbRecordFields" name="record_fields" rows="2" required aria-describedby="kbFieldHelp"></textarea>
         <small id="kbFieldHelp">用逗号或换行分隔字段名。材料入库后自动提取这些字段。</small>
+        <label><input type="checkbox" name="suggest_layout" value="1"> 让 EnGenie 根据字段推荐首次布局</label>
       </fieldset>
       <div class="field"><label for="kbCreateDesc">描述（可选）</label>
         <input id="kbCreateDesc" name="description" maxlength="200" aria-describedby="kbDescHelp">
@@ -238,6 +239,6 @@ document.addEventListener('click', async (event) => {
   }
 });
 </script>
-<script defer src="{% static 'js/sharepoint.js' %}?v=4"></script>
+<script defer src="{% static 'js/sharepoint.js' %}?v=5"></script>
 <script src="{% static 'js/kb_create.js' %}?v=20261202"></script>
 {% endblock %}

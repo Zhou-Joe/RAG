@@ -1,4 +1,5 @@
 """Multi-document items in a manual tracksheet."""
+import json
 import uuid
 from pathlib import Path
 
@@ -124,6 +125,11 @@ def upload(kb, user, files, post, page_embed):
         raise TrackerUnavailable("请先启用文档追踪表。")
     created, ids = [], []
     with expanded_uploads(files) as batches:
+        from .spreadsheet_rows import checked_mode
+        choices = json.loads(post['spreadsheet_modes']) if 'spreadsheet_modes' in post else [''] * len(files)
+        if not isinstance(choices, list) or len(choices) != len(files):
+            raise ValueError('请选择有效的表格入库方式。')
+        sheet_modes = {id(member): checked_mode(choice) for choice, batch in zip(choices, batches) for member in batch}
         if mode == "individual":
             groups = [(Path(f.name).stem[:200] if is_zip(f) else f.name[:200], batch,
                        uuid.uuid5(key, f"{i}:{f.name}:{f.size}"))
@@ -147,7 +153,8 @@ def upload(kb, user, files, post, page_embed):
                     item = _item_for_upload(kb, tracker, user, name, target_id)
                     ids.append(item.pk)
                     for i, file in enumerate(members):
-                        doc = _create_manual_document(kb, file, user, page_embed=page_embed)
+                        doc = _create_manual_document(kb, file, user, page_embed=page_embed,
+                                                      spreadsheet_mode=sheet_modes[id(file)])
                         created.append(doc)
                         Document.objects.filter(pk=doc.pk).update(tracker_item=item, tracker_upload_key=group_key if i == 0 else None)
         except Exception:

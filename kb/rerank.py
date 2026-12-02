@@ -11,14 +11,42 @@
 from __future__ import annotations
 
 import logging
-
 import os
+import re
 
 import httpx
 
 from .config import rerank_settings
 
 logger = logging.getLogger(__name__)
+
+_MODEL_FIELD_ERROR = re.compile(
+    r"""(?:unknown|unexpected|unrecognized|unsupported)\s+(?:field|argument|parameter|key)\s*[:=]?\s*['"]?model\b"""
+    r"""|\bmodel\b['"]?\s+(?:(?:field|parameter)\s+)?(?:is |was )?(?:not allowed|not permitted|unexpected)"""
+    r"|\bmodel\s+(?:field|parameter)\s+(?:is )?not supported", re.IGNORECASE)
+
+
+def _rejects_model_field(response):
+    if response.status_code not in (400, 422):
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        errors = body.get("detail", body.get("error", body))
+        for error in errors if isinstance(errors, list) else [errors]:
+            if isinstance(error, dict):
+                loc = error.get("loc")
+                param = loc[-1] if isinstance(loc, list) and loc else error.get("param")
+                if param == "model" and (error.get("type") == "extra_forbidden" or
+                                         error.get("code") in ("unknown_parameter", "unsupported_parameter")):
+                    return True
+                error = error.get("msg", error.get("message", ""))
+            if isinstance(error, str) and _MODEL_FIELD_ERROR.search(error[:2000]):
+                return True
+        return False
+    return bool(_MODEL_FIELD_ERROR.search(response.text[:2000]))
 
 
 def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[dict] | None:
@@ -42,10 +70,9 @@ def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[d
         url = (cfg["base_url"].rstrip("/") if cfg["base_url"].rstrip("/").endswith("/rerank") else cfg["base_url"].rstrip("/") + "/rerank")
         headers = {"Authorization": f"Bearer {cfg['api_key'] or os.environ.get('AIGAME_KEY', '') or 'local-no-key'}"}
         r = httpx.post(url, json=payload, headers=headers, timeout=20)
-        if r.status_code >= 400 and "model" in payload:
+        if _rejects_model_field(r):
             # 部分服务（如平台共享 Cohere 形态）拒收未知 model 字段：去掉重试一次
-            payload.pop("model")
-            r = httpx.post(url, json=payload, headers=headers, timeout=20)
+            r = httpx.post(url, json={k: v for k, v in payload.items() if k != "model"}, headers=headers, timeout=20)
         r.raise_for_status()
         results = (r.json() or {}).get("results") or []
         # 缺 index 的条目视为协议错误直接丢弃（默认绑到第 0 篇会产生重复项）

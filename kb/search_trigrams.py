@@ -26,10 +26,18 @@ def configure_trigrams(sender, using, **kwargs):
     connection = connections[using]
     with connection.cursor() as cursor:
         cursor.execute("""SELECT name FROM sqlite_master WHERE name IN
-            ('kb_documentsearchline', 'kb_search_insert', 'kb_search_delete', 'kb_search_trigrams')""")
+            ('kb_documentsearchline', 'kb_search_invalidate', 'kb_search_insert', 'kb_search_delete', 'kb_search_trigrams')""")
         present = {name for (name,) in cursor.fetchall()}
         if "kb_documentsearchline" not in present:
             return
+        # SQLite remakes kb_document when Django adds a required column. Triggers
+        # attached to that table must be restored even on builds without FTS5.
+        if "kb_search_invalidate" not in present:
+            cursor.execute("""
+                CREATE TRIGGER IF NOT EXISTS kb_search_invalidate AFTER UPDATE OF original_name, md_content ON kb_document
+                WHEN NEW.original_name IS NOT OLD.original_name OR NEW.md_content IS NOT OLD.md_content
+                BEGIN DELETE FROM kb_documentsearchline WHERE document_id=NEW.id; END
+            """)
         available = supports_trigrams(cursor)
         triggers = {"kb_search_insert", "kb_search_delete"}
         if available and triggers.issubset(present) and "kb_search_trigrams" in present:

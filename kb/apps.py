@@ -9,7 +9,7 @@ class KbConfig(AppConfig):
         from .chat_attachments import register_cleanup_signals
         register_cleanup_signals()
         from django.db.models.signals import post_delete, post_save, post_migrate, pre_migrate
-        from .models import Document
+        from .models import Document, KnowledgeBase
         from .search_trigrams import configure_trigrams
         pre_migrate.connect(configure_trigrams, sender=self, dispatch_uid="prepare_original_line_search")
         post_migrate.connect(configure_trigrams, sender=self, dispatch_uid="configure_original_line_search")
@@ -19,6 +19,17 @@ class KbConfig(AppConfig):
         post_delete.connect(source_removed, sender=Document, dispatch_uid="tracker_item_source_removed")
         post_delete.connect(_remove_outline, sender=Document, dispatch_uid="document_outline_removed")
         post_delete.connect(_remove_synced_file, sender=Document, dispatch_uid="sharepoint_original_removed")
+        post_delete.connect(_remove_folder_vectors, sender=KnowledgeBase, dispatch_uid="folder_vectors_removed")
+
+
+def _remove_folder_vectors(sender, instance, using, **kwargs):
+    from django.db import transaction
+    from .folder_vectors import discard
+    if instance.is_folder:
+        transaction.on_commit(lambda parent=instance.pk: discard(parent), using=using, robust=True)
+    elif instance.parent_id:
+        transaction.on_commit(lambda parent=instance.parent_id, slug=instance.slug: discard(parent, slug),
+                              using=using, robust=True)
 
 
 def _remove_outline(sender, instance, using, **kwargs):

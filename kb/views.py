@@ -207,9 +207,28 @@ def _recount(kb: KnowledgeBase) -> None:
     kb.save(update_fields=["doc_count", "chunk_count", "updated_at"])
 
 
+@login_required
+@require_POST
+def doc_spreadsheet_mode(request, slug, doc_id):
+    from . import access
+    from .spreadsheet_rows import change_document
+    kb = get_object_or_404(KnowledgeBase, slug=slug)
+    if not access.can_manage_kb(request.user, kb):
+        raise Http404
+    doc = get_object_or_404(Document.objects.select_related('kb__parent'), pk=doc_id,
+                            kb__in=_scope_kb_ids(kb, request.user))
+    if not access.can_manage_kb(request.user, doc.kb):
+        raise Http404
+    try:
+        count = change_document(doc, request.POST.get('spreadsheet_mode'))
+    except ValueError as exc:
+        return JsonResponse({'ok': False, 'message': str(exc)}, status=400)
+    return JsonResponse({'ok': True, 'queued': count})
+
+
 @retry_on_db_lock()
 def _create_manual_document(kb: KnowledgeBase, upload, user,
-                            page_embed: bool | None = None, *, child_slug=None) -> Document:
+                            page_embed: bool | None = None, *, child_slug=None, spreadsheet_mode="") -> Document:
     """把文件上传到指定知识库；文件夹库自动创建隔离的子文档库。
 
     page_embed：视觉文档模式（图纸或图片型 PDF）——PDF 每页渲染成图入多模态
@@ -219,7 +238,8 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
 
     fname = Path(upload.name).name
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-    from .spreadsheet_rows import is_table_query_kb
+    from .spreadsheet_rows import SPREADSHEET_TYPES, checked_mode, is_table_query_kb
+    spreadsheet_mode = checked_mode(spreadsheet_mode) if ext in SPREADSHEET_TYPES else ""
     table_query = is_table_query_kb(kb)
     if page_embed is None:
         page_embed = kb.default_page_embed
@@ -254,6 +274,7 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
             original_name=fname,
             file=upload,
             file_type=MANUAL_FILE_TYPES[ext],
+            spreadsheet_mode=spreadsheet_mode,
             page_embed=bool(page_embed) and MANUAL_FILE_TYPES[ext] == "pdf",
             status=Document.Status.PENDING,
         )
@@ -339,9 +360,13 @@ def manage_list(request):
                         from .sharepoint_views import configure
                         configure(kb_new, request.POST)
                     if fields or kb_new.table_query:
-                        KbTracker.objects.create(kb=kb_new, enabled=True, fields=fields, schema_version=1 if fields else 0)
+                        new_tracker = KbTracker.objects.create(kb=kb_new, enabled=True, fields=fields, schema_version=1 if fields else 0)
                 slug = kb_new.slug
                 ok, msg = True, "知识库已创建。"
+                if fields and request.POST.get("suggest_layout") == "1":
+                    from .tracker_layout import recommend_initial
+                    if not recommend_initial(request.user, new_tracker):
+                        msg += "EnGenie 暂时无法推荐布局，可在「调整布局」中重试。"
             except ValueError as exc:
                 ok, msg = False, str(exc)
             if ok and kb_new.purpose == KnowledgeBase.Purpose.SHAREPOINT:
@@ -374,7 +399,8 @@ def manage_list(request):
                         from .tracker_items import upload as upload_items
                         upload_items(kb, request.user, [upload], request.POST, vision)
                         return redirect("kb:tracker", slug=kb.slug)
-                    doc = _create_manual_document(kb, upload, request.user, page_embed=vision)
+                    doc = _create_manual_document(kb, upload, request.user, page_embed=vision,
+                                                  spreadsheet_mode=request.POST.get("spreadsheet_mode", ""))
                     from .pipeline import process_document_async
                     process_document_async(doc.id)
                     messages.success(request, f"已上传手册「{doc.original_name}」，正在后台处理。")
@@ -514,7 +540,8 @@ def manage_detail(request, slug):
                 return redirect(target)
             doc = _create_manual_document(
                 kb, upload, request.user,
-                page_embed=request.POST["page_embed"] == "on" if "page_embed" in request.POST else None)
+                page_embed=request.POST["page_embed"] == "on" if "page_embed" in request.POST else None,
+                spreadsheet_mode=request.POST.get("spreadsheet_mode", ""))
             from .pipeline import process_document_async
             process_document_async(doc.id)
             msg = f"已上传「{doc.original_name}」，正在后台处理…"
@@ -697,6 +724,17 @@ def kb_rename(request, slug):
             else:kb_access.set_access(kb,request.user,level,department)
         except ValueError as exc:return JsonResponse({'ok':False,'message':str(exc)},status=400)
     kb.name = name
+    sheet_changed = False
+    if 'spreadsheet_default' in request.POST:
+        from .spreadsheet_rows import change_default
+        mode = request.POST['spreadsheet_default']
+        if mode != kb.spreadsheet_default_mode:
+            try:
+                change_default(kb, mode)
+                sheet_changed = True
+            except ValueError as exc:
+                transaction.set_rollback(True)
+                return JsonResponse({'ok': False, 'message': str(exc)}, status=400)
     update_fields = ["name", "updated_at"]
     if active_fields_supplied:
         kb.active_fields = selected_fields
@@ -728,7 +766,7 @@ def kb_rename(request, slug):
                or "application/json" in (request.META.get("HTTP_ACCEPT") or ""))
     if is_ajax:
         kb.refresh_from_db()
-        result = {"ok": True, "name": kb.name, "department": kb.department,
+        result = {"ok": True, "name": kb.name, "department": kb.department, "spreadsheet_changed": sheet_changed,
                   "description": kb.description, "access_level": kb.access_level, "access_label": kb.access_label,
                   "shared_departments": kb.shared_department_names, "active_fields": kb.active_fields}
         if saved_tracker is not None:
@@ -1013,13 +1051,18 @@ def tracker_view(request, slug):
             cleaned = (line.strip().strip("：:").strip().replace("<", "").replace(">", "")[:40]
                        for line in lines)
             labels = list(dict.fromkeys(label for label in cleaned if label))
-            old_labels = [f["label"] for f in tr.fields]
-            tr.fields = [{"label": x} for x in labels]
+            old_labels = [f["label"] for f in tr.fields if not f.get("spreadsheet")]
+            sheet_fields = [f for f in tr.fields if f.get("spreadsheet") and f["label"] not in labels]
+            tr.fields = [{"label": x} for x in labels] + sheet_fields
             tr.instruction = (request.POST.get("instruction") or "").strip()[:500]
             if labels != old_labels:
                 tr.schema_version += 1  # 老行落版本 → 页面打「字段已变更」标
             tr.save()
             ok, msg = True, "追踪表配置已保存。"
+            if labels and request.POST.get("suggest_layout") == "1":
+                from .tracker_layout import recommend_initial
+                if not recommend_initial(request.user, tr):
+                    msg = "追踪字段已保存。EnGenie 暂时无法推荐布局，可在「调整布局」中重试。"
         elif action == "row_confirm":
             """人工确认：按弹窗勾选把新值逐字段合并进旧值（choices: {"字段": "new"|"old"}）。"""
             import json as _json
@@ -1080,7 +1123,7 @@ def tracker_view(request, slug):
             from django.utils import timezone as _tz
             row_id = request.POST.get("row_id")
             with transaction.atomic():
-                row = scoped_rows.select_for_update().filter(pk=row_id).first()
+                row = scoped_rows.select_for_update().filter(pk=row_id, source_row__isnull=True).first()
                 if row and row.item_id:
                     docs = row.item.documents
                     ready = not docs.exclude(status=Document.Status.COMPLETED).exists()
@@ -1222,10 +1265,12 @@ def tracker_view(request, slug):
         from openpyxl.styles import Alignment, Font, PatternFill
         from openpyxl.utils import get_column_letter
 
-        def _safe_cell(v):
+        includes_sheets = kb.table_query or scoped_rows.filter(source_row__isnull=False).exists()
+
+        def _safe_cell(v, *, native=False):
             # 公式注入防护：以 = + - @ 开头的字符串强制为文本（openpyxl 默认
             # 会把 = 开头当公式写入，=WEBSERVICE/HYPERLINK/DDE 可外泄数据）
-            if kb.table_query and isinstance(v, (int, float, bool)):
+            if native and isinstance(v, (int, float, bool)):
                 return v
             s2 = "" if v is None else str(v)
             return "'" + s2 if s2[:1] in ("=", "+", "-", "@") else s2
@@ -1234,7 +1279,7 @@ def tracker_view(request, slug):
         ws = wb.active
         ws.title = "追踪表"
         # 表头同样过 _safe_cell：字段名可以以 = + - @ 开头（sanitize 只剥尖括号）
-        headers = (["文档名"] + (["工作表", "原始行号"] if kb.table_query else []) + [_safe_cell(label) for label in displayed_fields]
+        headers = (["文档名"] + (["工作表", "原始行号"] if includes_sheets else []) + [_safe_cell(label) for label in displayed_fields]
                    + ["状态", "字段已变更", "记录时间", "错误"])
         ws.append(headers)
         head_fill = PatternFill("solid", fgColor="1F2937")
@@ -1250,12 +1295,12 @@ def tracker_view(request, slug):
         for r in scoped_rows.select_related("document", "item").order_by(
                 record_time(mapped_time(displayed_fields), F('created_at')).desc(nulls_last=True), '-pk'):
             formatted_time = display_time(r, displayed_fields)
-            if kb.table_query and any(isinstance(r.values.get(label), str) and len(r.values[label]) > 32767
+            if r.source_row is not None and any(isinstance(r.values.get(label), str) and len(r.values[label]) > 32767
                                       for label in displayed_fields):
                 return JsonResponse({"ok": False, "message": "单元格超过 Excel 的 32767 字符上限，无法完整导出为 XLSX；完整原值已保留，请下载原始文件。"}, status=400)
             ws.append([_safe_cell(r.record_name)]
-                      + ([_safe_cell(r.source_sheet), r.source_row] if kb.table_query else [])
-                      + [_safe_cell(r.values.get(label, "")) for label in displayed_fields]
+                      + ([_safe_cell(r.source_sheet), r.source_row] if includes_sheets else [])
+                      + [_safe_cell(r.values.get(label, ""), native=r.source_row is not None) for label in displayed_fields]
                       + [smap.get(r.status, r.status),
                          "是" if r.schema_version < tr.schema_version else "",
                          _safe_cell(formatted_time) if formatted_time is not None else r.updated_at.strftime("%Y-%m-%d %H:%M"),
@@ -1324,7 +1369,7 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
             "updated_at": r.updated_at,
             "pairs": pairs,
             "needs_sources": bool(r.item_id and r.values and not r.field_sources),
-            "stale": not kb.table_query and r.schema_version < tracker.schema_version,
+            "stale": r.source_row is None and not kb.table_query and r.schema_version < tracker.schema_version,
             # 确认弹窗数据（HTML 属性内联 JSON，autoescape 处理引号）
             "payload": json.dumps({"row": r.id, "doc": r.record_name,
                                     "fields": field_labels,
@@ -1435,7 +1480,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
             update.update(cursor="", processing=True)
         return JsonResponse(update, headers={"Cache-Control": "private, no-store"})
     context.update(tracker_cursor=cursor, processing=processing,
-                   fields_text="\n".join(f["label"] for f in tracker.fields))
+                   fields_text="\n".join(f["label"] for f in tracker.fields if not f.get("spreadsheet")))
     return render(request, "kb/tracker.html", context)
 
 

@@ -6,6 +6,7 @@ from django.urls.converters import SlugConverter
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
 from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
+from . import tracker_layout
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -16,7 +17,6 @@ register_converter(LibrarySlugConverter, "kbslug")
 app_name = "kb"
 
 urlpatterns = [
-    path("sharepoint/guide/", sharepoint_views.guide, name="sharepoint_guide"),
     path("sharepoint/preview/", sharepoint_views.preview, name="sharepoint_preview"),
     path("manage/<kbslug:slug>/sharepoint/", sharepoint_views.settings, name="sharepoint_settings"),
     path("manage/<kbslug:slug>/sharepoint/preview/", sharepoint_views.preview, name="sharepoint_test"),
@@ -73,6 +73,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/feed-data/", feed_kb_views.feed_data, name="feed_kb_data"),
     path("manage/<kbslug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
     path("manage/<kbslug:slug>/tracker/", views.tracker_view, name="tracker"),
+    path("manage/<kbslug:slug>/tracker/layout/", tracker_layout.preferences, name="tracker_layout"),
     path("manage/<kbslug:slug>/tracker/delivery/", tracker_delivery_views.page, name="tracker_delivery"),
     path("manage/<kbslug:slug>/tracker/delivery/<uuid:plan_id>/", tracker_delivery_views.action, name="tracker_delivery_action"),
     path("manage/<kbslug:slug>/tracker/delivery/<uuid:plan_id>/activity/", tracker_delivery_views.activity, name="tracker_delivery_activity"),
@@ -82,6 +83,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/description/draft/", views.kb_description_draft, name="kb_description_draft"),
     path("manage/<kbslug:slug>/doc/<uuid:doc_id>/desc/", views.doc_desc_update, name="doc_desc_update"),
     path("manage/<kbslug:slug>/doc/<uuid:doc_id>/page-embed/", views.doc_page_embed, name="doc_page_embed"),
+    path("manage/<kbslug:slug>/doc/<uuid:doc_id>/spreadsheet-mode/", views.doc_spreadsheet_mode, name="doc_spreadsheet_mode"),
     path("manage/<kbslug:slug>/doc/<uuid:doc_id>/retry/", views.doc_retry, name="doc_retry"),
     path("manage/<kbslug:slug>/doc/<uuid:doc_id>/delete/", views.doc_delete, name="doc_delete"),
     path("manage/<kbslug:slug>/status/", views.doc_status_api, name="doc_status"),

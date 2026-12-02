@@ -1,3 +1,4 @@
+{% if tracker_fields %}{% url 'kb:tracker_kb_data' kb.slug as matrix_source %}{% include "kb/_tracker_layout.html" with matrix_source=matrix_source %}{% endif %}
 <section class="fkd-panel" id="feedKbData" data-url="{% url 'kb:tracker_kb_data' kb.slug %}" data-mode="tracker" data-ask-url="{% url 'kb:ask' %}" data-kb="{{ kb.slug }}" aria-labelledby="feedKbRowsHeading">
   <div class="section-bar"><div><h2 id="feedKbRowsHeading">{% if kb.table_query %}表格记录{% else %}追踪记录{% endif %}</h2><p>{% if kb.table_query %}浏览导入的表格记录，点击记录可展开全部字段。{% else %}点击记录可查看字段和来源文件。{% endif %}</p></div><span class="count-chip" id="feedKbMatchCount">{{ tracker_rows_count }} 条</span></div>
   {% if not kb.table_query %}{% include "kb/_tracker_status_filters.html" with dashboard=True %}<button type="button" class="btn sm outline" id="refreshTrackerRows" hidden>记录已更新，显示最新结果</button>{% endif %}

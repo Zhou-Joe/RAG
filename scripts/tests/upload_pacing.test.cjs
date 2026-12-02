@@ -9,12 +9,13 @@ const start = html.indexOf('const UPLOAD_RETRY_GAP_MS');
 const end = html.indexOf('\n}\n', html.indexOf('schedulePoll(1200);', start));
 const source = html.slice(start, end).replace(/\{%[^%]*%\}/g, '');
 
-async function submit(replies) {
+async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = []) {
   let handler;
-  const files = ['a.pdf', 'b.pdf'].map(name => ({name}));
-  const uploaded = [], waits = [], messages = [];
+  const files = names.map(name => ({name}));
+  const uploaded = [], waits = [], messages = [], submittedModes = [];
   const form = {elements:{}, closest: () => ({toggleAttribute() {}}), addEventListener: (_, fn) => { handler = fn; }};
   const context = {
+    uploadQueue: {querySelectorAll: () => []}, spreadsheetModes: new WeakMap(files.map((file, i) => [file, modes[i] || ''])),
     FormData: class extends Map { append(k, v) { this.set(k, v); } },
     document: {getElementById: id => id === 'uploadForm' ? form : id === 'recordUploadSlot' ? {} : null},
     location: {href: '/upload'}, pendingFiles: files, uploadBtn: {style:{}},
@@ -25,6 +26,7 @@ async function submit(replies) {
     fetch: async (url, {body}) => {
       const result = replies.shift();
       uploaded.push(body.get('file').name);
+      submittedModes.push(body.get('spreadsheet_mode'));
       assert.equal(body.get('csrfmiddlewaretoken'), 'token');
       assert.equal(body.get('page_embed'), 'on');
       return {headers:{get: () => 'application/json'}, status: result.status || 200,
@@ -33,7 +35,7 @@ async function submit(replies) {
   };
   vm.runInNewContext(source, context);
   await handler({preventDefault() {}});
-  return {uploaded, waits, messages, pending: Array.from(context.pendingFiles, file => file.name)};
+  return {uploaded, waits, messages, submittedModes, pending: Array.from(context.pendingFiles, file => file.name)};
 }
 
 test('acknowledged files are submitted in order without sleeping', async () => {
@@ -53,4 +55,10 @@ test('invalid uploads are counted without a retry', async () => {
   assert.deepEqual(waits, []);
   assert.match(messages[0], /1 个失败/);
   assert.deepEqual(pending, ['a.pdf']);
+});
+
+test('a retried workbook keeps its own mode across a mixed upload', async () => {
+  const {submittedModes} = await submit([{ok:false, retryable:true, status:503}, {ok:true}, {ok:true}],
+                                        ['rides.xlsx', 'manual.csv'], ['rows', 'vector']);
+  assert.deepEqual(submittedModes, ['rows', 'rows', 'vector']);
 });

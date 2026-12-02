@@ -164,9 +164,9 @@ def _outline_visible(doc, user, entry):
     from .active_fields import field_selection_owner
     from .chat_scope import contains_source
     from .feeds import is_current_feed_document
-    from .spreadsheet_rows import is_table_query_kb
+    from .spreadsheet_rows import uses_rows
     owner = field_selection_owner(doc.kb)
-    return (is_current_feed_document(doc) and not is_table_query_kb(doc.kb) and (owner is None or owner.active_fields is None)
+    return (is_current_feed_document(doc) and not uses_rows(doc) and (owner is None or owner.active_fields is None)
             and (not entry.get('record_excerpt') or contains_source(user, entry['record_excerpt'], doc)))
 
 

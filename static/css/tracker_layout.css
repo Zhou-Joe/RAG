@@ -1,0 +1,25 @@
+.tracker-layout{min-width:0;margin:16px 0;color:var(--text)}
+.tl-bar,.tl-actions,.tl-pages{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tl-bar{justify-content:space-between}
+.tracker-layout [hidden]{display:none!important}
+.tl-settings,.tl-navigation{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:14px 0}
+.tl-settings{padding:16px;border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface)}
+.tracker-layout label,.tl-settings legend{font-size:12px;font-weight:600;color:var(--dim)}
+.tracker-layout label{display:grid;gap:4px}
+.tracker-layout select,.tracker-layout input:not([type=checkbox]){min-height:36px;min-width:0}
+.tl-settings fieldset{min-width:0;max-width:100%;margin:0;padding:0;border:0}
+.tl-settings [data-metrics]{display:flex;flex-wrap:wrap;gap:6px 12px;padding:6px 0}
+.tl-settings [data-metrics] label{display:flex;align-items:center}
+.tl-scroll{overflow:auto;max-height:65vh;isolation:isolate;border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface)}
+.tl-scroll table{border-collapse:separate;border-spacing:0;width:100%;font-variant-numeric:tabular-nums}
+.tl-scroll th,.tl-scroll td{padding:7px 12px;border-bottom:1px solid var(--rule-soft);text-align:center}
+.tl-scroll thead th{position:sticky;z-index:2;white-space:nowrap;background:var(--surface);height:36px;box-sizing:border-box}
+.tl-scroll thead tr:first-child th{top:0}
+.tl-scroll thead tr:nth-child(2) th{top:36px;font-size:12px;color:var(--dim)}
+.tl-scroll tbody th,.tl-scroll th[rowspan]{position:sticky;left:0;text-align:left;background:var(--surface);border-right:1px solid var(--rule);min-width:8rem;max-width:16rem;overflow-wrap:anywhere}
+.tl-scroll tbody th{z-index:1}.tl-scroll th[rowspan]{z-index:3}
+.tl-scroll .tl-group{border-left:1px solid var(--rule)}
+.tl-pages{justify-content:flex-end;margin-top:8px}.tl-pages span{margin-right:auto}
+.tracker-layout [data-error]{color:var(--danger)}.tracker-layout [data-status],.tracker-layout [data-duplicate]{color:var(--dim);font-size:12px}
+html[data-tracker-mode=matrix] :is(#trkRecords,#trkRawRecords,#feedKbData){display:none}
+@media(max-width:600px){.tl-scroll tbody th,.tl-scroll th[rowspan]{min-width:6rem;max-width:38vw}.tl-scroll th,.tl-scroll td{padding:7px 8px}.tl-navigation label{flex:1 1 7rem}.tl-navigation input{width:100%}}

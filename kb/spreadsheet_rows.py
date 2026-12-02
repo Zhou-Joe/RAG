@@ -11,7 +11,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from .spreadsheet_documents import MAX_COLUMNS, MAX_EXPANDED_BYTES, MAX_FILE_BYTES, MAX_ROWS
@@ -21,6 +21,78 @@ SPREADSHEET_TYPES = frozenset({'csv', 'tsv', 'xlsx', 'xlsm'})
 
 def is_table_query_kb(kb):
     return bool(kb.table_query or (kb.parent_id and kb.parent.table_query))
+
+
+def default_mode(kb):
+    root = kb.parent if kb.parent_id else kb
+    return root.spreadsheet_default or ('rows' if is_table_query_kb(kb) else 'vector')
+
+
+def checked_mode(value, *, inherit=True):
+    if value not in (('', 'vector', 'rows') if inherit else ('vector', 'rows')):
+        raise ValueError('请选择有效的表格入库方式。')
+    return value
+
+
+def uses_rows(doc):
+    return doc.file_type in SPREADSHEET_TYPES and (doc.spreadsheet_mode or default_mode(doc.kb)) == 'rows'
+
+
+def row_documents_q():
+    """Document queryset counterpart of uses_rows, including pre-override libraries."""
+    global_rows = Q(kb__parent__spreadsheet_default='rows') | Q(kb__parent=None, kb__spreadsheet_default='rows')
+    legacy = Q(kb__parent__spreadsheet_default='') | Q(kb__parent=None, kb__spreadsheet_default='')
+    global_rows |= legacy & (Q(kb__table_query=True) | Q(kb__parent__table_query=True))
+    return Q(file_type__in=SPREADSHEET_TYPES) & (Q(spreadsheet_mode='rows') | Q(spreadsheet_mode='') & global_rows)
+
+
+def _requeue(ids):
+    from .models import Document, TrackerRow
+    from .pipeline import process_document_async
+    if not ids:
+        return 0
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        Document.objects.filter(pk__in=batch).update(
+            spreadsheet_revision=F('spreadsheet_revision') + 1, status=Document.Status.PENDING,
+            md_content='', html_content='', html_built_at=None, chunk_count=0, error_msg='',
+            stage_detail='等待按新的表格入库方式处理', updated_at=timezone.now())
+        TrackerRow.objects.filter(document_id__in=batch, source_row__isnull=False).delete()
+    transaction.on_commit(lambda: process_document_async(ids[0]), robust=True)
+    return len(ids)
+
+
+@transaction.atomic
+def change_default(kb, mode):
+    from .models import Document, KnowledgeBase
+    mode = checked_mode(mode, inherit=False)
+    root = KnowledgeBase.objects.select_for_update().get(pk=kb.pk)
+    if root.parent_id or root.purpose == KnowledgeBase.Purpose.GALLERY:
+        raise ValueError('请在所属知识库设置表格默认入库方式。')
+    docs = Document.objects.filter(Q(kb=root) | Q(kb__parent=root), file_type__in=SPREADSHEET_TYPES,
+                                    spreadsheet_mode='').exclude(status=Document.Status.SUPERSEDED)
+    # Resolve the previous effective value before writing the new default.
+    changed = list((docs.exclude(row_documents_q()) if mode == 'rows' else docs.filter(row_documents_q()))
+                   .values_list('pk', flat=True))
+    root.spreadsheet_default = mode
+    root.save(update_fields=['spreadsheet_default', 'updated_at'])
+    return _requeue(changed)
+
+
+@transaction.atomic
+def change_document(doc, mode):
+    from .models import Document, SharePointFile
+    mode = checked_mode(mode)
+    current = Document.objects.select_for_update().select_related('kb__parent').get(pk=doc.pk)
+    if not current.is_spreadsheet or current.status == Document.Status.SUPERSEDED:
+        raise ValueError('请选择可编辑的 Excel、CSV 或 TSV 文件。')
+    # A synced replacement may already be staged. Keep both revisions on the same preference.
+    pair = SharePointFile.objects.filter(Q(current=current) | Q(pending=current)).values_list('current_id', 'pending_id').first()
+    docs = Document.objects.filter(pk__in=pair or [current.pk], file_type__in=SPREADSHEET_TYPES)
+    changes = [d.pk for d in docs.select_related('kb__parent') if (d.spreadsheet_mode or default_mode(d.kb))
+               != (mode or default_mode(d.kb))]
+    docs.update(spreadsheet_mode=mode, updated_at=timezone.now())
+    return _requeue(changes)
 
 
 def _value(value):
@@ -33,6 +105,39 @@ def _value(value):
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
     return str(value)
+
+
+def drop_vector_index(doc):
+    from contextlib import closing
+    from chromadb.errors import NotFoundError
+    from . import folder_vectors, keyword_index
+    from .index_batches import text_chunk_ids
+    from .pipeline import _chroma_collection_name, _kb_persist_dir, _md_for_embedding, _section_aware_chunk, chroma_client
+    from .spreadsheet_documents import spreadsheet_to_markdown
+    from .models import ChunkProvenance
+    slug, name = doc.kb.slug, doc.original_name
+    shared = doc.kb.documents.filter(original_name=name).exclude(pk=doc.pk).exists()
+    if (_kb_persist_dir(slug) / 'chroma.sqlite3').is_file():
+        with folder_vectors.source_write(slug), closing(chroma_client(slug)) as client:
+            try:
+                col = client.get_collection(_chroma_collection_name(slug), embedding_function=None)
+            except NotFoundError:
+                col = None
+            if col is not None:
+                if shared:
+                    # Old multi-document collections may have identical filenames.
+                    # Their deterministic text IDs include the document UUID.
+                    md = spreadsheet_to_markdown(doc.file.path, doc.file_type)
+                    chunks = _section_aware_chunk(_md_for_embedding(md), name)
+                    ids = text_chunk_ids(chunks, doc.pk, (col.metadata or {}).get('embedding_fingerprint'))
+                    for start in range(0, len(ids), 256):
+                        col.delete(ids=ids[start:start + 256])
+                    keyword_index.delete_ids(slug, ids)
+                else:
+                    col.delete(where={'source': name})
+    if not shared and not keyword_index.delete_doc(slug, name):
+        raise ValueError('旧关键词索引未清理，可重试此文件。')
+    ChunkProvenance.objects.filter(document=doc).delete()
 
 
 def _label(value):
@@ -152,8 +257,10 @@ def import_spreadsheet_document(document):
     with transaction.atomic():
         root = KnowledgeBase.objects.select_for_update().get(pk=root_id)
         current = Document.objects.select_for_update().select_related('kb__parent').get(pk=document.pk)
-        if not is_table_query_kb(current.kb) or current.kb.category != 'manual':
-            raise ValueError('该知识库未启用手动表格查询模式。')
+        if not uses_rows(current):
+            raise ValueError('该文件未启用按行追踪。')
+        if current.spreadsheet_revision != document.spreadsheet_revision:
+            raise ValueError('该文件的入库方式已更改。')
         tracker, _ = KbTracker.objects.get_or_create(kb=root, defaults={'enabled': True})
         tracker = KbTracker.objects.select_for_update().get(pk=tracker.pk)
         fields = list(tracker.fields)
@@ -161,14 +268,14 @@ def import_spreadsheet_document(document):
         for sheet in sheets:
             for column in sheet['columns']:
                 if column['field'] not in labels:
-                    fields.append({'label': column['field']})
+                    fields.append({'label': column['field'], 'spreadsheet': True})
                     labels.add(column['field'])
         if tracker.fields != fields:
             tracker.fields = fields
             tracker.schema_version += 1
         tracker.enabled = True
         tracker.save(update_fields=['fields', 'enabled', 'schema_version', 'updated_at'])
-        TrackerRow.objects.filter(document=current).delete()
+        TrackerRow.objects.filter(document=current, source_row__isnull=False).delete()
         pending = []
         for sheet_index, sheet in enumerate(sheets, 1):
             for number, values in sheet['rows']:
@@ -199,5 +306,10 @@ def import_spreadsheet_document(document):
         kb.chunk_count = complete.aggregate(total=Sum('chunk_count'))['total'] or 0
         kb.save(update_fields=['doc_count', 'chunk_count', 'updated_at'])
         from .descriptions import enqueue_import
+        from .sharepoint_sync import publish
+        publish(current)
         enqueue_import(current)
+        if current.tracker_item_id:
+            from .tracker import run_extraction_async
+            transaction.on_commit(lambda: run_extraction_async(current.pk), robust=True)
     return total

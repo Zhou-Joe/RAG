@@ -14,6 +14,7 @@ from django.core.management.base import BaseCommand
 from django.db.models import Q
 
 from kb.models import Document
+from kb.spreadsheet_rows import row_documents_q
 from kb.pipeline import _kb_persist_dir, run_indexing
 from kb.retriever import reset_kb_collection
 
@@ -28,7 +29,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         qs = (Document.objects.filter(status=Document.Status.FAILED)
               .filter(~Q(md_content="") | Q(file_type="pdf", page_embed=True, kb__purpose="gallery"))
-              .exclude(kb__table_query=True).exclude(kb__parent__table_query=True))
+              .exclude(row_documents_q()))
         if options["doc"]:
             qs = qs.filter(id=options["doc"])
         docs = []

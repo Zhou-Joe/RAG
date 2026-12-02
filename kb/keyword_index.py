@@ -41,14 +41,17 @@ def _db_path() -> Path:
     return d / "keyword.db"
 
 
-_SCHEMA_READY = False
+_SCHEMA_READY = None
 
 
 def _conn() -> sqlite3.Connection:
     global _SCHEMA_READY
-    conn = sqlite3.connect(_db_path(), timeout=10)
+    path = _db_path()
+    conn = sqlite3.connect(path, timeout=10)
     conn.execute("PRAGMA journal_mode=WAL")
-    if not _SCHEMA_READY:  # DDL 只做一次（每次连接都建表是纯浪费）
+    stat = path.stat()
+    database = (path, stat.st_dev, stat.st_ino)
+    if _SCHEMA_READY != database:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chunk ("
             " kb_slug TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',"
@@ -62,14 +65,14 @@ def _conn() -> sqlite3.Connection:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chunk_kb ON chunk(kb_slug)"
         )
-        _SCHEMA_READY = True
+        _SCHEMA_READY = database
     return conn
 
 
 # ------------------------------------------------------------------
 # 写入 / 删除（与向量库生命周期同步）
 # ------------------------------------------------------------------
-def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, strict=False) -> None:
+def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, strict=False, shared_name=False) -> None:
     """向量化成功后同步写入关键词索引。chunks 为 LCDocument 列表，
     ids 为对应的向量 id（与 Chroma 同源，溯源/证据面板按 id 关联；可缺省）。
 
@@ -89,10 +92,10 @@ def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, stri
         return
     try:
         with _LOCK, contextlib.closing(_conn()) as conn, conn:
-            conn.execute(
-                "DELETE FROM chunk WHERE kb_slug = ? AND source = ?",
-                (kb_slug, rows[0][1]),
-            )
+            if shared_name:
+                conn.executemany("DELETE FROM chunk WHERE kb_slug = ? AND chunk_id = ?", ((kb_slug, cid) for cid in ids))
+            else:
+                conn.execute("DELETE FROM chunk WHERE kb_slug = ? AND source = ?", (kb_slug, rows[0][1]))
             conn.executemany(
                 "INSERT INTO chunk (kb_slug, source, section, text, chunk_id) VALUES (?,?,?,?,?)",
                 rows,
@@ -119,6 +122,11 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
     except Exception:
         logger.exception("关键词索引读取失败（kb=%s source=%s）", kb_slug, source)
         return []
+
+
+def delete_ids(kb_slug, ids):
+    with _LOCK, contextlib.closing(_conn()) as conn, conn:
+        conn.executemany("DELETE FROM chunk WHERE kb_slug = ? AND chunk_id = ?", ((kb_slug, cid) for cid in ids))
 
 
 def delete_doc(kb_slug: str, source: str) -> bool:

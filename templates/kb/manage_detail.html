@@ -19,8 +19,8 @@
     <h1 data-i18n-preserve-text>{{ kb.name }} <span class="dept-badge" id="kbAccessBadge">{{ kb.access_label }}</span>{% if kb.table_query %} <span class="kb-purpose-badge">表格查询</span>{% elif kb.purpose %} <span class="kb-purpose-badge">{{ kb.get_purpose_display }}</span>{% endif %}{% if can_upload and not can_manage %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="ro-badge" title="通用库对所有部门开放：可浏览、可检索、可问答；上传与修改由全局管理员维护">只读</span>{% endif %}{% if not kb.table_query and kb.embedding_label %} <span class="emb-badge"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-sparkles"></use></svg>{{ kb.embedding_label }}</span>{% endif %}</h1>
     <p class="page-desc"><span id="kbDescText" data-value="{{ kb.description }}"{% if kb.description %} translate="no"{% endif %}>{% if kb.description %}{{ kb.description }}{% else %}（无描述）{% endif %}</span>
       · 文档 <span id="kbDocCount">{{ doc_list_count }}</span>
-      {% if not kb.table_query %}· 向量块 <span id="kbChunkCount">{{ chunks_total }}</span>{% endif %}</p>
-    {% if kb.table_query %}<p class="kb-table-query-help">表格按行保存，支持通过 EnGenie 进行条件查询和统计，不对整张表做向量化。首个非空行为表头，可包含多个 Sheet。</p>{% endif %}
+      {% if not kb.table_query or chunks_total %}· 向量块 <span id="kbChunkCount">{{ chunks_total }}</span>{% endif %}</p>
+    {% if kb.table_query %}<p class="kb-table-query-help">每份表格可以选择按行追踪或向量索引。按行追踪支持多张工作表，使用首个非空行作为表头。</p>{% endif %}
   </div>
   <div class="page-actions">
     {% if kb.purpose == "sharepoint" and not kb.parent_id and can_manage and kb.created_by_id == request.user.pk %}<a class="btn outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">文件夹同步</a>{% endif %}
@@ -42,6 +42,9 @@
 .doc-summary [data-doc-desc]:not(:empty)+.doc-summary-fallback{display:none}
 .doc-summary-status,.record-caption-file{color:var(--dim);font-size:12px}
 .record-descriptions{padding:0;list-style:none}
+.doc-sheet-mode,.doc-sheet-mode label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.doc-sheet-mode{font-size:12px;min-width:0}.doc-sheet-mode select,.uq-name select{max-width:100%;font:inherit}
+.uq-name:has(select){display:flex;flex-wrap:wrap;align-items:center;gap:4px}.doc-sheet-mode [role=alert]{color:var(--danger)}
 .record-descriptions li+li{margin-top:3px}
 @media(max-width:600px){
   .doc-list:not(.grid) .doc-item{flex-direction:column;align-items:stretch}
@@ -100,7 +103,12 @@
     <div class="dialog-title">编辑知识库</div>
     <div class="field"><label>名称</label>
       <input name="name" value="{{ kb.name }}" required></div>
-    <div class="field kb-query-mode-info"><span class="kb-query-mode-label">用途</span><strong>{% if kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}文档知识问答{% endif %}</strong><p class="kb-query-mode-help">用途在创建时确定；需要其他用途时请新建知识库。</p></div>
+    <div class="field kb-query-mode-info"><span class="kb-query-mode-label">用途</span><strong>{% if kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}文档知识问答{% endif %}</strong></div>
+    {% if not kb.parent_id and kb.purpose != 'gallery' %}
+    <div class="field"><label for="sheetDefault">表格默认入库方式</label>
+      <select id="sheetDefault" name="spreadsheet_default">{% include "kb/_spreadsheet_options.html" with mode=kb.spreadsheet_default_mode %}</select>
+      <small>修改后，跟随知识库的现有表格会从原件重新处理。</small>
+    </div>{% endif %}
     {% include "kb/_access_fields.html" with scope_edit=True %}
     {% url 'kb:kb_description_draft' kb.slug as kb_draft_url %}
     {% include "kb/_description_field.html" with input_id="kbEditDescription" value=kb.description draft_url=kb_draft_url %}
@@ -142,7 +150,7 @@
 <div class="upload-area">
   <form method="post" enctype="multipart/form-data" id="uploadForm">
     {% csrf_token %}
-    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV / TSV；首个非空行为表头，可包含多个 Sheet。每行保存为可查询记录，原始文件保留在当前知识库。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF / Word DOCX / Excel XLSX·XLSM / CSV·TSV / 邮件 EML·MSG / Markdown·TXT / 图片；文件保存在当前知识库，可多选或拖入文件夹。{% endif %}</span></label>
+    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF / Word DOCX / Excel XLSX·XLSM / CSV·TSV / 邮件 EML·MSG / Markdown·TXT / 图片；文件保存在当前知识库，可多选或拖入文件夹。{% endif %}</span></label>
     <input type="file" name="file" id="fileInput" multiple
            accept="{% if kb.table_query %}.xlsx,.xlsm,.csv,.tsv{% elif kb.purpose == "gallery" %}.jpg,.jpeg,.png,.webp,.pdf{% else %}.pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.xlsm,.docx,.eml,.msg,.jpg,.jpeg,.png,.webp{% endif %}{% if item_upload %},.zip{% endif %}">
     <input type="file" id="dirInput" webkitdirectory multiple hidden{% if kb.table_query %} accept=".xlsx,.xlsm,.csv,.tsv"{% endif %}>
@@ -157,6 +165,7 @@
     <div id="fileName" role="status" style="margin-top:8px;font-size:12px;color:var(--dim)"></div>
     <details id="uploadSkipped" hidden><summary>已跳过的文件</summary><ul></ul></details>
     <ul class="upload-queue" id="uploadQueue" hidden></ul>
+    {% if kb.purpose != 'gallery' %}<template id="sheetUploadOptions"><select aria-label="表格入库方式">{% include "kb/_spreadsheet_options.html" with inherit=True %}</select></template>{% endif %}
     <div id="recordUploadSlot">{% if item_upload %}{% include "kb/_record_upload_options.html" %}{% endif %}</div>
     <div id="itemUploadError" role="alert"></div>
     <button class="btn primary" type="submit" id="uploadBtn" style="margin-top:10px;display:none">开始上传</button>
@@ -213,6 +222,7 @@
       });
       const data = await r.json().catch(() => ({}));
       if (!data.ok) { err.textContent = data.message || '保存失败'; err.hidden = false; return; }
+      if (data.spreadsheet_changed) { location.reload(); return; }
       document.querySelector('h1').childNodes[0].textContent = data.name + ' ';
       if (data.description) txt.setAttribute('translate', 'no');
       else txt.removeAttribute('translate');
@@ -251,6 +261,23 @@
     }
   });
 })();
+
+document.getElementById('docList')?.addEventListener('submit', async event => {
+  const form = event.target.closest('.doc-sheet-mode');
+  if (!form) return;
+  event.preventDefault();
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const response = await fetch(form.action, {method:'POST', body:new FormData(form)});
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.message || '保存失败');
+    location.reload();
+  } catch (error) {
+    form.querySelector('[role=alert]').textContent = window.FOSI18n?.t(error.message) || error.message;
+    button.disabled = false;
+  }
+});
 
 // PDF 的整页画面检索开关。
 (function(){
@@ -337,6 +364,7 @@ function kbIcon(name){
 
 /* ---------- 批量上传：多选 / 选文件夹 / 拖拽（含文件夹递归） ---------- */
 let pendingFiles = [];
+const spreadsheetModes = new WeakMap();
 const droppedPaths = new WeakMap();
 function relativePath(file) { return file.webkitRelativePath || droppedPaths.get(file) || ''; }
 function displayPath(file) { return relativePath(file) || file.name; }
@@ -462,6 +490,13 @@ function renderQueue(){
     li.querySelector('.uq-file-name').title = displayPath(f);
     li.querySelector('.uq-file-name').translate = false;
     li.querySelector('.uq-size').textContent = kb;
+    const sheetTemplate = document.getElementById('sheetUploadOptions');
+    if (sheetTemplate && /\.(xlsx|xlsm|csv|tsv)$/i.test(f.name)) {
+      const select = sheetTemplate.content.querySelector('select').cloneNode(true);
+      select.value = spreadsheetModes.get(f) || '';
+      select.addEventListener('change', () => spreadsheetModes.set(f, select.value));
+      li.querySelector('.uq-name').append(select);
+    }
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'uq-remove';
@@ -556,6 +591,7 @@ const uploadSleep = ms => new Promise(res => setTimeout(res, ms));
 
 async function sendUpload(f, pageEmbed){
   const fd = new FormData();
+  fd.append('spreadsheet_mode', spreadsheetModes.get(f) || '');
   fd.append('csrfmiddlewaretoken', getCSRFToken());
   fd.append('file', f, f.name);
   if (/\.zip$/i.test(f.name)) {
@@ -595,6 +631,7 @@ uploadForm.addEventListener('submit', async (e) => {
     area.toggleAttribute('data-uploading', locked);
     document.getElementById('recordUploadSlot').inert = locked;
     pickDirBtn.disabled = fileInput.disabled = locked;
+    uploadQueue.querySelectorAll('select').forEach(select => {select.disabled = locked;});
     pageEmbedOpt.disabled = locked || pageEmbedOpt.closest('label').hidden;
   }
   lockQueue(true);
@@ -604,7 +641,7 @@ uploadForm.addEventListener('submit', async (e) => {
     error.textContent = '';
     const key = uploadForm.elements.tracker_upload_key;
     const attempt = JSON.stringify([uploadForm.elements.record_mode.value, uploadForm.elements.item_name.value.trim(),
-      uploadForm.elements.target_row?.value, pageEmbed, pendingFiles.map(f => [displayPath(f), f.size, f.lastModified])]);
+      uploadForm.elements.target_row?.value, pageEmbed, pendingFiles.map(f => [displayPath(f), f.size, f.lastModified, spreadsheetModes.get(f) || ''])]);
     if (lastGroupAttempt && lastGroupAttempt !== attempt) {
       key.value = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     }
@@ -612,6 +649,7 @@ uploadForm.addEventListener('submit', async (e) => {
     const data = new FormData(uploadForm);
     data.delete('file');
     data.set('page_embed', pageEmbed);
+    data.set('spreadsheet_modes', JSON.stringify(pendingFiles.map(file => spreadsheetModes.get(file) || '')));
     for (const file of pendingFiles) data.append('file', file, file.name);
     try {
       const response = await fetch(location.pathname, {method:'POST', body:data, headers:{'X-Requested-With':'XMLHttpRequest'}});

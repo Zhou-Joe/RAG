@@ -72,7 +72,8 @@ def _spread(group):
 def select_passages(item, fields, budget, plan):
     groups = []
     sizes = {}
-    for n, doc in enumerate(item.documents.defer("html_content").order_by("created_at", "pk").iterator(), 1):
+    from .spreadsheet_rows import row_documents_q
+    for n, doc in enumerate(item.documents.exclude(row_documents_q()).defer("html_content").order_by("created_at", "pk").iterator(), 1):
         index = document_index(doc)
         titles = {node["unit"]: node["title"] for node in index["nodes"]}
         group, section = [], ""

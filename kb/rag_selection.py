@@ -80,7 +80,7 @@ class RagSelection:
             doc = Document.objects.select_related('kb').filter(pk=row.get('doc_id'),status='completed').first() if row.get('doc_id') else None
         except (ValidationError,ValueError,TypeError):
             doc = None
-        if doc is None:
+        if doc is None and not row.get('doc_id'):
             docs = list(Document.objects.select_related('kb').filter(kb__slug__in=scope,
                 original_name=row.get('source',''),status='completed')[:2])
             doc = docs[0] if len(docs)==1 else None

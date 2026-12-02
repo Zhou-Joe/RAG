@@ -53,7 +53,7 @@ def memory_prompt(notes: list[dict], complete: bool, total: int, previous_ids=()
             + guidance + "\n" + MEMORY_START + _json({"complete": complete, "total": total, "memories": rows}) + MEMORY_END)
 
 
-def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question: str = "") -> str:
+def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question: str = "", *, row_scopes=()) -> str:
     """只接收已经按权限和本轮来源范围过滤的库；不读取正文或台账记录。"""
     from .descriptions import short_sentence
 
@@ -77,7 +77,7 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
         structured = structured_target(library) is not None
         row = {"name": library.name, "kb_slug": library.slug,
                "type": "folder" if library.is_folder else "library",
-               "query_mode": "table" if structured else "documents"}
+               "query_mode": "table" if structured else "mixed" if library.pk in row_scopes else "documents"}
         if library.parent_id in allowed_parents:
             row["parent_slug"] = library.parent.slug
         if library.description and not structured:
@@ -91,8 +91,9 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
             document_libraries.append((library, row))
 
     # 文件名与短说明使用目录剩余空间，优先保留已授权库的标识。
+    from .spreadsheet_rows import row_documents_q
     prefetch_related_objects([kb for kb, _ in document_libraries], Prefetch(
-        "documents", to_attr="catalog_files", queryset=Document.objects.filter(status=Document.Status.COMPLETED)
+        "documents", to_attr="catalog_files", queryset=Document.objects.filter(status=Document.Status.COMPLETED).exclude(row_documents_q())
         .only("kb_id", "original_name", "description").order_by("original_name", "pk")[:4],
     ))
     for library, row in document_libraries:
@@ -101,8 +102,7 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
             entry = {"name": doc.original_name}
             if doc.description:
                 entry["description"] = short_sentence(doc.description)
-            elif doc.original_name == library.name:
-                continue
+            entry["document_id"] = str(doc.pk)
             extra = len(_json(entry)) + (1 if files else len(',"files":[]'))
             if used + extra <= CATALOG_CHARS:
                 files.append(entry)

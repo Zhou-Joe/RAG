@@ -14,10 +14,14 @@ def transient(exc):
     return False
 
 
-def write_batches(vs, chunks, *, identity, fingerprint, batch_size, progress=None):
-    ids = ["ingest-" + hashlib.sha256(json.dumps(
+def text_chunk_ids(chunks, identity, fingerprint):
+    return ["ingest-" + hashlib.sha256(json.dumps(
         [str(identity), fingerprint, i, c.page_content, c.metadata],
         sort_keys=True, ensure_ascii=False).encode()).hexdigest() for i, c in enumerate(chunks)]
+
+
+def write_batches(vs, chunks, *, identity, fingerprint, batch_size, progress=None):
+    ids = text_chunk_ids(chunks, identity, fingerprint)
     done = 0
     def write(items, keys, can_split=True):
         nonlocal done

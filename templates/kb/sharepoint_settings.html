@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}文件夹同步 · {{ kb.name }}{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=1">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=2">{% endblock %}
 {% block content %}
 <header class="page-head"><div class="page-head-main">
   <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
@@ -17,4 +17,4 @@
   <section class="sp-panel" aria-label="同步活动" data-sp-activity="{% url 'kb:sharepoint_activity' kb.slug %}">{% include "kb/_sharepoint_activity.html" %}</section>
 </div>
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=4"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=5"></script>{% endblock %}

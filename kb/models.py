@@ -24,8 +24,7 @@ class DescriptionState(models.TextChoices):
 
 class KnowledgeBase(models.Model):
     """知识库节点。分两种：
-    - 文件夹（is_folder=True, parent=None）：分组容器，不直接挂文档，无自身向量；
-      搜索时扇出到所有子文档库。
+    - 文件夹（is_folder=True, parent=None）：分组容器，检索时可复用其子文档库的共享向量索引。
     - 文档库（is_folder=False, parent=<folder>）：对应一个 Chroma collection，
       直接挂 Document，每份文档独占一个 collection，杜绝跨文档混杂。
     顶层无 parent 的文档库（旧数据）视为独立文档库。
@@ -51,6 +50,7 @@ class KnowledgeBase(models.Model):
     category = models.CharField('资料分类', max_length=16,
         choices=[('manual','手册库'),('business','业务数据')], default='manual')
     table_query = models.BooleanField("主要用于表格查询", default=False)
+    spreadsheet_default = models.CharField("表格默认入库方式", max_length=8, blank=True, default="")
     purpose = models.CharField("建库用途", max_length=16, choices=Purpose.choices, default="", blank=True)
     default_page_embed = models.BooleanField("默认整页视觉入库", default=False)
     # None follows the complete schema; an explicit list is presentation-only.
@@ -96,6 +96,11 @@ class KnowledgeBase(models.Model):
     def access_level(self):
         root=self.parent if self.parent_id else self
         return 'individual' if root.visibility=='individual' else 'general' if root.department==DEPARTMENT_GENERAL else 'department'
+
+    @property
+    def spreadsheet_default_mode(self):
+        from .spreadsheet_rows import default_mode
+        return default_mode(self)
 
     @property
     def access_label(self):
@@ -231,6 +236,8 @@ class Document(models.Model):
     # 页面文本锚定作为多模态块入库（WeMM VisDoc 强项）。纯 CAD 图纸页 OCR
     # 文本弱，整页视觉表示才能被文本查询命中；普通文本手册无需开启。
     page_embed = models.BooleanField("整页视觉入库", default=False)
+    spreadsheet_mode = models.CharField("表格入库方式", max_length=8, blank=True, default="")
+    spreadsheet_revision = models.PositiveIntegerField(default=0)
     status = models.CharField(
         "状态", max_length=20, choices=Status.choices, default=Status.PENDING,
     )
@@ -245,6 +252,16 @@ class Document(models.Model):
         indexes = [models.Index(fields=["status", "created_at"], name="kb_doc_queue_idx")]
         verbose_name = "文档"
         verbose_name_plural = "文档"
+
+    @property
+    def is_spreadsheet(self):
+        from .spreadsheet_rows import SPREADSHEET_TYPES
+        return self.file_type in SPREADSHEET_TYPES
+
+    @property
+    def uses_spreadsheet_rows(self):
+        from .spreadsheet_rows import uses_rows
+        return uses_rows(self)
 
     @property
     def visual_album(self):
@@ -456,6 +473,15 @@ class KbTracker(models.Model):
         if not enabled:
             from django.utils import timezone
             self.report_plans.filter(enabled=True).update(enabled=False, next_run_at=None, updated_at=timezone.now())
+
+
+class TrackerLayoutPreference(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE)
+    layout = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "tracker"], name="one_tracker_layout_per_user")]
 
 
 class TrackerItem(models.Model):

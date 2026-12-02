@@ -158,6 +158,32 @@ class LocalAIConfigurationTests(TransactionTestCase):
         self.assertIsNotNone(rerank('q',['a']))
         self.assertEqual(post.call_args.args[0],'http://127.0.0.1:8766/rerank')
 
+    def test_rerank_retries_only_a_rejected_model_parameter(self):
+        import httpx
+        from kb.rerank import rerank
+        url = "http://localhost/rerank"
+        request = httpx.Request("POST", url)
+        cfg = {"enabled":True, "base_url":url, "model":"demo", "api_key":""}
+        for code, error, retry in (
+                (422, {"detail":[{"loc":["body","model"],"type":"extra_forbidden"}]}, True),
+                (400, {"error":{"message":"Unknown parameter: model"}}, True),
+                (400, {"error":{"message":"Unknown model demo"}}, False),
+                (400, {"model":"demo","error":{"message":"Unsupported parameter: top_n"}}, False),
+                (401, {}, False), (429, {}, False), (503, {}, False)):
+            with (
+                self.subTest(code=code, error=error),
+                patch("kb.rerank.rerank_settings", return_value=cfg),
+                patch("httpx.post", side_effect=[
+                    httpx.Response(code, json=error, request=request),
+                    httpx.Response(200, json={"results":[{"index":0}]}, request=request),
+                ]) as calls,
+            ):
+                result = rerank("query", ["first", "second"])
+                self.assertEqual(calls.call_count, 2 if retry else 1)
+                self.assertEqual(result is not None, retry)
+                if retry:
+                    self.assertNotIn("model", calls.call_args.kwargs["json"])
+
 
 
 from django.test import TransactionTestCase

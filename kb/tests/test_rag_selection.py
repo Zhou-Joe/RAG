@@ -44,6 +44,19 @@ class RagFixture:
 
 
 class RagSelectionTests(RagFixture, TestCase):
+    def test_explicit_files_share_a_query_and_invalid_selection_never_widens_scope(self):
+        from uuid import uuid4
+        search = self.tools()["kb_search"]
+        ids = [str(doc.pk) for doc in self.docs]
+        with patch("kb.retriever.search_folder", return_value=self.rows) as folder:
+            result = json.loads(search("参数", kb_slug=self.folder.slug, document_ids=ids))
+            self.assertEqual(result["candidate_count"], 2)
+            self.assertEqual(set(folder.call_args.kwargs["selected_documents"]), {kb.slug for kb in self.kbs})
+            folder.reset_mock()
+            for invalid in ([], [ids[0], str(uuid4())], ["bad-id"]):
+                self.assertIn("error", json.loads(search("参数", kb_slug=self.folder.slug, document_ids=invalid)))
+            folder.assert_not_called()
+
     def test_discovery_summarizes_documents_and_does_not_publish_full_text_or_citations(self):
         self.docs[0].description = "说明设备点检。额外细节。"
         self.docs[0].save(update_fields=["description"])
@@ -246,6 +259,26 @@ class PlannedRagModel(FakeMessagesListChatModel):
 
 
 class RagAgentExecutionTests(RagFixture, TransactionTestCase):
+    def test_stream_attaches_separate_timings_to_parallel_searches(self):
+        calls = [{"id": "whole", "name": "kb_search", "args": {"query": "whole", "kb_slug": self.folder.slug}},
+                 {"id": "one", "name": "kb_search", "args": {"query": "one", "kb_slug": self.folder.slug,
+                                                              "document_ids": [str(self.docs[0].pk)]}}]
+        model = PlannedRagModel(responses=[AIMessage(content="", tool_calls=calls), AIMessage(content="完成")])
+
+        async def collect():
+            config = {"llm": {}, "top_k": 5, "user_id": self.user.pk}
+            return [event async for event in run_agent_stream("查询参数", "timed-search", self.folder.slug, config)]
+
+        with patch("kb.agent._get_llm", return_value=model), patch("kb.retriever.search_folder", return_value=[]):
+            events = asyncio.run(collect())
+        starts = {event["run_id"] for kind, event in events if kind == "tool_start" and event["tool"] == "kb_search"}
+        ends = {event["run_id"]: event for kind, event in events if kind == "tool_end" and event["tool"] == "kb_search"}
+        self.assertEqual(starts, set(ends))
+        self.assertEqual(sorted(end["search_timing"]["documents"] for end in ends.values()), [1, 2])
+        for event in ends.values():
+            self.assertIn("scope", event["search_timing"]["stages_ms"])
+            self.assertGreaterEqual(event["seconds"], 0)
+
     def test_final_citation_snapshot_replaces_earlier_sources_in_saved_conversation(self):
         from django.urls import reverse
         from kb.models import Message
@@ -274,9 +307,12 @@ class RagAgentExecutionTests(RagFixture, TransactionTestCase):
             AIMessage(content='',tool_calls=[{'id':'c','name':'kb_select_evidence','args':{'candidate_ids':['C2']}}]),
             AIMessage(content='根据第二份手册回答。')])
         with patch('kb.agent._get_llm',return_value=model),patch('kb.retriever.search_folder',return_value=self.rows),patch('kb.provenance.annotate_results'):
-            agent=_build_agent(self.folder.slug,'planned-rag',{},5,None,citations=self.citations,evidence=self.evidence)
+            state = {}
+            agent=_build_agent(self.folder.slug,'planned-rag',{},5,None,citations=self.citations,evidence=self.evidence,retrieval_state=state)
             result=agent.invoke({'messages':[{'role':'user','content':'查询第二份手册的参数'}]})
         tool_results=[m.content for m in result['messages'] if isinstance(m,ToolMessage)]
+        self.assertEqual([trace["documents"] for trace in state["search_timings"].values()], [2])
+        self.assertNotIn("stages_ms", str(tool_results))
         self.assertNotIn('ONLY_FULL_TEXT_0',str(tool_results))
         self.assertIn('ONLY_FULL_TEXT_1',str(tool_results))
         self.assertEqual([c['doc_id'] for c in self.citations],[str(self.docs[1].pk)])

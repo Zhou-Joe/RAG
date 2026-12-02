@@ -1,0 +1,19 @@
+{
+  "messages": {
+    "表格入库方式": "Spreadsheet processing",
+    "表格默认入库方式": "Default spreadsheet processing",
+    "跟随知识库（按行追踪）": "Library default (track rows)",
+    "跟随知识库（向量索引）": "Library default (vector search)",
+    "按行追踪": "Track rows",
+    "切换方式会从原件重建，已编辑的导入行会被替换。": "Changing mode rebuilds this file from the original and replaces edited imported rows.",
+    "向量索引": "Vector search",
+    "支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。": "Upload XLSX, XLSM, CSV or TSV. Choose a processing mode for each file.",
+    "修改后，跟随知识库的现有表格会从原件重新处理。": "Changing this default reprocesses existing spreadsheets that follow the library setting.",
+    "每份表格可以选择按行追踪或向量索引。按行追踪支持多张工作表，使用首个非空行作为表头。": "Each file can use row tracking or vector search. Row tracking imports each sheet using its first nonempty row as the header.",
+    "请选择有效的表格入库方式。": "Choose a valid spreadsheet processing mode.",
+    "该文件未启用按行追踪。": "Row tracking is disabled for this file.",
+    "该文件的入库方式已更改。": "The processing mode for this file changed.",
+    "请选择可编辑的 Excel、CSV 或 TSV 文件。": "Select an editable Excel, CSV or TSV file.",
+    "等待按新的表格入库方式处理": "Queued for the new spreadsheet mode"
+  }
+}

@@ -74,13 +74,16 @@ def upload(request, slug, key, grouped=False):
                     raise ValueError('请选择登记方式。')
                 if grouped or is_zip(files[0]):
                     options = {'tracker_upload_key': str(key)}
+                    if 'spreadsheet_modes' in request.POST:
+                        options['spreadsheet_modes'] = request.POST['spreadsheet_modes']
                     if grouped:
                         options.update(record_mode='group', item_name=request.POST.get('item_name', ''))
                     items = upload_item(kb, request.user, files, options, None)
                     ids = Document.objects.filter(tracker_item_id__in=items).order_by('created_at', 'pk').values_list('pk', flat=True)
                     receipt.document_ids = [str(pk) for pk in ids]
                 else:
-                    doc = _create_manual_document(kb, files[0], request.user)
+                    doc = _create_manual_document(kb, files[0], request.user,
+                                                  spreadsheet_mode=request.POST.get("spreadsheet_mode", ""))
                     receipt.document_ids = [str(doc.pk)]
                     transaction.on_commit(lambda: process_document_async(doc.pk))
                 receipt.save(update_fields=['document_ids'])

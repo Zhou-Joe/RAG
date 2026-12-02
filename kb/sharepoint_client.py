@@ -69,9 +69,9 @@ def folder_path(value):
 
 def form_config(post, source=None):
     old = unpack(source)
-    provider = post.get("sp_provider", "sharepoint")
-    mode = post.get("sp_auth", "application")
-    layout = post.get("sp_layout", "single")
+    provider = post.get("sp_provider", source.provider if source else "sharepoint")
+    mode = post.get("sp_auth", source.auth_mode if source else "application")
+    layout = post.get("sp_layout", old.get("layout", "single"))
     if (provider not in ("sharepoint", "onedrive") or mode not in ("application", "bearer", "signed")
             or layout not in ("single", "separate")):
         raise FolderError("请选择有效的工作流和认证方式。")
@@ -89,7 +89,8 @@ def form_config(post, source=None):
         config[key] = flow_url(value) if value else ""
     if mode == "application":
         for key in ("tenant_id", "client_id"):
-            value = (post.get("sp_" + key) or "").strip()
+            previous = old.get(key, "") if source and source.auth_mode == mode else ""
+            value = (post.get("sp_" + key, previous) or "").strip()
             try:
                 config[key] = str(uuid.UUID(value)) if value else ""
             except ValueError:

@@ -3,11 +3,9 @@ import io
 import json
 import tempfile
 import uuid
-import zipfile
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
-from xml.etree import ElementTree as ET
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
@@ -18,7 +16,6 @@ from django.utils import timezone
 from kb import sharepoint_sync as sync
 from kb.models import Document, KbTracker, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, TrackerItem, TrackerRow
 from kb.sharepoint_client import FolderClient, FolderError, flow_url, form_config, pack, remote_file, unpack
-from kb.sharepoint_package import build_package
 
 LIST = "https://sample.environment.api.powerplatform.com/powerautomate/automations/direct/workflows/abc/triggers/manual/paths/invoke?api-version=1"
 READ = LIST.replace("/abc/", "/def/")
@@ -96,65 +93,22 @@ class ClientTests(SimpleTestCase):
             with self.subTest(url=url), self.assertRaises(FolderError):
                 flow_url(url)
 
-    def test_managed_solutions_bind_scope_connection_and_approved_identity(self):
-        caller = str(uuid.uuid4())
-        for provider, key in (("sharepoint", "shared_sharepointonline"), ("onedrive", "shared_onedriveforbusiness")):
-            payload = build_package(dict(provider=provider, caller=caller, site="https://example.sharepoint.com/sites/office",
-                                         library="Docs", folder="Docs/Contracts", drive_folder="folder42"))
-            with zipfile.ZipFile(io.BytesIO(payload)) as package:
-                manifest = ET.fromstring(package.read("solution.xml")).find("SolutionManifest")
-                custom = ET.fromstring(package.read("customizations.xml"))
-                self.assertEqual(manifest.findtext("Managed"), "1")
-                root = manifest.find("RootComponents/RootComponent")
-                flow = custom.find("Workflows/Workflow")
-                self.assertEqual((root.get("type"), root.get("id")), ("29", flow.get("WorkflowId")))
-                self.assertEqual(flow.findtext("Category"), "5")
-                filename = flow.findtext("JsonFileName").lstrip("/")
-                self.assertEqual(set(package.namelist()), {"solution.xml", "customizations.xml", "[Content_Types].xml", filename})
-                contents = json.loads(package.read(filename))
-                self.assertEqual(contents["schemaVersion"], "1.0.0.0")
-                props = contents["properties"]
-                ref = custom.find("connectionreferences/connectionreference")
-                binding = props["connectionReferences"][key]
-                self.assertEqual((binding["runtimeSource"], binding["api"]["name"]), ("embedded", key))
-                self.assertEqual(binding["connection"]["connectionReferenceLogicalName"], ref.get("connectionreferencelogicalname"))
-                self.assertEqual(ref.findtext("connectorid"), "/providers/Microsoft.PowerApps/apis/" + key)
-                definition = props["definition"]
-            trigger = definition["triggers"]["manual"]["inputs"]
-            self.assertEqual((trigger["triggerAuthenticationType"], trigger["triggerAllowedUsers"]), ("User", caller))
-            actions = definition["actions"]
-            if provider == "sharepoint":
-                params = actions["ListFolder"]["inputs"]["parameters"]
-                self.assertEqual((params["$orderby"], params["$top"], params["folderPath"]), ("ID asc", 200, "/Docs/Contracts"))
-                self.assertIn("ID gt ", params["$filter"])
-                self.assertIn("ID eq ", params["$filter"])
-                dispatch = actions["Dispatch"]
-                self.assertIn("nextCursor", dispatch["else"]["actions"]["ReturnList"]["inputs"]["body"])
-            else:
-                self.assertEqual(actions["ListFolder"]["inputs"]["parameters"]["id"], "folder42")
-                self.assertEqual(actions["ListFolder"]["runtimeConfiguration"]["paginationPolicy"]["minimumItemCount"], 5000)
-                dispatch = actions["CheckListing"]["else"]["actions"]["Dispatch"]
-                self.assertEqual(dispatch["else"]["actions"]["ReturnList"]["inputs"]["body"], "@body('ListFolder')")
-            check = dispatch["actions"]["CheckFile"]
-            self.assertIn("first(body('MatchFile'))", check["actions"]["ReadFile"]["inputs"]["parameters"]["id"])
-            self.assertEqual(check["else"]["actions"]["NotInFolder"]["inputs"]["statusCode"], 404)
-        with self.assertRaises(FolderError):
-            build_package({"provider": "onedrive", "caller": ""})
-
-    def test_solution_identity_is_stable_and_folder_and_caller_specific(self):
-        def identity(folder, caller):
-            payload = build_package({"provider": "onedrive", "drive_folder": folder, "caller": caller})
-            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-                manifest = ET.fromstring(archive.read("solution.xml"))
-                return manifest.findtext("SolutionManifest/UniqueName"), manifest.find(".//RootComponent").get("id")
-
-        original = identity("folder-1", "reader@example.org")
-        self.assertEqual(original, identity("folder-1", "READER@example.org"))
-        for other in (identity("folder-2", "reader@example.org"), identity("folder-1", "owner@example.org")):
-            self.assertNotEqual(original[0], other[0])
-            self.assertNotEqual(original[1], other[1])
-        with self.assertRaisesMessage(FolderError, "OneDrive 文件夹 ID"):
-            identity("", "reader@example.org")
+    def test_entra_default_reads_originals_from_both_workflow_layouts(self):
+        ids = {"sp_tenant_id": str(uuid.uuid4()), "sp_client_id": str(uuid.uuid4())}
+        token = {"access_token": "app-token", "expires_in": 300}
+        for provider, row in (("sharepoint", {**SP, "FileSize": 5}), ("onedrive", ROW)):
+            for layout, content_url in (("single", LIST), ("separate", READ)):
+                with self.subTest(provider=provider, layout=layout):
+                    fields, config = form_config({**ids, "sp_secret": "app-secret", "sp_provider": provider,
+                                                  "sp_list_url": LIST, "sp_content_url": READ, "sp_layout": layout})
+                    self.assertEqual((fields["auth_mode"], fields["provider"]), ("application", provider))
+                    with patch("kb.sharepoint_client.read_url", side_effect=[reply(token), reply([row]), reply(b"hello")]) as http:
+                        client = FolderClient(config, fields["auth_mode"])
+                        file, = client.listing(provider, "").values()
+                        self.assertEqual(client.content(file), b"hello")
+                    self.assertEqual([call.args[0] for call in http.call_args_list[1:]], [LIST, content_url])
+                    for call in http.call_args_list[1:]:
+                        self.assertEqual(call.kwargs["headers"], {"Authorization": "Bearer app-token"})
 
 
 class SyncTests(TestCase):
@@ -187,6 +141,27 @@ class SyncTests(TestCase):
             _process_document(str(doc.pk))
         doc.refresh_from_db()
         self.assertEqual(doc.status, Document.Status.COMPLETED, doc.error_msg)
+
+    def test_workbook_override_follows_remote_replacement_without_duplicate_rows(self):
+        one = b'Name,Time\nCastle,08:00\n'
+        two = b'Name,Time\nCastle,09:00\nRiver,10:00\n'
+        record = {**ROW, 'Name': 'hours.csv', 'Path': '/Contracts/hours.csv', 'Size': len(one)}
+        self.scan(reply([record]), reply(one))
+        source_file = self.source.files.get()
+        first = source_file.pending
+        url = reverse('kb:doc_spreadsheet_mode', args=[self.kb.slug, first.pk])
+        self.assertEqual(self.client.post(url, {'spreadsheet_mode':'rows'}).status_code, 200)
+        self.index(first)
+        self.assertEqual(first.tracker_rows.get().values['Time'], '08:00')
+        self.scan(reply([{**record, 'ETag':'v2', 'Size':len(two)}]), reply(two))
+        source_file.refresh_from_db()
+        second = source_file.pending
+        self.assertEqual(second.spreadsheet_mode, 'rows')
+        self.index(second)
+        source_file.refresh_from_db()
+        self.assertEqual(source_file.current_id, second.pk)
+        self.assertCountEqual(second.tracker_rows.values_list('values__Time', flat=True), ['09:00','10:00'])
+        self.assertFalse(TrackerRow.objects.filter(document_id=first.pk).exists())
 
     def test_full_lifecycle_updates_safely_and_never_touches_manual_files(self):
         run, _ = self.scan(reply({"value": [ROW, {**ROW, "Id": "exe", "Name": "a.exe"}]}), reply(b"hello"))
@@ -381,13 +356,14 @@ class SyncTests(TestCase):
         self.assertFalse(Document.objects.exists())
         self.assertEqual(unpack(self.source)["list_url"], LIST)
 
-    def test_editing_keeps_saved_application_or_signed_credentials(self):
+    def test_editing_keeps_saved_workflow_and_credentials_when_identity_is_omitted(self):
         page = reverse("kb:sharepoint_settings", args=[self.kb.slug])
         app = {"tenant_id": str(uuid.uuid4()), "client_id": str(uuid.uuid4())}
-        for mode, config, form_ids in (
-            ("application", {**CONFIG, **app}, {"sp_" + key: value for key, value in app.items()}),
+        for mode, config in (
+            ("application", {**CONFIG, **app}),
+            ("bearer", CONFIG),
             ("signed", {"layout": "separate", "list_url": LIST + "&sig=list-example",
-                        "content_url": READ + "&sig=content-example"}, {}),
+                        "content_url": READ + "&sig=content-example"}),
         ):
             with self.subTest(mode=mode):
                 self.source.auth_mode = mode
@@ -399,13 +375,17 @@ class SyncTests(TestCase):
                     self.assertNotContains(response, "sig=list-example")
                 else:
                     self.assertNotContains(response, '<option value="signed"')
-                response = self.client.post(page, {**form_ids, "action": "save", "sp_auth": mode,
-                                            "sp_layout": "separate", "sp_start": "on"},
+                response = self.client.post(page, {"action": "save", "sp_start": "on"},
                                             HTTP_X_REQUESTED_WITH="XMLHttpRequest")
                 self.assertEqual(response.status_code, 200)
                 self.source.refresh_from_db()
-                self.assertEqual(self.source.auth_mode, mode)
+                self.assertEqual((self.source.auth_mode, self.source.provider), (mode, "onedrive"))
                 self.assertEqual(unpack(self.source), config)
+
+    def test_solution_download_is_removed(self):
+        url = reverse("kb:sharepoint_preview").replace("/preview/", "/guide/")
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post(url, {"provider": "onedrive"}).status_code, 404)
 
     def test_only_owner_can_configure_even_for_shared_library(self):
         self.kb.visibility="shared"; self.kb.save(update_fields=["visibility"])

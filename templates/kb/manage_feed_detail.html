@@ -25,6 +25,9 @@
     {% csrf_token %}
     <div class="dialog-title">编辑知识库</div>
     <div class="field"><label for="feedKbEditName">名称</label><input id="feedKbEditName" name="name" value="{{ kb.name }}" required maxlength="100"></div>
+    {% if not kb.parent_id %}<div class="field"><label for="feedSheetDefault">表格默认入库方式</label>
+      <select id="feedSheetDefault" name="spreadsheet_default">{% include "kb/_spreadsheet_options.html" with mode=kb.spreadsheet_default_mode %}</select>
+      <small>修改后，跟随知识库的现有表格会从原件重新处理。</small></div>{% endif %}
     {% include "kb/_access_fields.html" with scope_edit=True %}
     {% url 'kb:kb_description_draft' kb.slug as kb_draft_url %}
     {% include "kb/_description_field.html" with input_id="feedKbEditDescription" value=kb.description draft_url=kb_draft_url %}
@@ -42,6 +45,8 @@
 <p class="fkd-last-success" id="feedKbLastSuccess" hidden></p>
 
 {% include "kb/_tracker_analysis_controls.html" %}
+
+{% if tracker_fields %}{% url 'kb:feed_kb_data' kb.slug as matrix_source %}{% include "kb/_tracker_layout.html" with matrix_source=matrix_source %}{% endif %}
 
 <section class="fkd-panel" id="feedKbData" data-ask-url="{% url 'kb:ask' %}" data-kb="{{ kb.slug }}" data-url="{% url 'kb:feed_kb_data' kb.slug %}" aria-labelledby="feedKbRowsHeading">
   <div class="section-bar"><div><h2 id="feedKbRowsHeading">采集结果</h2><p>先看最新一次成功采集的数据，也可切换到全部历史记录{% if can_manage %}；展开记录可编辑字段或删除记录{% endif %}。</p></div><span class="count-chip" id="feedKbMatchCount">—</span></div>

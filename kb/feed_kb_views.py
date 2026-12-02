@@ -252,6 +252,9 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
     analysis_base_scope = trend_scope if trend_scope is not None else record_scope
 
     kind = request.GET.get("kind", "rows")
+    if kind == "matrix":
+        from .tracker_layout import matrix
+        return matrix(request, TrackerRow.objects.filter(analysis_base_scope, tracker=tracker), fields, zone)
     export_format = request.GET.get("export", "")
     full = bool(export_format or getattr(request, "analysis_full_result", False))
     if export_format and (export_format not in ("xlsx", "svg") or kind not in ("summary", "trend")):

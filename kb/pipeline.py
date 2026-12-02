@@ -670,19 +670,21 @@ def _chroma_writer(kb_slug: str):
     不关的话它的 sqlite 连接和线程一直占到进程退出：入库过多少个库，就常驻
     多少套，检索侧的客户端缓存上限也就管不住它们。
     """
-    vs = Chroma(
-        collection_name=_chroma_collection_name(kb_slug),
-        embedding_function=_embeddings(),
-        persist_directory=str(_kb_persist_dir(kb_slug)),
-        client_settings=chroma_settings(),
-    )
-    try:
-        yield vs
-    finally:
+    from .folder_vectors import source_write
+    with source_write(kb_slug):
+        vs = Chroma(
+            collection_name=_chroma_collection_name(kb_slug),
+            embedding_function=_embeddings(),
+            persist_directory=str(_kb_persist_dir(kb_slug)),
+            client_settings=chroma_settings(),
+        )
         try:
-            vs._client.close()
-        except Exception:
-            pass
+            yield vs
+        finally:
+            try:
+                vs._client.close()
+            except Exception:
+                pass
 
 
 def _chroma_collection_name(kb_slug: str) -> str:
@@ -1032,7 +1034,8 @@ def _remove_page_chunks(kb_slug: str, doc_id) -> int:
     pages = ChunkProvenance.objects.filter(document_id=doc_id, chunk_id__startswith=f"page-{doc_id}-")
     ids = list(pages.values_list("chunk_id", flat=True))
     if ids:
-        with contextlib.closing(chroma_client(kb_slug)) as client:
+        from .folder_vectors import source_write
+        with source_write(kb_slug), contextlib.closing(chroma_client(kb_slug)) as client:
             collection = client.get_collection(_chroma_collection_name(kb_slug))
             for start in range(0, len(ids), 500):
                 collection.delete(ids=ids[start:start + 500])
@@ -1064,9 +1067,9 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
     source_doc = None
     if doc_id:
         from .models import Document
-        from .spreadsheet_rows import is_table_query_kb
+        from .spreadsheet_rows import uses_rows
         source_doc = Document.objects.select_related('kb__parent').filter(pk=doc_id).first()
-        if source_doc is not None and is_table_query_kb(source_doc.kb):
+        if source_doc is not None and uses_rows(source_doc):
             raise ValueError('表格查询库不生成向量索引，请使用表格导入流程。')
     clean_md = _md_for_embedding(md_content)
     if md_content.strip() and not clean_md.strip():
@@ -1095,7 +1098,9 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                                       fingerprint=fingerprint, batch_size=batch_size,
                                       progress=on_progress)
             # Publish keyword rows only after vectors succeed.
-            keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True)
+            same_name = (source_doc and source_doc.is_spreadsheet and
+                         source_doc.kb.documents.filter(original_name=source_name).exclude(pk=doc_id).exists())
+            keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True, **({"shared_name": True} if same_name else {}))
         n_img = 0
         img_names: list[str] = []
         if doc_id:
@@ -1206,7 +1211,18 @@ def process_document(doc_id: str, *, index_lane=None) -> None:
 
 @retry_on_db_lock(base_delay=0.05)
 def _save_stage(doc, *fields):
-    doc.save(update_fields=[*fields, "updated_at"])
+    from django.db import transaction
+    if not doc.is_spreadsheet:
+        doc.save(update_fields=[*fields, "updated_at"])
+        return
+    with transaction.atomic(savepoint=False):
+        if not type(doc).objects.filter(pk=doc.pk, spreadsheet_revision=doc.spreadsheet_revision).exists():
+            raise SpreadsheetModeChanged
+        doc.save(update_fields=[*fields, "updated_at"])
+
+
+class SpreadsheetModeChanged(Exception):
+    """The durable queue already contains a newer mode for this file."""
 
 
 @retry_on_db_lock(base_delay=0.05)
@@ -1228,7 +1244,7 @@ def _publish_document(doc, *fields):
     from .descriptions import enqueue_import
     from .feeds import finalize_feed_document
     with transaction.atomic():
-        doc.save(update_fields=[*fields, "updated_at"])
+        _save_stage(doc, *fields)
         _refresh_ingestion_counts(doc.kb)
         if not finalize_feed_document(doc):
             return False
@@ -1248,12 +1264,17 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
     django.setup()
     from .models import Document
 
+    doc = None
     try:
         doc = Document.objects.select_related("kb", "kb__parent").defer("html_content").get(id=doc_id)
-        from .spreadsheet_rows import is_table_query_kb, import_spreadsheet_document
-        if is_table_query_kb(doc.kb):
-            if index_lane is not None:
-                index_lane.wait()
+        from .spreadsheet_rows import uses_rows, import_spreadsheet_document
+        if doc.is_spreadsheet and index_lane is not None:
+            index_lane.wait()
+            index_lane = None
+        if uses_rows(doc):
+            if doc.spreadsheet_revision:
+                from .spreadsheet_rows import drop_vector_index
+                drop_vector_index(doc)
             import_spreadsheet_document(doc)
             return
         from .feeds import is_current_feed_document, is_nonembedded_feed_document
@@ -1313,20 +1334,25 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
             from .personal_services import scoped_worker
             work = partial(_finish_document, doc, md, content_list, started, parsed)
             index_lane.submit(scoped_worker(work))
+    except SpreadsheetModeChanged:
+        return
     except Exception as exc:
-        _document_failed(doc_id, exc)
+        _document_failed(doc_id, exc, doc.spreadsheet_revision if doc and doc.is_spreadsheet else None)
 
 
 @retry_on_db_lock(base_delay=0.05)
-def _document_failed(doc_id, exc):
+def _document_failed(doc_id, exc, spreadsheet_revision=None):
     from .models import Document
     from .tracker_items import source_failed
     from django.utils import timezone
     doc = Document.objects.only("pk", "tracker_item_id", "original_name").filter(pk=doc_id).first()
     if doc:
-        Document.objects.filter(pk=doc_id).update(status=Document.Status.FAILED, error_msg=str(exc)[:2000],
-                                                  stage_detail="处理失败", updated_at=timezone.now())
-        source_failed(doc)
+        target = Document.objects.filter(pk=doc_id)
+        if spreadsheet_revision is not None:
+            target = target.filter(spreadsheet_revision=spreadsheet_revision)
+        if target.update(status=Document.Status.FAILED, error_msg=str(exc)[:2000],
+                         stage_detail="处理失败", updated_at=timezone.now()):
+            source_failed(doc)
 
 
 def _finish_document(doc, md, content_list, started, parsed):
@@ -1362,8 +1388,10 @@ def _finish_document(doc, md, content_list, started, parsed):
             logging.getLogger(__name__).exception(
                 "追踪表抽取调度失败（不影响文档入库）doc=%s", doc_id)
 
+    except SpreadsheetModeChanged:
+        return
     except Exception as exc:
-        _document_failed(doc_id, exc)
+        _document_failed(doc_id, exc, doc.spreadsheet_revision if doc.is_spreadsheet else None)
     finally:
         logging.getLogger("kb.ingestion.timing").info(
             "doc=%s parse_s=%.3f index_wait_s=%.3f index_s=%.3f",

@@ -8,6 +8,15 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../static/js/tool_dis
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../static/js/assistant_activity.js'),'utf8'),scope);
 const State=scope.FosToolActivity.ActivityState;
 
+test('search stage timings belong to the completed search row',()=>{
+  const state=new State(()=>0);
+  state.update('tool_start',{run_id:'s',tool:'kb_search'});
+  state.update('tool_end',{run_id:'s',tool:'kb_search',seconds:2.1,
+    search_timing:{documents:24,shared_libraries:24,stages_ms:{embedding:1800,vector:25}}});
+  assert.equal(state.rows.get('s').seconds,2.1);
+  assert.match(state.rows.get('s').note,/24 documents.*Folder index.*Embedding 1.8 s.*Vector index 25 ms/);
+});
+
 test('parallel tool calls keep individual durations and do not finish on an answer token',()=>{
   let now=0;const state=new State(()=>now);
   state.update('tool_start',{run_id:'a',tool:'kb_search',label:'检索知识库…'});

@@ -181,8 +181,8 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
     doc = Document.objects.select_related("kb", "kb__parent").defer("md_content", "html_content").filter(id=doc_id).first()
     if doc is None:
         return False
-    from .spreadsheet_rows import is_table_query_kb
-    if is_table_query_kb(doc.kb):
+    from .spreadsheet_rows import is_table_query_kb, uses_rows
+    if not doc.tracker_item_id and (uses_rows(doc) or is_table_query_kb(doc.kb)):
         return False
     record = FeedRecord.objects.select_related("feed").filter(kb_id=doc.kb_id).first()
     if not extraction_allowed(doc, record):
@@ -194,7 +194,7 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
             # Individual documents use the nearest enabled tracker with extraction fields.
             candidates = (getattr(doc.kb, "tracker", None), getattr(doc.kb.parent, "tracker", None))
             tracker = next((t for t in candidates if t and t.enabled and t.fields), None)
-        if tracker is None:
+        if tracker is None or not any(not field.get("spreadsheet") for field in tracker.fields):
             return False
 
     from django.db import transaction
@@ -217,7 +217,8 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
             identity = {"item_id": doc.tracker_item_id}
         else:
             identity = {"document": doc}
-        row, _ = TrackerRow.objects.get_or_create(tracker=tracker, **identity)
+        tracker.fields = [f for f in tracker.fields if not f.get("spreadsheet")]
+        row, _ = TrackerRow.objects.get_or_create(tracker=tracker, source_row__isnull=True, **identity)
         started = _tz.now()
         pending = TrackerRow.objects.filter(
             pk=row.pk, status__in=[TrackerRow.Status.PENDING, TrackerRow.Status.FAILED],
@@ -327,7 +328,7 @@ def _queue_backfill(tracker_id):
     from .models import Document, KbTracker, TrackerRow
 
     tracker = KbTracker.objects.select_for_update().filter(pk=tracker_id, enabled=True).first()
-    if not tracker or not tracker.fields:
+    if not tracker or not any(not field.get("spreadsheet") for field in tracker.fields):
         return []
     # 遮蔽规则与自动钩子一致：子库 tracker 仅在「启用且已配置字段」时接管
     # 自己的文档（停用/空字段的子库 tracker 不遮蔽，父文件夹表可覆盖）
@@ -340,6 +341,8 @@ def _queue_backfill(tracker_id):
         kb__in=[tracker.kb_id, *tracker.kb.children.values_list("id", flat=True)],
         status=Document.Status.COMPLETED, kb__table_query=False,
     ).exclude(kb__parent__table_query=True)
+    from .spreadsheet_rows import row_documents_q
+    scope = scope.exclude(row_documents_q())
     finished = [TrackerRow.Status.DONE, TrackerRow.Status.PROPOSED]
     doc_ids = list(scope.filter(tracker_item__isnull=True).exclude(kb_id__in=shadowed_kb_ids)
                    .exclude(pk__in=tracker.rows.filter(status__in=finished, document__isnull=False).values("document_id"))

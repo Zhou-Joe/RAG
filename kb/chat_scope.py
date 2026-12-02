@@ -64,9 +64,9 @@ def contains_source(user, row_id, doc):
     if type(row_id) is not int or row_id < 1:
         return False
     from .active_fields import field_selection_owner
-    from .spreadsheet_rows import is_table_query_kb
+    from .spreadsheet_rows import uses_rows
     owner = field_selection_owner(doc.kb)
-    if is_table_query_kb(doc.kb) or (owner is not None and owner.active_fields is not None):
+    if uses_rows(doc) or (owner is not None and owner.active_fields is not None):
         return False
     source = Q(document_id=doc.pk)
     if doc.tracker_item_id:

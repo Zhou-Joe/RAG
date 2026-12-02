@@ -16,6 +16,8 @@ from typing import Any
 from django.conf import settings
 from langchain_chroma import Chroma
 
+from . import folder_vectors
+from .search_timing import counts, stage
 from .config import config_read_scope, embedding_settings, retrieval_settings
 from .pipeline import (
     _chroma_collection_name,
@@ -44,10 +46,11 @@ class _CachedStore:
     """缓存里的一个向量库客户端：in_use 是租约数；retired 的已让出缓存位，
     等租约还清（或立刻，若没人租）就关。"""
 
-    __slots__ = ("store", "in_use", "retired")
+    __slots__ = ("store", "in_use", "retired", "generation")
 
     def __init__(self, store: Chroma):
         self.store, self.in_use, self.retired = store, 0, False
+        self.generation = None
 
 
 def _close_stores(clients: list) -> None:
@@ -122,19 +125,23 @@ def get_kb_vectorstore(kb_slug: str) -> Chroma:
 
 
 @contextlib.contextmanager
-def kb_vectorstore(kb_slug: str, opener=None):
+def kb_vectorstore(kb_slug: str, opener=None, *, generation=None):
     """租用知识库的向量库客户端：with 块内它不会被缓存淘汰关闭。
 
     opener 默认是本模块的 get_kb_vectorstore；别的模块若自己 from-import 了它
     （以便打桩），把自己的名字传进来。取用与登记租约在同一把锁里完成。
     """
     with _VS_LOCK:
+        previous = _VS_CACHE.get(kb_slug)
+        if generation is not None and previous is not None and generation != previous.generation:
+            close_kb_vectorstore(kb_slug)
         store = (opener or get_kb_vectorstore)(kb_slug)
         cached = _VS_CACHE.get(kb_slug)
         if cached is None or cached.store is not store:
             cached = None  # 打了桩：没有可登记的缓存项
         else:
             cached.in_use += 1
+            cached.generation = generation
     try:
         yield store
     finally:
@@ -182,7 +189,7 @@ def reset_kb_collection(kb_slug: str) -> None:
     Other collections and the database file remain intact.
     """
     from chromadb.errors import NotFoundError
-    with _VS_LOCK:
+    with folder_vectors.source_write(kb_slug), _VS_LOCK:
         cached = _VS_CACHE.pop(kb_slug, None)
         # 未缓存时走 chroma_client()：Settings 必须与其它调用点一致，
         # 否则同一目录上会抛「already exists ... with different settings」。
@@ -216,16 +223,13 @@ def delete_doc_vectors(kb_slug: str, source: str) -> bool:
     # 都不放过关键词清理——否则已删文档在关键词路"复活"
     vectors_removed = True
     try:
-        client = chroma_client(kb_slug)
-        try:
-            col = client.get_collection(coll_name)
-        except NotFoundError:
-            # An unindexed source has no collection to clean.
-            pass
-        else:
-            col.delete(where={"source": source})
-        # 用完即关：否则这个库的连接和线程一直占到进程退出
-        client.close()
+        with folder_vectors.source_write(kb_slug), contextlib.closing(chroma_client(kb_slug)) as client:
+            try:
+                col = client.get_collection(coll_name)
+            except NotFoundError:
+                pass
+            else:
+                col.delete(where={"source": source})
     except Exception:
         vectors_removed = False
         logging.getLogger(__name__).exception(
@@ -258,7 +262,8 @@ def _merge_graph(fused: dict, scope_slugs: list[str], document_slugs: list[str],
     """图谱作为可降级的第三路召回，共享 RRF；只返回真实原文块。"""
     try:
         from .knowledge_graph import retrieve_passages
-        rows = retrieve_passages(scope_slugs, document_slugs, query, limit=limit)
+        with stage("graph"):
+            rows = retrieve_passages(scope_slugs, document_slugs, query, limit=limit)
         for rank, row in enumerate(rows, 1):
             item = fused.setdefault(_result_key(row), {**row, "score": 0.0, "via": set()})
             via = item["via"]
@@ -339,6 +344,8 @@ class _FolderSources:
         from .feeds import _is_managed_feed_document
 
         self.ids = {slug: {} for slug in slugs}
+        self.completed = {slug: {} for slug in slugs}
+        self.parents = {}
         self.published = {slug: {} for slug in slugs if slug.startswith("syncitem-")}
         self.manual = {}
         pointers = {}
@@ -348,11 +355,21 @@ class _FolderSources:
                 self.manual[slug] = set()
                 self.published.pop(slug, None)
             pointers[slug] = (current, pending, deleted)
-        docs = Document.objects.filter(kb__slug__in=slugs).select_related("kb").only(
-            "pk", "kb_id", "kb__slug", "original_name", "status")
+        from .spreadsheet_rows import row_documents_q
+        from django.db.models import BooleanField, Case, Value, When
+        docs = Document.objects.filter(kb__slug__in=slugs).select_related("kb").annotate(
+            row_only=Case(When(row_documents_q(), then=True), default=Value(False), output_field=BooleanField())).only(
+            "pk", "kb_id", "kb__slug", "kb__parent_id", "original_name", "status", "spreadsheet_revision")
+        restricted_sheets = set()
         for doc in docs.iterator(chunk_size=500):
             slug, name = doc.kb.slug, doc.original_name
+            if doc.row_only or doc.spreadsheet_revision and doc.status != Document.Status.COMPLETED:
+                restricted_sheets.add(slug)
+                continue
             self.ids[slug][name] = str(doc.pk)
+            self.parents[slug] = (doc.kb.parent_id, doc.kb_id)
+            if doc.status == Document.Status.COMPLETED:
+                self.completed[slug][name] = str(doc.pk)
             if doc.status != Document.Status.COMPLETED or slug not in pointers:
                 continue
             current, pending, deleted = pointers[slug]
@@ -360,6 +377,8 @@ class _FolderSources:
                 self.manual[slug].add(name)
             elif slug in self.published and doc.pk == current and not deleted:
                 self.published[slug][name] = str(doc.pk)
+        for slug in restricted_sheets:
+            self.manual[slug] = set(self.allowed_names(slug))
         self.graphs = set()
         if include_graph:
             self.graphs = set(GraphEntity.objects.filter(kb__slug__in=slugs).order_by()
@@ -367,12 +386,33 @@ class _FolderSources:
             self.graphs.update(KnowledgeAssertion.objects.filter(document__kb__slug__in=slugs, status="verified")
                                .order_by().values_list("document__kb__slug", flat=True).distinct())
 
+    def allowed_names(self, slug):
+        names = self.completed[slug].keys()
+        if slug in self.manual:
+            names = names & self.manual[slug]
+        if slug in self.published:
+            names = names & self.published[slug].keys()
+        return names
+
+    def shared_vectors(self, slugs, embedding, limit):
+        groups = {}
+        for slug in slugs:
+            parent, kb_id = self.parents.get(slug, (None, None))
+            names = set(self.allowed_names(slug))
+            if parent and names:
+                groups.setdefault(parent, {})[slug] = (kb_id, names)
+        hits = {}
+        for parent, sources in groups.items():
+            if len(sources) > 1:
+                hits.update(folder_vectors.query(parent, sources, embedding, limit))
+        return hits
+
     def searchable(self, slug):
         return bool(self.manual.get(slug, True) and self.published.get(slug, True))
 
-    def still_published(self, results):
+    def still_published(self, results, managed):
         # A sync may replace or delete a source while vector search or reranking is underway.
-        scoped = (self.manual.keys() | self.published.keys()) & {r.get("kb_slug") for r in results}
+        scoped = managed & {r.get("kb_slug") for r in results}
         if not scoped:
             return results
         current = _FolderSources(scoped, include_graph=False)
@@ -391,7 +431,7 @@ def _warm_first(slugs):
 
 def search(kb_slug: str, query: str, k: int | None = None,
            query_embedding: list[float] | None = None,
-           rerank_enabled: bool = True, *, skip_vector=False, folder=None) -> list[dict[str, Any]]:
+           rerank_enabled: bool = True, *, skip_vector=False, folder=None, vector_rows=None) -> list[dict[str, Any]]:
     """混合检索：向量（语义）+ 关键词（精确编号/术语）双路召回，RRF 融合。
 
     - 向量路：Chroma 相似度（当前配置的 embedding 模型）
@@ -402,6 +442,13 @@ def search(kb_slug: str, query: str, k: int | None = None,
     - rerank_enabled=False：跳过精排（search_folder 合并后做一次全局 rerank，
       替代此前每库各一次）
     """
+    if folder is None:
+        from .models import Document
+        from .spreadsheet_rows import row_documents_q
+        from django.db.models import Q
+        restricted = row_documents_q() | Q(spreadsheet_revision__gt=0) & ~Q(status=Document.Status.COMPLETED)
+        if Document.objects.filter(restricted, kb__slug=kb_slug).exists():
+            folder = _FolderSources([kb_slug])
     if folder is None:
         feed_scope = _feed_document_search_scope(kb_slug)
         manual_sources = feed_scope[0] if feed_scope is not None else None
@@ -415,28 +462,26 @@ def search(kb_slug: str, query: str, k: int | None = None,
     recall = max(k * 3, 15)
 
     # ---- 向量路 ----
-    vec_docs: list[tuple[Any, dict]] = []
-    if not skip_vector:
+    vec_docs = vector_rows if vector_rows is not None else []
+    if vector_rows is None and not skip_vector:
         try:
-            # 租用：嵌入是远程调用，期间别的检索不能把这个库的客户端淘汰关掉
-            with kb_vectorstore(kb_slug) as vs:
+            with contextlib.ExitStack() as stack:
+                with stage("vector"):
+                    vs = stack.enter_context(kb_vectorstore(kb_slug))
                 if query_embedding is None:
-                    query_embedding = vs.embeddings.embed_query(query)
+                    with stage("embedding"):
+                        query_embedding = vs.embeddings.embed_query(query)
                 if query_embedding is not None:
-                    # include 不收 "ids"（chromadb 校验拒绝），但 query 结果恒带 ids
-                    res = vs._collection.query(  # noqa: SLF001 同 fetch_doc 的原生查询模式
-                        query_embeddings=[query_embedding], n_results=recall,
-                        **({'where': {'source': next(iter(published))}} if published is not None
-                           else {'where': {'source': {'$in': sorted(manual_sources)}}}
-                           if manual_sources is not None else {}),
-                        include=["documents", "metadatas"])
-                    from langchain_core.documents import Document as _Doc
-                    for d, m, cid in zip((res.get("documents") or [[]])[0] or [],
-                                         (res.get("metadatas") or [[]])[0] or [],
-                                         (res.get("ids") or [[]])[0] or []):
-                        meta = dict(m or {})
-                        meta["chunk_id"] = cid  # 溯源表按向量 id 关联（页码/证据面板）
-                        vec_docs.append((_Doc(page_content=d, metadata=meta), meta))
+                    with stage("vector"):
+                        res = vs._collection.query(
+                            query_embeddings=[query_embedding], n_results=recall,
+                            **({'where': {'source': next(iter(published))}} if published is not None
+                               else {'where': {'source': {'$in': sorted(manual_sources)}}}
+                               if manual_sources is not None else {}),
+                            include=["documents", "metadatas"])
+                        for rank, (text, meta, cid) in enumerate(zip(
+                                res["documents"][0], res["metadatas"][0], res["ids"][0]), 1):
+                            vec_docs.append((rank, text, {**(meta or {}), "chunk_id": cid}))
         except Exception as e:
             # 降级为纯关键词检索，但必须留痕——embedding 端点挂掉时运维要能发现
             logging.getLogger(__name__).warning("向量检索失败（降级纯关键词）kb=%s: %s", kb_slug, e)
@@ -444,25 +489,26 @@ def search(kb_slug: str, query: str, k: int | None = None,
 
     # ---- 关键词路 ----
     from . import keyword_index
-    kw_rows = keyword_index.search(
-        kb_slug, query, limit=recall,
-        **({'source': next(iter(published))} if published is not None else
-           {'sources': sorted(manual_sources)} if manual_sources is not None else {}))
+    with stage("keyword"):
+        kw_rows = keyword_index.search(
+            kb_slug, query, limit=recall,
+            **({'source': next(iter(published))} if published is not None else
+               {'sources': sorted(manual_sources)} if manual_sources is not None else {}))
 
     # ---- RRF 融合（同一路内重复文本只计首次——语料里存在内容相同的 chunk） ----
     fused: dict[str, dict[str, Any]] = {}
     seen_vec: set[str] = set()
-    for rank, (doc, meta) in enumerate(vec_docs, start=1):
+    for rank, text, meta in vec_docs:
         if published is not None and meta.get('source') not in published:continue
         if manual_sources is not None and meta.get('source') not in manual_sources:continue
         # 图片块以「图+上下文」独立身份参与融合（同名图的上下文与文本块不同，
         # 但 page_content 可能与章节文本块相同 → 融合键必须带上图片名防撞）
-        key = _result_key({**meta, "text": doc.page_content, "kb_slug": kb_slug})
+        key = _result_key({**meta, "text": text, "kb_slug": kb_slug})
         if key in seen_vec:
             continue
         seen_vec.add(key)
         item = fused.setdefault(key, {
-            "text": doc.page_content, "source": meta.get("source", ""),
+            "text": text, "source": meta.get("source", ""),
             "section": meta.get("section") or meta.get("drug_name") or "",
             "score": 0.0, "via": set(),
             "chunk_id": meta.get("chunk_id", ""),
@@ -501,7 +547,8 @@ def search(kb_slug: str, query: str, k: int | None = None,
     from . import rerank as rerank_mod
     if rerank_enabled and rerank_mod.rerank_settings()["enabled"] and len(results) > 1:
         candidates = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:max(k * 2, 8)]
-        rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
+        with stage("rerank"):
+            rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
         if rr:
             reranked = []
             for it in rr:
@@ -664,37 +711,49 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
 @config_read_scope()
 def search_folder(child_slugs: list[str], query: str, k: int | None = None,
                   include_images: bool = False,
-                  graph_scope_slugs: list[str] | None = None) -> list[dict[str, Any]]:
-    """跨多个子文档库扇出检索：查询向量只嵌一次，各库本地召回（不精排）
-    后合并去重，再对融合序做一次全局 rerank。
+                  graph_scope_slugs: list[str] | None = None, *, selected_documents=None) -> list[dict[str, Any]]:
+    """Embed once and search the authorized documents across child libraries.
 
-    此前每库各嵌一次查询 + 各做一次 rerank——N 库 = 2N 次远程调用且全串行
-    （30 库 ≈ 15-45 秒）；现在固定 1 次嵌入 + 1 次精排，每库只剩本地
-    Chroma/SQLite 查询。子库失败跳过并记日志，不阻断整体。
-
-    include_images=True：额外跑图片专用召回道并把图片块并入结果尾部
-    （文本 rerank 只看占位文本「文档插图」必弃图片，故在精排后并入）。
+    Ready siblings share a folder vector query. Children with missing or stale
+    projections use their canonical index. Fuse vector, keyword and graph hits
+    before reranking once. Optional image hits bypass the text reranker.
     """
     child_slugs = list(dict.fromkeys(child_slugs))
-    folder = _FolderSources(child_slugs) if len(child_slugs) > 1 else None
+    folder = _FolderSources(child_slugs) if len(child_slugs) > 1 or selected_documents else None
     child_slugs = ([s for s in child_slugs if folder.searchable(s)] if folder is not None
                    else _without_generated_feed_documents(child_slugs))
     k = k or retrieval_settings()["top_k"]
     if not child_slugs:
         return []
 
+    managed = set(folder.manual) | set(folder.published) if folder is not None else set()
+    if selected_documents:
+        for slug in child_slugs:
+            folder.manual[slug] = set(folder.allowed_names(slug)) & selected_documents[slug].keys()
+        child_slugs = [slug for slug in child_slugs if folder.searchable(slug)]
+        if not child_slugs:
+            return []
+    if folder is not None:
+        counts(documents=sum(len(folder.allowed_names(slug)) for slug in child_slugs))
     q_emb: list[float] | None = None
     try:
-        q_emb = _embeddings().embed_query(query)
+        with stage("embedding"):
+            q_emb = _embeddings().embed_query(query)
     except Exception as e:
         logging.getLogger(__name__).warning(
             "跨库查询嵌入失败（各库降级纯关键词）: %s", str(e)[:120])
 
+    shared = {}
+    if folder is not None and q_emb is not None and not selected_documents:
+        with stage("vector"):
+            shared = folder.shared_vectors(child_slugs, q_emb, max(k * 3, 15))
+    counts(shared_libraries=len(shared))
     per_child = {}
     for slug in _warm_first(child_slugs):
         try:
             per_child[slug] = search(slug, query, k=k, query_embedding=q_emb, rerank_enabled=False,
-                                     skip_vector=q_emb is None, folder=folder)
+                                     skip_vector=q_emb is None, folder=folder,
+                                     **({"vector_rows": shared[slug]} if slug in shared else {}))
         except Exception:
             logging.getLogger(__name__).exception("子库检索失败（跳过）kb=%s", slug)
     # Merge in the original scope order so cache state never breaks ranking ties.
@@ -715,6 +774,12 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
             fused[key] = r
     _merge_graph(fused, list(dict.fromkeys(child_slugs + (graph_scope_slugs or []))),
                  child_slugs, query, max(k * 3, 15))
+    if folder is not None and folder.manual:
+        fused = {key: r for key, r in fused.items() if r["kb_slug"] not in folder.manual
+                 or r.get("source") in folder.manual[r["kb_slug"]]}
+    if selected_documents:
+        fused = {key: r for key, r in fused.items()
+                 if r.get("doc_id") and selected_documents.get(r["kb_slug"], {}).get(r["source"]) == r["doc_id"]}
     results = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:k]
 
     # ---- 全局单次精排（失败/未启用降级融合序）----
@@ -722,7 +787,8 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     rr_cfg = rerank_mod.rerank_settings()
     if rr_cfg["enabled"] and len(results) > 1:
         candidates = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:max(k * 2, 8)]
-        rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
+        with stage("rerank"):
+            rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
         if rr:
             reranked = []
             for it in rr:
@@ -745,7 +811,10 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     if include_images:
         results.extend(_image_lane(child_slugs, q_emb, folder=folder) if folder is not None
                        else _image_lane(child_slugs, q_emb))
-    return folder.still_published(results) if folder is not None else results
+    if selected_documents:
+        results = [r for r in results if selected_documents.get(r.get("kb_slug"), {}).get(r.get("source"))
+                   == r.get("doc_id") and r.get("doc_id")]
+    return folder.still_published(results, managed) if folder is not None else results
 
 
 def fetch_doc(

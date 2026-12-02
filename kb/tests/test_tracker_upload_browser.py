@@ -53,6 +53,32 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             }
         """, list(names))
 
+    def test_spreadsheet_modes_can_be_set_before_and_after_mobile_upload(self):
+        with self.browser_page() as page:
+            page.set_viewport_size({"width": 390, "height": 844})
+            self.drop(page, "rides.xlsx", "manual.csv")
+            choices = page.locator("#uploadQueue select")
+            expect(choices).to_have_count(2)
+            choices.nth(0).select_option("rows")
+            choices.nth(1).select_option("vector")
+            page.locator("#uploadBtn").click()
+            sheet = page.locator('.doc-item').filter(has_text="rides.xlsx").locator('.doc-sheet-mode')
+            expect(sheet.locator("select")).to_have_value("rows")
+            sheet.locator("select").select_option("")
+            with page.expect_navigation():
+                sheet.locator("button").click()
+            expect(sheet.locator("select")).to_have_value("")
+            page.locator("#descEditBtn").click()
+            page.locator("#sheetDefault").select_option("rows")
+            with page.expect_navigation():
+                page.locator("#descSaveBtn").click()
+            expect(sheet.locator("select option:checked")).to_have_text("跟随知识库（按行追踪）")
+            manual = page.locator('.doc-item').filter(has_text="manual.csv").locator('.doc-sheet-mode select')
+            expect(manual).to_have_value("vector")
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+        modes = dict(Document.objects.values_list("original_name", "spreadsheet_mode"))
+        self.assertEqual(modes, {"rides.xlsx": "", "manual.csv": "vector"})
+
     def save_tracker_action(self, page, action):
         result = page.request.post(
             self.url + 'tracker/', form={'action': action},
@@ -493,10 +519,13 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             button.click()
             expect(page.locator("dialog[open] .dialog-msg")).to_contain_text("Text PDFs use OCR by default")
 
-    def test_sharepoint_wizard_preview_and_solution_import_on_mobile(self):
-        from kb.tests.test_sharepoint_sync import LIST, ROW, reply
+    def test_sharepoint_wizard_uses_entra_and_verifies_onedrive_file_on_mobile(self):
         from kb.models import SharePointSource
+        from kb.tests.test_sharepoint_sync import LIST, ROW, reply
+
         url = self.live_server_url + reverse("kb:manage_list")
+        tenant = "00000000-0000-4000-8000-000000000001"
+        app_id = "00000000-0000-4000-8000-000000000002"
         with self.browser_page(language="en", url=url) as page:
             page.set_viewport_size({"width": 390, "height": 844})
             page.locator("#openKbCreate").click()
@@ -504,25 +533,27 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             page.locator("#kbCreateNext").click()
             form = page.locator("#kbCreateForm")
             identity = form.locator('[name=sp_auth]')
-            expect(identity).to_be_hidden()
-            expect(identity).to_have_value("bearer")
-            expect(form.get_by_label("Work account access token")).to_be_visible()
+            expect(identity).to_have_value("application")
             expect(identity.locator("option")).to_have_count(2)
-            expect(identity.locator('[value=signed]')).to_have_count(0)
-            form.locator('#kbCreateName').fill("Folder browser test")
+            expect(form.locator('[name=sp_tenant_id]')).to_be_visible()
+            expect(form.locator('[name=sp_token]')).to_be_disabled()
             switch_identity = form.locator('[data-sp-identity] summary')
             switch_identity.click()
-            identity.select_option("application")
-            expect(form.locator('[name=sp_secret]')).to_be_visible()
-            expect(form.locator('[name=sp_token]')).to_be_disabled()
             identity.select_option("bearer")
+            expect(form.locator('[name=sp_token]')).to_be_visible()
+            expect(form.locator('[name=sp_secret]')).to_be_disabled()
+            identity.select_option("application")
             switch_identity.click()
-            expect(form.locator('[name=sp_secret]')).to_be_hidden()
             form.locator('[name=sp_provider]').select_option("onedrive")
-            expect(form.locator('[data-sp-guide]')).to_have_attribute("href", re.compile(r"\?provider=onedrive$"))
+            expect(identity).to_have_value("application")
+            expect(form.get_by_role("link", name=re.compile("solution|ZIP", re.I))).to_have_count(0)
+            form.locator('#kbCreateName').fill("Folder browser test")
             form.locator('[name=sp_list_url]').fill(LIST)
-            form.locator('[name=sp_token]').fill("browser-fixture")
-            with patch("kb.sharepoint_client.read_url", side_effect=[reply([ROW]), reply(b"hello")]):
+            form.locator('[name=sp_tenant_id]').fill(tenant)
+            form.locator('[name=sp_client_id]').fill(app_id)
+            form.locator('[name=sp_secret]').fill("browser-fixture")
+            responses = [reply({"access_token": "test-token"}), reply([ROW]), reply(b"hello")]
+            with patch("kb.sharepoint_client.read_url", side_effect=responses):
                 form.locator('[data-sp-test]').click()
                 expect(form.locator('[data-sp-result]')).to_contain_text("File content verified.")
             form.locator('[name=sp_layout]').select_option("separate")
@@ -532,35 +563,13 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             expect(page.get_by_role("heading", name="Folder sync", exact=True)).to_be_visible()
             expect(page.locator('[data-sp-busy]')).to_contain_text("Scheduled sync paused")
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
-            expect(page.locator('[name=sp_token]')).to_have_value("")
+            expect(page.locator('[name=sp_provider]')).to_have_value("onedrive")
+            expect(page.locator('[name=sp_auth]')).to_have_value("application")
+            expect(page.locator('[name=sp_tenant_id]')).to_have_value(tenant)
+            expect(page.locator('[name=sp_secret]')).to_have_value("")
+            expect(page.get_by_role("link", name=re.compile("solution|ZIP", re.I))).to_have_count(0)
             page.locator('[name=sp_start]').check()
             page.locator('[data-sp-settings] [type=submit]').click()
             expect(page.locator('[data-sp-save-error]')).to_be_visible()
-            guide = page.locator('[data-sp-guide]')
-            expect(guide).to_have_attribute("href", re.compile(r"\?provider=onedrive$"))
-            page.goto(guide.evaluate("link => link.href"))
-            expect(page.get_by_role("heading", name="SharePoint sync solution", exact=True)).to_be_visible()
-            provider = page.get_by_label("File source")
-            expect(provider).to_have_value("onedrive")
-            expect(page.locator(".sp-guide")).to_contain_text("Solutions → Import solution")
-            expect(page.locator(".sp-guide")).not_to_contain_text("Legacy")
-            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
-            provider.select_option("sharepoint")
-            expect(page.get_by_label("SharePoint site URL")).to_be_visible()
-            expect(page.get_by_label("OneDrive folder ID")).to_be_disabled()
-            provider.select_option("onedrive")
-            expect(page.get_by_label("SharePoint site URL")).to_be_hidden()
-            folder = page.get_by_label("OneDrive folder ID")
-            self.assertTrue(folder.evaluate("input => input.validity.valueMissing"))
-            folder.fill('folder42')
-            page.locator('[name=caller]').fill('reader@example.org')
-            with page.expect_download() as download:
-                page.get_by_role("button", name="Download managed solution ZIP").click()
-            self.assertEqual(download.value.suggested_filename, "EnGenie-OneDrive-Folder_managed.zip")
-            page.locator("a.page-back").click()
-            expect(page.locator("#kbSetupStep")).to_be_visible()
-            expect(page.locator("[name=purpose][value=sharepoint]")).to_be_checked()
-            expect(page.locator("[name=sp_provider]")).to_have_value("onedrive")
         saved = SharePointSource.objects.get(kb__name="Folder browser test")
-        self.assertEqual(saved.auth_mode, "bearer")
-        self.assertFalse(saved.enabled)
+        self.assertEqual((saved.auth_mode, saved.provider, saved.enabled), ("application", "onedrive", False))

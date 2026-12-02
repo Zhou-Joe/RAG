@@ -18,6 +18,18 @@
     ? english(root.FosToolText.name(tool, label), TOOLS[tool] || 'Run tool')
     : (TOOLS[tool] || english(label, 'Run tool'));
 
+  function searchDetail(trace) {
+    if (!trace || !Number.isInteger(trace.documents)) return '';
+    const parts = [trace.documents + (trace.documents === 1 ? ' document' : ' documents')];
+    if (trace.shared_libraries) parts.push('Folder index');
+    const labels = {scope:'Scope', embedding:'Embedding', vector:'Vector index', keyword:'Keywords', graph:'Graph', rerank:'Rerank', previews:'Previews'};
+    for (const [key,label] of Object.entries(labels)) {
+      const ms = trace.stages_ms?.[key];
+      if (Number.isFinite(ms)) parts.push(label+' '+(ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(1)+' s'));
+    }
+    return parts.join(' · ');
+  }
+
   class ActivityState {
     constructor(now = () => performance.now()) {
       this.now=now;this.started=now();this.rows=new Map();this.serial=0;this.serverElapsed=0;
@@ -54,6 +66,7 @@
           const seconds=Number(payload.seconds);
           row.seconds=payload.seconds!=null&&Number.isFinite(seconds)?Math.max(0,seconds):Math.max(0,(this.now()-row.started)/1000);
           row.note=english(payload.message,({done:'Completed',warning:'Completed with warnings',error:'Tool execution failed'})[row.state]);
+          if(row.name==='kb_search')row.note=searchDetail(payload.search_timing)||row.note;
           this.label=[...this.rows.values()].find(item=>item.state==='running')?.label||'Organizing results';
         }
       } else if(type==='verify'&&payload.ok===false) this.finish('error','Answer verification failed');

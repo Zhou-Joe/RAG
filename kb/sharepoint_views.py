@@ -1,7 +1,7 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.http import Http404, HttpResponse, JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -125,22 +125,3 @@ def settings(request, slug):
     except FolderError as exc:
         messages.error(request, str(exc))
     return render(request, "kb/sharepoint_settings.html", context)
-
-
-@login_required
-@require_http_methods(["GET", "POST"])
-@never_cache
-def guide(request):
-    provider = "onedrive" if (request.POST or request.GET).get("provider") == "onedrive" else "sharepoint"
-    if request.method == "POST":
-        from .sharepoint_package import build_package
-        try:
-            data = build_package(request.POST)
-        except FolderError as exc:
-            return render(request, "kb/sharepoint_guide.html",
-                          {"error": str(exc), "values": request.POST, "provider": provider}, status=400)
-        label = "OneDrive" if provider == "onedrive" else "SharePoint"
-        response = HttpResponse(data, content_type="application/zip")
-        response["Content-Disposition"] = f'attachment; filename="EnGenie-{label}-Folder_managed.zip"'
-        return response
-    return render(request, "kb/sharepoint_guide.html", {"provider": provider})

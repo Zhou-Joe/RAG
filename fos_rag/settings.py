@@ -221,5 +221,6 @@ LOGGING = {
     "formatters": {"qa_stage": {"format": "{asctime} {levelname} {message}", "style": "{"}},
     "handlers": {"qa_stage": {"class": "logging.StreamHandler", "formatter": "qa_stage"}},
     "loggers": {"kb.ingestion.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+                "kb.search.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.streaming": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False}},
 }

@@ -43,7 +43,7 @@ class DocumentEntry:
 
 
 def _listing_files(scope, kb):
-    files = scope.defer("html_content")
+    files = scope.select_related("kb__parent").defer("html_content")
     return files if kb.purpose == KnowledgeBase.Purpose.GALLERY else files.defer("md_content")
 
 
