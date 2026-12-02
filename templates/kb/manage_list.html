@@ -44,7 +44,7 @@
       <legend id="kbPurposeName"></legend>
       <div class="field"><label for="kbCreateName">知识库名称</label>
         <input id="kbCreateName" name="name" required maxlength="80" autocomplete="off"></div>
-      <fieldset data-purposes="sharepoint" hidden disabled>{% include "kb/_sharepoint_fields.html" %}</fieldset>
+      <fieldset data-purposes="sharepoint" hidden disabled>{% include "kb/_sharepoint_fields.html" with provider=request.GET.provider %}</fieldset>
       <fieldset data-purposes="records" class="field">
         <label for="kbRecordFields">每条记录需要登记哪些字段？</label>
         <textarea id="kbRecordFields" name="record_fields" rows="2" required aria-describedby="kbFieldHelp"></textarea>
@@ -238,6 +238,6 @@ document.addEventListener('click', async (event) => {
   }
 });
 </script>
-<script defer src="{% static 'js/sharepoint.js' %}?v=2"></script>
+<script defer src="{% static 'js/sharepoint.js' %}?v=4"></script>
 <script src="{% static 'js/kb_create.js' %}?v=20261202"></script>
 {% endblock %}

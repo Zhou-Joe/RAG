@@ -7,6 +7,7 @@ import zipfile
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
@@ -44,7 +45,7 @@ class ClientTests(SimpleTestCase):
         self.assertEqual([(c.args[0], c.kwargs["json_body"]) for c in http.call_args_list], [(LIST, {}), (LIST, {"cursor": "cursor-2"})])
 
     def test_partial_malformed_duplicate_and_cycle_are_errors(self):
-        for pages in ([{"value": [ROW], "@odata.nextLink": "https://outside.invalid"}],
+        for pages in ([{"value": [ROW], "@odata.nextLink": "https://outside.invalid"}], [{"value": [ROW], "hasMore": True}],
                       [{"value": [ROW], "nextCursor": "p"}, {"value": [], "nextCursor": "p"}],
                       [{"value": [ROW, {**ROW, "Name": "conflict.txt"}]}], [{"error": "broken"}]):
             with self.subTest(pages=pages), patch("kb.sharepoint_client.read_url", side_effect=list(map(reply, pages))) as http:
@@ -95,21 +96,30 @@ class ClientTests(SimpleTestCase):
             with self.subTest(url=url), self.assertRaises(FolderError):
                 flow_url(url)
 
-    def test_generated_packages_bind_scope_connection_and_approved_identity(self):
+    def test_managed_solutions_bind_scope_connection_and_approved_identity(self):
         caller = str(uuid.uuid4())
         for provider, key in (("sharepoint", "shared_sharepointonline"), ("onedrive", "shared_onedriveforbusiness")):
             payload = build_package(dict(provider=provider, caller=caller, site="https://example.sharepoint.com/sites/office",
                                          library="Docs", folder="Docs/Contracts", drive_folder="folder42"))
             with zipfile.ZipFile(io.BytesIO(payload)) as package:
-                manifest = json.loads(package.read("manifest.json"))
-                folder = json.loads(package.read("Microsoft.Flow/flows/manifest.json"))["flowAssets"]["assetPaths"][0]
-                base = f"Microsoft.Flow/flows/{folder}/"
-                self.assertEqual(len(package.namelist()), 5)
-                self.assertEqual(manifest["resources"][folder]["suggestedCreationType"], "New")
-                for filename in ("apisMap.json", "connectionsMap.json"):
-                    ref = json.loads(package.read(base + filename))[key]
-                    self.assertIn(ref, manifest["resources"][folder]["dependsOn"])
-                definition = json.loads(package.read(base + "definition.json"))["properties"]["definition"]
+                manifest = ET.fromstring(package.read("solution.xml")).find("SolutionManifest")
+                custom = ET.fromstring(package.read("customizations.xml"))
+                self.assertEqual(manifest.findtext("Managed"), "1")
+                root = manifest.find("RootComponents/RootComponent")
+                flow = custom.find("Workflows/Workflow")
+                self.assertEqual((root.get("type"), root.get("id")), ("29", flow.get("WorkflowId")))
+                self.assertEqual(flow.findtext("Category"), "5")
+                filename = flow.findtext("JsonFileName").lstrip("/")
+                self.assertEqual(set(package.namelist()), {"solution.xml", "customizations.xml", "[Content_Types].xml", filename})
+                contents = json.loads(package.read(filename))
+                self.assertEqual(contents["schemaVersion"], "1.0.0.0")
+                props = contents["properties"]
+                ref = custom.find("connectionreferences/connectionreference")
+                binding = props["connectionReferences"][key]
+                self.assertEqual((binding["runtimeSource"], binding["api"]["name"]), ("embedded", key))
+                self.assertEqual(binding["connection"]["connectionReferenceLogicalName"], ref.get("connectionreferencelogicalname"))
+                self.assertEqual(ref.findtext("connectorid"), "/providers/Microsoft.PowerApps/apis/" + key)
+                definition = props["definition"]
             trigger = definition["triggers"]["manual"]["inputs"]
             self.assertEqual((trigger["triggerAuthenticationType"], trigger["triggerAllowedUsers"]), ("User", caller))
             actions = definition["actions"]
@@ -121,6 +131,7 @@ class ClientTests(SimpleTestCase):
                 dispatch = actions["Dispatch"]
                 self.assertIn("nextCursor", dispatch["else"]["actions"]["ReturnList"]["inputs"]["body"])
             else:
+                self.assertEqual(actions["ListFolder"]["inputs"]["parameters"]["id"], "folder42")
                 self.assertEqual(actions["ListFolder"]["runtimeConfiguration"]["paginationPolicy"]["minimumItemCount"], 5000)
                 dispatch = actions["CheckListing"]["else"]["actions"]["Dispatch"]
                 self.assertEqual(dispatch["else"]["actions"]["ReturnList"]["inputs"]["body"], "@body('ListFolder')")
@@ -129,6 +140,21 @@ class ClientTests(SimpleTestCase):
             self.assertEqual(check["else"]["actions"]["NotInFolder"]["inputs"]["statusCode"], 404)
         with self.assertRaises(FolderError):
             build_package({"provider": "onedrive", "caller": ""})
+
+    def test_solution_identity_is_stable_and_folder_and_caller_specific(self):
+        def identity(folder, caller):
+            payload = build_package({"provider": "onedrive", "drive_folder": folder, "caller": caller})
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                manifest = ET.fromstring(archive.read("solution.xml"))
+                return manifest.findtext("SolutionManifest/UniqueName"), manifest.find(".//RootComponent").get("id")
+
+        original = identity("folder-1", "reader@example.org")
+        self.assertEqual(original, identity("folder-1", "READER@example.org"))
+        for other in (identity("folder-2", "reader@example.org"), identity("folder-1", "owner@example.org")):
+            self.assertNotEqual(original[0], other[0])
+            self.assertNotEqual(original[1], other[1])
+        with self.assertRaisesMessage(FolderError, "OneDrive 文件夹 ID"):
+            identity("", "reader@example.org")
 
 
 class SyncTests(TestCase):

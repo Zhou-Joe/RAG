@@ -4,10 +4,12 @@
     const form = fields.closest('form');
     const result = fields.querySelector('[data-sp-result]');
     const test = fields.querySelector('[data-sp-test]');
+    const guide = fields.querySelector('[data-sp-guide]');
     let revision = 0;
     function update() {
       revision++;
       result.textContent = '';
+      guide.search = '?provider=' + form.elements.sp_provider.value;
       const choices = [form.elements.sp_auth.value, form.elements.sp_layout.value];
       for (const group of fields.querySelectorAll('[data-sp-when]')) {
         group.hidden = group.disabled = !choices.includes(group.dataset.spWhen);
@@ -46,10 +48,11 @@
   const builder = document.querySelector('[data-sp-package]');
   if (builder) {
     const provider = builder.querySelector('[name=provider]');
+    const back = document.querySelector('[data-sp-return]');
     function showProvider() {
+      back.search = '?template=sharepoint&provider=' + provider.value;
       for (const group of builder.querySelectorAll('[data-provider]')) {
         group.hidden = group.disabled = group.dataset.provider !== provider.value;
-        for (const input of group.querySelectorAll('input')) input.required = !group.disabled && provider.value === 'sharepoint';
       }
     }
     provider.addEventListener('change', showProvider);

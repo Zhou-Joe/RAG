@@ -1,46 +1,43 @@
 {% extends "kb/_base.html" %}{% load static %}
-{% block title %}配置 Power Automate 工作流 · EnGenie{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=1">{% endblock %}
+{% block title %}SharePoint 同步解决方案 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=2">{% endblock %}
 {% block content %}
-<header class="page-head"><div class="page-head-main"><a class="page-back" href="{% url 'kb:manage_list' %}?template=sharepoint">打开 SharePoint 建库表单</a><h1>配置 Power Automate 工作流</h1>
-<p class="page-desc">内网的 EnGenie 主动连接 Microsoft 365。云端流通过你选择的 Microsoft 连接读取文件夹。</p></div></header>
+<header class="page-head"><div class="page-head-main">
+  <a class="page-back" data-sp-return href="{% url 'kb:manage_list' %}?template=sharepoint&amp;provider={{ provider }}">打开 SharePoint 建库表单</a>
+  <h1>SharePoint 同步解决方案</h1>
+  <p class="page-desc">为目标文件夹生成 Dataverse 托管解决方案。导入后，EnGenie 可通过同一个云端流读取目录和文件原件。</p>
+</div></header>
 <div class="sp-workspace">
-<section class="sp-panel"><h2>生成云端流包</h2>
-<form method="post">{% csrf_token %}<div class="sp-fields" data-sp-package>
-  <label>文件来源<select name="provider"><option value="sharepoint">SharePoint 文档库</option><option value="onedrive"{% if values.provider == 'onedrive' %} selected{% endif %}>OneDrive for Business</option></select></label>
-  <fieldset data-provider="sharepoint">
-    <label>SharePoint 站点地址<input name="site" type="url" value="{{ values.site }}" placeholder="https://contoso.sharepoint.com/sites/Operations"></label>
-    <label>文档库名称或 ID<input name="library" value="{{ values.library }}" maxlength="255"></label>
-    <label>站点内的文件夹路径<input name="folder" value="{{ values.folder }}" placeholder="/Shared Documents/Contracts"></label>
-  </fieldset>
-  <fieldset data-provider="onedrive"><label>OneDrive 文件夹标识（可选）<input name="drive_folder" value="{{ values.drive_folder }}"></label><small>留空即可在导入后打开 ListFolder，使用文件夹选择器选定目录。</small></fieldset>
-  <label>允许调用的工作账号邮箱或服务主体对象 ID<input name="caller" required value="{{ values.caller }}" autocomplete="off"></label>
-  <small>定时任务使用 Entra 应用时，填写“企业应用程序”中的对象 ID。连接表单中的“应用 ID”来自应用注册。</small>
-</div>
-{% if error %}<p class="sp-error" role="alert">{{ error }}</p>{% endif %}
-<button type="submit" class="btn primary">下载 Power Automate 流包</button></form></section>
-<section class="sp-panel sp-guide"><h2>导入并连接</h2>
-<ol>
-<li>打开 Power Automate 网页，进入“我的流 → 导入 → 导入包（旧版）”，上传下载的 ZIP。</li>
-<li>选择“新建”，在相关资源中选择有权读取目标文件夹的 Microsoft 连接，然后导入。</li>
-<li>打开 ListFolder，确认站点、文档库和文件夹。SharePoint 可在此选择是否包含嵌套项目。企业 OneDrive 读取所选文件夹的直接文件。</li>
-<li>保存并启用流。在 HTTP 触发器中复制调用 URL，回到建库表单，选择“一个工作流处理目录和内容”，粘贴 URL。</li>
-<li>填写公司工作账号访问令牌，点击“测试目录和文件读取”。读取成功后保存，即可开始首次同步。</li>
-</ol>
-<p>长期自动同步可展开“切换连接身份”，选择获准调用该流的 Entra 应用。填写租户 ID、应用 ID 和客户端密钥值后，EnGenie 会自动获取令牌。</p>
-<p><a href="https://learn.microsoft.com/zh-cn/power-automate/export-import-flow-non-solution" target="_blank" rel="noopener">微软流包导入说明 ↗</a> · <a href="https://learn.microsoft.com/zh-cn/power-automate/oauth-authentication" target="_blank" rel="noopener">HTTP 触发器身份设置 ↗</a></p>
-</section></div>
-<section class="sp-panel sp-guide" style="margin-top:20px"><h2>复用已有的目录工作流</h2>
-<p>目录工作流接收空 JSON 对象，响应状态码为 200，Content-Type 为 application/json，正文使用整个目录动作的输出。</p>
-<pre translate="no">body('ListFolder')</pre>
-<p>已有目录流可与导入的流包配对。在建库表单选择“目录和内容分别使用工作流”，把导入包生成的 URL 填到“文件内容工作流 URL”。两个流选择同一文件夹。</p>
-<details><summary>自建内容分支和分页</summary>
-<ol><li>HTTP 触发器接收可选字符串 operation 和 id。当 operation 为 content 时，在该文件夹的清单中过滤出标识等于 id 的文件。</li>
-<li>使用匹配项执行“获取文件内容”。SharePoint 使用 Identifier，企业 OneDrive 使用 Id。匹配不到时返回 404。</li>
-<li>将读取动作命名为 ReadFile，响应正文在 fx 中填入以下表达式，Content-Type 设为 application/octet-stream。</li></ol>
-<pre translate="no">body('ReadFile')</pre>
-<p>SharePoint 流包按文件 ID 每页读取最多 200 项。企业 OneDrive 流包启用分页，达到 5000 项或仍有后续页时会提示缩小范围。自建目录流可返回 value 和 nextCursor，EnGenie 会用同一 URL 提交 cursor，直到最后一页。</p>
-</details>
+<section class="sp-panel">
+  <h2>生成解决方案 ZIP</h2>
+  <form method="post">{% csrf_token %}<div class="sp-fields" data-sp-package>
+    <label>文件来源<select name="provider"><option value="sharepoint">SharePoint 文档库</option><option value="onedrive"{% if provider == "onedrive" %} selected{% endif %}>OneDrive for Business</option></select></label>
+    <fieldset data-provider="sharepoint"{% if provider == "onedrive" %} hidden disabled{% endif %}>
+      <label>SharePoint 站点地址<input name="site" type="url" required value="{{ values.site }}" placeholder="https://contoso.sharepoint.com/sites/Operations"></label>
+      <label>文档库名称或 ID<input name="library" maxlength="255" required value="{{ values.library }}"></label>
+      <label>站点内的文件夹路径<input name="folder" required value="{{ values.folder }}" placeholder="/Shared Documents/Contracts"></label>
+    </fieldset>
+    <fieldset data-provider="onedrive"{% if provider != "onedrive" %} hidden disabled{% endif %}>
+      <label>OneDrive 文件夹 ID<input name="drive_folder" required maxlength="4000" value="{{ values.drive_folder }}"></label>
+      <small>在已有 ListFolder 流的运行历史中，打开该动作的输入，从 parameters 复制 id。同步范围是该目录中的直接文件。</small>
+    </fieldset>
+    <label>允许调用的工作账号邮箱或服务主体对象 ID<input name="caller" required value="{{ values.caller }}" autocomplete="off"></label>
+    <small>使用公司工作账号时填邮箱。使用 Entra 应用时，填企业应用程序的服务主体对象 ID。</small>
+  </div>
+  {% if error %}<p class="sp-error" role="alert">{{ error }}</p>{% endif %}
+  <button type="submit" class="btn primary">下载托管解决方案 ZIP</button>
+  </form>
 </section>
+<section class="sp-panel sp-guide">
+  <h2>导入到公司环境</h2>
+  <ol>
+    <li>打开 Power Automate，切换到公司的 Dataverse 环境。进入「解决方案 → 导入解决方案」，选择刚下载的 ZIP。</li>
+    <li>在导入向导中，为连接引用选择一个有权读取该文件夹的 SharePoint 或 OneDrive for Business 连接，然后导入。</li>
+    <li>导入完成后，打开解决方案中的 EnGenie 云端流，确认已启用。从「收到 HTTP 请求时」触发器复制目标环境生成的 URL。</li>
+    <li>回到 EnGenie 建库表单，选择「一个工作流处理目录和内容」，粘贴 URL，沿用公司工作账号或已配置的应用身份。</li>
+    <li>在有 PDF、TXT 等受支持文件的目录上点击「测试目录和文件读取」。看到「已验证文件内容」后，保存并开始同步。</li>
+  </ol>
+  <p><a href="https://make.powerautomate.com/" target="_blank" rel="noopener">打开 Power Automate ↗</a> · <a href="https://learn.microsoft.com/zh-cn/power-automate/import-flow-solution" target="_blank" rel="noopener">微软解决方案导入说明 ↗</a></p>
+</section></div>
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=2"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=4"></script>{% endblock %}

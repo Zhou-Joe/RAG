@@ -131,13 +131,16 @@ def settings(request, slug):
 @require_http_methods(["GET", "POST"])
 @never_cache
 def guide(request):
+    provider = "onedrive" if (request.POST or request.GET).get("provider") == "onedrive" else "sharepoint"
     if request.method == "POST":
         from .sharepoint_package import build_package
         try:
             data = build_package(request.POST)
         except FolderError as exc:
-            return render(request, "kb/sharepoint_guide.html", {"error": str(exc), "values": request.POST}, status=400)
+            return render(request, "kb/sharepoint_guide.html",
+                          {"error": str(exc), "values": request.POST, "provider": provider}, status=400)
+        label = "OneDrive" if provider == "onedrive" else "SharePoint"
         response = HttpResponse(data, content_type="application/zip")
-        response["Content-Disposition"] = 'attachment; filename="EnGenie-Folder-Flow.zip"'
+        response["Content-Disposition"] = f'attachment; filename="EnGenie-{label}-Folder_managed.zip"'
         return response
-    return render(request, "kb/sharepoint_guide.html")
+    return render(request, "kb/sharepoint_guide.html", {"provider": provider})

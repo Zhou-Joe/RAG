@@ -14,6 +14,6 @@
 .sp-section-head{justify-content:space-between}.sp-section-head h2{margin:0}.sp-state{color:var(--brand);font-size:13px}
 .sp-metrics{display:flex;gap:26px;flex-wrap:wrap;margin:20px 0}.sp-metrics dt,.sp-run small,.sp-counts,.sp-test output{font-size:13px}.sp-metrics dd{margin:3px 0;font-weight:600;font-variant-numeric:tabular-nums}
 .sp-actions{margin-bottom:24px}.sp-run{padding:12px 0;border-top:1px solid var(--rule)}.sp-run time{font-variant-numeric:tabular-nums}.sp-counts{margin-top:6px;column-gap:14px}
-.sp-error,.sp-test output[data-error="1"]{color:var(--danger,#b33b35);overflow-wrap:anywhere}.sp-guide{max-width:78ch}.sp-guide h2{margin-top:28px}.sp-guide li{margin:8px 0}.sp-guide pre{padding:12px;overflow:auto;background:var(--surface);border:1px solid var(--rule);border-radius:6px}
+.sp-error,.sp-test output[data-error="1"]{color:var(--danger,#b33b35);overflow-wrap:anywhere}.sp-guide{max-width:78ch}.sp-guide h2{margin-top:0}.sp-guide li{margin:8px 0}.sp-guide pre{padding:12px;overflow:auto;background:var(--surface);border:1px solid var(--rule);border-radius:6px}
 @media(max-width:800px){.sp-workspace{grid-template-columns:1fr}}
 @media(max-width:560px){.sp-field-row{grid-template-columns:1fr}.sp-metrics{gap:16px}}

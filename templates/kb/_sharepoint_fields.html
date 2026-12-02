@@ -1,11 +1,11 @@
 <div class="sp-fields" data-sp-fields data-preview-url="{% if source %}{% url 'kb:sharepoint_test' kb.slug %}{% else %}{% url 'kb:sharepoint_preview' %}{% endif %}">
   <div class="sp-field-row">
-    <label>文件来源<select name="sp_provider"><option value="sharepoint">SharePoint 文档库</option><option value="onedrive"{% if source.provider == 'onedrive' %} selected{% endif %}>OneDrive for Business</option></select></label>
+    <label>文件来源<select name="sp_provider"><option value="sharepoint">SharePoint 文档库</option><option value="onedrive"{% if provider == 'onedrive' %} selected{% endif %}>OneDrive for Business</option></select></label>
     <label>工作流数量<select name="sp_layout"><option value="single">一个工作流处理目录和内容</option><option value="separate"{% if layout == 'separate' %} selected{% endif %}>目录和内容分别使用工作流</option></select></label>
   </div>
   <label>目录工作流 URL<input type="url" name="sp_list_url" autocomplete="off" spellcheck="false" {% if has_list %}placeholder="已保存，留空保留"{% endif %}></label>
   <fieldset data-sp-when="separate"><label>文件内容工作流 URL<input type="url" name="sp_content_url" autocomplete="off" spellcheck="false" {% if has_content %}placeholder="已保存，留空保留"{% endif %}></label></fieldset>
-  <a class="sp-guide-link" href="{% url 'kb:sharepoint_guide' %}" target="_blank" rel="noopener">如何在 Power Automate 设置工作流 ↗</a>
+  <a class="sp-guide-link" data-sp-guide href="{% url 'kb:sharepoint_guide' %}?provider={% if provider == 'onedrive' %}onedrive{% else %}sharepoint{% endif %}" target="_blank" rel="noopener">配置并下载 Dataverse 解决方案 ↗</a>
   <details data-sp-identity><summary>切换连接身份</summary>
     <label>连接身份<select name="sp_auth">
       <option value="bearer"{% if not source or source.auth_mode == 'bearer' %} selected{% endif %}>公司工作账号</option>

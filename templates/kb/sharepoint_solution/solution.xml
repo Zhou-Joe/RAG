@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ImportExportXml version="9.2.0.0" SolutionPackageVersion="9.2" languagecode="1033" generatedBy="CrmLive">
+  <SolutionManifest>
+    <UniqueName>{{ unique_name }}</UniqueName>
+    <LocalizedNames><LocalizedName description="{{ title }}" languagecode="1033" /></LocalizedNames>
+    <Descriptions><Description description="Read a selected Microsoft 365 folder for EnGenie." languagecode="1033" /></Descriptions>
+    <Version>{{ version }}</Version>
+    <Managed>1</Managed>
+    <Publisher>
+      <UniqueName>engenie</UniqueName>
+      <LocalizedNames><LocalizedName description="EnGenie" languagecode="1033" /></LocalizedNames>
+      <Descriptions />
+      <CustomizationPrefix>egkb</CustomizationPrefix>
+      <CustomizationOptionValuePrefix>73542</CustomizationOptionValuePrefix>
+      <Addresses />
+    </Publisher>
+    <RootComponents><RootComponent type="29" id="{{ workflow_id }}" behavior="0" /></RootComponents>
+    <MissingDependencies />
+  </SolutionManifest>
+</ImportExportXml>

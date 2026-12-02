@@ -9,7 +9,7 @@
 <div class="sp-workspace">
   <section class="sp-panel"><h2>连接设置</h2>
     <form method="post" data-sp-settings>{% csrf_token %}<input type="hidden" name="action" value="save">
-      {% include "kb/_sharepoint_fields.html" %}
+      {% include "kb/_sharepoint_fields.html" with provider=source.provider %}
       <p class="sp-error" data-sp-save-error role="alert" hidden></p>
       <button class="btn primary" type="submit">保存配置</button>
     </form>
@@ -17,4 +17,4 @@
   <section class="sp-panel" aria-label="同步活动" data-sp-activity="{% url 'kb:sharepoint_activity' kb.slug %}">{% include "kb/_sharepoint_activity.html" %}</section>
 </div>
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=2"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=4"></script>{% endblock %}
