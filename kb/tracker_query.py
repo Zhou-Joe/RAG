@@ -7,11 +7,11 @@ import math
 import threading
 from datetime import date
 
-from django.db.models import Avg, Case, Count, Exists, F, FloatField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
+from django.db.models import Avg, Case, Count, Exists, F, FloatField, JSONField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Substr
 
-from .models import KbTracker, KnowledgeBase, TrackerItem, TrackerRow
+from .models import KbTracker, KnowledgeBase, TrackerItem, TrackerRow, TrackerSheet, TrackerSheetEntry
 from .active_fields import visible_fields
 from .feed_timestamps import mapped_time, record_time
 
@@ -171,7 +171,8 @@ class TrackerQuery:
         if not isinstance(kb_slug, str) or len(kb_slug) > 200:
             raise ValueError('kb_slug 格式无效。')
         items = TrackerItem.objects.filter(tracker_id=OuterRef('pk'))
-        tables = KbTracker.objects.filter(~Q(fields=[]) | Exists(items)).select_related('kb__parent').order_by('pk')
+        designed = TrackerSheet.objects.filter(tracker_id=OuterRef('pk'), tracker__enabled=True)
+        tables = KbTracker.objects.filter(~Q(fields=[]) | Exists(items) | Exists(designed)).select_related('kb__parent').order_by('pk')
         if kb_slug:
             kb = KnowledgeBase.objects.select_related('parent').filter(slug=kb_slug).first()
             if kb is None or not self.allowed(kb):
@@ -198,6 +199,43 @@ class TrackerQuery:
             rows = rows.exclude(item_id__in=members.filter(kb_id__in=hidden).values("tracker_item_id"))
         return rows
 
+    def sheet_documents(self, sheet):
+        from .tracker_sheets import permitted_docs
+        from .models import Document
+        scope = Q(kb_id=sheet.tracker.kb_id)
+        if sheet.tracker.kb.is_folder:
+            scope |= Q(kb__parent_id=sheet.tracker.kb_id)
+        docs = permitted_docs(Document.objects.filter(scope))
+        if self.source_libraries is not None:
+            docs = docs.filter(kb__in=self.source_libraries)
+        else:
+            members = KnowledgeBase.objects.filter(pk__in=docs.order_by().values('kb_id')).select_related('parent')
+            docs = docs.filter(kb_id__in=[kb.pk for kb in members if self.allowed(kb)])
+        return docs
+
+    def sheet_data(self, sheet, tables):
+        from .tracker_sheets import can_read_definition
+        from .tracker_items import item_name_expression
+        if not sheet.tracker.enabled or not can_read_definition(sheet):
+            raise ValueError('这张自定义表不可用。')
+        labels = [f['label'] for f in sheet.definition['fields']]
+        if sheet.definition['source'] == 'records':
+            rows = self._rows(tables)
+            if self.source_libraries is None and self.row_scope is None:
+                libraries = KnowledgeBase.objects.filter(documents__tracker_rows__tracker=sheet.tracker).distinct().select_related('parent')
+                rows = rows.filter(Q(document__isnull=True) | Q(document__kb_id__in=[kb.pk for kb in libraries if self.allowed(kb)]))
+            return rows.annotate(record_title=item_name_expression(),
+                library_slug=F('tracker__kb__slug'), record_at=record_time(mapped_time(labels)))
+        if self.row_scope is not None:
+            raise ValueError('当前记录范围不包含这张自定义表。')
+        docs = self.sheet_documents(sheet)
+        return (TrackerSheetEntry.objects.filter(source__sheet=sheet, source__status='ready', source__document__in=docs)
+                .annotate(tracker_id=Value(sheet.tracker_id), library_slug=Value(sheet.tracker.kb.slug),
+                          record_title=F('source__document__original_name'), record_at=F('source__document__created_at'),
+                          updated_at=F('source__updated_at'), status=Value('done'), source_sheet=Value(sheet.definition['name']),
+                          source_row=F('position'), external_id=Cast('source__document_id', TextField()),
+                          event_time_text=Value(None, TextField()), event_time_rule=Value({}, JSONField())))
+
     def preview(self, kb_slug='', offset=0, field_offset=0, cap=RESPONSE_CHARS):
         integer(offset, 'offset', 0, 1000000)
         integer(field_offset, 'field_offset', 0, 10000)
@@ -222,6 +260,12 @@ class TrackerQuery:
                     'next_field_offset': field_offset+len(fields) if field_offset+len(fields)<len(labels) else None,
                     'samples': [{'row_id': row['id'], 'values': {f['label']: cell(row['values'].get(f['label']), 100)
                                  for f in fields[:6]}} for row in sample]}
+            if table.enabled and self.row_scope is None:
+                from .tracker_sheets import available_sheets
+                sheets = available_sheets(table)
+                if sheets:
+                    info['designed_sheets'] = [{'sheet_id': s.pk, 'name': s.definition['name'], 'grain': s.definition['grain'],
+                        'fields': [f['label'] for f in s.definition['fields']]} for s in sheets]
             candidate = {**result, 'tables': result['tables']+[info]}
             if len(encode(candidate)) > cap-300:
                 break
@@ -236,7 +280,7 @@ class TrackerQuery:
     def lookup(self, kb_slug='', query='', columns=None, filters=None, order_by=None, metrics=None,
                group_by=None, limit=20, offset=0, status='done', cell_chars=CELL_CHARS, cap=RESPONSE_CHARS,
                _export=False, _matching_ids=False, presentation='text', card_title='', unit='',
-               card_field='', card_row_id=None, presentation_version=1):
+               card_field='', card_row_id=None, presentation_version=1, sheet_id=None):
         if presentation not in ('auto', 'text'):
             raise ValueError('presentation 使用 auto 或 text。')
         if not isinstance(card_title, str) or len(card_title) > 160 or not isinstance(unit, str) or len(unit) > 40:
@@ -248,7 +292,13 @@ class TrackerQuery:
         selected_columns = columns
         data_cap = cap - 600 if presentation_version == 2 and presentation == 'auto' and cap >= 2400 else cap
 
+        source_progress = None
         def present(result):
+            if source_progress is not None:
+                result['source_files'] = source_progress
+                result['all_files_ready'] = not any(n for key,n in source_progress.items() if key != 'ready')
+                if not result['all_files_ready']:
+                    result['notice'] += ' 部分原文件尚未整理成功，这些文件未计入本次结果。'
             if presentation != 'auto' or status != 'done' or _export or _matching_ids:
                 return result
             from .value_cards import attach_value_card
@@ -280,7 +330,18 @@ class TrackerQuery:
         mapped = Q(pk__in=[])
         for table_id, fields in table_fields.items():
             mapped |= Q(tracker_id=table_id) & mapped_time(fields)
-        rows = self._rows(tables).annotate(record_title=item_name_expression(), record_at=record_time(mapped))
+        if sheet_id is not None:
+            integer(sheet_id, 'sheet_id', 1, 2**63-1)
+            sheet = TrackerSheet.objects.select_related('tracker__kb__parent').filter(
+                pk=sheet_id, tracker__in=tables, tracker__kb__slug=kb_slug).first()
+            if not sheet:
+                raise ValueError('这张自定义表不可用。')
+            labels = [f['label'] for f in sheet.definition['fields']]
+            table_fields = {sheet.tracker_id: set(labels)}
+            rows = self.sheet_data(sheet, [sheet.tracker])
+        else:
+            rows = self._rows(tables).annotate(record_title=item_name_expression(), record_at=record_time(mapped),
+                                              library_slug=F('tracker__kb__slug'))
         if status != 'all':
             rows = rows.filter(status=status)
         aliases = {}
@@ -373,9 +434,14 @@ class TrackerQuery:
             # Internal SQL subquery for analysis filters. Never materialize IDs
             # or expose an unbounded row result to the model.
             return rows.order_by().values('pk')
+        if sheet_id is not None and sheet.definition['source'] == 'documents':
+            source_progress = dict(sheet.sources.filter(document__in=self.sheet_documents(sheet)).order_by()
+                                   .values('status').annotate(n=Count('pk')).values_list('status','n'))
         total = rows.count()
         applied = {'kb_slug':kb_slug, 'query':query, 'filters':filters or [], 'status':status,
                    'metrics':metrics or [], 'group_by':group_by or []}
+        if sheet_id is not None:
+            applied['sheet_id'] = sheet_id
         if metrics or group_by:
             return present(self.summary(expression, lambda: rows, total, metrics, group_by, limit, offset, cap, applied,
                                         exporting=_export))
@@ -398,8 +464,8 @@ class TrackerQuery:
         result = {'kind':'tracker_rows', 'applied_query':applied, 'total_matched':total, 'columns':columns, 'unselected_columns':len(set(labels)-set(columns)),
                   'offset':offset, 'rows':[], 'has_more':False, 'next_offset':None,
                   'notice':'只返回本页；truncated 标记表示单元格省略，不能据此声称拿到完整内容。待确认记录不是已批准事实。'}
-        for row in rows.values('id','tracker_id','tracker__kb__slug','status','updated_at','record_at','event_time_text','event_time_rule','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
-            record = {'row_id':row['id'], 'kb_slug':row['tracker__kb__slug'], 'status':row['status'],
+        for row in rows.values('id','tracker_id','library_slug','status','updated_at','record_at','event_time_text','event_time_rule','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
+            record = {'row_id':row['id'], 'kb_slug':row['library_slug'], 'status':row['status'],
                       'updated_at':row['updated_at'].isoformat(), 'source_id':cell(row['external_id'],200),
                       'document_name':cell(row['record_title'] or '',200),
                       'source_sheet':row['source_sheet'], 'source_row':row['source_row'],

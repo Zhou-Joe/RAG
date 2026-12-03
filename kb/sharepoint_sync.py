@@ -91,6 +91,8 @@ def publish(doc):
     item.save(update_fields=["current", "current_version", "pending", "pending_version"])
     if old:
         _transfer_tracker_records(old, doc)
+        from .tracker_sheet_ingestion import transfer
+        transfer(old, doc)
         _discard(old)
 
 

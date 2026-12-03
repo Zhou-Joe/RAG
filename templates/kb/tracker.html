@@ -13,6 +13,7 @@
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a></div>
 </header>
 
+{% if tracker.enabled %}{% include "kb/_tracker_designer.html" %}{% endif %}
 {% if displayed_fields %}{% include "kb/_tracker_layout.html" %}{% endif %}
 {% if show_analysis %}
 {% include "kb/_tracker_analysis.html" %}
@@ -24,7 +25,7 @@
 </div>
 {% if show_analysis %}</details>{% endif %}
 {% if can_manage and tracker.enabled %}
-<details id="trackerConfiguration"{% if not tracker.fields %} open{% endif %}>
+<details id="trackerConfiguration">
   <summary>抽取配置</summary>
   <div class="trk-config">
   <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm">
@@ -42,7 +43,6 @@
       </div>
     </div>
     <div style="display:flex;justify-content:flex-end">
-      {% if not tracker.fields %}<label><input type="checkbox" name="suggest_layout" value="1"> 让 EnGenie 根据字段推荐首次布局</label>{% endif %}
       <button type="submit" class="btn primary">保存配置</button>
     </div>
   </form>

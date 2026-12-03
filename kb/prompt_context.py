@@ -71,6 +71,12 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
     batch = list(libraries.select_related("parent").order_by(*order)[:CATALOG_LIMIT])
     parent_ids = {kb.parent_id for kb in batch if kb.parent_id}
     allowed_parents = set(libraries.filter(pk__in=parent_ids).values_list("pk", flat=True))
+    from .models import TrackerSheet
+    from .tracker_sheets import can_read_definition
+    designed = {}
+    for sheet in TrackerSheet.objects.filter(tracker__kb__in=batch, tracker__enabled=True).select_related("tracker__kb__parent").order_by("pk"):
+        if can_read_definition(sheet):
+            designed.setdefault(sheet.tracker.kb_id, []).append({"sheet_id":sheet.pk, "name":sheet.definition["name"]})
     rows, document_libraries = [], []
     used = len(_json({"complete": False, "total": total, "libraries": []}))
     for library in batch:
@@ -80,6 +86,10 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
                "query_mode": "table" if structured else "mixed" if library.pk in row_scopes else "documents"}
         if library.parent_id in allowed_parents:
             row["parent_slug"] = library.parent.slug
+        if library.pk in designed:
+            row["designed_sheets"] = designed[library.pk][:12]
+            if not structured:
+                row["query_mode"] = "mixed"
         if library.description and not structured:
             row["description"] = short_sentence(library.description)[:180]
         size = len(_json(row)) + bool(rows)

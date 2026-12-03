@@ -141,6 +141,7 @@
 </dialog>
 {% endif %}
 
+{% if tracker.enabled %}{% include "kb/_tracker_designer.html" %}{% endif %}
 {% if show_tracker_data %}{% include "kb/_tracker_kb_records.html" %}{% endif %}
 
 {% if can_upload %}

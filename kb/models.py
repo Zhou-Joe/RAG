@@ -484,6 +484,36 @@ class TrackerLayoutPreference(models.Model):
         constraints = [models.UniqueConstraint(fields=["user", "tracker"], name="one_tracker_layout_per_user")]
 
 
+class TrackerSheet(models.Model):
+    """A shared, independently queryable table designed from source files or live tracker rows."""
+    tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="sheets")
+    definition = models.JSONField()
+    auto_include = models.BooleanField(default=True)
+    revision = models.PositiveIntegerField(default=1)
+
+
+class TrackerSheetSource(models.Model):
+    sheet = models.ForeignKey(TrackerSheet, on_delete=models.CASCADE, related_name="sources")
+    document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name="designed_sources")
+    is_reference = models.BooleanField(default=False)
+    status = models.CharField(max_length=10, default="pending", db_index=True)
+    error = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["sheet", "document"], name="unique_designed_sheet_source")]
+
+
+class TrackerSheetEntry(models.Model):
+    source = models.ForeignKey(TrackerSheetSource, on_delete=models.CASCADE, related_name="entries")
+    position = models.PositiveIntegerField()
+    values = models.JSONField(default=dict)
+    quote = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "position"], name="unique_designed_sheet_position")]
+
+
 class TrackerItem(models.Model):
     """A named set of original documents registered together on one tracksheet."""
     tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="items")

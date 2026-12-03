@@ -46,6 +46,7 @@
 
 {% include "kb/_tracker_analysis_controls.html" %}
 
+{% if tracker_enabled %}{% include "kb/_tracker_designer.html" %}{% endif %}
 {% if tracker_fields %}{% url 'kb:feed_kb_data' kb.slug as matrix_source %}{% include "kb/_tracker_layout.html" with matrix_source=matrix_source %}{% endif %}
 
 <section class="fkd-panel" id="feedKbData" data-ask-url="{% url 'kb:ask' %}" data-kb="{{ kb.slug }}" data-url="{% url 'kb:feed_kb_data' kb.slug %}" aria-labelledby="feedKbRowsHeading">

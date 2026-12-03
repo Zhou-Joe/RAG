@@ -1250,6 +1250,8 @@ def _publish_document(doc, *fields):
             return False
         from .sharepoint_sync import publish
         publish(doc)
+        from .tracker_sheet_ingestion import document_ready
+        document_ready(doc)
         enqueue_import(doc)
         return True
 

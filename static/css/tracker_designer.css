@@ -1,0 +1,26 @@
+.ts{margin:18px 0;color:var(--text);min-width:0}.ts [hidden]{display:none!important}
+.ts-bar,.ts-heading,.ts-actions,.ts-pager,.ts-query,.ts-view,.ts-range,.ts-picked,.ts-bar nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ts-bar,.ts-heading{justify-content:space-between}.ts-bar nav:empty{display:none}.ts-bar nav:empty+button{margin-left:auto}
+.ts-bar nav{gap:4px}.ts-bar nav button[aria-pressed=true]{background:var(--brand-soft);color:var(--brand);border-color:var(--brand)}
+.ts-panel{margin-top:12px;padding:clamp(14px,2vw,24px);border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface);min-width:0}
+.ts h2,.ts h3{margin:0}.ts h2{font-size:20px}.ts h3{font-size:15px}.ts p{margin:6px 0;color:var(--dim)}
+.ts fieldset{border:0;padding:0;margin:0;min-width:0}.ts label{display:grid;gap:4px;color:var(--dim);font-size:12px;font-weight:600}
+.ts input:not([type=checkbox]),.ts select{width:100%;min-width:0;min-height:36px}.ts input[type=checkbox]{vertical-align:middle}
+.ts-source{display:grid;grid-template-columns:minmax(9rem,1fr) minmax(12rem,2.4fr);gap:12px;margin:16px 0}
+.ts [data-file-box]{background:var(--surface-2);border:1px solid var(--rule);border-radius:var(--radius-md);padding:12px}
+.ts-files{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:4px 12px;margin:8px 0;max-height:12rem;overflow:auto}
+.ts .ts-files label,.ts-range label,.ts-query label:has([type=checkbox]){display:flex;align-items:center;gap:6px}.ts-files label{overflow-wrap:anywhere}
+.ts-picked button{max-width:100%;overflow-wrap:anywhere}.ts-actions{margin-top:12px}.ts [data-draft]{border-top:1px solid var(--rule);margin-top:20px}
+.ts details{margin:12px 0}.ts summary{color:var(--brand);cursor:pointer;font-weight:600}.ts-view,.ts-query,.ts-range{margin:14px 0;align-items:flex-end}
+.ts [data-axes],.ts .ts-field,.ts .ts-measure{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin:7px 0}
+.ts .ts-field{padding:8px;border-bottom:1px solid var(--rule)}.ts .ts-field label,.ts .ts-measure label{flex:1 1 6rem}
+.ts .ts-field details{margin:0}.ts .ts-field details[open]{flex-basis:100%}.ts .ts-field details label{margin-top:5px}
+.ts .ts-error,.ts [data-failure]{color:var(--danger)}.ts [data-preview-grid]{margin:8px 0}.ts-scroll{overflow:auto;max-height:65vh;border:1px solid var(--rule);border-radius:var(--radius-md)}
+.ts-scroll table{width:100%;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.ts-scroll th,.ts-scroll td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--rule-soft);max-width:32rem;overflow-wrap:anywhere}
+.ts-scroll thead th{position:sticky;top:0;background:var(--surface-2);z-index:2;white-space:nowrap;height:34px;box-sizing:border-box}
+.ts-scroll thead tr+tr th{top:34px}.ts-scroll tbody th{position:sticky;left:0;background:var(--surface);z-index:1;min-width:6rem}
+.ts-scroll td{min-width:5rem}.ts-scroll [scope=colgroup]{text-align:center;border-left:1px solid var(--rule)}
+.ts-pager{justify-content:flex-end;margin:8px 0;font-size:12px;color:var(--dim)}.ts-pager>span:first-child{margin-right:auto}.ts [data-proof] li{overflow-wrap:anywhere}
+html[data-designed-sheet=active] :is(#trackerLayout,#trkRecords,#trkRawRecords,#feedKbData){display:none}
+@media(max-width:650px){.ts-source{grid-template-columns:1fr}.ts-query label,.ts-view label{flex:1 1 7rem}.ts .ts-field label{flex-basis:42%}.ts-scroll td,.ts-scroll th{padding:6px 8px}.ts-scroll tbody th{max-width:40vw}.ts-pager{justify-content:flex-start}}

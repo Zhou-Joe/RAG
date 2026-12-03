@@ -6,7 +6,7 @@ from django.urls.converters import SlugConverter
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
 from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
-from . import tracker_layout
+from . import tracker_layout, tracker_sheet_views
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -74,6 +74,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
     path("manage/<kbslug:slug>/tracker/", views.tracker_view, name="tracker"),
     path("manage/<kbslug:slug>/tracker/layout/", tracker_layout.preferences, name="tracker_layout"),
+    path("manage/<kbslug:slug>/tracker/sheets/", tracker_sheet_views.sheets, name="tracker_sheets"),
     path("manage/<kbslug:slug>/tracker/delivery/", tracker_delivery_views.page, name="tracker_delivery"),
     path("manage/<kbslug:slug>/tracker/delivery/<uuid:plan_id>/", tracker_delivery_views.action, name="tracker_delivery_action"),
     path("manage/<kbslug:slug>/tracker/delivery/<uuid:plan_id>/activity/", tracker_delivery_views.activity, name="tracker_delivery_activity"),

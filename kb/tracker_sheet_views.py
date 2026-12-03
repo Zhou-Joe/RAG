@@ -1,0 +1,225 @@
+"""Design, preview, apply and query shared tracksheets."""
+import json
+import logging
+from itertools import islice
+from uuid import UUID
+
+from django.contrib.auth.decorators import login_required, user_passes_test
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.db.models import Count, Q
+from django.http import Http404, JsonResponse
+from django.shortcuts import get_object_or_404
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
+
+from . import access
+from .active_fields import visible_fields
+from .db_retry import retry_on_db_lock
+from .models import KbTracker, KnowledgeBase, TrackerSheet, TrackerSheetSource
+from .tracker_query import TrackerQuery
+from .tracker_sheet_grid import live_grid, preview_grid
+from .tracker_sheets import (MAX_REFERENCES, available_sheets, can_read_definition, definition, document_examples,
+                             mapped_row, permitted_docs, reference_sample, row_text, suggest, text)
+from .views import _editable_tracker_rows, _scope_docs
+
+
+def sources(data, docs):
+    ids = data.get("documents", [])
+    if not isinstance(ids, list) or len(ids) > MAX_REFERENCES:
+        raise ValueError("请选择最多 6 份参考文件。")
+    try:
+        ids = list(dict.fromkeys(UUID(str(pk)) for pk in ids))
+    except (ValueError, TypeError):
+        raise ValueError("参考文件无效。") from None
+    items = docs.select_related("kb__parent").defer("md_content", "html_content").in_bulk(ids)
+    if len(items) != len(ids):
+        raise ValueError("参考文件不可用，请重新选择。")
+    return [items[pk] for pk in ids]
+
+
+def sheet_info(sheet):
+    return {"id": sheet.pk, "revision": sheet.revision, "auto":sheet.auto_include, "definition":sheet.definition}
+
+
+def sample_data(source, documents, tracker, user, fields):
+    if source == "records":
+        rows = (_editable_tracker_rows(tracker, tracker.kb, user).filter(status="done").order_by("-updated_at", "-pk")
+                .values("pk", "values")[:12])
+        examples = [{"id":str(row["pk"]), "name":str(row["pk"]), "values":{f: row["values"].get(f) for f in fields}}
+                    for row in rows]
+        refs = [{"id":e["id"], "name":e["name"], "text":row_text(e["values"])[:1200]} for e in examples]
+        if not fields or not refs:
+            raise ValueError("暂无可供设计的已完成记录，可以选择参考文件。")
+        return refs, examples
+    if source != "documents" or not documents:
+        raise ValueError("请至少选择一份已完成入库的参考文件。")
+    refs = []
+    for doc in documents:
+        excerpt, cells = reference_sample(doc, min(6500, 16000 // len(documents)))
+        if not excerpt.strip():
+            raise ValueError("文件暂无可读取的文字：" + doc.original_name)
+        refs.append({"id":str(doc.pk), "name":doc.original_name, "text":excerpt, "cells":cells})
+    return refs, []
+
+
+def sample_response(spec, references, rows, examples=None):
+    if spec["source"] == "records":
+        samples = rows
+    else:
+        from .tracker_sheet_ingestion import extract_part
+        samples = document_examples(spec, references, examples) if examples is not None else []
+        for ref in references:
+            if any(s["document"] == ref["id"] for s in samples):
+                continue
+            rows = []
+            for values in ref["cells"]:
+                mapped = mapped_row(spec, values)
+                if mapped is not None and any(v is not None for v in mapped.values()):
+                    rows.append({"values":mapped, "quote":row_text(values)[:500]})
+            if not rows:
+                rows = extract_part(spec, ref["name"], "", ref["text"][:2200])
+            samples.extend({**row, "source":ref["name"], "document":ref["id"]} for row in rows[:6])
+    for row in samples:
+        if row.get("document"):
+            row["url"] = reverse("kb:document_html", args=[row["document"]])
+    return {"definition":spec, "grid":preview_grid(spec, samples), "examples":samples}
+
+
+@retry_on_db_lock()
+@transaction.atomic
+def apply_sheet(tracker, existing, data, spec, selected, docs):
+    auto = data.get("auto", True)
+    if type(auto) is not bool or type(data.get("all_files", False)) is not bool:
+        raise ValueError("文件范围无效。")
+    tracker = KbTracker.objects.select_for_update().get(pk=tracker.pk, enabled=True)
+    spec = definition(spec, visible_fields(tracker.kb, tracker))
+    changed = False
+    if existing:
+        sheet = TrackerSheet.objects.select_for_update().get(tracker=tracker, pk=existing.pk)
+        if sheet.revision != data.get("revision"):
+            return JsonResponse({"error":"表格已被修改，请重新打开设计。"}, status=409)
+        old = sheet.definition
+        if spec["source"] != old["source"]:
+            raise ValueError("请为不同的数据来源新建设计。")
+        for_extraction = lambda s: (s["grain"], sorted((f["label"], f["type"], f["hint"], f["column"]) for f in s["fields"]))
+        changed = for_extraction(old) != for_extraction(spec)
+        sheet.definition, sheet.auto_include = spec, auto
+        sheet.revision += 1
+        sheet.save(update_fields=["definition", "auto_include", "revision"])
+    else:
+        sheet = TrackerSheet.objects.create(tracker=tracker, definition=spec, auto_include=auto)
+    if spec["source"] == "documents":
+        current = docs if data.get("all_files") else docs.filter(pk__in=[d.pk for d in selected])
+        if not existing and not current.exists():
+            raise ValueError("请至少选择一份已完成入库的参考文件。")
+        if changed:
+            sheet.sources.update(status="pending", error="", updated_at=timezone.now())
+        elif existing:
+            # Running extractions fenced by the old revision must get another turn.
+            sheet.sources.filter(status="running").update(status="pending", updated_at=timezone.now())
+        ids = current.order_by().values_list("pk", flat=True).iterator(chunk_size=400)
+        while batch := list(islice(ids, 400)):
+            TrackerSheetSource.objects.bulk_create([TrackerSheetSource(sheet=sheet, document_id=pk) for pk in batch],
+                                                  batch_size=400, ignore_conflicts=True)
+        if selected:
+            reference_ids = [d.pk for d in selected]
+            sheet.sources.filter(document__in=docs, is_reference=True).exclude(document_id__in=reference_ids).update(is_reference=False)
+            sheet.sources.filter(document_id__in=reference_ids).update(is_reference=True)
+        from .ingestion import start
+        transaction.on_commit(start, robust=True)
+    return JsonResponse({"sheet":sheet_info(sheet)})
+
+
+@user_passes_test(access.can_use_kbs)
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def sheets(request, slug):
+    tracker = get_object_or_404(KbTracker.objects.select_related("kb__parent"), kb__slug=slug, enabled=True)
+    kb, user = tracker.kb, request.user
+    if not access.kb_accessible(user, kb):
+        raise Http404
+    can_manage = access.can_manage_kb(user, kb)
+    docs = permitted_docs(_scope_docs(kb, user))
+    fields = visible_fields(kb, tracker)
+    try:
+        if request.method == "POST" and not can_manage:
+            return JsonResponse({"error":"需要知识库管理权限才能修改表格。"}, status=403)
+        data = json.loads(request.body) if request.method == "POST" else request.GET
+        if not isinstance(data, dict):
+            raise ValueError("请求参数无效。")
+        action = data.get("action", "list")
+        sheet = None
+        if data.get("sheet"):
+            sheet = get_object_or_404(TrackerSheet.objects.select_related("tracker__kb__parent"),
+                                      tracker=tracker, pk=int(data["sheet"]))
+            if not can_read_definition(sheet):
+                raise Http404
+        if request.method == "GET":
+            if action == "list":
+                return JsonResponse({"sheets":[sheet_info(s) for s in available_sheets(tracker)],
+                                     "fields":fields, "can_manage":can_manage})
+            if action == "files" and can_manage:
+                matched = docs.filter(original_name__icontains=data.get("q", "")[:200]).order_by("-created_at", "pk")
+                page = Paginator(matched.values("id", "original_name"), 25).get_page(data.get("page"))
+                selected = (docs.filter(designed_sources__sheet=sheet, designed_sources__is_reference=True).order_by("created_at", "pk")
+                            .values("id", "original_name")[:MAX_REFERENCES]) if sheet else []
+                return JsonResponse({"files": list(page.object_list), "selected":list(selected),
+                                     "page":page.number,"pages":page.paginator.num_pages})
+            if action == "data" and sheet:
+                library_scope = KnowledgeBase.objects.filter(access.visible_q(user))
+                record_scope = None
+                if sheet.definition["source"] == "records":
+                    records = _editable_tracker_rows(tracker, kb, user)
+                    if data.get("feed"):
+                        records = records.filter(feed_id=data["feed"])
+                    record_scope = Q(pk__in=records.order_by().values("pk"))
+                query = TrackerQuery(lambda lib: access.kb_accessible(user, lib),
+                                     row_scope=record_scope, source_libraries=library_scope)
+                grid = live_grid(sheet, query, data)
+                jobs = sheet.sources.filter(document__in=docs)
+                counts = dict(jobs.order_by().values("status").annotate(n=Count("pk")).values_list("status","n"))
+                failed = list(jobs.filter(status="failed").values_list("document__original_name", "error")[:5]) if can_manage else []
+                return JsonResponse({"grid":grid,"counts":counts,"failed":failed})
+        elif action == "remove" and sheet:
+            removed, _ = TrackerSheet.objects.filter(pk=sheet.pk, revision=data.get("revision")).delete()
+            if not removed:
+                return JsonResponse({"error":"表格已被修改，请重新打开设计。"}, status=409)
+            return JsonResponse({"ok":True})
+        elif action == "retry" and sheet:
+            sheet.sources.filter(status="failed", document__in=docs).update(status="pending", error="", updated_at=timezone.now())
+            from .ingestion import start
+            transaction.on_commit(start, robust=True)
+            return JsonResponse({"ok":True})
+        elif action in ("suggest", "preview", "apply"):
+            selected = sources(data, docs)
+            if action == "apply":
+                spec = definition(data.get("definition"), fields)
+                return apply_sheet(tracker, sheet, data, spec, selected, docs)
+            source = data.get("source")
+            refs, rows = sample_data(source, selected, tracker, user, fields)
+            if action == "preview":
+                spec = definition(data.get("definition"), fields)
+                if spec["source"] != source:
+                    raise ValueError("参考来源与表格不一致。")
+                return JsonResponse(sample_response(spec, refs, rows))
+            instruction = text(data.get("instruction",""), 1500, required=False)
+            current = definition(data["current"], fields) if data.get("current") else None
+            try:
+                spec, samples = suggest(source, refs, fields, instruction, current)
+                return JsonResponse(sample_response(spec, refs, rows, samples))
+            except ValueError as exc:
+                correction = instruction + "\n请修正上次输出的格式或引文错误：" + str(exc)[:240]
+                spec, samples = suggest(source, refs, fields, correction, current)
+                return JsonResponse(sample_response(spec, refs, rows, samples))
+        raise ValueError("未知操作。")
+    except (ValueError, TypeError, OverflowError) as exc:
+        return JsonResponse({"error":str(exc)[:300]}, status=400)
+    except Http404:
+        raise
+    except Exception:
+        logging.getLogger(__name__).exception("Designed tracksheet request failed")
+        return JsonResponse({"error":"处理失败，请稍后重试。"}, status=503)

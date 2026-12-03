@@ -45,7 +45,6 @@
   byId('openKbCreate').addEventListener('click', () => {
     form.reset();
     lastPurpose = '';
-    byId('kbRecordFields').value = ['记录编号', '记录日期', '主题'].map(t).join(', ');
     window.KBAccessFields?.sync(form);
     dialog.showModal();
     showSetup(false);

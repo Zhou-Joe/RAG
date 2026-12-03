@@ -70,6 +70,8 @@ def _recover_logged():
         from .descriptions import recover_descriptions
         recovered = recover_interrupted()
         recover_descriptions()
+        from .models import TrackerSheetSource
+        TrackerSheetSource.objects.filter(status="running").update(status="pending", updated_at=timezone.now())
         if recovered:
             logger.warning("服务重启，%d 份处理中的文档退回队列继续", recovered)
         resume_ready_items()
@@ -147,15 +149,20 @@ def _loop(stop=None):
         close_old_connections()
         _recover_logged()
         from .descriptions import drain_descriptions
+        from .tracker_sheet_ingestion import drain as drain_sheets
         with (ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-index") as executor,
-              ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-descriptions") as descriptions):
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-descriptions") as descriptions,
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix="tracker-sheets") as sheets):
             index_lane = _IndexLane(executor)
             background = None
+            sheet_work = None
             while stop is None or not stop.is_set():
                 try:
                     close_old_connections()
                     if background is None or background.done():
                         background = descriptions.submit(drain_descriptions)
+                    if sheet_work is None or sheet_work.done():
+                        sheet_work = sheets.submit(drain_sheets)
                     if run_next(index_lane):
                         continue
                 except Exception:

@@ -359,7 +359,7 @@ def manage_list(request):
                     if kb_new.purpose == KnowledgeBase.Purpose.SHAREPOINT:
                         from .sharepoint_views import configure
                         configure(kb_new, request.POST)
-                    if fields or kb_new.table_query:
+                    if fields or kb_new.table_query or kb_new.purpose == KnowledgeBase.Purpose.RECORDS:
                         new_tracker = KbTracker.objects.create(kb=kb_new, enabled=True, fields=fields, schema_version=1 if fields else 0)
                 slug = kb_new.slug
                 ok, msg = True, "知识库已创建。"

@@ -8,15 +8,13 @@
       <button type="button" data-mode="records" aria-pressed="true">记录明细</button>
       <button type="button" data-mode="matrix" aria-pressed="false">按项目看日期</button>
     </div>
-    <button type="button" class="btn sm outline" data-edit aria-expanded="false" aria-controls="tlSettings">调整布局</button>
+    <button type="button" class="btn sm outline" data-edit aria-expanded="false" aria-controls="tlSettings">日期视图设置</button>
   </div>
   <div id="tlSettings" class="tl-settings" hidden>
     <label>项目列<select data-object></select></label>
     <label>日期来源<select data-date></select></label>
     <fieldset><legend>每个日期下的字段</legend><div data-metrics></div></fieldset>
-    <label>给 EnGenie 的要求（可选）<input data-instruction maxlength="1000"></label>
-    <div class="tl-actions"><button type="button" class="btn outline" data-ai>让 EnGenie 推荐布局</button>
-      <button type="button" class="btn primary" data-apply>应用布局</button></div>
+    <div class="tl-actions"><button type="button" class="btn primary" data-apply>应用布局</button></div>
   </div>
   <p data-error role="alert" hidden></p><p data-status role="status" hidden></p>
   <div data-matrix hidden>
@@ -33,4 +31,4 @@
     <div class="tl-pages"><span data-pages aria-live="polite"></span><button type="button" class="btn sm outline" data-back>上一页</button><button type="button" class="btn sm outline" data-more>下一页</button></div>
   </div>
 </section>
-<script defer src="{% static 'js/tracker_layout.js' %}?v=1"></script>
+<script defer src="{% static 'js/tracker_layout.js' %}?v=2"></script>

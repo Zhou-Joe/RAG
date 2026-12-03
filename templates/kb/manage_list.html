@@ -46,10 +46,9 @@
         <input id="kbCreateName" name="name" required maxlength="80" autocomplete="off"></div>
       <fieldset data-purposes="sharepoint" hidden disabled>{% include "kb/_sharepoint_fields.html" with provider=request.GET.provider %}</fieldset>
       <fieldset data-purposes="records" class="field">
-        <label for="kbRecordFields">每条记录需要登记哪些字段？</label>
-        <textarea id="kbRecordFields" name="record_fields" rows="2" required aria-describedby="kbFieldHelp"></textarea>
-        <small id="kbFieldHelp">用逗号或换行分隔字段名。材料入库后自动提取这些字段。</small>
-        <label><input type="checkbox" name="suggest_layout" value="1"> 让 EnGenie 根据字段推荐首次布局</label>
+        <label for="kbRecordFields">已有登记字段（可选）</label>
+        <textarea id="kbRecordFields" name="record_fields" rows="2" aria-describedby="kbFieldHelp"></textarea>
+        <small id="kbFieldHelp">可以先留空。上传材料后，在追踪表选择「设计追踪表」，让 EnGenie 参考原文件建表。</small>
       </fieldset>
       <div class="field"><label for="kbCreateDesc">描述（可选）</label>
         <input id="kbCreateDesc" name="description" maxlength="200" aria-describedby="kbDescHelp">
@@ -240,5 +239,5 @@ document.addEventListener('click', async (event) => {
 });
 </script>
 <script defer src="{% static 'js/sharepoint.js' %}?v=5"></script>
-<script src="{% static 'js/kb_create.js' %}?v=20261202"></script>
+<script src="{% static 'js/kb_create.js' %}?v=20261202-design"></script>
 {% endblock %}

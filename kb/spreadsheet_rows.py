@@ -308,6 +308,8 @@ def import_spreadsheet_document(document):
         from .descriptions import enqueue_import
         from .sharepoint_sync import publish
         publish(current)
+        from .tracker_sheet_ingestion import document_ready
+        document_ready(current)
         enqueue_import(current)
         if current.tracker_item_id:
             from .tracker import run_extraction_async

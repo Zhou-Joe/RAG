@@ -7,7 +7,7 @@ from .models import KnowledgeBase
 Purpose = KnowledgeBase.Purpose
 PURPOSE_HINTS = {
     Purpose.DOCUMENTS: "从手册、规范和说明书中查找答案与出处。",
-    Purpose.RECORDS: "每条记录可关联一份或多份文件，按你设置的字段登记。",
+    Purpose.RECORDS: "从一份或多份原文件设计追踪表，按明细、分组或交叉表查询。",
     Purpose.SHEETS: "将工作表逐行导入追踪表，按字段筛选、计数和汇总。",
     Purpose.GALLERY: "按画面搜索照片和 PDF 图册，照片按整图、图册按整页索引。",
     Purpose.SHAREPOINT: "通过 Power Automate 定时同步 SharePoint 或企业 OneDrive 文件夹。",
@@ -24,8 +24,8 @@ def library_settings(post):
     if purpose == Purpose.RECORDS:
         labels = [s.strip() for s in re.split(r"[,，\r\n]+", post.get("record_fields", "")) if s.strip()]
         labels = list(dict.fromkeys(labels))
-        if not labels or any(len(s) > 40 or "<" in s or ">" in s for s in labels):
-            raise ValueError("请至少填写一个追踪字段，每个字段名最多 40 个字符，不含尖括号。")
+        if (not labels and post.get("record_fields", "").strip()) or any(len(s) > 40 or "<" in s or ">" in s for s in labels):
+            raise ValueError("每个字段名最多 40 个字符，不含尖括号。")
         fields = [{"label": label} for label in labels]
     return {
         "purpose": purpose,

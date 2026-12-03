@@ -36,7 +36,7 @@
   function setBusy(value) {
     busy = value;
     root.setAttribute('aria-busy', String(value));
-    [...modes, el('[data-ai]'), el('[data-apply]'), el('[data-edit]')].forEach(button => {button.disabled = value;});
+    [...modes, el('[data-apply]'), el('[data-edit]')].forEach(button => {button.disabled = value;});
   }
   function openSettings(open) {
     settings.hidden = !open;
@@ -170,15 +170,6 @@
   date.addEventListener('change', () => {fillMetrics(checked()); draftMode = 'matrix';});
   metrics.addEventListener('change', () => {draftMode = 'matrix';});
   el('[data-apply]').addEventListener('click', () => save({mode:draftMode, object:obj.value, date:date.value, metrics:checked()}));
-  el('[data-ai]').addEventListener('click', async () => {
-    if (busy) return;
-    setBusy(true); message(error); message(status, 'EnGenie 正在推荐布局…');
-    try {
-      const data = await request(root.dataset.url, {action:'suggest', instruction:el('[data-instruction]').value});
-      draft(data.layout); message(status, data.layout.mode === 'matrix' ? '建议按项目看日期，点击应用布局保存。' : '建议使用记录明细，点击应用布局保存。');
-    } catch (err) {message(status); message(error,err.message);}
-    finally {setBusy(false);}
-  });
   for (const control of [start,span]) control.addEventListener('change', () => {page = 1; load();});
   el('[data-find]').addEventListener('input', () => {clearTimeout(findTimer); findTimer = setTimeout(() => {page=1;load();},200);});
   for (const [key,prop] of [['prev','previous'],['next','following']]) {
