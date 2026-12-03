@@ -19,6 +19,8 @@ const multiple = !app.requestSingleInstanceLock();
 if (multiple) app.quit();
 let dock, chat, service, queue, stateFile, account, saved, anchor, drag, issue = '', pane = 'idle', choice = [];
 let tickTimer, shuttingDown = false, working = false, lastAuth = 0, bubbleTimer, retryDelay = 2000;
+let signingOut = false;
+const signedOut = () => !!saved?.signedOutSites?.[service?.base];
 let left = false, below = false, minimizedBatch = false;
 const extras = new Set();
 const trackedBatches = new Set();
@@ -34,7 +36,7 @@ function visibleJobs() {
   return queue.jobs.filter(j => j.state === 'draft' || (account && j.base === service.base && j.user === account.user));
 }
 function state() {
-  return {pane, language:saved.language, issue:translatedDetail(issue), left, below, base:service?.base || '', user:account?.username, needsSignIn:account === null, libraries:account?.libraries || [], choice, trackedBatches:[...trackedBatches],
+  return {pane, signingOut, signedOut:signedOut(), language:saved.language, issue:translatedDetail(issue), left, below, base:service?.base || '', user:account?.username, needsSignIn:account === null, libraries:account?.libraries || [], choice, trackedBatches:[...trackedBatches],
     unseenReports:reportMonitor?.unseen || 0,
     version:app.getVersion(), update:{stage:updateStage,latest:release?.version,target:release?.target,percent:updatePercent},
     jobs:visibleJobs().map(({id,name,size,state,percent,detail,library,batch,members}) => ({id,name,size,state,percent,detail:translatedDetail(detail,state === 'failed'),library,batch,sources:members?.map(file => file.name)}))};
@@ -112,7 +114,7 @@ function connect(base) {
   const remote = session.fromPartition('persist:engenie-' + identity);
   remote.setPermissionRequestHandler((_web, _permission, answer) => answer(false));
   // An unverified session is undefined. A confirmed signed-out session is null.
-  service = new Server(base,remote); account = undefined; lastAuth = 0; issue = '';
+  service = new Server(base,remote); account = signedOut() ? null : undefined; lastAuth = 0; issue = '';
   saved.reportPositions ||= {};
   saved.reportPositions[identity] ||= {};
   reportMonitor = new ReportMonitor(service,saved.reportPositions[identity],save,reportArrived,previous => {
@@ -135,7 +137,7 @@ function scheduleReports(delay = 30000) {
 }
 async function checkReports() {
   const monitor = reportMonitor;
-  if (!monitor) return;
+  if (!monitor || signingOut || signedOut()) return;
   if (monitor.busy) { monitor.rerun = true; return; }
   monitor.busy = true;
   let delay = 30000;
@@ -150,6 +152,8 @@ async function checkReports() {
   }
 }
 function openInbox(id) {
+  if (signingOut) return;
+  if (signedOut()) return openChat();
   if (!service) { show('settings'); return; }
   const url = new URL('kb/desktop/reports/' + (Number.isSafeInteger(id) ? id + '/' : ''),service.base).href;
   if (inboxWindow && !inboxWindow.isDestroyed()) {
@@ -187,11 +191,15 @@ function reportArrived(items, user) {
   notice.on('close',() => { if (toast === notice) toast = null; });
   notice.show();
 }
-async function identify({keepNotice = false} = {}) {
+async function identify({keepNotice = false, login = false} = {}) {
   const current = service;
   const data = await current.libraries();
-  if (current !== service) throw Error('服务已切换，请重新选库。');
+  if (current !== service || signingOut || (signedOut() && !login)) throw Error('服务已切换，请重新选库。');
   if (!Array.isArray(data.libraries) || !data.user || !data.csrf) throw Error('服务地址没有返回 EnGenie 知识库列表。');
+  saved.lastUsers ||= {};
+  if (saved.lastUsers[current.base] !== data.user) { saved.lastUsers[current.base] = data.user; save(); }
+  queue.restoreDrafts(current.base,data.user);
+  if (login && signedOut()) { delete saved.signedOutSites[current.base]; save(); scheduleReports(150); }
   account = data; lastAuth = Date.now();
   if (!keepNotice) issue = '';
   notify();
@@ -205,7 +213,7 @@ function report(err) {
 }
 function schedule(ms = 150) { clearTimeout(tickTimer); tickTimer = setTimeout(tick, ms); }
 async function tick() {
-  if (working || !service) return;
+  if (working || !service || signingOut || signedOut()) return;
   working = true;
   let delay = 2200;
   try {
@@ -245,7 +253,7 @@ function remoteWindow(title, url, isChat = false) {
       }
       if (!address.startsWith(current.base + 'kb/')) return;
       scheduleReports(150);
-      identify().then(() => schedule()).catch(report);
+      identify({login:true}).then(() => schedule()).catch(report);
     });
     win.on('closed', () => { chat = null; });
   } else { extras.add(win); win.on('closed', () => extras.delete(win)); }
@@ -253,6 +261,7 @@ function remoteWindow(title, url, isChat = false) {
   return win;
 }
 function openChat() {
+  if (signingOut) return;
   if (!service) { show('settings'); return; }
   if (pane === 'actions') show('idle');
   if (chat && !chat.isDestroyed()) {
@@ -263,6 +272,8 @@ function openChat() {
   chat = remoteWindow(t('EnGenie · 聊天'),new URL('kb/ask/?embed=1',service.base).href,true);
 }
 function openHome() {
+  if (signingOut) return;
+  if (signedOut()) return openChat();
   if (!service) { show('settings'); return; }
   if (pane === 'actions') show('idle');
   if (homeWindow && !homeWindow.isDestroyed()) {
@@ -337,9 +348,32 @@ async function stage(paths) {
   issue = skipped.length ? '仅支持文件，已跳过：' + skipped.join('、') : '';
   await openUploads({keepNotice:skipped.length > 0});
 }
+async function signOut() {
+  if (!service || signingOut) return;
+  signingOut = true;
+  const current = service;
+  try {
+    queue.parkDrafts(current.base,account?.user || reportMonitor.user || saved.lastUsers?.[current.base]);
+    clearTimeout(tickTimer); clearTimeout(reportTimer); reportMonitor.stop();
+    chat?.destroy(); for (const win of [...extras]) win.destroy();
+    updateAbort?.abort(); account = null; choice = []; trackedBatches.clear(); minimizedBatch = false;
+    show('settings');
+    const confirmed = await current.signOut().catch(() => false);
+    await current.session.closeAllConnections();
+    await current.session.clearAuthCache();
+    await current.session.clearStorageData();
+    await current.session.clearCache();
+    await current.session.cookies.flushStore();
+    saved.signedOutSites ||= {}; saved.signedOutSites[current.base] = true; save();
+    connect(current.base); writeLanguageCookie(service);
+    issue = confirmed ? '' : '已退出本机，站点未确认退出。';
+  } finally { signingOut = false; notify(); }
+}
 async function action(name, data) {
+  if (signingOut && name !== 'state') return;
   switch (name) {
     case 'state': return state();
+    case 'signOut': return signOut();
     case 'fitPicker':
       if (pane === 'choose' && Number.isFinite(data)) {
         const height = Math.min(640,Math.max(310,Math.ceil(data)));
@@ -378,6 +412,7 @@ async function action(name, data) {
       break;
     }
     case 'choose':
+      if (signedOut()) return openChat();
       if (!service) { show('settings'); break; }
       choice = queue.jobs.filter(j => j.state === 'draft').map(j => j.id);
       if (!choice.length) break;
@@ -470,7 +505,7 @@ async function start() {
   screen.on('display-metrics-changed',layout);
   screen.on('display-removed',layout);
   for (const j of queue.jobs) if (j.base === service?.base && activeStates.has(j.state)) trackedBatches.add(j.batch);
-  if (trackedBatches.size) show('bubble');
+  if (trackedBatches.size && !signedOut()) show('bubble');
   schedule();
 }
 if (!multiple) {

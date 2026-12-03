@@ -19,6 +19,7 @@ TARGETS = {
     "darwin-x64": "Mac · Intel",
     "win32-arm64": "Windows ARM64",
 }
+ACTIVE_TARGETS = ("win32-x64", "darwin-arm64")
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")
 
 
@@ -52,7 +53,7 @@ def _package(directory, target):
         return None
 
 
-def available_packages(targets=TARGETS):
+def available_packages(targets=ACTIVE_TARGETS):
     root = Path(settings.DESKTOP_RELEASE_DIR)
     try:
         versions = sorted((p for p in root.iterdir() if VERSION.fullmatch(p.name)),
@@ -74,7 +75,7 @@ def available_packages(targets=TARGETS):
 def latest(request, target):
     if target not in TARGETS:
         raise Http404
-    releases = available_packages([target])
+    releases = available_packages([target]) if target in ACTIVE_TARGETS else []
     return JsonResponse({"release": releases[0] if releases else None})
 
 

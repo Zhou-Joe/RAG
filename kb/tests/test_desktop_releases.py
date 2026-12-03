@@ -36,7 +36,10 @@ class DesktopReleaseTests(TestCase):
             url = reverse("desktop_release_download",args=[version,target])
             self.assertContains(self.client.get(reverse("home")),url)
             self.assertEqual(release["url"],url)
-        self.assertIsNone(self.client.get(reverse("desktop_release_latest",args=["win32-arm64"])).json()["release"])
+        for retired in ("win32-arm64", "darwin-x64"):
+            self.publish("2.0.0", retired)
+            self.assertNotContains(self.client.get(reverse("home")), retired)
+            self.assertIsNone(self.client.get(reverse("desktop_release_latest", args=[retired])).json()["release"])
         self.assertEqual(self.client.get(reverse("desktop_release_latest",args=["other"])).status_code,404)
         for version in ["1.11.0","1.12.0","unknown",".."]:
             self.assertEqual(self.client.get(reverse("desktop_release_download",args=[version,"win32-x64"])).status_code,404)
@@ -52,32 +55,31 @@ class DesktopReleaseTests(TestCase):
         self.assertIn("EnGenie-2.0.0-win32-x64.zip",head.headers["Content-Disposition"])
 
     def test_windows_home_offers_installer_and_legacy_updater_still_downloads_zip(self):
-        for target in ("win32-x64", "win32-arm64"):
-            with self.subTest(target=target):
-                archive = self.publish("1.7.0", target, b"zip for installed clients")
-                manifest = archive.with_suffix(".json")
-                data = json.loads(manifest.read_text())
-                binary = b"MZ test executable"
-                exe = archive.with_suffix(".exe")
-                exe.write_bytes(binary)
-                digest = hashlib.sha256(binary).hexdigest()
-                data["installer"] = {"size": len(binary), "sha256": digest}
-                manifest.write_text(json.dumps(data))
-                latest = reverse("desktop_release_latest", args=[target])
-                release = self.client.get(latest).json()["release"]
-                link = release["installer"]["url"]
-                self.assertContains(self.client.get(reverse("home")), f'href="{link}"')
-                self.assertEqual(b"".join(self.client.get(release["url"]).streaming_content), archive.read_bytes())
-                self.assertEqual(b"".join(self.client.get(link).streaming_content), binary)
-                head = self.client.head(link)
-                self.assertEqual(head.headers["Content-Type"], "application/octet-stream")
-                self.assertEqual(head.headers["ETag"], f'"{digest}"')
-                self.assertEqual(head.headers["Content-Length"], str(len(binary)))
-                self.assertIn(f"EnGenie-1.7.0-{target}.exe", head.headers["Content-Disposition"])
-                exe.write_bytes(b"incomplete")
-                self.assertNotIn("installer", self.client.get(latest).json()["release"])
-                self.assertEqual(self.client.get(link).status_code, 404)
-                self.assertContains(self.client.get(reverse("home")), f'href="{release["url"]}"')
+        target = "win32-x64"
+        archive = self.publish("1.7.0", target, b"zip for installed clients")
+        manifest = archive.with_suffix(".json")
+        data = json.loads(manifest.read_text())
+        binary = b"MZ test executable"
+        exe = archive.with_suffix(".exe")
+        exe.write_bytes(binary)
+        digest = hashlib.sha256(binary).hexdigest()
+        data["installer"] = {"size": len(binary), "sha256": digest}
+        manifest.write_text(json.dumps(data))
+        latest = reverse("desktop_release_latest", args=[target])
+        release = self.client.get(latest).json()["release"]
+        link = release["installer"]["url"]
+        self.assertContains(self.client.get(reverse("home")), f'href="{link}"')
+        self.assertEqual(b"".join(self.client.get(release["url"]).streaming_content), archive.read_bytes())
+        self.assertEqual(b"".join(self.client.get(link).streaming_content), binary)
+        head = self.client.head(link)
+        self.assertEqual(head.headers["Content-Type"], "application/octet-stream")
+        self.assertEqual(head.headers["ETag"], f'"{digest}"')
+        self.assertEqual(head.headers["Content-Length"], str(len(binary)))
+        self.assertIn(f"EnGenie-1.7.0-{target}.exe", head.headers["Content-Disposition"])
+        exe.write_bytes(b"incomplete")
+        self.assertNotIn("installer", self.client.get(latest).json()["release"])
+        self.assertEqual(self.client.get(link).status_code, 404)
+        self.assertContains(self.client.get(reverse("home")), f'href="{release["url"]}"')
 
     async def test_asgi_streams_large_files_without_buffering_them(self):
         content = b"x"*1200000

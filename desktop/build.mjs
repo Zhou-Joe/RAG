@@ -12,7 +12,7 @@ import {buildWindowsHost, windowsInstaller, wrapInstaller} from './build-windows
 const root = path.dirname(fileURLToPath(import.meta.url));
 const signed = process.argv.includes('--signed');
 const targets = process.argv.slice(2).filter(arg => arg !== '--signed');
-if (!targets.length) targets.push(process.platform + '-' + process.arch);
+if (!targets.length) targets.push(process.platform === 'darwin' ? 'darwin-arm64' : process.platform + '-x64');
 const meta = JSON.parse(await readFile(path.join(root,'package.json'),'utf8'));
 
 async function fingerprint(file) {
@@ -21,7 +21,7 @@ async function fingerprint(file) {
   return {size:(await stat(file)).size,sha256:hash.digest('hex')};
 }
 for (const target of targets) {
-  if (!['darwin-arm64','darwin-x64','win32-x64','win32-arm64'].includes(target)) throw Error('Unsupported target: ' + target);
+  if (!['darwin-arm64','win32-x64'].includes(target)) throw Error('Unsupported target: ' + target);
   if (!signed) continue;
   if (target.startsWith('darwin') && (process.platform !== 'darwin' ||
       !process.env.ENGENIE_MAC_IDENTITY || !process.env.ENGENIE_NOTARY_PROFILE))

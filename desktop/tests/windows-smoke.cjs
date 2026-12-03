@@ -93,6 +93,20 @@ module.exports = async function windowsSmoke(cfg,driver,dropFile) {
     await dock.evaluate(() => window.companion.command('checkUpdate'));
     const status = await dock.evaluate(() => window.companion.command('state'));
     assert.equal(status.update.format,'exe'); assert.equal(status.update.stage,'available');
+    await dock.locator('#signOut').click();
+    await dock.waitForFunction(async () => (await window.companion.command('state')).signedOut);
+    await close(); await launch();
+    const signedOut = await dock.evaluate(() => window.companion.command('state'));
+    assert.equal(signedOut.signedOut,true); assert.equal(signedOut.jobs.length,0);
+    await dock.evaluate(() => window.companion.command('chat'));
+    const newRemote = await attach(chromium,profile,siteId,child); browsers.push(newRemote);
+    const login = await pageWith(newRemote,url => url.includes('/accounts/login'));
+    await login.locator('input[name=username]').fill('desk-peer');
+    await login.locator('input[name=password]').fill(cfg.pw);
+    await login.locator('[type=submit]').first().click();
+    await dock.waitForFunction(async () => (await window.companion.command('state')).user === 'desk-peer');
+    const peer = await dock.evaluate(() => window.companion.command('state'));
+    assert.equal(peer.jobs.length,0); assert.equal(peer.unseenReports,0);
     console.log('Windows WebView2 verified sign-in, two real file drops across restart, uploads, report delivery, home and the installer update manifest');
   } finally { await close(); }
 };

@@ -19,6 +19,7 @@ function start(profile = null) {
         case 'start': return {profile:stored,version:'1.7.0',target:'win32-x64'};
         case 'save': stored = JSON.parse(data.json); break;
         case 'connect': return {session:'connected',identity:'website'};
+        case 'signOut': return true;
         case 'drop': return {files,skipped:[]};
         case 'json': return data.route.startsWith('desktop/releases/') ? {release} : identity;
         case 'progress': return {uploads:{}};
@@ -79,4 +80,27 @@ test('WebView2 honors stored account ownership, report cursors and prefers a ver
   await client.app.command('downloadUpdate');
   assert.equal((await client.state()).update.stage,'saved');
   assert.equal(client.actions.find(a => a.method === 'download').data.release.installer.size,80);
+});
+
+test('WebView2 sign-out survives restart and resumes drafts only for the original account', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const client = start({base,jobs:[]});
+  await client.state(); await client.app.drop([pdf]); await client.app.command('choose');
+  await client.app.command('signOut');
+  assert.equal((await client.state()).signedOut,true);
+  const restarted = start(client.profile());
+  const signedOut = await restarted.state();
+  assert.equal(signedOut.signedOut,true); assert.deepEqual(signedOut.jobs,[]);
+  t.mock.timers.tick(30000); await new Promise(setImmediate);
+  assert.ok(!restarted.actions.some(a => ['reports','post','json'].includes(a.method)));
+  restarted.account({...user,user:'8',username:'peer'});
+  await restarted.app.command('chat');
+  await restarted.event('siteLoaded',{session:'connected',login:false});
+  const peer = await restarted.state();
+  assert.equal(peer.user,'peer'); assert.equal(peer.signedOut,false); assert.deepEqual(peer.jobs,[]);
+  await restarted.app.command('signOut');
+  restarted.account(user);
+  await restarted.app.command('chat');
+  await restarted.event('siteLoaded',{session:'connected',login:false});
+  assert.equal((await restarted.state()).jobs[0].name,pdf.name);
 });

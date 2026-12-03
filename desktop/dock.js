@@ -43,7 +43,7 @@ bind('checkUpdate','checkUpdate');
 $('updateAction').onclick = () => invoke(current.update.stage === 'saved' ? 'revealUpdate' :
   current.update.stage === 'downloading' ? 'cancelUpdate' : 'downloadUpdate');
 bind('pick','pick'); bind('back','panel','uploads'); bind('uploadLogin','chat');
-bind('resumeLogin','chat'); bind('login','chat'); bind('signIn','chat'); bind('save','server',() => $('address').value.trim());
+bind('resumeLogin','chat'); bind('login','chat'); bind('signIn','chat'); bind('signOut','signOut'); bind('save','server',() => $('address').value.trim());
 $('details').onclick = async () => {
   await invoke('panel','uploads');
   if (current?.pane === 'uploads' && !$('progressGroup').hidden) {
@@ -378,7 +378,10 @@ function render(s) {
   for (const [id,pane] of [['uploads','uploads'],['chooseView','choose'],['settings','settings'],['bubble','bubble']]) $(id).hidden = s.pane !== pane;
   warn(s.issue);
   if (s.pane === 'uploads') showUploads(s,drafts,jobs,previous);
-  $('signIn').disabled = !s.base;
+  $('signIn').disabled = !s.base || s.signingOut;
+  $('signIn').textContent = t(s.signedOut ? '登录其他账号' : '打开登录 / 聊天');
+  $('signOut').hidden = !s.base || s.signedOut;
+  $('signOut').disabled = !!s.signingOut;
   if (s.pane === 'settings') showUpdate(s);
   if (s.pane === 'settings' && previous?.pane !== 'settings') $('address').value = s.base;
   if (s.pane === 'choose') showLibraries(s,previous);

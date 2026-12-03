@@ -17,21 +17,7 @@ namespace EnGenie.Desktop
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, int flags);
         [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr order, int x, int y, int w, int h, uint flags);
-        [DllImport("kernel32.dll")] private static extern void GetNativeSystemInfo(out SystemInfo info);
-        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
-        [DllImport("kernel32.dll")] private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
-        [StructLayout(LayoutKind.Sequential)]
-        private struct SystemInfo { public ushort Architecture, Reserved; public uint PageSize; public IntPtr Min, Max, Mask; public uint Count, Type, Granularity; public ushort Level, Revision; }
-        internal static string Target {
-            get {
-                try {
-                    if (IsWow64Process2(GetCurrentProcess(), out _, out var machine))
-                        return machine == 0xAA64 ? "win32-arm64" : "win32-x64";
-                } catch (EntryPointNotFoundException) { }
-                GetNativeSystemInfo(out var info);
-                return info.Architecture == 12 ? "win32-arm64" : "win32-x64";
-            }
-        }
+        internal const string Target = "win32-x64";
 
         internal DockPosition(IntPtr handle, Action<string, object> emit)
         {

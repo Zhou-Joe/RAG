@@ -147,6 +147,25 @@ namespace EnGenie.Desktop
                 return page;
             } catch { if (views.ContainsKey(win)) win.Close(); throw; }
         }
+        internal async Task<bool> SignOut()
+        {
+            foreach (var window in views.Keys.ToArray()) window.Close();
+            bool confirmed = false;
+            try {
+                var cookies = await Cookies.GetCookiesAsync(Http.Endpoint("accounts/logout/").AbsoluteUri);
+                confirmed = await Http.SignOut(cookies.FirstOrDefault(c => c.Name == "csrftoken")?.Value);
+            }
+            catch (CookieException) { }
+            catch (System.Net.Http.HttpRequestException) { }
+            catch (OperationCanceledException) { }
+            finally {
+                lifetime.Cancel();
+                Cookies.DeleteAllCookies();
+                await controller.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllSite |
+                    CoreWebView2BrowsingDataKinds.DiskCache);
+            }
+            return confirmed;
+        }
         internal void CloseReports() { if (windows.TryGetValue("reports", out var window)) window.Close(); }
         public void Dispose()
         {

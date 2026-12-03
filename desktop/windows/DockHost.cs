@@ -174,6 +174,9 @@ namespace EnGenie.Desktop
             if (current == null || current.Id != data.Text("session")) throw new InvalidOperationException("服务已切换，请重新选库。");
             string user = data.Text("user") ?? "";
             switch (method) {
+                case "signOut":
+                    ClearNotice(); download?.Cancel(); downloaded = null;
+                    return await current.SignOut();
                 case "json":
                     string route = data.Text("route");
                     if (route != "kb/desktop/libraries/" && route != "desktop/releases/latest/" + DockPosition.Target + "/") throw new InvalidDataException();

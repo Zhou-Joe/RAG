@@ -34,11 +34,9 @@ export async function buildWindowsHost(out,version) {
     if (/^(EnGenie\.exe(?:\.config)?|Microsoft\.Web\.WebView2\.(Core|Wpf)\.dll|WebView2-(?:LICENSE|NOTICE)\.txt)$/.test(file))
       await copyFile(path.join(build,file),path.join(out,file));
   }
-  for (const arch of ['x86','x64','arm64']) {
-    const dir = path.join('runtimes','win-'+arch,'native');
-    await mkdir(path.join(out,dir),{recursive:true});
-    await copyFile(path.join(build,dir,'WebView2Loader.dll'),path.join(out,dir,'WebView2Loader.dll'));
-  }
+  const native = path.join('runtimes','win-x64','native');
+  await mkdir(path.join(out,native),{recursive:true});
+  await copyFile(path.join(build,native,'WebView2Loader.dll'),path.join(out,native,'WebView2Loader.dll'));
   await prepareWindowsUi(path.join(out,'ui'));
 }
 async function sign(file) {

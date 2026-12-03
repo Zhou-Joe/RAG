@@ -7,6 +7,7 @@
 - 在「设置」或右键菜单选择「检查更新」。桌面端会从当前站点获取与系统和芯片匹配的版本。点击「下载更新」并选择保存位置，校验完成后退出 App。Windows 运行下载的 EXE，macOS 解压并替换旧版。Windows 旧客户端仍会下载兼容 ZIP，解压后运行其中的 EnGenie-Setup.exe。
 - 定时报告和满足触发条件的提醒会投递给计划创建者。登录桌面 App 后可收到系统通知，从「投递收件箱」下载本次生成的 Excel 和 HTML 报告。文件保留 7 天，离线期间的投递会在重新连接时提醒。计划选用邮件或 Teams 时，桌面收件箱也会收到一份。
 - Windows 安装程序会在当前用户的开始菜单创建 EnGenie Desktop 快捷方式，运行中的应用也可从系统托盘打开。也可以在悬浮头像的快捷操作里查看新报告数量。
+- 在「设置」点击「退出登录」，再点击「登录其他账号」。退出后重启会保留退出状态，使用原账号登录可继续查看其上传任务和报告。尚未关联账号的待选文件需重新选择。
 - 在「设置 → 语言」选择 English 或简体中文，立即生效。桌面端会记住选择，已打开的登录页、聊天窗口和上传进度也会切换语言。
 - 将文件拖到头像上，或在「上传文件」中点击「添加文件」。待上传文件和上传进度在同一个面板，可继续追加或移除待传文件。
 - 点击「选择知识库」。如果多份文件属于同一条记录，选中已启用文档追踪表的知识库，勾选「将所选文件合为一条记录」，填写记录名称后点「确认上传」。记录会保留每份原文件。配置了追踪字段时，所有材料入库后会一起提取字段。分次拖入的文件也可以一起登记。一份 ZIP 默认按压缩包文件名登记为一条记录。
@@ -33,14 +34,14 @@ Windows 版使用系统的 Microsoft Edge WebView2 Evergreen Runtime 和 .NET Fr
 在 macOS 上可构建以下发行包：
 
 ```sh
-npm run build -- darwin-arm64 darwin-x64 win32-x64 win32-arm64
+npm run build -- darwin-arm64 win32-x64
 ```
 
-在 Windows 上运行 `npm run build -- win32-x64`，ARM64 使用 `win32-arm64`。默认产物位于 `desktop/release/<版本>/`。macOS 构建可用 ELECTRON_ZIP_DIR 指向已下载的官方 Electron ZIP。Windows 两个架构使用同一份托管程序，运行时会加载对应架构的 WebView2Loader。Mac 开发包使用本地 ad-hoc 签名，Windows 开发包未作发布者签名。
+在 Windows 上运行 `npm run build -- win32-x64`。默认产物位于 `desktop/release/<版本>/`。macOS 构建可用 ELECTRON_ZIP_DIR 指向已下载的官方 Electron ZIP。Mac 开发包使用本地 ad-hoc 签名，Windows 开发包未作发布者签名。
 
 ### 通过内网站点发布更新
 
-将 Windows 的 `EnGenie-<平台>.exe` 和同名 `.zip`、macOS 的 `.zip` 复制到站点的 `<发布根目录>/<版本>/`，最后复制各平台包含大小和 SHA-256 的同名 `.json`。例如 Windows x64 的三个文件可放在 `/data/desktop-releases/1.7.0/`。主页和客户端会自动读取每个平台最新的完整版本。
+将 Windows 的 `EnGenie-<平台>.exe` 和同名 `.zip`、macOS 的 `.zip` 复制到站点的 `<发布根目录>/<版本>/`，最后复制各平台包含大小和 SHA-256 的同名 `.json`。例如 Windows x64 的三个文件可放在 `/data/desktop-releases/1.7.1/`。主页和客户端会自动读取每个平台最新的完整版本。
 
 服务端发布根目录由 `ENGENIE_DESKTOP_RELEASE_DIR` 指定。设置了 `FOS_DATA_DIR` 的部署默认读取其下的 `desktop-releases/`，本地开发默认读取仓库的 `desktop/release/`。公司签名构建也使用这个发布流程。
 
@@ -48,4 +49,4 @@ npm run build -- darwin-arm64 darwin-x64 win32-x64 win32-arm64
 
 ### 公司签名发行
 
-在 macOS 的签名机器上设置 `ENGENIE_MAC_IDENTITY`（Developer ID Application 身份）和 `ENGENIE_NOTARY_PROFILE`（已配置的 notarytool 钥匙串配置名），运行 `npm run build -- --signed darwin-arm64 darwin-x64`。在 Windows 签名机器上设置 `ENGENIE_WINDOWS_CERT_SHA1`（系统证书库内发布者证书的指纹），运行 `npm run build -- --signed win32-x64`。签名发行包保存在 `release/signed/`。macOS 构建会公证并验证票据，Windows 构建会校验发布者签名。两个平台都由员工在首次启动时填写团队提供的网站地址。
+在 macOS 的签名机器上设置 `ENGENIE_MAC_IDENTITY`（Developer ID Application 身份）和 `ENGENIE_NOTARY_PROFILE`（已配置的 notarytool 钥匙串配置名），运行 `npm run build -- --signed darwin-arm64`。在 Windows 签名机器上设置 `ENGENIE_WINDOWS_CERT_SHA1`（系统证书库内发布者证书的指纹），运行 `npm run build -- --signed win32-x64`。签名发行包保存在 `release/signed/`。macOS 构建会公证并验证票据，Windows 构建会校验发布者签名。两个平台都由员工在首次启动时填写团队提供的网站地址。

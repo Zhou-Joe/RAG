@@ -60,6 +60,7 @@ namespace EnGenie.Desktop
             if (!string.IsNullOrEmpty(cookie)) request.Headers.TryAddWithoutValidation("Cookie", cookie);
             var reply = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             try {
+                token.ThrowIfCancellationRequested();
                 if (reply.Headers.TryGetValues("Set-Cookie", out var updates)) receiveCookies(request.RequestUri, updates);
                 return reply;
             } catch { reply.Dispose(); throw; }
@@ -85,6 +86,27 @@ namespace EnGenie.Desktop
             if (!response.IsSuccessStatusCode || result == null)
                 throw new ServiceFailure(code, result.Text("message") ?? "服务请求失败（" + code + "）。");
             return result;
+        }
+
+        internal async Task<bool> SignOut(string csrf)
+        {
+            if (string.IsNullOrEmpty(csrf)) return false;
+            using (var timer = CancellationTokenSource.CreateLinkedTokenSource(lifetime))
+            using (var request = new HttpRequestMessage(HttpMethod.Post, Endpoint("accounts/logout/"))) {
+                timer.CancelAfter(5000);
+                request.Content = new ByteArrayContent(new byte[0]);
+                request.Headers.Referrer = Base; request.Headers.Add("Origin", Base.GetLeftPart(UriPartial.Authority));
+                request.Headers.Add("X-CSRFToken", csrf);
+                using (var response = await Send(request, timer.Token)) {
+                    if ((int)response.StatusCode >= 400) return false;
+                    var door = Endpoint("_auth/logout");
+                    if (response.Headers.Location != null && new Uri(request.RequestUri, response.Headers.Location) == door) {
+                        using (var exit = new HttpRequestMessage(HttpMethod.Get, door))
+                        using (var result = await Send(exit, timer.Token)) return (int)result.StatusCode < 400;
+                    }
+                    return true;
+                }
+            }
         }
 
         internal async Task<Map> Get(string route, string user = null)

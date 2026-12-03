@@ -29,7 +29,7 @@ from kb.tests.test_ovisocr_ingestion import LocalTestEmbeddings
 call_command('migrate', verbosity=0)
 version = '9.9.9'
 (release_dir/version).mkdir(parents=True)
-for target in ('darwin-arm64','darwin-x64','win32-x64','win32-arm64'):
+for target in ('darwin-arm64','win32-x64'):
     release = release_dir / version / ('EnGenie-'+target+'.zip')
     with ZipFile(release,'w') as archive:
         archive.writestr('fixture.txt','Desktop update '+target)
@@ -49,7 +49,7 @@ for slug, title, purpose in [('manuals', '产品手册', 'documents'), ('records
     library = KnowledgeBase.objects.create(name=title, slug=slug, created_by=user, visibility='individual', purpose=purpose)
     if slug == 'records':
         KbTracker.objects.create(kb=library, enabled=True, fields=[{'label': 'Evidence'}])
-other = get_user_model().objects.create_user('desk-peer')
+other = get_user_model().objects.create_user('desk-peer', password=password)
 for i, name in enumerate(['设备运行日报','园区月度统计','能耗与水量','项目成本明细']):
     KnowledgeBase.objects.create(name=name,slug=f'sheet-{i}',purpose='spreadsheets',created_by=user,visibility='individual')
 for i in range(12):

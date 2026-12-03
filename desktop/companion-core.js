@@ -17,6 +17,21 @@
       for (const job of jobs) if (job.state === 'uploading') job.state = 'queued';
     }
     commit() { this.save(); this.notify(); }
+    parkDrafts(base,user) {
+      for (let index = this.jobs.length - 1; index >= 0; index--) {
+        const job = this.jobs[index];
+        if (job.state !== 'draft') continue;
+        if (user) Object.assign(job,{state:'parked',base,user});
+        else this.jobs.splice(index,1);
+      }
+      this.save();
+    }
+    restoreDrafts(base,user) {
+      const parked = this.jobs.filter(j => j.state === 'parked' && j.base === base && j.user === user);
+      if (!parked.length) return;
+      for (const job of parked) { job.state = 'draft'; delete job.base; delete job.user; }
+      this.save();
+    }
     stageFiles(files) {
       for (const file of files) {
         if (this.jobs.some(job => job.state === 'draft' && job.path === file.path)) continue;
@@ -147,7 +162,7 @@
   }
 
   const versionPattern = /^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/;
-  const targets = new Set(['darwin-arm64','darwin-x64','win32-x64','win32-arm64']);
+  const targets = new Set(['darwin-arm64','win32-x64']);
 
   async function checkRelease(server, target, current) {
     if (!targets.has(target)) return {stage:'unpublished'};

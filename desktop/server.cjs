@@ -77,6 +77,22 @@ class Server {
     });
     return decode(response.status, await response.text());
   }
+  async signOut() {
+    const url = new URL('accounts/logout/',this.base);
+    const [csrf] = await this.session.cookies.get({url:url.href,name:'csrftoken'});
+    if (!csrf) return false;
+    const options = {credentials:'include',redirect:'manual',signal:AbortSignal.timeout(5000)};
+    const response = await this.session.fetch(url.href,{...options,method:'POST',
+      headers:{'X-CSRFToken':csrf.value,Referer:this.base,Origin:url.origin}});
+    if (response.status < 200 || response.status >= 400) return false;
+    const next = response.headers.get('location');
+    const door = new URL('_auth/logout',this.base).href;
+    if (next && new URL(next,url).href === door) {
+      const gateway = await this.session.fetch(door,options);
+      return gateway.status >= 200 && gateway.status < 400;
+    }
+    return true;
+  }
   libraries() { return this.json('kb/desktop/libraries/'); }
   reportUpdates(user, after) {
     return this.json('kb/desktop/reports/updates/?' + new URLSearchParams({user,after}));

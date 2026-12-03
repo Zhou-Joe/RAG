@@ -478,6 +478,25 @@ async function run(cfg) {
     await selectLibrary(restored,'spreadsheets','desk-sheets');
     assert.ok(await restored.locator('#pdfReportOptions').isHidden());
     console.log('The desktop picker offers per-report extraction only for individual PDFs in a document library');
+    await restored.evaluate(() => window.companion.command('panel','settings'));
+    await restored.locator('#signOut').click();
+    await restored.waitForFunction(async () => (await window.companion.command('state')).signedOut);
+    assert.equal((await restored.evaluate(() => window.companion.command('state'))).jobs.length,0);
+    await app.close();
+    app = await _electron.launch(opts);
+    const fresh = await app.firstWindow();
+    await fresh.waitForFunction(async () => (await window.companion.command('state')).signedOut);
+    await fresh.evaluate(() => window.companion.command('panel','settings'));
+    const next = app.waitForEvent('window');
+    await fresh.locator('#signIn').click();
+    const login = await next;
+    await login.locator('input[name=username]').fill('desk-peer');
+    await login.locator('input[name=password]').fill(cfg.pw);
+    await login.locator('[type=submit]').first().click();
+    await fresh.waitForFunction(async () => (await window.companion.command('state')).user === 'desk-peer');
+    const peer = await fresh.evaluate(() => window.companion.command('state'));
+    assert.equal(peer.jobs.length,0); assert.equal(peer.unseenReports,0);
+    console.log('Signed out, restarted, and switched accounts without exposing previous uploads or reports');
   } finally {await app.close();}
 
 }

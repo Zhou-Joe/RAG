@@ -5,6 +5,8 @@ function createWindowsCompanion(host,core,i18n,messages) {
   let left = false, below = false, pickerHeight = 330, previousSize = '', minimized = false;
   let update = {stage:'idle'}, release, tickTimer, reportTimer, bubbleTimer, working = false, switching = false;
   let lastAuth = 0, retryDelay = 2000, pendingSave = Promise.resolve();
+  let signingOut = false;
+  const signedOut = () => !!saved?.signedOutSites?.[site?.base];
   const t = (s,values) => i18n.text(saved.language,s,values);
   const detail = (s,failed) => i18n.detail(saved.language,s,messages,failed);
   function save() {
@@ -16,7 +18,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
     return queue.jobs.filter(j => j.state === 'draft' || (account && j.base === site?.base && j.user === account.user));
   }
   function state() {
-    return {pane,language:saved.language,issue:detail(issue),left,below,base:site?.base || '',user:account?.username,
+    return {pane,signingOut,signedOut:signedOut(),language:saved.language,issue:detail(issue),left,below,base:site?.base || '',user:account?.username,
       needsSignIn:account === null,libraries:account?.libraries || [],choice,trackedBatches:[...batches],
       unseenReports:monitor?.unseen || 0,version,update,
       jobs:jobs().map(({id,name,size,state,percent,detail:message,library,batch,members}) =>
@@ -58,7 +60,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
     switching = true;
     try {
       const info = await host.call('connect',{base,language:saved.language});
-      site = nativeSite(info.session,base); account = undefined; lastAuth = 0;
+      site = nativeSite(info.session,base); account = signedOut() ? null : undefined; lastAuth = 0;
       monitor?.stop(); clearTimeout(reportTimer);
       saved.reportPositions ||= {}; saved.reportPositions[info.identity] ||= {};
       const current = site;
@@ -77,12 +79,16 @@ function createWindowsCompanion(host,core,i18n,messages) {
       scheduleReports(200); schedule(250);
     } finally { switching = false; }
   }
-  async function identify() {
+  async function identify(login = false) {
     const current = site;
     const data = await current.json('kb/desktop/libraries/');
-    if (current !== site) throw Error('服务已切换，请重新选库。');
+    if (current !== site || signingOut || (signedOut() && !login)) throw Error('服务已切换，请重新选库。');
     if (!Array.isArray(data.libraries) || !data.user || !data.csrf) throw Error('服务地址没有返回 EnGenie 知识库列表。');
     if (monitor.user !== data.user) monitor.identify(data.user);
+    saved.lastUsers ||= {};
+    if (saved.lastUsers[current.base] !== data.user) { saved.lastUsers[current.base] = data.user; save(); }
+    queue.restoreDrafts(current.base,data.user);
+    if (login && signedOut()) { delete saved.signedOutSites[current.base]; save(); }
     account = data; lastAuth = Date.now(); issue = ''; notify();
   }
   function failed(err) {
@@ -92,7 +98,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
   }
   function schedule(delay) { clearTimeout(tickTimer); tickTimer = setTimeout(tick,delay); }
   async function tick() {
-    if (working || !site) return;
+    if (working || !site || signingOut || signedOut()) return;
     working = true;
     let delay = 2200;
     try {
@@ -106,7 +112,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
   function scheduleReports(delay) { clearTimeout(reportTimer); reportTimer = setTimeout(checkReports,delay); }
   async function checkReports() {
     const current = monitor;
-    if (!current) return;
+    if (!current || signingOut || signedOut()) return;
     if (current.busy) { current.again = true; return; }
     current.busy = true;
     let delay = 30000;
@@ -121,6 +127,8 @@ function createWindowsCompanion(host,core,i18n,messages) {
     }
   }
   async function open(kind,id = null) {
+    if (signingOut) return;
+    if (signedOut()) { kind = 'chat'; id = null; }
     if (!site) { show('settings'); return; }
     if (pane === 'actions' || kind === 'reports') show('idle');
     await site.call('open',{kind,id});
@@ -164,9 +172,25 @@ function createWindowsCompanion(host,core,i18n,messages) {
     } catch { if (current === site) update.stage = 'failed'; }
     notify();
   }
+  async function signOut() {
+    if (!site || signingOut || switching) return;
+    signingOut = true;
+    const current = site;
+    try {
+      queue.parkDrafts(current.base,account?.user || monitor.user || saved.lastUsers?.[current.base]);
+      clearTimeout(tickTimer); clearTimeout(reportTimer); monitor.stop();
+      account = null; choice = []; batches.clear(); minimized = false; show('settings');
+      const confirmed = await current.call('signOut',{});
+      saved.signedOutSites ||= {}; saved.signedOutSites[current.base] = true; save(); await pendingSave;
+      await connect(current.base);
+      issue = confirmed ? '' : '已退出本机，站点未确认退出。';
+    } finally { signingOut = false; notify(); }
+  }
   async function action(name,data) {
+    if (signingOut && name !== 'state') return;
     switch (name) {
       case 'state': return state();
+      case 'signOut': return signOut();
       case 'home': case 'chat': case 'reports': return open(name);
       case 'menu': return host.call('menu');
       case 'quit': await pendingSave; return host.call('quit');
@@ -202,6 +226,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
         break;
       }
       case 'choose':
+        if (signedOut()) return open('chat');
         if (!site) { show('settings'); break; }
         choice = queue.jobs.filter(j => j.state === 'draft').map(j => j.id);
         if (!choice.length) break;
@@ -245,7 +270,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
       catch (err) { issue = err.message; }
     }
     if (!site) pane = 'settings';
-    else if (batches.size) pane = 'bubble';
+    else if (batches.size && !signedOut()) pane = 'bubble';
     await host.call('language',{language:saved.language});
     notify();
   })();
@@ -256,7 +281,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
       if (name === 'files') await stage(data);
       if (name === 'direction') { left = data.left; below = data.below; notify(); }
       if (name === 'anchor') { saved.webviewAnchor = data; save(); }
-      if (!site || data?.session !== site.session) return;
+      if (signingOut || !site || data?.session !== site.session) return;
       if (name === 'uploadProgress') progress.get(data.job)?.(data.bytes);
       if (name === 'updateProgress') { update.stage = 'downloading'; update.percent = data.percent; notify(); }
       if (name === 'inboxRead') {
@@ -267,7 +292,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
       if (name === 'openReport' && monitor.user === data.user) await open('reports',data.id);
       if (name === 'siteLoaded') {
         if (data.login) { monitor.identify(''); account = null; lastAuth = 0; notify(); }
-        else { await identify(); schedule(100); }
+        else { await identify(true); schedule(100); }
         scheduleReports(150);
       }
     } catch (err) { failed(err); }

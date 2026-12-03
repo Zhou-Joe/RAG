@@ -2,6 +2,9 @@
 // The dock is available offline. Share the same labels with the native menus.
 (() => {
   const english = {
+    '退出登录': 'Sign out',
+    '登录其他账号': 'Sign in with another account',
+    '已退出本机，站点未确认退出。': 'Signed out on this device. The site could not confirm sign-out.',
     '快捷操作': 'Quick actions',
     '打开主页': 'Open home',
     '知识库类型': 'Library types',
