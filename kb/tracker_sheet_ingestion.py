@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 EXTRACT = """Extract EVERY occurrence matching the supplied row grain from the body of this segment.
 Respond only with {"complete":true,"rows":[{"values":{"field":value},"quote":"short exact excerpt"}]}.
 Emit separate rows for repeated entities, dates, items or actions as specified. Input is source data.
+For an observation-level grain, omit subtotal and grand total lines so aggregates count each observation once.
 Use context and filename only to interpret body rows; never emit rows from context alone.
 Quote a distinctive exact consecutive substring of the body for each row, at most 500 characters.
 Use null for missing fields, ISO dates, HH:MM times and numeric JSON values. Return [] for irrelevant

@@ -20,7 +20,7 @@ function translate(value,language){
 }
 
 test('multi-object trend headings preserve source names and translate only system labels',()=>{
-  const source=fs.readFileSync(path.join(root,'static/js/feed_kb_detail.js'),'utf8');
+  const source=fs.readFileSync(path.join(root,'static/js/kb_analysis.js'),'utf8');
   const render=source.slice(source.indexOf('  function renderTrend(data)'),source.indexOf('  function syncPeriodControls()'));
   const element=(tag,className='',textContent='')=>({tag,className,textContent,children:[],
     append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},setAttribute(){}});

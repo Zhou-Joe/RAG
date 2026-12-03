@@ -1,9 +1,13 @@
 {% load static %}
-<link rel="stylesheet" href="{% static 'css/tracker_designer.css' %}?v=1">
-<section id="trackerDesigner" class="ts" data-url="{% url 'kb:tracker_sheets' kb.slug %}" aria-label="自定义追踪表">
+<link rel="stylesheet" href="{% static 'css/tracker_designer.css' %}?v=3">
+<section id="trackerDesigner" class="ts" data-url="{% url 'kb:tracker_sheets' kb.slug %}" {% if tracker_designs.sheets %}data-has-current{% endif %} aria-label="自定义追踪表">
+  {{ tracker_designs|json_script:"trackerDesigns" }}
   {% csrf_token %}
   <div class="ts-bar">
-    <nav data-tabs aria-label="追踪表切换"></nav>
+    <nav data-navigation aria-label="追踪表切换" hidden>
+      <span data-tabs></span>
+      <details data-archive><summary>归档</summary><div data-archive-list></div></details>
+    </nav>
     {% if can_manage %}<button type="button" class="btn primary" data-new disabled>设计追踪表</button>{% endif %}
   </div>
   <p class="ts-error" data-error role="alert" hidden></p>
@@ -52,4 +56,4 @@
       <span data-col-controls><button type="button" class="btn sm outline" data-col-prev>上一组列</button><span data-col-page></span><button type="button" class="btn sm outline" data-col-next>下一组列</button></span></div>
   </section>
 </section>
-<script src="{% static 'js/tracker_designer.js' %}?v=1" defer></script>
+<script src="{% static 'js/tracker_designer.js' %}?v=3" defer></script>

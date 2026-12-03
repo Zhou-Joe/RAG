@@ -1,6 +1,5 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ kb.name }} · 知识库管理{% endblock %}
-{% block extra_head %}{% if show_tracker_data %}<link rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=2"><link rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261201">{% endif %}{% endblock %}
 {% block content %}
 <svg aria-hidden="true" class="kb-icon-defs" xmlns="http://www.w3.org/2000/svg">
   <symbol id="kb-i-sparkles" viewBox="0 0 24 24"><path d="m12 2 1.7 6.3L20 10l-6.3 1.7L12 18l-1.7-6.3L4 10l6.3-1.7L12 2ZM19 17l.6 1.4L21 19l-1.4.6L19 21l-.6-1.4L17 19l1.4-.6L19 17Z"/></symbol>
@@ -15,7 +14,7 @@
 </svg>
 <header class="page-head">
   <div class="page-head-main">
-    <a class="page-back" href="{{ APP_BASE_PATH }}/kb/manage/">知识库中心</a>
+    {% if is_document_feed %}<a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}">返回追踪表</a>{% else %}<a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>{% endif %}
     <h1 data-i18n-preserve-text>{{ kb.name }} <span class="dept-badge" id="kbAccessBadge">{{ kb.access_label }}</span>{% if kb.table_query %} <span class="kb-purpose-badge">表格查询</span>{% elif kb.purpose %} <span class="kb-purpose-badge">{{ kb.get_purpose_display }}</span>{% endif %}{% if can_upload and not can_manage %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="ro-badge" title="通用库对所有部门开放：可浏览、可检索、可问答；上传与修改由全局管理员维护">只读</span>{% endif %}{% if not kb.table_query and kb.embedding_label %} <span class="emb-badge"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-sparkles"></use></svg>{{ kb.embedding_label }}</span>{% endif %}</h1>
     <p class="page-desc"><span id="kbDescText" data-value="{{ kb.description }}"{% if kb.description %} translate="no"{% endif %}>{% if kb.description %}{{ kb.description }}{% else %}（无描述）{% endif %}</span>
       · 文档 <span id="kbDocCount">{{ doc_list_count }}</span>
@@ -24,12 +23,16 @@
   </div>
   <div class="page-actions">
     {% if kb.purpose == "sharepoint" and not kb.parent_id and can_manage and kb.created_by_id == request.user.pk %}<a class="btn outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">文件夹同步</a>{% endif %}
-    {% if can_upload and not kb.table_query and not is_document_feed %}<a class="btn primary" id="addTrackerRecord" href="#uploadForm"{% if not tracker.enabled %} hidden{% endif %}>提交新记录</a>{% endif %}
+    {% if can_upload %}
+      {% if not kb.table_query and not is_document_feed %}<a class="btn primary" id="addTrackerRecord" href="#uploadForm"{% if not item_upload %} hidden{% endif %}>提交新记录</a>{% endif %}
+      <a class="btn primary" id="kbUploadEntry" href="#uploadForm"{% if item_upload %} hidden{% endif %}>上传文件</a>
+    {% endif %}
+    <a class="btn outline" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
     <a class="btn outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>
     {% if kb.is_folder %}<a class="btn outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">自动更新数据源</a>{% endif %}
     {% if can_manage %}<a class="btn outline" id="trackerDeliveryEntry" href="{% url 'kb:tracker_delivery' kb.slug %}"{% if not tracker.enabled %} hidden{% endif %}>投递计划</a>{% endif %}
-    {% if not kb.table_query %}{% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">配置 AI 提炼字段</a>{% elif kb.tracker.enabled %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}{% endif %}
+    {% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">配置 AI 提炼字段</a>{% elif tracker.enabled or kb.table_query and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}
     {% if can_manage_contributors %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
     {% if can_manage %}<button type="button" id="descEditBtn" class="btn outline">编辑知识库</button>{% endif %}
   </div>
@@ -71,7 +74,7 @@
 .record-upload-options[hidden],.record-upload-options [hidden]{display:none}
 #itemUploadError{color:var(--danger)}
 #uploadForm{scroll-margin-top:24px}
-#addTrackerRecord[hidden],.upload-area[data-uploading] .uq-remove,#recordPreview[hidden]{display:none}
+#addTrackerRecord[hidden],#kbUploadEntry[hidden],.upload-area[data-uploading] .uq-remove,#recordPreview[hidden]{display:none}
 .uq-remove{flex:none;padding:5px 9px;border:0;background:transparent;color:var(--brand);font:inherit;cursor:pointer}
 #recordPreview{display:flex;gap:4px;align-items:baseline;flex-wrap:wrap;margin:10px 0 2px;font-weight:600}
 #recordPreview [data-preview-name]{overflow-wrap:anywhere;color:var(--dim)}
@@ -141,12 +144,22 @@
 </dialog>
 {% endif %}
 
-{% if tracker.enabled %}{% include "kb/_tracker_designer.html" %}{% endif %}
-{% if show_tracker_data %}{% include "kb/_tracker_kb_records.html" %}{% endif %}
+
+<div class="section-bar">
+  <div><h2>文档列表</h2></div>
+  <span class="fos-segmented doc-view-toggle" role="group" aria-label="视图模式">
+    <button type="button" class="dvt-btn on" id="dvtList" aria-pressed="true" title="列表视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-list"></use></svg>列表</button>
+    <button type="button" class="dvt-btn" id="dvtGrid" aria-pressed="false" title="网格视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-grid"></use></svg>网格</button>
+  </span>
+</div>
+<div class="doc-list" id="docList" {% if kb.purpose == "gallery" %}data-gallery="true"{% endif %}>
+  {% include "kb/_document_rows.html" %}
+  {% if not doc_list_count %}<div class="empty">{% if can_upload %}还没有文档，上传第一份吧。{% else %}此库暂无文档。{% endif %}</div>{% endif %}
+</div>
 
 {% if can_upload %}
 <div class="section-bar">
-  <div><h2>{% if kb.table_query %}上传表格{% else %}上传{% endif %}</h2><p>多选文件或拖入整个文件夹，入库进度会实时显示在下方列表。</p></div>
+  <div><h2>{% if kb.table_query %}上传表格{% else %}上传{% endif %}</h2><p>可多选文件或拖入整个文件夹。</p></div>
 </div>
 <div class="upload-area">
   <form method="post" enctype="multipart/form-data" id="uploadForm">
@@ -176,22 +189,10 @@
 <div class="readonly-note">此库为只读（通用库由全局管理员维护）：可正常查看文档、检索与问答；需上传或修改请联系全局管理员。</div>
 {% endif %}
 
-{% if show_tracker_data %}<details class="fkd-documents" id="kbDocumentDetails"><summary>原始文档 <span><b id="docListCount">{{ doc_list_count }}</b> · <span>展开查看文档列表</span></span></summary>{% endif %}
-<div class="section-bar">
-  <div><h2>文档列表</h2></div>
-  <span class="fos-segmented doc-view-toggle" role="group" aria-label="视图模式">
-    <button type="button" class="dvt-btn on" id="dvtList" aria-pressed="true" title="列表视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-list"></use></svg>列表</button>
-    <button type="button" class="dvt-btn" id="dvtGrid" aria-pressed="false" title="网格视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-grid"></use></svg>网格</button>
-  </span>
-</div>
-<div class="doc-list" id="docList" {% if kb.purpose == "gallery" %}data-gallery="true"{% endif %}>
-  {% include "kb/_document_rows.html" %}
-  {% if not doc_list_count %}<div class="empty">{% if can_upload %}还没有文档，上传第一份吧。{% else %}此库暂无文档。{% endif %}</div>{% endif %}
-</div>
-{% if show_tracker_data %}</details>{% endif %}
+
 {% endblock %}
 
-{% block scripts %}{% if show_tracker_data and can_manage %}<script src="{% static 'js/tracker_review.js' %}?v=2-field-sources" defer></script>{% endif %}<script src="{% static 'js/kb_access.js' %}?v=3-shared-chips" defer></script>
+{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=3-shared-chips" defer></script>
 {% if can_manage %}<script src="{% static 'js/kb_descriptions.js' %}?v=2" defer></script>{% endif %}
 <script>
 // ── 名称/描述 编辑弹窗（POST kb_rename，AJAX；与全站 fos-dialog 同款）──
@@ -399,7 +400,10 @@ async function refreshRecordUploadOptions(){
 function setRecordUploadOptions(html){
   ++recordOptionsVersion;
   const addRecord = document.getElementById('addTrackerRecord');
-  if (addRecord) addRecord.hidden = !html;
+  if (addRecord) {
+    addRecord.hidden = !html;
+    document.getElementById('kbUploadEntry').hidden = Boolean(html);
+  }
   const slot = document.getElementById('recordUploadSlot');
   if (!slot || Boolean(html) === Boolean(slot.querySelector('#recordMode'))) return;
   slot.innerHTML = html;
@@ -740,17 +744,23 @@ async function deleteDoc(btn){
   if (btn.dataset.deleting) return;  // 防重复点击（双击只发一次请求）
   const docId = btn.dataset.docId;
   const name = btn.dataset.name || '该文档';
+  const removal = btn.hasAttribute('data-folder-synced')
+    ? (window.FOSI18n?.t('此文件将从本库移除，并在后续同步中跳过。云端原文件会保留。') || '此文件将从本库移除，并在后续同步中跳过。云端原文件会保留。')
+    : '将同时删除其向量索引，且不可恢复。';
   if (!(await fosConfirm({
     title: '删除文档', confirmText: '删除',
-    message: '确定删除文档「' + name + '」？\n将同时删除其向量索引，且不可恢复。',
+    message: '确定删除文档「' + name + '」？\n' + removal,
   }))) return;
   btn.dataset.deleting = '1';
   btn.disabled = true;
   const oldText = btn.textContent;
   btn.textContent = '删除中…';
   try {
-    const resp = await fetch(`${window.APP_BASE}/kb/manage/${encodeURIComponent(KB_SLUG)}/doc/${docId}/delete/`, {
+    const resp = await fetch(btn.dataset.folderDeleteUrl || `${window.APP_BASE}/kb/manage/${encodeURIComponent(KB_SLUG)}/doc/${docId}/delete/`, {
       method: 'POST',
+      body: btn.dataset.folderSynced ? new URLSearchParams({
+        folder_file: btn.dataset.folderSynced, from_revision: btn.dataset.folderDeleteUrl ? '1' : '0',
+      }) : undefined,
       headers: {
         'X-CSRFToken': getCSRFToken(),
         'X-Requested-With': 'XMLHttpRequest',  // 告知后端走 AJAX（返回 JSON）
@@ -760,6 +770,7 @@ async function deleteDoc(btn){
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.message || ('HTTP ' + resp.status));
     if (data.ok === false) throw new Error(data.message || '删除失败');
+    if (data.redirect) { location.assign(data.redirect); return; }
     schedulePoll(0);
   } catch(err) {
     btn.dataset.deleting = '';
@@ -847,6 +858,4 @@ async function poll() {
 
 if (pollCursor) schedulePoll(2000);
 </script>
-{% if show_tracker_data and can_manage %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>{% endif %}
-{% if show_tracker_data %}<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script><script src="{% static 'js/feed_kb_detail.js' %}?v=19-record-time" defer></script>{% endif %}
 {% endblock %}

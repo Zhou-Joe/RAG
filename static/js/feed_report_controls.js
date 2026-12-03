@@ -71,14 +71,16 @@
    return section;
   }
   const title=el('p',report.title,'feed-meta');title.translate='no';section.append(title);
-  section.append(el('p',t(report.kind==='teams'?'Teams 频道':'邮件')+' · '+t(report.enabled?'报告计划已启用':report.schedule?.mode==='manual'?'仅按需发送':'报告已暂停'),'feed-report-status'));
+  const channels=[t('桌面 EnGenie'),report.kind==='teams'?t('Teams 频道'):report.kind==='email'?t('邮件'):''].filter(Boolean);
+  section.append(el('p',channels.join(' + ')+' · '+t(report.enabled?'报告计划已启用':report.schedule?.mode==='manual'?'仅按需发送':'报告已暂停'),'feed-report-status'));
   section.append(el('p',(report.trigger?t('条件检查计划')+': ':'')+scheduleText(report.schedule||{})+' · '+(report.schedule?.timezone||feed.timezone),'feed-meta'));
   if(report.digest?.enabled){
    const digest=el('details',undefined,'feed-digest-summary');digest.append(el('summary',t('EnGenie Digest 已启用')));
    const instructions=el('p',report.digest.instructions||t('自动概述报告数据并附上汇总数字。'),'feed-meta');if(report.digest.instructions)instructions.translate='no';digest.append(instructions);
    digest.append(el('small',t('Digest 语言')+': '+t(report.digest.language==='zh-hans'?'简体中文':'英语')));section.append(digest);
    if(report.digest.include_source_links)digest.append(el('p',t('包含来源链接'),'feed-meta'));
-   if(report.digest.email_format==='html_link')digest.append(el('p',t('HTML 报告链接'),'feed-meta'));
+   if(report.kind==='desktop'&&['html_link','html_attachment'].includes(report.digest.email_format))digest.append(el('p',t('HTML 报告文件'),'feed-meta'));
+   else if(report.digest.email_format==='html_link')digest.append(el('p',t('HTML 报告链接'),'feed-meta'));
    if(report.kind==='email'&&report.digest.email_format==='html_attachment'){
     digest.append(el('p',t('HTML 邮件附件'),'feed-meta'));
     if(!report.html_attachments_supported)section.append(el('p',t('邮件工作流尚未确认附件映射；完成配置后才能发送 HTML 附件。'),'feed-digest-capability-note'));
@@ -114,11 +116,19 @@
    }
    const digestFields=document.getElementById('feedReportDigestFields');
    if(digestFields){
-    const enabled=form.elements.digest_enabled.checked,email=editing?.report.kind==='email';digestFields.hidden=!enabled;for(const input of digestFields.querySelectorAll('textarea,select,input'))input.disabled=!enabled;
+    const enabled=form.elements.digest_enabled.checked,email=editing?.report.kind==='email',desktop=editing?.report.kind==='desktop';digestFields.hidden=!enabled;for(const input of digestFields.querySelectorAll('textarea,select,input'))input.disabled=!enabled;
     const emailFields=document.getElementById('feedReportDigestEmailFields');if(emailFields)emailFields.hidden=false;
     form.elements.digest_email_format.disabled=!enabled;
-    const attachmentOption=form.elements.digest_email_format.querySelector('[value=html_attachment]');if(attachmentOption){attachmentOption.hidden=!email;attachmentOption.disabled=!email;}
-    if(!email&&form.elements.digest_email_format.value==='html_attachment')form.elements.digest_email_format.value='body';
+    const format=form.elements.digest_email_format;
+    const attachmentOption=format.querySelector('[value=html_attachment]');
+    if(attachmentOption){
+     const show=email||desktop&&format.value==='html_attachment';
+     attachmentOption.hidden=!show;attachmentOption.disabled=!show;
+     attachmentOption.textContent=t(desktop?'HTML 报告文件':'HTML 邮件附件');
+    }
+    const linkOption=format.querySelector('[value=html_link]');
+    if(linkOption){linkOption.textContent=t(desktop?'HTML 报告文件':'HTML 报告链接');linkOption.hidden=desktop&&format.value==='html_attachment';}
+    if(!email&&!desktop&&format.value==='html_attachment')format.value='body';
     const warning=document.getElementById('feedReportDigestAttachmentWarning');if(warning)warning.hidden=!(enabled&&email&&form.elements.digest_email_format.value==='html_attachment'&&!editing.report.html_attachments_supported);
    }
   }

@@ -31,6 +31,21 @@ class CompanionTests(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             return self.client.post(self.url,{'file':SimpleUploadedFile(name,content)}, HTTP_X_ENGENIE_USER=str(self.owner.pk))
 
+    def test_library_picker_infers_legacy_types_and_respects_template_purpose(self):
+        from kb.models import SharePointSource
+        listing = reverse('kb:desktop_libraries')
+        def purpose():
+            return self.client.get(listing).json()['libraries'][0]['purpose']
+        self.assertEqual(purpose(),'documents')
+        KbTracker.objects.create(kb=self.kb,enabled=True)
+        self.assertEqual(purpose(),'records')
+        KnowledgeBase.objects.filter(pk=self.kb.pk).update(table_query=True)
+        self.assertEqual(purpose(),'spreadsheets')
+        SharePointSource.objects.create(kb=self.kb)
+        self.assertEqual(purpose(),'sharepoint')
+        KnowledgeBase.objects.filter(pk=self.kb.pk).update(purpose='gallery')
+        self.assertEqual(purpose(),'gallery')
+
     def state(self):
         return self.client.get(self.progress,{'id':str(self.key)}).json()['uploads'][str(self.key)]
 

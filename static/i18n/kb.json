@@ -1,5 +1,8 @@
 {
   "messages": {
+    "下载 EnGenie 桌面端": "Download EnGenie Desktop",
+    "Mac · Apple 芯片": "Mac · Apple silicon",
+    "此站点尚未发布桌面安装包。": "No desktop packages have been published on this site yet.",
     "已跳过的文件": "Skipped files",
     "已在队列中": "Already in the queue",
     "无法读取": "Could not read",

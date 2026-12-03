@@ -128,7 +128,7 @@ function compactAnalysis(){
   fields.append(mode,from,measure);
   const apply=element('button',{id:'feedKbApply'}),exportButton=element('button',{id:'feedKbExport'});exportButton.disabled=true;
   footer.append(exportButton,apply);form.append(modes,fields,footer);root.append(header,form);document.body.appendChild(root);
-  const analysisSource=fs.readFileSync(path.join(__dirname,'../../static/js/feed_kb_detail.js'),'utf8');
+  const analysisSource=fs.readFileSync(path.join(__dirname,'../../static/js/kb_analysis.js'),'utf8');
   const functions=analysisSource.slice(analysisSource.indexOf('  function setAnalysisControls('),analysisSource.indexOf('  function updateApplyState()'));
   const popup={open:true,calls:0};
   const scope={document,$:id=>document.getElementById(id),uiText:text=>text,

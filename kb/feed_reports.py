@@ -141,13 +141,16 @@ def configure(user,feed,data):
     from .feed_credentials import _cipher
     require_feed(user,feed);access.require_feed_builder(user,feed)
     plan=report_plan(feed,lock=True,create_for=user)
-    old=destination(plan);kind=data.get('kind',old.get('kind','email'))
-    if kind not in ('email','teams'):raise ValueError('请选择邮件或 Teams 卡片。')
+    old=destination(plan);kind=data.get('kind',old.get('kind','desktop'))
+    if kind not in ('desktop','email','teams'):raise ValueError('请选择桌面、邮件或 Teams。')
     bindings=workflow_bindings(old)
     supplied=data.get('url') or (old.get('pending_url') if kind not in bindings else None)
-    if supplied:bindings[kind]=workflow_url(supplied)
+    if supplied and kind != 'desktop':bindings[kind]=workflow_url(supplied)
     url=bindings.get(kind,'')
-    address=site_address({'public_base':data['public_base']} if data.get('public_base') else old)
+    if kind == 'desktop' and not data.get('public_base'):
+        address = {'public_base':old.get('public_base',''), 'source':old.get('public_base_source','')}
+    else:
+        address=site_address({'public_base':data['public_base']} if data.get('public_base') else old)
     recipient=data.get('recipient',old.get('recipient','')).strip()
     if kind=='email' and recipient:
         try:validate_email(recipient)
@@ -200,16 +203,24 @@ def save_workflow_settings(user,feed,data):
 
 def delivery_selection(job):
     saved=job.spec.get('delivery') or job.preview.get('delivery') or {}
-    if saved.get('kind') not in ('email','teams'):return {}
+    if saved.get('kind') not in ('desktop','email','teams'):return {}
     result={'kind':saved['kind']}
     if saved['kind']=='email' and 'recipient' in saved:result['recipient']=saved['recipient']
     return result
 
 
 def select_destination(config,selection=None):
-    if not selection:return config
+    if not selection:
+        if config.get('kind') or config.get('pending_url'):
+            return config
+        bindings = workflow_bindings(config)
+        if len(bindings) == 1:
+            kind = next(iter(bindings))
+            if kind == 'teams' or config.get('recipient'):
+                return {**config, 'kind':kind}
+        return {**config, 'kind': 'desktop'}
     kind=selection.get('kind',config.get('kind'))
-    if kind not in ('email','teams'):raise ValueError('请选择邮件或 Teams 卡片。')
+    if kind not in ('desktop','email','teams'):raise ValueError('请选择桌面、邮件或 Teams。')
     bindings=workflow_bindings(config)
     result={**config,'kind':kind,'workflows':bindings,'url':bindings.get(kind,''),'url_kind':kind}
     if kind=='email' and 'recipient' in selection:
@@ -229,6 +240,7 @@ def html_attachment_hint():
 
 
 def require_html_attachment_mapping(config,digest):
+    if config.get('kind') == 'desktop':return
     if digest.get('enabled') and digest.get('email_format')=='html_attachment':
         if config.get('kind')!='email':raise ValueError('HTML 附件仅支持邮件发送；Teams 请使用正文和链接。')
         if not config.get('html_attachments_supported'):raise ValueError(html_attachment_hint())
@@ -246,7 +258,12 @@ def workflow_setup_hint(delivery,kind=None):
 def summary(feed,selection=None,*,digest=None):
     from .feed_names import current_name
     plan=report_plan(feed)
-    data=select_destination(destination(plan) if plan else {},selection);address=site_address(data)
+    data=select_destination(destination(plan) if plan else {},selection)
+    try:
+        address=site_address(data)
+    except ValueError:
+        if data.get('kind') != 'desktop':raise
+        address={'available':False,'public_base':'','source':'','reason':''}
     last=(plan.deliveries.exclude(status='preview').only('status','error','digest','tracker_scope')
           .order_by('-created_at').first()) if plan else None
     tracker_source = isinstance(feed, TrackerReportSource)
@@ -257,11 +274,12 @@ def summary(feed,selection=None,*,digest=None):
         display_spec = visible_report_spec(feed, display_spec)
     bindings=workflow_bindings(data);selected=bindings.get(data.get('kind'),'')
     missing=[]
-    if not selected and (data.get('kind') or not bindings) and not (not data.get('kind') and data.get('pending_url')):missing.append('workflow_url')
+    desktop = data.get('kind') == 'desktop'
+    if not desktop and not selected and (data.get('kind') or not bindings) and not (not data.get('kind') and data.get('pending_url')):missing.append('workflow_url')
     if not data.get('kind'):missing.append('kind')
     requested_digest=(plan.spec.get('digest',{}) if plan else {}) if digest is None else digest
     html_mode=bool(requested_digest.get('enabled') and requested_digest.get('email_format')=='html_attachment' and data.get('kind')=='email')
-    if not address['available'] and not html_mode:missing.append('public_base')
+    if not desktop and not address['available'] and not html_mode:missing.append('public_base')
     if data.get('kind')=='email' and not data.get('recipient'):missing.append('recipient')
     digest=(plan.spec.get('digest',{}) if plan else {}) if digest is None else digest
     if digest.get('enabled') and digest.get('email_format')=='html_attachment' and data.get('kind')=='email' and not data.get('html_attachments_supported'):
@@ -269,7 +287,7 @@ def summary(feed,selection=None,*,digest=None):
     return {'configured':not missing,'has_report':bool(plan and plan.spec.get('kind')=='report' and plan.spec.get('columns')),'enabled':bool(plan and plan.enabled),'workflow_saved':bool(selected),'workflow_type':data.get('kind') if selected else '',
         'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed',
         'settings_url':feed.settings_url if isinstance(feed, TrackerReportSource) else reverse('kb:feeds')+'?kb='+feed.kb.slug+'&edit='+str(feed.pk),
-        'workflow_setup_hint':workflow_setup_hint({**data,'missing':missing,'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed'}),
+        'workflow_setup_hint':'' if desktop else workflow_setup_hint({**data,'missing':missing,'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed'}),
         'html_attachments_supported':bool(data.get('html_attachments_supported')),
         'saved_workflow_types':sorted(bindings),'untyped_workflow_saved':bool(data.get('pending_url')),'missing':missing,'kind':data.get('kind'),
         'recipient':data.get('recipient','') if data.get('kind')=='email' else '','public_base':address['public_base'],'public_base_source':address['source'],
@@ -760,16 +778,17 @@ def approve(job,user):
         current=ConnectorDraft.objects.select_for_update().get(pk=job.pk,user=user)
         if current.status=='enabled':return source_feed(current)
         if current.status!='ready' or current.spec.get('kind')!='report':raise ValueError('请先生成报告预览。')
-        feed=source_feed(current);access.require_feed_builder(user,feed);plan=report_plan(feed,lock=True)
-        if plan is None:
-            raise ValueError('请先配置投递方式。')
+        feed=source_feed(current);access.require_feed_builder(user,feed);plan=report_plan(feed,lock=True,create_for=user)
         if current.tracker_plan_id and not scope_accessible(feed, current.preview.get('tracker_scope')):
             raise ValueError('追踪表可见数据已变更，请重新生成报告。')
         if current.tracker_plan_id and plan.tracker_drafts.filter(created_at__gt=current.created_at).exists():
             raise ValueError('请在最新一轮对话中确认计划。')
         selection=delivery_selection(current)
-        config=select_destination(destination(plan),selection);selected_workflow(config);address=site_address(config)
-        if not address['available'] and current.spec.get('digest',{}).get('email_format')!='html_attachment':raise ValueError(address['reason'])
+        config=select_destination(destination(plan),selection)
+        if config.get('kind') != 'desktop':
+            selected_workflow(config)
+            address=site_address(config)
+            if not address['available'] and current.spec.get('digest',{}).get('email_format')!='html_attachment':raise ValueError(address['reason'])
         missing=summary(feed,selection,digest=current.spec.get('digest',{'enabled':False}))['missing']
         if 'html_attachment_mapping' in missing:raise ValueError(html_attachment_hint())
         if missing:raise ValueError('请先补充发送设置：'+'、'.join({'workflow_url':'工作流链接','kind':'邮件或Teams','public_base':'本站公开地址','recipient':'收件邮箱'}[key] for key in missing))
@@ -877,7 +896,7 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
         delivery,created=FeedReportDelivery.objects.get_or_create(plan=plan,request_key=key,defaults={'run':run})
         if not created:return delivery
     if not FeedReportDelivery.objects.filter(pk=delivery.pk,status='pending').update(status='preparing',processing_started_at=timezone.now()):return FeedReportDelivery.objects.get(pk=delivery.pk)
-    delivery.status='preparing';trigger=None
+    delivery.status='preparing';trigger=None;desktop_delivered=False
     try:
         spec=normalize(spec or plan.spec,source,legacy=plan.schedule_mode=='after_collection')
         if as_of is None and run is None and not scheduled:as_of=preview_time(spec)
@@ -895,11 +914,6 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
             if reason:
                 delivery.status='skipped';delivery.error=reason
                 delivery.save(update_fields=['status','error','digest','tracker_scope']);return delivery
-        config=select_destination(destination(plan),selection or spec.get('delivery'));config['url']=selected_workflow(config);address=site_address(config)
-        html_mode=bool(spec.get('digest',{}).get('enabled') and spec['digest'].get('email_format')=='html_attachment' and config.get('kind')=='email')
-        if not address['available'] and not html_mode:raise ValueError(address['reason'])
-        require_html_attachment_mapping(config,spec.get('digest',{}))
-        base=address['public_base']
         digest={}
         if spec.get('digest',{}).get('enabled'):
             from .report_digest import generate_digest
@@ -925,25 +939,47 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
         delivery.content=(workbook(spec['title'],headers,rows,audit,digest=digest) if digest
                           else workbook(spec['title'],headers,rows,audit));delivery.filename='EnGenie-report.xlsx'
         delivery.expires_at=timezone.now()+timedelta(days=7);delivery.save(update_fields=['content','html_content','digest','filename','expires_at','tracker_scope'])
-        link='' if html_mode else download_link(delivery,base)
+        chosen = selection or spec.get('delivery')
+        external = (chosen or select_destination(destination(plan))).get('kind') != 'desktop'
+        from .desktop_reports import publish
+        with transaction.atomic():
+            current = (FeedReportPlan.objects.select_for_update(of=('self',))
+                       .select_related('tracker__kb', 'feed__kb', 'created_by').get(pk=plan.pk))
+            current_source = plan_source(current)
+            require_feed(current.created_by, current_source)
+            if current.created_by_id != plan.created_by_id or scheduled and (not current.enabled or current.updated_at != plan.updated_at):
+                raise ValueError('报告配置已变更或停用，本次发送已取消。')
+            if plan.tracker_id and not scope_accessible(current_source, delivery.tracker_scope):
+                raise ValueError('追踪表可见数据已变更，请重新生成报告。')
+            validate_report_visibility(current_source, spec)
+            if scheduled and trigger:
+                from .report_conditions import start_trigger_send
+                start_trigger_send(plan,delivery)
+            elif not FeedReportDelivery.objects.filter(pk=delivery.pk,status='preparing').update(status='sending',processing_started_at=timezone.now()):
+                raise ValueError('报告发送已取消，本次未发送。')
+            publish(delivery, spec, source)
+            if not external:
+                FeedReportDelivery.objects.filter(pk=delivery.pk).update(status='accepted')
+        desktop_delivered = True
+        if not external:
+            delivery.status = 'accepted'
+            return delivery
+        # The inbox and trigger claim have committed. A network failure cannot
+        # retract the desktop report or produce a second notice on retry.
+        config=select_destination(destination(current),chosen)
+        config['url']=selected_workflow(config)
+        html_mode=bool(digest and spec['digest'].get('email_format')=='html_attachment' and config.get('kind')=='email')
+        require_html_attachment_mapping(config,spec.get('digest',{}))
+        address=site_address(config)
+        if not address['available'] and not html_mode:raise ValueError(address['reason'])
+        link='' if html_mode else download_link(delivery,address['public_base'])
         body=(payload(config,spec,headers,rows,link,audit,digest=digest,html_content=report_html,
                       html_url=link+'?format=html' if link and report_html else '') if digest
               else payload(config,spec,headers,rows,link,audit))
-        if plan.tracker_id:
-            current = FeedReportPlan.objects.select_related('tracker__kb', 'created_by').get(pk=plan.pk)
-            require_tracker_owner(current.created_by, current)
-            if not scope_accessible(plan_source(current), delivery.tracker_scope):
-                raise ValueError('追踪表可见数据已变更，请重新生成报告。')
-        if scheduled and not FeedReportPlan.objects.filter(pk=plan.pk,enabled=True,updated_at=plan.updated_at).exists():raise ValueError('报告配置已变更或停用，本次发送已取消。')
-        if scheduled and trigger:
-            from .report_conditions import start_trigger_send
-            start_trigger_send(plan,delivery)
-        elif not FeedReportDelivery.objects.filter(pk=delivery.pk,status='preparing').update(status='sending',processing_started_at=timezone.now()):
-            raise ValueError('报告发送已取消，本次未发送。')
         delivery.status='sending'
         post_workflow(config,body);delivery.status='accepted'
     except Exception as exc:
-        if scheduled and trigger and delivery.status!='sending':
+        if scheduled and trigger and not desktop_delivered:
             from .report_conditions import release_trigger
             release_trigger(plan,delivery)
         delivery.status='unknown' if delivery.status=='sending' else 'failed'
@@ -1067,7 +1103,9 @@ def capture_question_answers(user,job,feedback,answers):
 def redundant_workflow_question(field,delivery):
     if not is_workflow_question(field):return False
     expected=workflow_question_kind(field)
-    return bool(delivery.get('untyped_workflow_saved') or expected in delivery.get('saved_workflow_types',[]) if expected else delivery.get('workflow_saved') or delivery.get('untyped_workflow_saved'))
+    if delivery.get('untyped_workflow_saved'):return True
+    if expected:return expected in delivery.get('saved_workflow_types',[])
+    return bool(delivery.get('workflow_saved') or delivery.get('kind') == 'desktop')
 
 
 @transaction.atomic

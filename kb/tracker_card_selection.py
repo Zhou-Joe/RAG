@@ -15,7 +15,7 @@ def replay_source(service, query, cap, source_digest):
     if (not isinstance(query, dict) or not query.get('kb_slug') or query.get('status', 'done') != 'done'
             or any(query.get(key) for key in ('_export', '_matching_ids'))):
         raise ValueError('Choose a lookup of approved source records.')
-    result = service.lookup(cap=cap, **query)
+    result = service.lookup(cap=cap, **{'sheet_id': None, **query})
     if digest(encode(result)) != source_digest:
         raise ValueError('Source data or access changed. Retrieve the relevant data again before presenting it.')
     return result

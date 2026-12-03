@@ -35,7 +35,8 @@
    if(feed.mode==='pull')actions.append(button('立即更新','run',feed.id));else if(feed.can_edit)actions.append(button('生成／轮换推送令牌','rotate_token',feed.id));
    if(feed.can_edit){actions.append(button('编辑配置','edit',feed.id),button(feed.enabled?'暂停后续更新':'启用更新',feed.enabled?'pause':'resume',feed.id));}
    else actions.append(node('span','仅创建者可编辑','feed-meta'));
-   const view=node('a',documents?'查看文档与 AI 提炼':'查看追踪表','btn sm outline');view.href=documents?feed.kb_url:feed.tracker_url;actions.append(view);card.append(actions);
+   const view=node('a','查看追踪表','btn sm outline');view.href=feed.tracker_url;actions.append(view);
+   const analysis=node('a','数据分析','btn sm outline');analysis.href=feed.analysis_url;actions.append(analysis);card.append(actions);
    const report=window.FeedReportControls?.render(feed);if(report)card.append(report);
    const latest=feed.runs[0];if(latest?.error)card.append(node('p',latest.error,'feed-error'));
    const details=node('details');details.open=opened.has(feed.id);details.append(node('summary','运行记录（最近10次）'));

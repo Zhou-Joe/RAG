@@ -19,6 +19,11 @@ def field_selection_owner(kb):
     return parent if parent and not kb.is_folder and (parent.category == 'business' or parent.table_query) else None
 
 
+def shows_all_fields(kb):
+    owner = field_selection_owner(kb)
+    return (owner is None or owner.active_fields is None) and kb.active_fields is None
+
+
 def visible_fields(kb, tracker) -> list[str]:
     """默认展示全量；显式选择不随下一次采集自动扩展。"""
     labels = available_fields(tracker)

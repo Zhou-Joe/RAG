@@ -20,6 +20,7 @@ TURN_CHARS = 240000
 PRESENTATION_CHARS = 60000
 CELL_CHARS = 800
 NUMERIC = r'^[-+]?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$'
+CURRENT_SHEET = object()  # An explicit None selects the original records for archive views and replay.
 
 
 class TrackerText(KeyTextTransform):
@@ -84,6 +85,9 @@ class TrackerQuery:
                     raise ValueError('字段配置过长，请指定更少字段或更小的查询范围。')
                 if method == 'lookup':
                     from .publication import digest
+                    source_id = result['applied_query'].get('sheet_id')
+                    if source_id is not None:
+                        params = {**params, 'sheet_id': source_id}
                     snapshot = {'kind': 'tracker', 'source': '追踪表数据库查询', 'text': text,
                                 'query': params, 'response_chars': cap, 'result_digest': digest(text)}
                     if result.get('chart'):
@@ -213,6 +217,30 @@ class TrackerQuery:
             docs = docs.filter(kb_id__in=[kb.pk for kb in members if self.allowed(kb)])
         return docs
 
+    def resolve_sheet(self, kb_slug, sheet_id=CURRENT_SHEET, tables=None):
+        if sheet_id is None or (sheet_id is CURRENT_SHEET and (self.row_scope is not None or not kb_slug)):
+            return None
+        from .tracker_sheets import readable_sheets
+        if tables is None:
+            tables = self.tables(kb_slug)
+        if sheet_id is not CURRENT_SHEET:
+            integer(sheet_id, 'sheet_id', 1, 2**63-1)
+            in_library = Q(tracker__kb__slug=kb_slug) | Q(tracker__kb__parent__slug=kb_slug)
+            sheet = next(readable_sheets(TrackerSheet.objects.filter(in_library, pk=sheet_id)), None)
+            if sheet is None or not self.allowed(sheet.tracker.kb):
+                raise ValueError('这张自定义表不可用。')
+            return sheet
+        sheet = next(readable_sheets(TrackerSheet.objects.filter(tracker__in=tables)), None)
+        if sheet:
+            owner = sheet.tracker.kb
+            if len(tables) != 1 or (owner.slug != kb_slug and (not owner.parent_id or owner.parent.slug != kb_slug)):
+                raise ValueError('请用 tracker_preview 查看各表所属的知识库，使用对应的 kb_slug 查询当前设计表。')
+        return sheet
+
+    def sheet_progress(self, sheet):
+        return dict(sheet.sources.filter(document__in=self.sheet_documents(sheet)).order_by()
+                    .values('status').annotate(n=Count('pk')).values_list('status','n'))
+
     def sheet_data(self, sheet, tables):
         from .tracker_sheets import can_read_definition
         from .tracker_items import item_name_expression
@@ -243,11 +271,24 @@ class TrackerQuery:
         result = {'kind': 'tracker_preview', 'total_tables': len(tables), 'tables': [], 'next_offset': None,
                   'notice': '样例仅帮助理解字段，不代表全量数据。正式查询请使用 tracker_lookup；默认只查已完成记录。'}
         for table in tables[offset:offset+3]:
-            labels = visible_fields(table.kb, table)
-            rows = self._rows([table]).annotate(record_at=record_time(mapped_time(labels)))
+            sheet = self.resolve_sheet(table.kb.slug, tables=[table])
+            types = {f['label']: f.get('type', 'text') for f in sheet.definition['fields']} if sheet else {}
+            labels = list(types) if sheet else visible_fields(table.kb, table)
+            rows = (self.sheet_data(sheet, [table]) if sheet else
+                    self._rows([table]).annotate(record_at=record_time(mapped_time(labels))))
+            if sheet:
+                from django.utils.timezone import get_default_timezone
+                from .tracker_sheets import business_date_field
+                from .tracker_sheet_analysis import with_business_date
+                day = business_date_field(sheet.definition)
+                rows = with_business_date(rows, day, get_default_timezone())
             stats = rows.aggregate(total=Count('pk'), completed=Count('pk', filter=Q(status='done')),
                                    data_from=Min('record_at', filter=Q(status='done')),
                                    data_to=Max('record_at', filter=Q(status='done')))
+            if sheet and day:
+                for bound in ('data_from', 'data_to'):
+                    if stats[bound]:
+                        stats[bound] = stats[bound].astimezone(get_default_timezone()).date()
             sample = list(rows.filter(status='done').order_by(F('record_at').desc(nulls_last=True), '-pk').values('id', 'values')[:2])
             fields = [{'label': label} for label in labels[field_offset:field_offset+40]]
             info = {'kb_slug': table.kb.slug, 'name': table.kb.name, 'enabled': table.enabled,
@@ -260,12 +301,14 @@ class TrackerQuery:
                     'next_field_offset': field_offset+len(fields) if field_offset+len(fields)<len(labels) else None,
                     'samples': [{'row_id': row['id'], 'values': {f['label']: cell(row['values'].get(f['label']), 100)
                                  for f in fields[:6]}} for row in sample]}
-            if table.enabled and self.row_scope is None:
-                from .tracker_sheets import available_sheets
-                sheets = available_sheets(table)
-                if sheets:
-                    info['designed_sheets'] = [{'sheet_id': s.pk, 'name': s.definition['name'], 'grain': s.definition['grain'],
-                        'fields': [f['label'] for f in s.definition['fields']]} for s in sheets]
+            if sheet:
+                info['current_sheet'] = {'sheet_id': sheet.pk, 'name': sheet.definition['name'],
+                                         'grain': sheet.definition['grain'], 'date_field': day}
+                for field in info['fields']:
+                    field['type'] = types[field['name']]
+                if sheet.definition['source'] == 'documents':
+                    progress = self.sheet_progress(sheet)
+                    info.update(source_files=progress, all_files_ready=all(k == 'ready' for k in progress))
             candidate = {**result, 'tables': result['tables']+[info]}
             if len(encode(candidate)) > cap-300:
                 break
@@ -280,7 +323,7 @@ class TrackerQuery:
     def lookup(self, kb_slug='', query='', columns=None, filters=None, order_by=None, metrics=None,
                group_by=None, limit=20, offset=0, status='done', cell_chars=CELL_CHARS, cap=RESPONSE_CHARS,
                _export=False, _matching_ids=False, presentation='text', card_title='', unit='',
-               card_field='', card_row_id=None, presentation_version=1, sheet_id=None):
+               card_field='', card_row_id=None, presentation_version=1, sheet_id=CURRENT_SHEET, _row_ids=None):
         if presentation not in ('auto', 'text'):
             raise ValueError('presentation 使用 auto 或 text。')
         if not isinstance(card_title, str) or len(card_title) > 160 or not isinstance(unit, str) or len(unit) > 40:
@@ -330,12 +373,8 @@ class TrackerQuery:
         mapped = Q(pk__in=[])
         for table_id, fields in table_fields.items():
             mapped |= Q(tracker_id=table_id) & mapped_time(fields)
-        if sheet_id is not None:
-            integer(sheet_id, 'sheet_id', 1, 2**63-1)
-            sheet = TrackerSheet.objects.select_related('tracker__kb__parent').filter(
-                pk=sheet_id, tracker__in=tables, tracker__kb__slug=kb_slug).first()
-            if not sheet:
-                raise ValueError('这张自定义表不可用。')
+        sheet = self.resolve_sheet(kb_slug, sheet_id, tables)
+        if sheet is not None:
             labels = [f['label'] for f in sheet.definition['fields']]
             table_fields = {sheet.tracker_id: set(labels)}
             rows = self.sheet_data(sheet, [sheet.tracker])
@@ -344,6 +383,8 @@ class TrackerQuery:
                                               library_slug=F('tracker__kb__slug'))
         if status != 'all':
             rows = rows.filter(status=status)
+        if _row_ids is not None:
+            rows = rows.filter(pk__in=_row_ids)
         aliases = {}
 
         def expression(field, kind='text'):
@@ -434,17 +475,16 @@ class TrackerQuery:
             # Internal SQL subquery for analysis filters. Never materialize IDs
             # or expose an unbounded row result to the model.
             return rows.order_by().values('pk')
-        if sheet_id is not None and sheet.definition['source'] == 'documents':
-            source_progress = dict(sheet.sources.filter(document__in=self.sheet_documents(sheet)).order_by()
-                                   .values('status').annotate(n=Count('pk')).values_list('status','n'))
+        if sheet and sheet.definition['source'] == 'documents':
+            source_progress = self.sheet_progress(sheet)
         total = rows.count()
         applied = {'kb_slug':kb_slug, 'query':query, 'filters':filters or [], 'status':status,
                    'metrics':metrics or [], 'group_by':group_by or []}
-        if sheet_id is not None:
-            applied['sheet_id'] = sheet_id
+        if sheet:
+            applied['sheet_id'] = sheet.pk
         if metrics or group_by:
             return present(self.summary(expression, lambda: rows, total, metrics, group_by, limit, offset, cap, applied,
-                                        exporting=_export))
+                                        exporting=_export, sheet=sheet))
         if columns is None:
             columns = labels[:6]
             if '采集日期' in labels and '采集日期' not in columns:
@@ -484,7 +524,7 @@ class TrackerQuery:
             result['notice'] = '本页字段过长，未返回记录；请选择更少 columns，或使用 metrics 在数据库统计。'
         return present(result)
 
-    def summary(self, expression, get_rows, total, metrics, group_by, limit, offset, cap, applied, *, exporting=False):
+    def summary(self, expression, get_rows, total, metrics, group_by, limit, offset, cap, applied, *, exporting=False, sheet=None):
         """所有过滤后记录参与数据库汇总，分页仅限制返回的分组，不影响统计。"""
         metrics = metrics or [{'op':'count','as':'count'}]
         applied = {**applied,'metrics':metrics}
@@ -492,6 +532,7 @@ class TrackerQuery:
         if not isinstance(metrics,list) or not 1<=len(metrics)<=6 or not isinstance(group_by,list) or len(group_by)>3:
             raise ValueError('metrics 支持1至6项，group_by 最多3项。')
         aggregates = {}; names = {}; groups = {}; numeric = {}
+        types = {f['label']: f.get('type') for f in sheet.definition['fields']} if sheet else {}
         for i, rule in enumerate(metrics):
             if not isinstance(rule,dict) or not rule.keys()<={'op','field','as'}:
                 raise ValueError('metrics 使用 op/field/as。')
@@ -504,6 +545,16 @@ class TrackerQuery:
             elif op=='distinct_count':
                 field = expression(rule.get('field'))
                 aggregates[alias] = Count(field, distinct=True, filter=~Q(**{field:''}))
+            elif op in ('min', 'max') and isinstance(rule.get('field'), str) and types.get(rule['field']) in ('date', 'time'):
+                from .tracker_sheets import temporal_value
+                from django.db import connections
+                from django.db.models import Func
+                kind = types[rule['field']]
+                conn = connections[get_rows().db]
+                conn.ensure_connection()
+                conn.connection.create_function('tracker_sheet_temporal', 2, temporal_value, deterministic=True)
+                value = Func(F(expression(rule['field'])), Value(kind), function='tracker_sheet_temporal', output_field=TextField())
+                aggregates[alias] = (Min if op == 'min' else Max)(value)
             elif op in ('sum','avg','min','max'):
                 field = expression(rule.get('field'), 'number')
                 aggregates[alias] = {'sum':Sum,'avg':Avg,'min':Min,'max':Max}[op](field)
@@ -574,7 +625,7 @@ def validate_snapshot(snapshot, user):
         from .access import kb_q
         service = TrackerQuery(lambda kb: kb_accessible(user, kb),
                                source_libraries=KnowledgeBase.objects.filter(kb_q(user)))
-        result = service.lookup(cap=cap, **params)
+        result = service.lookup(cap=cap, **{'sheet_id': None, **params})
         return (digest(encode(result))==snapshot['result_digest']
                 and snapshot.get('chart') == result.get('chart'))
     except (ValueError, TypeError, OverflowError):

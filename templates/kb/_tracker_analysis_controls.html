@@ -1,20 +1,27 @@
-<section class="fkd-panel fkd-analysis" id="feedKbAggregate" aria-labelledby="feedKbAggregateHeading">
-  <div class="section-bar fkd-analysis-heading"><div><h2 id="feedKbAggregateHeading">汇总与周期对比</h2><p>选好指标和时间，即可查看结果。</p></div>
+<section class="fkd-panel fkd-analysis" id="feedKbAggregate" data-url="{% url 'kb:kb_analysis_data' kb.slug %}"
+         data-mode="{% if record_feed %}feed{% else %}tracker{% endif %}" data-source-field="{{ active_fields_all|yesno:'true,false' }}" aria-labelledby="feedKbAggregateHeading">
+  <div class="section-bar fkd-analysis-heading"><div><h2 id="feedKbAggregateHeading">汇总与周期对比</h2></div>
     <div class="fos-segmented fkd-view-switch" role="group" aria-label="汇总视图"><button type="button" data-fkd-view="table" aria-pressed="true">表格</button><button type="button" data-fkd-view="chart" aria-pressed="false">图表</button></div>
   </div>
   <form id="feedKbAnalysisForm" class="fkd-analysis-form">
     <div class="fos-segmented fkd-mode-switch" role="group" aria-label="分析方式"><button type="button" data-fkd-mode="summary" aria-pressed="true">统计汇总</button><button type="button" data-fkd-mode="trend" aria-pressed="false">周期对比</button></div>
     <input id="feedKbAnalysisMode" type="hidden" value="summary">
     <div class="fkd-analysis-primary">
+      <label id="feedKbSummaryGroupWrap">分组字段<select id="feedKbSummaryGroup"><option value="">不分组（总体）</option>{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
       <fieldset class="fkd-choice-group"><legend>统计指标</legend>
         <div class="fkd-choice-row" role="group" aria-label="统计指标"><button type="button" data-fkd-operation="count" aria-pressed="true">记录数</button><button type="button" data-fkd-operation="avg" aria-pressed="false">平均值</button><button type="button" data-fkd-operation="sum" aria-pressed="false">合计</button></div>
-        <select id="feedKbOperation" hidden aria-label="统计方式"><option value="count">记录数</option><option value="sum">合计</option><option value="avg">平均值</option><option value="min">最小值</option><option value="max">最大值</option></select>
+        <select id="feedKbOperation" hidden aria-label="统计方式"><option value="count">记录数</option><option value="sum">合计</option><option value="avg">平均值</option><option value="min">最小值</option><option value="max">最大值</option><option value="distinct_count">去重计数</option></select>
       </fieldset>
-      <label id="feedKbMeasureWrap" hidden>数值字段<select id="feedKbMeasure" aria-describedby="feedKbNumericNote"><option value="">正在识别数值字段…</option></select></label>
+      <label id="feedKbMeasureWrap" hidden>统计字段<select id="feedKbMeasure" aria-describedby="feedKbNumericNote"></select></label>
+    </div>
+    <div class="fkd-analysis-query">
+      {% if record_feed %}<label>数据源<select id="feedKbFeed"><option value="">全部数据源</option>{% for feed in feeds %}<option value="{{ feed.pk }}" translate="no">{{ feed.name }}</option>{% endfor %}</select></label>{% else %}<input type="hidden" id="feedKbFeed" value="">{% endif %}
+      <label>搜索字段<select id="feedKbFilterField"><option value="">不限字段</option>{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
+      <label>关键词<input type="search" id="feedKbSearch" maxlength="300" autocomplete="off"></label>
     </div>
     <fieldset class="fkd-choice-group fkd-analysis-range"><legend>时间范围</legend>
-      <div class="fkd-choice-row" role="group" aria-label="时间范围"><button type="button" data-fkd-range="today" aria-pressed="false">今天</button><button type="button" data-fkd-range="24h" aria-pressed="false">最近 24 小时</button><button type="button" data-fkd-range="7d" aria-pressed="true">最近 7 天</button><button type="button" data-fkd-range="30d" aria-pressed="false">最近 30 天</button><button type="button" data-fkd-range="all" aria-pressed="false">全部历史</button><button type="button" data-fkd-range="custom" aria-pressed="false">自定义</button></div>
-      <select id="feedKbAnalysisPreset" hidden aria-label="时间范围"><option value="24h">最近 24 小时</option><option value="7d" selected>最近 7 天</option><option value="30d">最近 30 天</option><option value="today">今天</option><option value="all">全部历史</option><option value="custom">自定义</option></select>
+      <div class="fkd-choice-row" role="group" aria-label="时间范围"><button type="button" data-fkd-range="today" aria-pressed="false">今天</button><button type="button" data-fkd-range="24h" aria-pressed="false">最近 24 小时</button><button type="button" data-fkd-range="7d" aria-pressed="false">最近 7 天</button><button type="button" data-fkd-range="30d" aria-pressed="false">最近 30 天</button><button type="button" data-fkd-range="all" aria-pressed="true">全部历史</button><button type="button" data-fkd-range="custom" aria-pressed="false">自定义</button></div>
+      <select id="feedKbAnalysisPreset" hidden aria-label="时间范围"><option value="24h">最近 24 小时</option><option value="7d">最近 7 天</option><option value="30d">最近 30 天</option><option value="today">今天</option><option value="all" selected>全部历史</option><option value="custom">自定义</option></select>
     </fieldset>
     <div class="fkd-custom-range" id="feedKbCustomRange" hidden>
       <label>开始时间<input id="feedKbAnalysisFrom" type="datetime-local" required aria-describedby="feedKbRangeNote"></label>
@@ -28,7 +35,7 @@
         <span id="feedKbObjectLabel" class="fkd-control-label">对比对象</span>
         <button type="button" id="feedKbObjectToggle" class="fkd-object-toggle" aria-expanded="false" aria-controls="feedKbObjectPopover" aria-labelledby="feedKbObjectLabel feedKbObjectCount"><span id="feedKbObjectCount">选择对象</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7 5 5 5-5"/></svg></button>
         <div id="feedKbObjectPopover" class="fkd-object-popover" hidden>
-          <label id="feedKbTrendFieldWrap" class="fkd-object-field">对象字段<select id="feedKbTrendField">{% if active_fields_all %}<option value="{% if is_document_feed %}$document_name{% else %}$source_id{% endif %}">{% if is_document_feed %}文档名{% else %}来源 ID{% endif %}</option>{% endif %}{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
+          <label id="feedKbTrendFieldWrap" class="fkd-object-field">对象字段<select id="feedKbTrendField">{% if active_fields_all %}<option value="{% if record_feed %}$source_id{% else %}$document_name{% endif %}">{% if record_feed %}来源 ID{% else %}文档名{% endif %}</option>{% endif %}{% for field in tracker_fields %}<option value="{{ field }}" translate="no"{% if field == default_object_field %} selected{% endif %}>{{ field }}</option>{% endfor %}</select></label>
           <div class="fkd-object-search"><input id="feedKbTrendValue" type="search" maxlength="200" placeholder="搜索全部历史中的对象" aria-label="搜索对比对象" autocomplete="off"></div>
           <div class="fkd-object-toolbar"><span id="feedKbObjectLimit">最多选择 8 个对象</span><button type="button" id="feedKbObjectClear">清空选择</button></div>
           <div id="feedKbObjectOptions" class="fkd-object-options" role="group" aria-label="可选对象" aria-busy="false"></div>
@@ -41,16 +48,16 @@
     <details class="fkd-advanced" id="feedKbAdvanced">
       <summary><span>更多设置</span><span id="feedKbAdvancedSummary" class="fkd-advanced-summary" aria-live="polite"></span></summary>
       <div class="fkd-advanced-grid">
-        <label id="feedKbSummaryGroupWrap">分组字段<select id="feedKbSummaryGroup"><option value="">不分组（总体）</option>{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
         <label id="feedKbCustomPeriod" hidden>自定义周期<span class="fkd-period"><span>每</span><input id="feedKbPeriodSpan" type="number" min="1" max="180" step="1" value="1" inputmode="numeric" aria-label="周期长度"><select id="feedKbGroup" aria-label="周期单位"><option value="$period:minute">分钟</option><option value="$period:hour">小时</option><option value="$period:day" selected>天</option><option value="$period:week">周</option><option value="$period:month">月</option><option value="$period:year">年</option></select></span></label>
-        <fieldset class="fkd-choice-group"><legend>其他统计方式</legend><div class="fkd-choice-row" role="group" aria-label="其他统计方式"><button type="button" data-fkd-operation="min" aria-pressed="false">最小值</button><button type="button" data-fkd-operation="max" aria-pressed="false">最大值</button></div></fieldset>
+        <fieldset class="fkd-choice-group"><legend>其他统计方式</legend><div class="fkd-choice-row" role="group" aria-label="其他统计方式"><button type="button" data-fkd-operation="min" aria-pressed="false">最小值</button><button type="button" data-fkd-operation="max" aria-pressed="false">最大值</button><button type="button" data-fkd-operation="distinct_count" aria-pressed="false">去重计数</button></div></fieldset>
         <label id="feedKbChartModeWrap" hidden>图表口径<select id="feedKbChartMode"><option value="value">数值</option><option value="change">较上期变化</option><option value="change_pct">变化率（%）</option></select></label>
       </div>
-      <p id="feedKbNumericNote" class="fkd-subnote" hidden></p><p id="feedKbAnalysisScope" class="fkd-subnote">使用已保存历史；记录搜索和最新/历史切换不影响分析。</p>
+      <p id="feedKbNumericNote" class="fkd-subnote" hidden></p>
       <p class="fkd-range-note" id="feedKbRangeNote">按记录时间筛选，结束时间不包含在内。</p>
     </details>
     <div class="fkd-analysis-footer"><span class="fkd-analysis-hint">调整后点击“应用分析”更新结果。</span><div class="fkd-analysis-actions"><button class="btn outline" type="button" id="feedKbExport" disabled title="导出全部匹配分组，不受表格分页影响">导出 Excel</button><button class="btn primary" type="submit" id="feedKbApply">应用分析</button></div></div>
   </form>
+  <p id="feedKbAnalysisScope" class="fkd-subnote" role="status" hidden></p>
   <p class="fkd-subnote" id="feedKbAggregateNote" role="status" aria-live="polite"></p>
   <div class="fkd-table-scroll" id="feedKbSummaryTableWrap" tabindex="0" aria-label="分析表，可横向滚动"><table class="fkd-table"><thead id="feedKbSummaryHead"></thead><tbody id="feedKbSummaryBody"></tbody></table></div>
   <div class="fkd-legend" id="feedKbLegend" hidden></div>

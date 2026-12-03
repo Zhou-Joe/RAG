@@ -141,6 +141,16 @@ class KnowledgeBase(models.Model):
             from .feed_names import sync_related_names
             sync_related_names(self)
 
+    @property
+    def engine_mode(self):
+        """Only libraries owned by the autonomous data engine use a tracker landing page."""
+        if self.category != "business":
+            return None
+        modes = set(self.feeds.order_by().values_list("adapter_spec__ingest_mode", flat=True))
+        if "documents" in modes:
+            return "documents"
+        return "records" if modes else None
+
     def aggregate_counts(self) -> tuple[int, int]:
         """文件夹：聚合所有子文档库的 doc_count/chunk_count。文档库：返回自身值。"""
         if not self.is_folder:
@@ -341,6 +351,7 @@ class SharePointFile(models.Model):
     pending = models.OneToOneField(Document, null=True, on_delete=models.SET_NULL, related_name="+")
     current_version = models.CharField(max_length=64, blank=True)
     pending_version = models.CharField(max_length=64, blank=True)
+    excluded_name = models.CharField("已从本库移除的文件", max_length=255, blank=True, default="")
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["source", "remote_id"], name="unique_sp_folder_file")]
@@ -1290,6 +1301,20 @@ class FeedReportDelivery(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=['plan', 'request_key'], name='unique_feed_report_delivery')]
         indexes = [models.Index(fields=['status', 'scheduled_for'], name='report_delivery_queue')]
+
+
+class DesktopReportNotice(models.Model):
+    """One durable inbox entry for the owner of each dispatched report."""
+    delivery = models.OneToOneField(FeedReportDelivery, on_delete=models.CASCADE, related_name="desktop_notice")
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    title = models.CharField(max_length=200)
+    conditional = models.BooleanField(default=False)
+    has_html = models.BooleanField(default=False)
+    field_scope = models.JSONField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["recipient", "id"], name="desktop_report_cursor")]
 
 
 class DesktopUpload(models.Model):

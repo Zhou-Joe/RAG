@@ -72,11 +72,10 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
     parent_ids = {kb.parent_id for kb in batch if kb.parent_id}
     allowed_parents = set(libraries.filter(pk__in=parent_ids).values_list("pk", flat=True))
     from .models import TrackerSheet
-    from .tracker_sheets import can_read_definition
+    from .tracker_sheets import business_date_field, readable_sheets
     designed = {}
-    for sheet in TrackerSheet.objects.filter(tracker__kb__in=batch, tracker__enabled=True).select_related("tracker__kb__parent").order_by("pk"):
-        if can_read_definition(sheet):
-            designed.setdefault(sheet.tracker.kb_id, []).append({"sheet_id":sheet.pk, "name":sheet.definition["name"]})
+    for sheet in readable_sheets(TrackerSheet.objects.filter(tracker__kb__in=batch)):
+        designed.setdefault(sheet.tracker.kb.slug, sheet.definition)
     rows, document_libraries = [], []
     used = len(_json({"complete": False, "total": total, "libraries": []}))
     for library in batch:
@@ -86,8 +85,11 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
                "query_mode": "table" if structured else "mixed" if library.pk in row_scopes else "documents"}
         if library.parent_id in allowed_parents:
             row["parent_slug"] = library.parent.slug
-        if library.pk in designed:
-            row["designed_sheets"] = designed[library.pk][:12]
+        if library.slug in designed:
+            spec = designed[library.slug]
+            row["current_sheet"] = {"name": spec["name"], "grain": spec["grain"]}
+            if date_field := business_date_field(spec):
+                row["current_sheet"]["date_field"] = date_field
             if not structured:
                 row["query_mode"] = "mixed"
         if library.description and not structured:
@@ -100,7 +102,15 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
         if not structured:
             document_libraries.append((library, row))
 
-    # 文件名与短说明使用目录剩余空间，优先保留已授权库的标识。
+    # Keep navigation available for every listed library before spending spare budget on its schema.
+    for row in rows:
+        if "current_sheet" in row:
+            definition = designed[row["kb_slug"]]
+            fields = {field["label"]: field.get("type", "text") for field in definition["fields"]}
+            extra = len(_json(fields)) + len(',"fields":')
+            if used + extra <= CATALOG_CHARS:
+                row["current_sheet"]["fields"] = fields
+                used += extra
     from .spreadsheet_rows import row_documents_q
     prefetch_related_objects([kb for kb, _ in document_libraries], Prefetch(
         "documents", to_attr="catalog_files", queryset=Document.objects.filter(status=Document.Status.COMPLETED).exclude(row_documents_q())

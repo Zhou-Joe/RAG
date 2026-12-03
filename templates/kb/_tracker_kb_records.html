@@ -13,7 +13,7 @@
     <div class="fkd-filter-actions"><button class="btn primary" type="submit">应用筛选</button><button class="btn outline" type="button" id="feedKbReset">重置</button></div>
   </form>
   <p class="fkd-message" id="feedKbError" role="alert" hidden></p>
-  <p class="fkd-subnote" id="feedKbScopeNote">{% if kb.table_query %}此处日期筛选按导入时间；如需按表格中的日期字段筛选或汇总，请通过 EnGenie 查询。{% else %}统计分析仅使用已完成的记录。{% endif %}</p>
+  {% if kb.table_query %}<p class="fkd-subnote">此处日期筛选按导入时间。</p>{% endif %}
   <label class="fkd-column-picker" id="feedKbColumnWrap" hidden>显示字段<select id="feedKbColumns"></select></label>
   {% if can_manage %}<div class="fkd-record-actions" id="feedKbRecordActions"><label><input type="checkbox" id="feedKbSelectLoaded"> 选择已加载记录</label><span id="feedKbSelectedCount" aria-live="polite">已选 0 条</span><button type="button" class="btn sm danger" id="feedKbDeleteSelected" disabled>删除选中记录</button></div>{% endif %}
   <div class="fkd-table-scroll" tabindex="0" aria-label="追踪记录表，可横向滚动"><table class="fkd-table"><thead id="feedKbRowsHead"></thead><tbody id="feedKbRowsBody"></tbody></table></div>
@@ -21,5 +21,3 @@
 </section>
 {% include "kb/_tracker_record_editor.html" %}
 {% if can_manage and not kb.table_query and tracker.enabled %}{% include "kb/_tracker_confirm.html" %}{% endif %}
-
-{% include "kb/_tracker_analysis_controls.html" %}

@@ -152,7 +152,8 @@ class TableQueryLibraryTests(TestCase):
         library = self.create(table_query='on')
         self.import_csv(library)
         url = reverse('kb:tracker', args=[library.slug])
-        self.assertRedirects(self.client.get(url), reverse('kb:manage_detail', args=[library.slug]))
+        self.assertContains(self.client.get(url), 'id="feedKbRowsBody"')
+        self.assertContains(self.client.get(reverse('kb:manage_detail', args=[library.slug])), 'id="docList"')
         response = self.client.get(url, {'xlsx': '1'})
         book = load_workbook(BytesIO(response.content), read_only=True)
         try:

@@ -131,9 +131,9 @@ def _feed_owned_child_ids(kb: KnowledgeBase, user=None) -> set:
     return ids_managed
 
 
-def _feed_owned_document(doc: Document) -> bool:
+def _feed_owned_document(doc: Document, *, include_folder_sync=True) -> bool:
     from .models import FeedRecord
-    if doc.kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+    if include_folder_sync and doc.kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
         from .models import SharePointFile
         if SharePointFile.objects.filter(Q(current=doc) | Q(pending=doc)).exists():
             return True
@@ -509,7 +509,7 @@ def manage_detail(request, slug):
     can_manage = kb_access.can_manage_kb(request.user, kb)
 
     can_upload = can_manage or kb_access.uploadable_kbs(request.user).filter(pk=kb.pk).exists()
-    from .tracker_items import TrackerUnavailable, accepts_items, appendable_rows, visible_items
+    from .tracker_items import TrackerUnavailable, accepts_items, appendable_rows
     # ---------- 上传：所有文件保留在用户选择的知识库 ----------
     # 结构化业务数据导入保留独立入口，不再因文件扩展名自动切换流程。
     if request.method == "POST" and request.FILES.get("file"):
@@ -559,6 +559,8 @@ def manage_detail(request, slug):
                     result["group_records"] = False
                 return JsonResponse(result, status=503 if busy else 200)
             messages.error(request, message)
+        if request.GET.get("view") == "documents":
+            return redirect(request.path + "?view=documents")
         return redirect("kb:manage_detail", slug=slug)
 
     # A staged upload can outlive a tracker change in another tab.
@@ -574,28 +576,32 @@ def manage_detail(request, slug):
         return response
 
     # ---------- GET：渲染 ----------
+    engine = kb.engine_mode
+    document_feed = engine == "documents"
     can_manage_contributors = kb_access.can_manage_contributors(request.user, kb)
-    document_feed = (kb.feeds.filter(adapter_spec__ingest_mode='documents').exists()
-                     if kb.category == 'business' else False)
-    # 自动采集库以结构化采集记录为主页；文档模式保留文件页。
-    if (kb.category == "business" and kb.feeds.exists()
-            and not document_feed):
+    if engine and not (document_feed and request.GET.get("view") == "documents"):
         from .models import TrackerRow
+        from .tracker_items import status_summary
+        from .tracker_sheets import sheet_catalog
+        counts = {}
+        if document_feed:
+            if tracker and (tracker.enabled or can_manage):
+                counts, _ = status_summary(_editable_tracker_rows(tracker, kb, request.user).filter(feed__isnull=True))
+            total_rows = counts.get("done", 0)
+        else:
+            total_rows = TrackerRow.objects.filter(feed__kb=kb, status=TrackerRow.Status.DONE).count()
         return render(request, "kb/manage_feed_detail.html", {
-        "kb_shared": kb.shared_department_names,
-            "kb": kb,
-            "feeds": kb.feeds.order_by("created_at"),
-            "total_rows": TrackerRow.objects.filter(feed__kb=kb, status=TrackerRow.Status.DONE).count(),
+            "kb_shared": kb.shared_department_names, "kb": kb, "feeds": kb.feeds.order_by("created_at"),
+            "is_document_feed": document_feed, "tracker": tracker, "total_rows": total_rows,
+            "tracker_rows_count": counts.get("all", 0), "status_counts": counts,
+            "selected_status": request.GET.get("status") if request.GET.get("status") in counts else "all",
             "tracker_fields": visible_fields(kb, tracker),
-            "active_field_options": field_options(kb, tracker),
-            "active_fields_all": kb.active_fields is None,
-            "tracker_enabled": bool(tracker and tracker.enabled),
-            "can_manage": can_manage,
-            "can_manage_contributors": can_manage_contributors,
-            "is_global_admin": kb_access.is_global_admin(request.user),
-            "shared_manager": kb_access.is_manager(request.user),
-            "departments": kb_access.all_departments(),
-            "my_departments": kb_access.manageable_departments(request.user),
+            "has_tracker_rows": bool(tracker and (tracker.enabled or can_manage) and tracker.has_fields_or_items),
+            "active_field_options": field_options(kb, tracker), "active_fields_all": kb.active_fields is None,
+            "tracker_enabled": bool(tracker and tracker.enabled), "tracker_designs": sheet_catalog(tracker, can_manage),
+            "can_manage": can_manage, "can_manage_contributors": can_manage_contributors,
+            "is_global_admin": kb_access.is_global_admin(request.user), "shared_manager": kb_access.is_manager(request.user),
+            "departments": kb_access.all_departments(), "my_departments": kb_access.manageable_departments(request.user),
             "user_department": kb_access.user_department(request.user),
         })
     docs = _scope_docs(kb,request.user)
@@ -608,17 +614,11 @@ def manage_detail(request, slug):
         snapshot, _ = _document_poll_delta(request, kb, versions, "list")
         poll_cursor = snapshot["cursor"]
     _, chunks_total = kb.aggregate_counts()
-    from .models import TrackerRow
-    show_tracker_data = bool(tracker and (tracker.enabled or can_manage) and tracker.has_fields_or_items)
-    from django.db.models import Q
     append_row = None
     if can_manage and item_upload and request.GET.get("append_to"):
         if len(request.GET["append_to"]) > 19 or not request.GET["append_to"].isascii() or not request.GET["append_to"].isdigit():
             raise Http404("找不到可以补充材料的记录。")
         append_row = get_object_or_404(appendable_rows(tracker, docs), pk=request.GET["append_to"])
-    from .tracker_items import status_summary
-    counts, _ = status_summary(TrackerRow.objects.filter(Q(document__in=docs) | visible_items(docs),
-                                                       tracker=tracker, feed__isnull=True)) if show_tracker_data else ({}, "")
     return render(request, "kb/manage_detail.html", {
         "kb_shared": kb.shared_department_names,
         "kb": kb,
@@ -626,17 +626,12 @@ def manage_detail(request, slug):
         "document_poll_cursor": poll_cursor,
         "feed_owned_child_ids": feed_owned_child_ids,
         "chunks_total": chunks_total,
-        "show_tracker_data": show_tracker_data,
         "can_upload": can_upload,
         "can_manage_contributors": can_manage_contributors,
         "tracker": tracker, "item_upload": item_upload, "append_row": append_row, "upload_key": uuid.uuid4(),
         "is_document_feed": document_feed,
-        "tracker_fields": visible_fields(kb, tracker) if show_tracker_data else [],
         "active_field_options": field_options(kb, tracker),
         "active_fields_all": kb.active_fields is None,
-        "tracker_rows_count": counts.get("done" if kb.table_query else "all", 0),
-        "status_counts": counts,
-        "selected_status": request.GET.get("status") if request.GET.get("status") in counts else "all",
         "doc_list_count": len(entries),
         "is_global_admin": kb_access.is_global_admin(request.user),
         "shared_manager": kb_access.is_manager(request.user),
@@ -812,13 +807,18 @@ def doc_desc_update(request, slug, doc_id):
         raise Http404("知识库不存在")
     doc = get_object_or_404(Document.objects.select_related("kb__parent").defer("md_content", "html_content"),
                             id=doc_id, kb__in=_scope_kb_ids(kb, request.user))
-    if _feed_owned_document(doc):
+    if not kb_access.can_manage_kb(request.user, doc.kb):
+        raise Http404
+    if _feed_owned_document(doc, include_folder_sync=False):
         return JsonResponse({'ok':False,'message':'自动更新文档由数据源管理，不能在此修改。'},status=409)
     if request.POST.get("action") == "generate":
         return _description_draft(doc.kb.parent if doc.kb.parent_id else doc.kb, doc)
     doc.description = (request.POST.get("description") or "").strip()[:200]
-    doc.description_state = DescriptionState.MANUAL
-    doc.save(update_fields=["description", "description_state", "updated_at"])
+    from django.utils import timezone
+    saved = Document.objects.filter(pk=doc.pk).update(description=doc.description,
+                        description_state=DescriptionState.MANUAL, updated_at=timezone.now())
+    if not saved:
+        return JsonResponse({"ok": False, "message": "文档版本已更新，请刷新后重试。"}, status=409)
     return JsonResponse({"ok": True, "description": doc.description})
 
 
@@ -867,7 +867,30 @@ def doc_delete(request, slug, doc_id):
     if not kb_access.can_manage_kb(request.user, kb):
         raise Http404("知识库不存在")
 
-    doc = Document.objects.filter(id=doc_id, kb__in=_scope_kb_ids(kb,request.user)).first()
+    from .document_list import with_folder_identity
+    candidates = Document.objects.select_related("kb__parent").filter(pk=doc_id, kb__in=_scope_kb_ids(kb, request.user))
+    doc = with_folder_identity(candidates, kb).first()
+    if doc and not kb_access.can_manage_kb(request.user, doc.kb):
+        raise Http404
+    folder_file = getattr(doc, "folder_file", None)
+    if doc is None and kb.is_folder and kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        # A scan can publish a replacement after the list is displayed but before the click.
+        listed = request.POST.get("folder_file", "")
+        if re.fullmatch(r"[0-9a-f]{64}", listed):
+            folder_file = listed
+    if folder_file:
+        from django.urls import reverse
+        from .sharepoint_sync import exclude_folder_file
+        folder = kb.parent or kb
+        name = exclude_folder_file(folder, folder_file, request.user)
+        if is_ajax:
+            count, chunks = folder.aggregate_counts()
+            data = {"ok": True, "doc_id": str(doc_id), "already_deleted": name is None,
+                    "name": name or "", "doc_count": count, "chunk_count": chunks}
+            if kb.pk != folder.pk or request.POST.get("from_revision") == "1":
+                data["redirect"] = reverse("kb:manage_detail", args=[folder.slug])
+            return JsonResponse(data)
+        return redirect("kb:manage_detail", slug=folder.slug)
     if doc is None:
         # 已不存在 → 幂等：AJAX 返回成功（附带提示），表单则重定向回详情
         if is_ajax:
@@ -876,7 +899,7 @@ def doc_delete(request, slug, doc_id):
         messages.info(request, "该文档不存在或已被删除。")
         return redirect("kb:manage_detail", slug=slug)
 
-    if _feed_owned_document(doc):
+    if _feed_owned_document(doc, include_folder_sync=False):
         message = '自动更新文档由数据源管理，不能在此删除。'
         if is_ajax:
             return JsonResponse({'ok': False, 'message': message}, status=409)
@@ -995,8 +1018,10 @@ def tracker_view(request, slug):
     if not kb_access.kb_accessible(request.user, kb):
         raise Http404("知识库不存在")
     can_manage = kb_access.can_manage_kb(request.user, kb)
-    if kb.table_query and request.method == "GET" and request.GET.get("xlsx") != "1":
-        return redirect("kb:manage_detail", slug=slug)
+    legacy_item = request.GET.get("item", "")
+    if request.method == "GET" and len(legacy_item) <= 19 and legacy_item.isascii() and legacy_item.isdecimal():
+        from django.urls import reverse
+        return redirect(reverse("kb:kb_analysis", args=[kb.slug]) + "?item=" + legacy_item + "#trackerAnalysis")
     if can_manage:
         tr, _ = KbTracker.objects.get_or_create(kb=kb, defaults={"fields": []})
     else:
@@ -1008,6 +1033,12 @@ def tracker_view(request, slug):
     docs_qs = Document.objects.filter(kb_id__in=_scope_kb_ids(kb,request.user))
     displayed_fields = visible_fields(kb, tr)
     scoped_rows = _editable_tracker_rows(tr, kb, request.user)
+    if kb.table_query and request.method == "GET" and not any(key in request.GET for key in ("xlsx", "record", "updates", "page", "per", "status")):
+        from .tracker_sheets import sheet_catalog
+        return render(request, "kb/spreadsheet_tracker.html", {
+            "kb": kb, "tracker": tr, "can_manage": can_manage, "tracker_fields": displayed_fields,
+            "tracker_designs": sheet_catalog(tr, can_manage), "has_tracker_rows": tr.has_fields_or_items,
+        })
 
     # 回收卡死的行：daemon 线程随进程退出被杀，行会永久停在 running。
     # LLM 超时 600s，给 20 分钟余量；updated_at 在每次状态写入时都会刷新。
@@ -1426,7 +1457,8 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     has_feeds = kb.feeds.exists()
     show_analysis = not has_feeds and (kb.category == "business" or tracker.rows.filter(feed__isnull=False).exists())
     can_contribute = not can_manage and access.uploadable_kbs(request.user).filter(pk=kb.pk).exists()
-    has_upload_form = kb.category != "business" or not has_feeds or kb.feeds.filter(adapter_spec__ingest_mode="documents").exists()
+    document_feed = kb.engine_mode == "documents" if has_feeds else False
+    has_upload_form = kb.category != "business" or not has_feeds or document_feed
     can_submit = tracker.enabled and (can_manage or can_contribute) and has_upload_form
     can_add_sources = can_manage and accepts_items(kb, tracker, has_feeds=has_feeds)
     layout_fields = (ids, paginator.count, page.number, per_page, fields, tracker.schema_version,
@@ -1463,7 +1495,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)).values("id")
     missing = completed.exclude(id__in=done_doc_ids).count()
     context = {"kb": kb, "tracker": tracker, "displayed_fields": fields, "rows": rows,
-               "can_contribute": can_contribute, "can_manage": can_manage, "show_analysis": show_analysis,
+               "can_contribute": can_contribute, "can_manage": can_manage, "show_analysis": show_analysis, "is_document_feed": document_feed,
                "missing_n": missing, "total_rows": paginator.count, "can_submit": can_submit,
                "status_counts": counts, "selected_status": selected, "focus_row": focus_id}
     if layout:
@@ -1479,7 +1511,8 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
         if len(rows) != len(wanted):
             update.update(cursor="", processing=True)
         return JsonResponse(update, headers={"Cache-Control": "private, no-store"})
-    context.update(tracker_cursor=cursor, processing=processing,
+    from .tracker_sheets import sheet_catalog
+    context.update(tracker_cursor=cursor, processing=processing, tracker_designs=sheet_catalog(tracker, can_manage),
                    fields_text="\n".join(f["label"] for f in tracker.fields if not f.get("spreadsheet")))
     return render(request, "kb/tracker.html", context)
 
@@ -3134,6 +3167,7 @@ def home(request):
     from django.utils import timezone
 
     from .models import Conversation, Document, KnowledgeBase
+    from .desktop_releases import available_packages
     from . import access
     visible = KnowledgeBase.objects.filter(access.kb_q(request.user) if request.user.is_authenticated else access.shared_q())
     pinned = visible.none()
@@ -3146,6 +3180,7 @@ def home(request):
     hour = timezone.localtime().hour
     greeting = "晚上好" if hour < 5 or hour >= 18 else "早上好" if hour < 11 else "中午好" if hour < 13 else "下午好"
     return render(request, "home.html", {
+        "desktop_packages": available_packages(),
         "greeting": greeting,
         "recent_conversations": recent,
         "pinned_libraries": pinned,

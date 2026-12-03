@@ -1,0 +1,16 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}{{ kb.name }} · 追踪表{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261203">{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="page-head-main"><a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a><h1>追踪表</h1></div>
+  <div class="page-actions"><a class="btn outline" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>
+    {% if has_tracker_rows %}<a class="btn outline" href="?xlsx=1">导出 Excel</a>{% endif %}</div>
+</header>
+{% if tracker.enabled %}{% include "kb/_tracker_designer.html" %}{% endif %}
+{% if has_tracker_rows %}{% include "kb/_tracker_kb_records.html" %}{% else %}<div class="empty">暂无已导入的表格记录。</div>{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if can_manage %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>{% endif %}
+<script src="{% static 'js/feed_kb_detail.js' %}?v=20" defer></script>
+{% endblock %}

@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const source=fs.readFileSync(path.join(__dirname,'../../static/js/feed_kb_detail.js'),'utf8');
+const source=fs.readFileSync(path.join(__dirname,'../../static/js/kb_analysis.js'),'utf8');
 
 function harness(){
   const make=(id='')=>({id,dataset:{},value:'',hidden:false,disabled:false,open:false,children:[],events:{},attributes:{},options:[],
@@ -42,16 +42,16 @@ function harness(){
     clear:node=>node.replaceChildren(),uiText:value=>translations[value]||value,
     periodMode:()=>$('feedKbAnalysisMode').value==='trend',periodUnit:()=>$('feedKbGroup').value.slice(8),
     periodSpan:()=>Math.max(1,parseInt($('feedKbPeriodSpan').value,10)||1),
-    setObjectOpen(){},updateApplyState(){},markAnalysisChanged(){state.analysisDirty=true;counts.dirty++},
+    setObjectOpen(){},syncMeasures(){},updateApplyState(){},markAnalysisChanged(){state.analysisDirty=true;counts.dirty++},
     loadOptions:async()=>{counts.requests++},drawTrend(){counts.draws++},renderLegend(){},
   };
   vm.createContext(scope);
   const functions=source.slice(source.indexOf('  function syncPeriodControls()'),source.indexOf('  function promptForObject()'));
-  const rangeFunctions=source.slice(source.indexOf('  function dateInput('),source.indexOf('  function renderRows('));
+  const rangeFunctions=source.slice(source.indexOf('  function dateInput('),source.indexOf('  function chart('));
   const params=source.slice(source.indexOf('  function params('),source.indexOf('  async function request('));
   const handlers=source.slice(source.indexOf("  document.querySelectorAll('[data-fkd-mode]').forEach(button => button.addEventListener"),source.indexOf("  $('feedKbTrendChips').addEventListener"));
   const rangeHandlers=source.slice(source.indexOf("  $('feedKbAnalysisPreset').addEventListener('change'"),source.indexOf("  $('feedKbAnalysisForm').addEventListener"));
-  const viewHandlers=source.slice(source.indexOf("  document.querySelectorAll('[data-fkd-view]').forEach(button => button.addEventListener"),source.indexOf("  const edit = $('feedKbEdit');"));
+  const viewHandlers=source.slice(source.indexOf("  document.querySelectorAll('[data-fkd-view]').forEach(button => button.addEventListener"),source.indexOf("  let filterTimer;"));
   vm.runInContext(functions+rangeFunctions+params+handlers+rangeHandlers+viewHandlers+'\nsyncPeriodControls();',scope);
   const button=(group,value)=>groups[`[data-fkd-${group}]`].find(node=>Object.values(node.dataset).includes(value));
   const click=(group,value)=>button(group,value).dispatchEvent(new Event('click'));

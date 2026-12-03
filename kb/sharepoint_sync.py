@@ -8,12 +8,15 @@ from pathlib import Path
 from threading import BoundedSemaphore, Thread
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
 from django.db import close_old_connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 
 from . import access
+from .db_retry import retry_on_db_lock
+from .models import DescriptionState
 from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, KbTracker, TrackerRow
 from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable, unpack
 
@@ -56,6 +59,17 @@ def _wake_document(pk):
     transaction.on_commit(lambda: process_document_async(pk), robust=True)
 
 
+def _clean_indexes(slug, name, empty):
+    from . import keyword_index
+    from .retriever import delete_doc_vectors, reset_kb_collection
+    if empty:
+        keyword_index.delete_kb(slug)
+        shutil.rmtree(Path(settings.MD_ROOT) / slug, ignore_errors=True)
+        reset_kb_collection(slug)
+    else:
+        delete_doc_vectors(slug, name)
+
+
 def _discard(doc):
     """Each synchronized revision has its own index namespace, even when names match."""
     kb = doc.kb
@@ -66,16 +80,46 @@ def _discard(doc):
     if empty:
         kb.delete()
 
-    def cleanup():
-        from . import keyword_index
-        from .retriever import delete_doc_vectors, reset_kb_collection
-        if empty:
-            keyword_index.delete_kb(slug)
-            shutil.rmtree(Path(settings.MD_ROOT) / slug, ignore_errors=True)
-            reset_kb_collection(slug)
-        else:
-            delete_doc_vectors(slug, name)
-    transaction.on_commit(cleanup, robust=True)
+    transaction.on_commit(lambda: _clean_indexes(slug, name, empty), robust=True)
+
+
+@retry_on_db_lock()
+@transaction.atomic
+def exclude_folder_file(folder, remote_id, user):
+    """Keep a local exclusion by remote identity, including when a replacement is already staged."""
+    item = SharePointFile.objects.select_for_update().filter(source__kb=folder, remote_id=remote_id).first()
+    if not item or item.excluded_name:
+        return None
+    revisions = Document.objects.select_related("kb__parent").in_bulk([item.current_id, item.pending_id])
+    if not revisions:
+        return None
+    if any(not access.can_manage_kb(user, revision.kb) for revision in revisions.values()):
+        raise PermissionDenied
+    item.excluded_name = revisions[item.current_id or item.pending_id].original_name
+    item.current = item.pending = None
+    item.current_version = item.pending_version = ""
+    item.save(update_fields=["excluded_name", "current", "pending", "current_version", "pending_version"])
+    for revision in revisions.values():
+        _discard(revision)
+    return item.excluded_name
+
+
+def discard_revision_files(doc_id):
+    from .pipeline import doc_image_dir
+    from .provenance import _meta_dir
+    for directory in (doc_image_dir(doc_id), _meta_dir(doc_id)):
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def clean_interrupted_revision(doc):
+    """An in-flight parser or vector writer may finish after a local removal."""
+    uploaded = getattr(doc, "file", None)
+    if not uploaded or not uploaded.name.startswith("documents/sharepoint/"):
+        return
+    if not Document.objects.filter(pk=doc.pk).exists():
+        discard_revision_files(doc.pk)
+        empty = not KnowledgeBase.objects.filter(pk=doc.kb_id).exists()
+        transaction.on_commit(lambda: _clean_indexes(doc.kb.slug, doc.original_name, empty), robust=True)
 
 
 def publish(doc):
@@ -90,6 +134,9 @@ def publish(doc):
     item.pending, item.pending_version = None, ""
     item.save(update_fields=["current", "current_version", "pending", "pending_version"])
     if old:
+        if old.description_state == DescriptionState.MANUAL and doc.description_state != DescriptionState.MANUAL:
+            Document.objects.filter(pk=doc.pk).exclude(description_state=DescriptionState.MANUAL).update(
+                description=old.description, description_state=DescriptionState.MANUAL)
         _transfer_tracker_records(old, doc)
         from .tracker_sheet_ingestion import transfer
         transfer(old, doc)
@@ -136,6 +183,8 @@ def _transfer_tracker_records(old, doc):
 def _existing(item, version):
     if not item:
         return None
+    if item.excluded_name:
+        return "excluded"
     if item.pending_id:
         if version and item.pending_version == version:
             if item.pending.status == Document.Status.FAILED:
@@ -202,12 +251,12 @@ def _stage(run, client, file, *, has_pending):
 
 def _remove_missing(run, seen, counts):
     # Compare only entries managed by this source; a manual upload has no such row.
-    keys = set(run.source.files.values_list("remote_id", flat=True)) - seen
+    keys = set(run.source.files.filter(excluded_name="").values_list("remote_id", flat=True)) - seen
     for key in keys:
         with transaction.atomic():
             _fence(run)
             item = run.source.files.select_related("pending__kb", "current__kb").filter(remote_id=key).first()
-            if item is None:
+            if item is None or item.excluded_name:
                 continue
             if item.pending_id and item.pending.status in BUSY:
                 counts["waiting"] += 1
@@ -224,7 +273,7 @@ def execute(source_id):
     run = _claim(source_id)
     if run is None:
         return None
-    counts = dict.fromkeys(("created", "updated", "unchanged", "retried", "waiting", "skipped", "removed", "failed"), 0)
+    counts = dict.fromkeys(("created", "updated", "unchanged", "retried", "waiting", "skipped", "excluded", "removed", "failed"), 0)
     error = ""
     try:
         source = run.source
@@ -241,14 +290,17 @@ def execute(source_id):
                 renew_at = now + LEASE_TIME / 3
 
         files = client.listing(source.provider, source.folder, checkpoint)
-        versions = {key: (current, version, pending) for key, current, version, pending in
-                    source.files.values_list("remote_id", "current_id", "current_version", "pending_id")}
+        versions = {key: (current, version, pending, excluded) for key, current, version, pending, excluded in
+                    source.files.values_list("remote_id", "current_id", "current_version", "pending_id", "excluded_name")}
         for file in files.values():
             if not file.supported:
                 counts["skipped"] += 1
                 continue
             checkpoint()
-            current, version, pending = versions.get(file.key, (None, "", None))
+            current, version, pending, excluded = versions.get(file.key, (None, "", None, ""))
+            if excluded:
+                counts["excluded"] += 1
+                continue
             if current and not pending and file.version and file.version == version:
                 counts["unchanged"] += 1
                 continue

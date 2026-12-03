@@ -1,10 +1,12 @@
 'use strict';
-const {app, BrowserWindow, Menu, dialog, ipcMain, screen, session} = require('electron');
+const {app, BrowserWindow, Menu, Notification, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell} = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const {Server, serverAddress} = require('./server.cjs');
 const {Queue, activeStates} = require('./queue.cjs');
+const {ReportMonitor, registerWindowsNotifications} = require('./report-monitor.cjs');
+const {checkRelease,downloadRelease} = require('./updates.cjs');
 const i18n = require('./i18n.js');
 const catalogDir = app.isPackaged ? path.join(__dirname,'i18n') : path.join(__dirname,'../static/i18n');
 const siteMessages = {...require(path.join(catalogDir,'kb.json')).messages,...require(path.join(catalogDir,'system.json')).messages};
@@ -19,6 +21,9 @@ let tickTimer, shuttingDown = false, working = false, lastAuth = 0, bubbleTimer,
 let left = false, below = false, minimizedBatch = false;
 const extras = new Set();
 const trackedBatches = new Set();
+let reportMonitor, reportTimer, inboxWindow, toast, cookieChanged;
+let homeWindow, updateStage = 'idle', release, updateAbort, downloadedPath, updatePercent = 0;
+let pickerHeight = 330;
 function save() {
   const temp = stateFile + '.new';
   fs.writeFileSync(temp, JSON.stringify(saved), {mode:0o600});
@@ -29,19 +34,17 @@ function visibleJobs() {
 }
 function state() {
   return {pane, language:saved.language, issue:translatedDetail(issue), left, below, base:service?.base || '', user:account?.username, needsSignIn:account === null, libraries:account?.libraries || [], choice, trackedBatches:[...trackedBatches],
+    unseenReports:reportMonitor?.unseen || 0,
+    version:app.getVersion(), update:{stage:updateStage,latest:release?.version,percent:updatePercent},
     jobs:visibleJobs().map(({id,name,size,state,percent,detail,library,batch,members}) => ({id,name,size,state,percent,detail:translatedDetail(detail,state === 'failed'),library,batch,sources:members?.map(file => file.name)}))};
 }
 function panelSize() {
   if (pane === 'idle') return [104,104];
-  if (pane === 'actions') return [242,255];
+  if (pane === 'actions') return [235,306];
   const extra = issue ? 42 : 0;
   if (pane === 'bubble') return [344,228+extra];
-  if (pane === 'settings') return [400,454+extra];
-  if (pane === 'choose') {
-    const rows = Math.max(1,Math.ceil((account?.libraries.length || 0)/2));
-    const groupSpace = choice.length > 1 && account?.libraries.some(kb => kb.group_records) ? 92 : 0;
-    return [424,Math.min(545+groupSpace,314+rows*99+groupSpace+extra)];
-  }
+  if (pane === 'settings') return [400,497+extra+(updateStage === 'idle' ? 0 : 44)];
+  if (pane === 'choose') return [432,pickerHeight];
   const jobs = visibleJobs();
   const mixed = jobs.some(j => j.state === 'draft') && jobs.some(j => j.state !== 'draft');
   return [424,Math.min(565,325+Math.max(1,jobs.length)*60+(mixed ? 48 : 0)+extra)];
@@ -111,11 +114,88 @@ function setLanguage(value) {
   notify();
 }
 function connect(base) {
+  updateAbort?.abort(); updateAbort = null; release = null; downloadedPath = null; updateStage = 'idle'; updatePercent = 0;
+  clearTimeout(reportTimer);
+  if (cookieChanged) service.session.cookies.removeListener('changed',cookieChanged);
+  reportMonitor?.stop();
   const identity = createHash('sha256').update(base).digest('hex').slice(0,32);
   const remote = session.fromPartition('persist:engenie-' + identity);
   remote.setPermissionRequestHandler((_web, _permission, answer) => answer(false));
   // An unverified session is undefined. A confirmed signed-out session is null.
   service = new Server(base,remote); account = undefined; lastAuth = 0; issue = '';
+  saved.reportPositions ||= {};
+  saved.reportPositions[identity] ||= {};
+  reportMonitor = new ReportMonitor(service,saved.reportPositions[identity],save,reportArrived,previous => {
+    toast?.close(); toast = null;
+    if (previous) { inboxWindow?.close(); inboxWindow = null; }
+    if (dock) notify();
+  });
+  cookieChanged = (_event, cookie) => {
+    if (cookie.name === 'sessionid') {
+      reportMonitor.stop();
+      scheduleReports(300);
+    }
+  };
+  remote.cookies.on('changed',cookieChanged);
+  scheduleReports(300);
+}
+function scheduleReports(delay = 30000) {
+  clearTimeout(reportTimer);
+  if (!shuttingDown) reportTimer = setTimeout(checkReports, delay);
+}
+async function checkReports() {
+  const monitor = reportMonitor;
+  if (!monitor) return;
+  if (monitor.busy) { monitor.rerun = true; return; }
+  monitor.busy = true;
+  let delay = 30000;
+  try { if (await monitor.poll()) delay = 250; }
+  catch (err) {
+    if (monitor === reportMonitor && (err.status === 401 || err.status === 403)) monitor.identify('');
+    delay = err.status === 404 ? 300000 : 30000;
+  } finally {
+    monitor.busy = false;
+    if (monitor === reportMonitor) scheduleReports(monitor.rerun ? 250 : delay);
+    monitor.rerun = false;
+  }
+}
+function openInbox(id) {
+  if (!service) { show('settings'); return; }
+  const url = new URL('kb/desktop/reports/' + (Number.isSafeInteger(id) ? id + '/' : ''),service.base).href;
+  if (inboxWindow && !inboxWindow.isDestroyed()) {
+    loadSite(inboxWindow,url).catch(report);
+    inboxWindow.show(); inboxWindow.focus();
+  } else {
+    const win = remoteWindow(t('投递收件箱'),url);
+    inboxWindow = win;
+    const monitor = reportMonitor, base = service.base;
+    win.webContents.on('did-finish-load',() => {
+      if (monitor === reportMonitor && win.webContents.getURL().startsWith(base + 'kb/desktop/reports/')) {
+        monitor.opened(); notify();
+      }
+    });
+    win.on('closed',() => { if (inboxWindow === win) inboxWindow = null; });
+  }
+  show('idle');
+}
+function reportArrived(items, user) {
+  notify();
+  const monitor = reportMonitor;
+  const showInDock = () => {
+    if (monitor !== reportMonitor || user !== monitor.user || !monitor.unseen || pane !== 'idle') return;
+    show('actions');
+    bubbleTimer = setTimeout(() => { if (pane === 'actions') show('idle'); },14000);
+  };
+  if (!Notification.isSupported()) { showInDock(); return; }
+  const single = items.length === 1 && monitor.unseen === 1;
+  toast?.close();
+  const notice = new Notification({title:t('EnGenie · 报告投递'), body:single ? items[0].title :
+    i18n.text(saved.language,'有 {count} 份新报告',{count:monitor.unseen})});
+  toast = notice;
+  notice.on('click',() => { if (reportMonitor === monitor && monitor.user === user) openInbox(single ? items[0].id : null); });
+  notice.on('failed',showInDock);
+  notice.on('close',() => { if (toast === notice) toast = null; });
+  notice.show();
 }
 async function identify({keepNotice = false} = {}) {
   const current = service;
@@ -174,6 +254,7 @@ function remoteWindow(title, url, isChat = false) {
         account = null; lastAuth = 0; notify(); return;
       }
       if (!address.startsWith(current.base + 'kb/')) return;
+      scheduleReports(150);
       identify().then(() => schedule()).catch(report);
     });
     win.on('closed', () => { chat = null; });
@@ -191,6 +272,54 @@ function openChat() {
   }
   chat = remoteWindow(t('EnGenie · 聊天'),new URL('kb/ask/?embed=1',service.base).href,true);
 }
+function openHome() {
+  if (!service) { show('settings'); return; }
+  if (pane === 'actions') show('idle');
+  if (homeWindow && !homeWindow.isDestroyed()) {
+    if (homeWindow.webContents.getURL() !== service.base) loadSite(homeWindow,service.base).catch(report);
+    homeWindow.show(); homeWindow.focus(); return;
+  }
+  const win = remoteWindow('EnGenie',service.base);
+  homeWindow = win;
+  win.on('closed',() => { if (homeWindow === win) homeWindow = null; });
+}
+async function checkUpdates() {
+  show('settings');
+  const target = service;
+  if (!target || ['checking','choosing','downloading'].includes(updateStage)) return;
+  updateStage = 'checking'; release = null; downloadedPath = null; notify();
+  try {
+    const result = await checkRelease(target,process.platform+'-'+process.arch,app.getVersion());
+    if (target !== service) return;
+    release = result.release; updateStage = result.stage;
+  } catch (err) {
+    if (target !== service) return;
+    updateStage = err.status === 404 ? 'unsupported' : 'unavailable';
+  }
+  notify();
+}
+async function saveUpdate() {
+  if (!release || !['available','failed'].includes(updateStage)) return;
+  const target = service, selected = release;
+  updateStage = 'choosing'; notify();
+  let controller;
+  try {
+    const result = await dialog.showSaveDialog(dock,{title:t('下载更新'),
+      defaultPath:path.join(app.getPath('downloads'),'EnGenie-'+selected.version+'-'+selected.target+'.zip'),
+      filters:[{name:'ZIP',extensions:['zip']}]});
+    if (target !== service) return;
+    if (result.canceled || !result.filePath) { updateStage = 'available'; return; }
+    controller = new AbortController(); updateAbort = controller;
+    updatePercent = 0; updateStage = 'downloading'; notify();
+    await downloadRelease(target,selected,result.filePath,AbortSignal.any([controller.signal,AbortSignal.timeout(1800000)]),
+      percent => { if (target === service) { updatePercent = percent; notify(); } });
+    if (target === service) { downloadedPath = result.filePath; updateStage = 'saved'; }
+  } catch {
+    if (target === service) updateStage = controller?.signal.aborted ? 'available' : 'failed';
+  } finally {
+    if (target === service) { updateAbort = null; notify(); }
+  }
+}
 async function openUploads(options) {
   show('uploads');
   const target = service;
@@ -199,10 +328,18 @@ async function openUploads(options) {
   catch (err) { if (target === service && pane === 'uploads') report(err); }
 }
 function menu() {
+  // The two rows use the same website glyphs in light- and dark-menu colors.
+  const atlas = nativeImage.createFromPath(path.join(__dirname,'assets','menu-icons.png'));
+  const row = process.platform !== 'darwin' && nativeTheme.shouldUseDarkColors ? 32 : 0;
+  function item(label,column,click) {
+    const icon = atlas.crop({x:column*32,y:row,width:32,height:32}).resize({width:16,height:16});
+    if (process.platform === 'darwin') icon.setTemplateImage(true);
+    return {label:t(label),icon,click};
+  }
   Menu.buildFromTemplate([
-    {label:t('打开聊天'),click:openChat}, {label:t('上传文件'),click:() => openUploads()},
-    {label:t('设置'),click:() => show('settings')},
-    {type:'separator'}, {label:t('退出 EnGenie'),click:() => app.quit()}
+    item('打开主页',0,openHome),item('打开聊天',1,openChat),item('上传文件',2,() => openUploads()),
+    item('投递收件箱',3,() => openInbox()),item('设置',4,() => show('settings')),item('检查更新',5,checkUpdates),
+    {type:'separator'},item('退出 EnGenie',6,() => app.quit())
   ]).popup({window:dock});
 }
 async function stage(paths) {
@@ -213,8 +350,20 @@ async function stage(paths) {
 async function action(name, data) {
   switch (name) {
     case 'state': return state();
+    case 'fitPicker':
+      if (pane === 'choose' && Number.isFinite(data)) {
+        const height = Math.min(640,Math.max(310,Math.ceil(data)));
+        if (height !== pickerHeight) { pickerHeight = height; layout(); }
+      }
+      break;
+    case 'home': openHome(); break;
+    case 'checkUpdate': await checkUpdates(); break;
+    case 'downloadUpdate': await saveUpdate(); break;
+    case 'cancelUpdate': updateAbort?.abort(); break;
+    case 'revealUpdate': if (downloadedPath) shell.showItemInFolder(downloadedPath); break;
     case 'language': setLanguage(data); break;
     case 'chat': openChat(); break;
+    case 'reports': openInbox(); break;
     case 'menu': menu(); break;
     case 'panel':
       if (data === 'minimize') {
@@ -242,7 +391,7 @@ async function action(name, data) {
       if (!service) { show('settings'); break; }
       choice = queue.jobs.filter(j => j.state === 'draft').map(j => j.id);
       if (!choice.length) break;
-      account = undefined; issue = ''; show('choose');
+      account = undefined; issue = ''; pickerHeight = 330; show('choose');
       try { await identify(); } catch (err) { report(err); if (err.status === 401) openChat(); }
       break;
     case 'confirm': {
@@ -289,6 +438,7 @@ async function action(name, data) {
   }
 }
 async function start() {
+  if (process.platform === 'win32' && app.isPackaged) registerWindowsNotifications(app,shell,process.execPath);
   stateFile = path.join(app.getPath('userData'),'companion.json');
   saved = {};
   try { saved = JSON.parse(fs.readFileSync(stateFile,'utf8')); } catch (err) { if (err.code !== 'ENOENT') throw err; }
@@ -334,7 +484,7 @@ async function start() {
   schedule();
 }
 if (!multiple) {
-  app.on('before-quit',() => { shuttingDown = true; });
+  app.on('before-quit',() => { shuttingDown = true; updateAbort?.abort(); clearTimeout(reportTimer); });
   app.whenReady().then(start);
   app.on('second-instance',() => { if (dock) { dock.show(); dock.focus(); } });
   app.on('activate',() => dock?.show());

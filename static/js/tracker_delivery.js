@@ -9,7 +9,7 @@
   const planId = page.dataset.trackerPlan;
   const t = value => window.FOSI18n?.t(value) || value;
   const parse = id => JSON.parse(get(id).textContent);
-  const outcome = {pending:'排队中', preparing:'正在准备', sending:'正在发送', accepted:'工作流已接收',
+  const outcome = {pending:'排队中', preparing:'正在准备', sending:'正在发送', accepted:'已投递',
     skipped:'本次检查已跳过', failed:'投递失败', unknown:'投递结果待确认'};
   const reasons = {condition_not_met:'未满足触发条件', already_notified:'本轮条件已提醒', cooldown:'处于通知冷却期',
     stale_check:'已有更新的检查结果', check_in_progress:'前一次检查仍在运行', check_cancelled:'本次检查已取消'};
@@ -61,7 +61,7 @@
       const schedule = overview.schedule;
       if (schedule?.mode) fact(overview.conditional ? '检查频率' : '投递频率',
         window.FeedReportControls.scheduleText(schedule) + ' · ' + schedule.timezone);
-      if (overview.kind) fact('投递方式', overview.kind === 'email' ? [t('邮件'), overview.recipient].filter(Boolean).join(' · ') : 'Teams');
+      if (overview.kind) fact('投递方式', [t('桌面 EnGenie'), overview.kind === 'email' ? [t('邮件'), overview.recipient].filter(Boolean).join(' · ') : overview.kind === 'teams' ? 'Teams' : ''].filter(Boolean).join(' + '));
       if (overview.range?.mode) {
         const field = overview.range.field;
         fact('数据范围', rangeText(overview.range) + (field && !field.startsWith('_') ? ' · ' + field : ''));
@@ -96,6 +96,7 @@
       }
       if (run.error) note(t(reasons[run.error] || run.error));
       if (run.reason) note(run.reason);
+      if (run.inbox_url) { const link = element('a','打开桌面报告'); link.href = run.inbox_url; row.append(link); }
       if (run.restricted) note(t('追踪表可见数据已变更，运行详情已隐藏。'));
       else if (run.detail_unavailable) note(t('该次运行未保留可展示的详情。'));
       list.append(row);

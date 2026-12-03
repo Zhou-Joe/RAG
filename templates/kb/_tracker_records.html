@@ -1,7 +1,7 @@
 <div class="section-bar">
   <div>
     <h2>追踪记录</h2>
-    <p>{% if show_analysis %}<span>全量采集记录 · 分析筛选不改变原始数据</span>{% elif tracker.enabled %}<span>已启用 · 新文档入库后自动登记</span>{% else %}<span>未启用</span>{% endif %}
+    <p>{% if show_analysis %}<span>全量采集记录</span>{% elif tracker.enabled %}<span>已启用 · 新文档入库后自动登记</span>{% else %}<span>未启用</span>{% endif %}
        <span>{{ total_rows }} 条</span>
        <span id="trkMissing"{% if not missing_n %} hidden{% endif %}>· {{ missing_n }} 份已完成文档待补录</span></p>
   </div>

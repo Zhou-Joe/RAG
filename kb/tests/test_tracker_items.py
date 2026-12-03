@@ -133,7 +133,7 @@ class GroupedRecordTests(TestCase):
                          [(row.pk, row.item.name)])
         detail = self.client.get(self.data, {'kind': 'record', 'row': row.pk}).json()
         self.assertEqual([source['name'] for source in detail['sources']], ['application.txt', 'approval.txt'])
-        self.assertContains(self.client.get(self.page), 'id="feedKbData"')
+        self.assertContains(self.client.get(self.tracker), 'id="trkRecords"')
         self.client.post(self.tracker, {'action': 'config_save', 'fields_text': 'Status'})
         self.tr.refresh_from_db()
         with patch('kb.tracker.threading.Thread'):

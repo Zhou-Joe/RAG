@@ -6,6 +6,7 @@ from django.urls.converters import SlugConverter
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
 from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
+from . import desktop_reports
 from . import tracker_layout, tracker_sheet_views
 
 class LibrarySlugConverter(SlugConverter):
@@ -22,6 +23,10 @@ urlpatterns = [
     path("manage/<kbslug:slug>/sharepoint/preview/", sharepoint_views.preview, name="sharepoint_test"),
     path("manage/<kbslug:slug>/sharepoint/activity/", sharepoint_views.activity, name="sharepoint_activity"),
     path('desktop/libraries/', desktop.libraries, name='desktop_libraries'),
+    path('desktop/reports/', desktop_reports.inbox, name='desktop_reports'),
+    path('desktop/reports/updates/', desktop_reports.updates, name='desktop_report_updates'),
+    path('desktop/reports/<int:notice_id>/', desktop_reports.inbox, name='desktop_report'),
+    path('desktop/reports/<int:notice_id>/files/<str:file_format>/', desktop_reports.attachment, name='desktop_report_file'),
     path('desktop/progress/', desktop.progress, name='desktop_progress'),
     path('desktop/<slug:slug>/upload/<uuid:key>/', desktop.upload, name='desktop_upload'),
     path('desktop/<slug:slug>/record/<uuid:key>/', desktop.upload, {'grouped': True}, name='desktop_record'),
@@ -70,6 +75,8 @@ urlpatterns = [
     path("manage/<kbslug:slug>/pin/", pin_views.kb_pin, name="kb_pin"),
     path("manage/connections/state/", kb_link_views.connections, name="kb_connections"),
     path("manage/<kbslug:slug>/", views.manage_detail, name="manage_detail"),
+    path("manage/<kbslug:slug>/analysis/", feed_kb_views.analysis_page, name="kb_analysis"),
+    path("manage/<kbslug:slug>/analysis/data/", feed_kb_views.analysis_data, name="kb_analysis_data"),
     path("manage/<kbslug:slug>/feed-data/", feed_kb_views.feed_data, name="feed_kb_data"),
     path("manage/<kbslug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
     path("manage/<kbslug:slug>/tracker/", views.tracker_view, name="tracker"),

@@ -15,6 +15,14 @@
     </form>
   </section>
   <section class="sp-panel" aria-label="同步活动" data-sp-activity="{% url 'kb:sharepoint_activity' kb.slug %}">{% include "kb/_sharepoint_activity.html" %}</section>
+  {% if excluded_files %}<section class="sp-panel"><details><summary>已排除的文件</summary>
+    {% for file in excluded_files %}
+      <form method="post" class="sp-actions">{% csrf_token %}
+        <span translate="no">{{ file.excluded_name }}</span><input type="hidden" name="remote_id" value="{{ file.remote_id }}">
+        <button class="btn sm outline" name="action" value="restore_file">恢复文件同步</button>
+      </form>
+    {% endfor %}
+  </details></section>{% endif %}
 </div>
 {% endblock %}
 {% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=5"></script>{% endblock %}

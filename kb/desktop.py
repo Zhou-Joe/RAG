@@ -38,12 +38,24 @@ def libraries(request):
     denied = signed_in(request)
     if denied is not None:
         return denied
-    rows = (libraries_for(request.user).select_related('tracker').annotate(has_feeds=F('has_feed'))
+    rows = (libraries_for(request.user).select_related('tracker').annotate(has_feeds=F('has_feed'), cloud_id=F('sharepoint_source__pk'))
             .only('slug', 'name', 'purpose', 'visibility', 'category', 'table_query', 'tracker__enabled')
             .order_by('name', 'pk'))
-    choices = [{'slug': kb.slug, 'name': kb.name, 'purpose': kb.purpose, 'visibility': kb.visibility,
-                'group_records': accepts_items(kb, getattr(kb, 'tracker', None), has_feeds=kb.has_feeds)}
-               for kb in rows]
+    choices = []
+    for kb in rows:
+        tracker = getattr(kb,'tracker',None)
+        purpose = kb.purpose
+        if not purpose:
+            if kb.cloud_id:
+                purpose = 'sharepoint'
+            elif kb.table_query:
+                purpose = 'spreadsheets'
+            elif tracker and tracker.enabled:
+                purpose = 'records'
+            else:
+                purpose = 'documents'
+        choices.append({'slug':kb.slug, 'name':kb.name, 'purpose':purpose, 'visibility':kb.visibility,
+                        'group_records':accepts_items(kb,tracker,has_feeds=kb.has_feeds)})
     return JsonResponse({'user': str(request.user.pk), 'username': request.user.get_username(),
                          'csrf': get_token(request), 'libraries': choices})
 

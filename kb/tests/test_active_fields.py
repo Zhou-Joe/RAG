@@ -62,6 +62,8 @@ class ActiveFieldsTests(TestCase):
         self.assertEqual(options['fields'], ['景点', '等待时间'])
         self.assertEqual(options['numeric_fields'], ['等待时间'])
         self.assertEqual(parameters(self.tracker), ['景点', '等待时间'])
+        analysis = reverse('kb:kb_analysis_data', args=[self.kb.slug])
+        self.assertEqual(self.client.get(analysis, {'kind':'options','object_field':'$source_id'}).status_code, 400)
         for query in ({'kind': 'summary', 'group': '内部备注'},
                       {'kind': 'summary', 'op': 'sum', 'measure': '内部备注'},
                       {'kind': 'options', 'object_field': '内部备注'},
@@ -125,5 +127,7 @@ class ActiveFieldsTests(TestCase):
         self.assertEqual(page.context['tracker_fields'], ['景点', '等待时间'])
         self.assertContains(page, 'value="内部备注"')
         self.assertContains(page, 'id="feedKbName" translate="no"')
-        text = page.content.decode()
-        self.assertLess(text.index('id="feedKbAggregate"'), text.index('id="feedKbData"'))
+        self.assertNotContains(page, 'id="feedKbAggregate"')
+        analytics = self.client.get(reverse('kb:kb_analysis', args=[self.kb.slug]))
+        self.assertEqual(analytics.context['tracker_fields'], ['景点', '等待时间'])
+        self.assertNotContains(analytics, '内部备注')

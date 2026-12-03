@@ -48,7 +48,7 @@ class FeedDocumentControlTests(TestCase):
         return reverse('kb:' + action, args=[self.folder.slug, doc.pk])
 
     def test_generated_document_is_readable_but_mutations_require_feed(self):
-        page = self.client.get(reverse('kb:manage_detail', args=[self.folder.slug]))
+        page = self.client.get(reverse('kb:manage_detail', args=[self.folder.slug]), {'view':'documents'})
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, 'AI 提炼源文档')
         status = self.client.get(reverse('kb:doc_status', args=[self.folder.slug])).json()

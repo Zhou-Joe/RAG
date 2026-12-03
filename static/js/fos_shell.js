@@ -279,6 +279,7 @@
     '/': 'home dashboard shouye', '/kb/manage/': 'knowledge base library kb upload 资料 上传 文档',
     '/kb/feeds/': 'data engine feeds collect automation 采集 自动', '/kb/search/': 'search find assets 检索 图纸',
     '/kb/graph/': 'knowledge graph relation 关系', '/dashboard/': 'dashboard logs activity 日志 统计',
+    '/feedback/': 'feedback suggestions feature requests 反馈 建议 需求',
     '/accounts/users/': 'users departments 部门 账号', '/kb/settings/': 'site settings config 配置 模型',
     '/kb/eval/': 'evaluation eval 评估', '/admin/': 'django admin 后台',
   };

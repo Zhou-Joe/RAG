@@ -5,10 +5,11 @@ const activeStates = new Set(['uploading','processing','retrying','queued']);
 const progressStates = new Set(['uploading','processing']);
 const troubleStates = new Set(['failed','rejected','unavailable']);
 const purposes = {
-  documents: ['手册文档','sky'], records: ['记录追踪','lilac'],
-  spreadsheets: ['电子表格','aqua'], gallery: ['照片图库','rose']
+  documents:['手册文档','sky','book-open-text'], records:['记录追踪','lilac','records'],
+  spreadsheets:['电子表格','aqua','table'], gallery:['照片图库','rose','gallery'],
+  sharepoint:['云文件夹','aqua','workflow'], other:['其他知识库','amber','library-big']
 };
-let current, busy = false, librarySignature, rememberedLibrary, pointer, moved = false, dropping = false, clickTimer;
+let current, busy = false, librarySignature, rememberedLibrary, pickerSize, pickerFrame, pointer, moved = false, dropping = false, clickTimer;
 
 const t = (source, values) => window.companionI18n.text(current?.language,source,values);
 const labels = [...document.querySelectorAll('[data-i18n]')].map(node => [node,node.textContent]);
@@ -36,7 +37,11 @@ function bind(id, action, data) {
   $(id).onclick = () => invoke(action, typeof data === 'function' ? data() : data);
 }
 bind('menu','panel','actions'); bind('close','panel','idle'); bind('collapseBubble','panel','minimize');
-bind('quickChat','chat'); bind('quickFiles','panel','uploads'); bind('quickSettings','panel','settings');
+bind('quickHome','home'); bind('quickChat','chat'); bind('quickFiles','panel','uploads'); bind('quickSettings','panel','settings');
+bind('quickReports','reports');
+bind('checkUpdate','checkUpdate');
+$('updateAction').onclick = () => invoke(current.update.stage === 'saved' ? 'revealUpdate' :
+  current.update.stage === 'downloading' ? 'cancelUpdate' : 'downloadUpdate');
 bind('pick','pick'); bind('back','panel','uploads'); bind('uploadLogin','chat');
 bind('resumeLogin','chat'); bind('login','chat'); bind('signIn','chat'); bind('save','server',() => $('address').value.trim());
 $('details').onclick = async () => {
@@ -60,7 +65,9 @@ for (const [id,command] of [['choose','choose'],['confirm','confirm']]) $(id).on
   finally { busy = false; if (current) render(current); }
 };
 $('libraries').onchange = () => {
-  rememberedLibrary = {signature:librarySignature, slug:selection(), grouped:false, recordName:''};
+  rememberedLibrary.slug = selection();
+  rememberedLibrary.grouped = false;
+  rememberedLibrary.recordName = '';
   $('groupRecord').checked = false;
   $('recordName').value = '';
   syncRecordOptions();
@@ -86,7 +93,27 @@ function syncRecordOptions() {
   $('recordNameField').hidden = !grouped;
   $('recordName').required = Boolean(grouped);
   $('confirm').disabled = busy || !library || (grouped && !$('recordName').value.trim());
+  if (!pickerFrame) pickerFrame = requestAnimationFrame(fitPicker);
 }
+
+function fitPicker() {
+  pickerFrame = null;
+  if (current?.pane !== 'choose' || $('libraryPicker').hidden) return;
+  const content = $('libraryPicker').parentElement;
+  const listHeight = (nodes,limit) => [...nodes].slice(0,limit).reduce((height,node) => height+node.offsetHeight+3,4);
+  const categories = listHeight($('libraryTypes').children,6);
+  const entries = listHeight($('libraries').children,5);
+  const surrounding = [...content.children].filter(node => node !== $('libraryPicker') && !node.hidden);
+  const details = surrounding.reduce((height,node) => {
+    const css = getComputedStyle(node);
+    return height+node.offsetHeight+parseFloat(css.marginTop)+parseFloat(css.marginBottom);
+  },0);
+  const height = Math.ceil(innerHeight-content.offsetHeight+details+Math.max(categories,entries,72));
+  if (height !== pickerSize) { pickerSize = height; invoke('fitPicker',height); }
+}
+window.addEventListener('resize',() => {
+  if (current?.pane === 'choose' && !pickerFrame) pickerFrame = requestAnimationFrame(fitPicker);
+});
 
 function element(tag, className, value) {
   const node = document.createElement(tag);
@@ -172,37 +199,103 @@ function showUploads(s, drafts, jobs, previous) {
   $('uploadLogin').hidden = !s.needsSignIn || Boolean(drafts.length);
   if (previous?.pane !== 'uploads' || newDraft) $('uploadScroll').scrollTop = 0;
 }
+function glyph(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class','dock-icon'); svg.setAttribute('aria-hidden','true');
+  const use = document.createElementNS(svg.namespaceURI,'use');
+  use.setAttribute('href','#i-'+name); svg.append(use);
+  return svg;
+}
 function libraryTile(lib) {
-  const [type,color] = purposes[lib.purpose] || ['文档库','sky'];
-  const tile = element('label','library-tile '+color), radio = element('input');
+  const tile = element('label','library-tile'), radio = element('input');
   radio.type = 'radio'; radio.name = 'library'; radio.value = lib.slug;
-  const planet = element('i','planet'); planet.setAttribute('aria-hidden','true');
   const title = element('strong',null,lib.name); title.title = lib.name;
   const copy = element('span','tile-copy');
-  copy.append(title,element('small',null,t(lib.visibility === 'individual' ? '个人' : '共享') + ' · ' + t(type)));
-  tile.append(radio,planet,copy);
+  const personal = lib.visibility === 'individual';
+  const visibility = element('small','library-visibility',t(personal ? '个人' : '共享'));
+  visibility.prepend(glyph(personal ? 'user' : 'users'));
+  copy.append(title,visibility);
+  radio.checked = lib.slug === rememberedLibrary.slug;
+  tile.append(radio,copy,glyph('check'));
   return tile;
 }
+function renderPicker(groups, focus) {
+  const selected = rememberedLibrary.purpose;
+  const types = Object.keys(purposes).filter(key => groups.has(key));
+  const tabs = types.map(key => {
+    const [label,color,symbol] = purposes[key], active = key === selected;
+    const tab = button('', 'library-type '+color, () => {
+      if (key === rememberedLibrary.purpose) return;
+      Object.assign(rememberedLibrary,{purpose:key,slug:null,grouped:false,recordName:''});
+      $('recordName').value=''; $('groupRecord').checked=false;
+      renderPicker(groups,'type'); syncRecordOptions();
+    });
+    tab.id = 'type-'+key; tab.title = t(label); tab.setAttribute('role','tab'); tab.setAttribute('aria-controls','libraryPanel');
+    tab.setAttribute('aria-selected',String(active)); tab.tabIndex = active ? 0 : -1;
+    tab.append(glyph(symbol),element('span',null,t(label)),element('small','type-count',groups.get(key).length));
+    return tab;
+  });
+  $('libraryTypes').replaceChildren(...tabs);
+  const panel = $('libraryPanel');
+  panel.setAttribute('aria-labelledby','type-'+selected);
+  panel.className = purposes[selected][1];
+  $('libraries').replaceChildren(...groups.get(selected).map(libraryTile)); panel.scrollTop = 0;
+  if (focus === 'type') $('type-'+selected).focus({preventScroll:true});
+  if (focus === 'library') $('libraries').querySelector('input:checked')?.focus();
+}
+$('libraryTypes').onkeydown = event => {
+  const tabs = [...$('libraryTypes').children], i = tabs.indexOf(event.target);
+  if (i < 0) return;
+  const next = {ArrowDown:(i+1)%tabs.length, ArrowUp:(i-1+tabs.length)%tabs.length, Home:0, End:tabs.length-1};
+  if (Object.hasOwn(next,event.key)) { event.preventDefault(); tabs[next[event.key]].click(); }
+};
 function showLibraries(s, previous) {
+  if (previous?.pane !== 'choose') pickerSize = null;
   $('who').textContent = s.user ? s.user + ' · ' + t('已选 {count} 个文件',{count:s.choice.length}) : s.issue ? '' : t('正在获取知识库…');
   const signature = JSON.stringify([s.base,s.user,s.libraries,s.choice]);
   if (previous?.pane !== 'choose' || signature !== librarySignature || previous.language !== s.language) {
-    const sameChoices = previous?.pane === 'choose' && signature === librarySignature;
-    const selected = rememberedLibrary?.signature === signature ? rememberedLibrary.slug : null;
-    const focused = sameChoices && document.activeElement?.name === 'library' ? document.activeElement.value : null;
-    $('libraries').replaceChildren(...s.libraries.map(libraryTile));
-    for (const radio of $('libraries').querySelectorAll('input')) {
-      radio.checked = radio.value === selected;
-      if (radio.value === focused) radio.focus({preventScroll:true});
+    const groups = new Map();
+    for (const kb of s.libraries) {
+      const purpose = kb.purpose || 'documents', key = Object.hasOwn(purposes,purpose) ? purpose : 'other';
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(kb);
     }
-    $('groupRecord').checked = Boolean(selected && rememberedLibrary.grouped);
-    const title = selected ? rememberedLibrary.recordName : '';
-    if ($('recordName').value !== title) $('recordName').value = title;
+    $('libraryPicker').hidden = !groups.size;
+    if (groups.size) {
+      const focus = document.activeElement?.name === 'library' ? 'library' : $('libraryTypes').contains(document.activeElement) ? 'type' : '';
+      if (rememberedLibrary?.signature !== signature) {
+        const purpose = Object.keys(purposes).find(key => groups.has(key));
+        rememberedLibrary = {signature,purpose,slug:null,grouped:false,recordName:''};
+      }
+      renderPicker(groups,focus);
+    } else {
+      $('libraries').replaceChildren(); $('libraryTypes').replaceChildren();
+    }
+    const remembered = rememberedLibrary?.signature === signature ? rememberedLibrary : null;
+    $('groupRecord').checked = Boolean(remembered?.grouped);
+    $('recordName').value = remembered?.recordName || '';
     librarySignature = signature;
   }
   $('login').hidden = Boolean(s.user);
   $('emptyKb').hidden = !s.user || Boolean(s.libraries.length);
   syncRecordOptions();
+}
+function showUpdate(s) {
+  const {stage,latest,percent} = s.update;
+  const statuses = {checking:'正在检查更新…',current:'已是最新版本。',ahead:'本机版本高于站点提供的版本。',
+    unpublished:'此站点尚未发布适用于本机的安装包。',unsupported:'此站点尚未提供更新服务。',
+    unavailable:'暂时无法检查更新，请稍后重试。',available:'发现新版本 v{version}。',
+    choosing:'请选择安装包的保存位置。',downloading:'正在下载 v{version}…',saved:'下载完成。退出 EnGenie，解压安装包并替换旧版即可。',
+    failed:'安装包下载或校验失败，请重试。'};
+  $('installedVersion').textContent = 'v'+s.version;
+  $('checkUpdate').disabled = !s.base || ['checking','choosing','downloading'].includes(stage);
+  $('updateStatus').hidden = !statuses[stage];
+  $('updateStatus').textContent = statuses[stage] ? t(statuses[stage],{version:latest}) : '';
+  $('updateProgress').hidden = stage !== 'downloading';
+  if (stage === 'downloading') $('updateProgress').value = percent;
+  const action = {available:'下载更新',failed:'重新下载',downloading:'取消下载',saved:'在文件夹中显示'}[stage];
+  $('updateAction').hidden = !action;
+  if (action) $('updateAction').textContent = t(action);
 }
 function motionFor(s, batch) {
   if (dropping) return 'catch';
@@ -233,7 +326,10 @@ function progressBubble(s, batch) {
   const destination = batch.length === 1 && batch[0].sources ? batch[0].name : [...new Set(batch.map(j => j.library))].join(s.language === 'en' ? ', ' : '、');
   const title = s.issue ? '需要关注' : active ? '正在入库' : failed ? '需要处理' : done ? '入库完成' : '上传进度';
   $('bubbleTitle').textContent = t(title);
-  $('statusPlanet').className = 'planet ' + (s.issue || failed ? 'amber' : active ? 'lilac' : 'aqua');
+  const symbol = $('statusSymbol');
+  symbol.className = s.issue || failed ? 'amber' : active ? 'lilac' : 'aqua';
+  const statusIcon = s.issue || failed ? 'inbox' : active ? 'refresh-cw' : done ? 'check' : 'upload';
+  if (symbol.dataset.icon !== statusIcon) { symbol.dataset.icon = statusIcon; symbol.replaceChildren(glyph(statusIcon)); }
   $('bubbleText').textContent = !batch.length ? (s.issue ? '' : t('正在检查上传进度…')) :
     active ? (active.name + ' · ' + active.detail + ' · ' + t('已入库 {done}/{total}',{done,total:fileCount(batch)})) :
     failedRecord ? failedRecord.name + ' · ' + failedRecord.detail :
@@ -251,11 +347,16 @@ function render(s) {
   const drafts = s.jobs.filter(j => j.state === 'draft'), jobs = s.jobs.filter(j => j.state !== 'draft');
   const batch = jobs.filter(j => s.trackedBatches.includes(j.batch));
   showMotion(s,batch);
-  $('badge').textContent = drafts.length; $('badge').hidden = !drafts.length;
+  const notices = s.unseenReports || 0;
+  $('badge').textContent = drafts.length || (notices ? '●' : '');
+  $('badge').hidden = !drafts.length && !notices;
+  $('reportCount').textContent = notices > 99 ? '99+' : notices;
+  $('reportCount').hidden = !notices;
   $('card').hidden = ['idle','actions'].includes(s.pane);
   $('actions').hidden = s.pane !== 'actions';
   $('avatar').setAttribute('aria-expanded',String(s.pane !== 'idle'));
   document.body.classList.toggle('compact',s.pane === 'bubble');
+  document.body.classList.toggle('choosing',s.pane === 'choose');
   document.body.classList.toggle('left',s.left);
   document.body.classList.toggle('below',s.below);
   $('heading').textContent = t(({uploads:'上传文件',choose:'选择知识库',settings:'设置'})[s.pane] || '');
@@ -263,6 +364,7 @@ function render(s) {
   warn(s.issue);
   if (s.pane === 'uploads') showUploads(s,drafts,jobs,previous);
   $('signIn').disabled = !s.base;
+  if (s.pane === 'settings') showUpdate(s);
   if (s.pane === 'settings' && previous?.pane !== 'settings') $('address').value = s.base;
   if (s.pane === 'choose') showLibraries(s,previous);
   if (s.pane === 'bubble') progressBubble(s,batch);

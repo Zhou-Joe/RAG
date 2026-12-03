@@ -122,7 +122,7 @@ def parameters(tracker: KbTracker) -> list[str]:
 
 def completed_rows(tracker: KbTracker):
     """分析仅使用当前表内已完成的采集数据。"""
-    return tracker.rows.filter(status=TrackerRow.Status.DONE, feed__isnull=False)
+    return tracker.rows.filter(status=TrackerRow.Status.DONE, feed__kb_id=tracker.kb_id)
 
 
 def analysis_options(tracker: KbTracker, query: str = '') -> dict:

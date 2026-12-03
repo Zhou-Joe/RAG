@@ -14,7 +14,7 @@ from django.utils.dateparse import parse_datetime
 from .active_fields import visible_fields
 from .models import KnowledgeBase
 from .publication import digest
-from .tracker_query import RESPONSE_CHARS, TrackerQuery, encode, integer
+from .tracker_query import CURRENT_SHEET, RESPONSE_CHARS, TrackerQuery, encode, integer
 
 
 KINDS = {'progress', 'sparkline', 'heatmap', 'pareto', 'timeline', 'table'}
@@ -49,7 +49,7 @@ def _parameters(params):
         raise ValueError('Visualization settings must be an object.')
     allowed = {'kind', 'title', 'operation', 'measure', 'x_field', 'y_field', 'label_field',
                'start_field', 'end_field', 'group_field', 'columns', 'filters', 'query',
-               'target', 'unit', 'period', 'limit'}
+               'target', 'unit', 'period', 'limit', 'sheet_id'}
     if not params.keys() <= allowed:
         raise ValueError('Visualization settings contain an unsupported option.')
     result = dict(params)
@@ -128,7 +128,7 @@ def _category_axis(values):
 
 
 def _lookup(service, slug, params, **extra):
-    return service.lookup(kb_slug=slug, query=params['query'], filters=params['filters'],
+    return service.lookup(kb_slug=slug, sheet_id=params.get('sheet_id'), query=params['query'], filters=params['filters'],
                           status='done', cap=LOOKUP_CHARS, _export=True, **extra)
 
 
@@ -167,7 +167,7 @@ def _period_epoch(value, period):
     return _epoch(day, 'x_field')
 
 
-def build_visualization(user, allowed, service, slug, params):
+def build_visualization(user, allowed, service, slug, params, *, use_current=True):
     """Build the exact typed chart and a small model-visible summary from saved data."""
     if user is None or not getattr(user, 'is_active', False):
         raise ValueError('A signed-in user is required to create a visualization.')
@@ -175,6 +175,9 @@ def build_visualization(user, allowed, service, slug, params):
     if kb is None or not allowed(kb):
         raise ValueError('Knowledge base not found or unavailable.')
     params = _parameters(params)
+    sheet = service.resolve_sheet(slug, params.get('sheet_id', CURRENT_SHEET if use_current else None))
+    if sheet:
+        params['sheet_id'] = sheet.pk
     kind = params['kind']
     caption = NAMES[params['operation']]
     default_title = f"{params['measure']} · {caption}".strip(' ·')
@@ -219,7 +222,8 @@ def build_visualization(user, allowed, service, slug, params):
         fields = (params.get('columns') if kind == 'table' else list(dict.fromkeys(
             [params[name] for name in ('label_field', 'start_field', 'end_field', 'group_field') if params[name]])))
         if kind == 'table' and fields is None:
-            fields = list(dict.fromkeys(label for tracker in service.tables(slug) for label in visible_fields(tracker.kb, tracker)))[:6]
+            fields = ([f['label'] for f in sheet.definition['fields'][:6]] if sheet else
+                      list(dict.fromkeys(label for tracker in service.tables(slug) for label in visible_fields(tracker.kb, tracker)))[:6])
         maximum = params['limit'] if kind == 'table' else min(params['limit'], 100)
         data = _lookup(service, slug, params, columns=fields, limit=maximum, cell_chars=8000)
         if kind == 'table':
@@ -256,6 +260,10 @@ def build_visualization(user, allowed, service, slug, params):
         raise ValueError('Visualization data is too large; select fewer columns or narrow the query.')
     facts = {'visualization': kind, 'title': chart['title'], 'matching_rows': data['total_matched'],
              'notice': 'The inline visualization uses the permission-checked query. Only selected fields are available.'}
+    if sheet:
+        facts['sheet_id'] = sheet.pk
+        if 'all_files_ready' in data:
+            facts.update(all_files_ready=data['all_files_ready'], source_files=data['source_files'])
     if kind == 'progress':
         facts.update(value=chart['value'], target=chart['target'], unit=params['unit'])
     elif kind == 'table':
@@ -335,7 +343,8 @@ def validate_visualization_snapshot(snapshot, user):
             return False
         service = TrackerQuery(lambda kb: kb_accessible(user, kb))
         slug = snapshot['query']['kb_slug']
-        rebuilt, facts, normalized = build_visualization(user, service.allowed, service, slug, snapshot['visualization_query'])
+        rebuilt, facts, normalized = build_visualization(user, service.allowed, service, slug, snapshot['visualization_query'],
+                                                         use_current=False)
         return (rebuilt == chart and encode(facts) == text
                 and _result_digest(slug, normalized, rebuilt, facts) == snapshot['result_digest'])
     except (KeyError, TypeError, ValueError, OverflowError):

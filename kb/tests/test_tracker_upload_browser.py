@@ -241,21 +241,18 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             expect(add).to_be_in_viewport()
             add.click()
             expect(page.locator("#uploadForm")).to_be_in_viewport()
+            page.locator('#trkEntry').click()
             queue = page.locator('[data-status-filter="proposed"]')
-            with page.expect_response(lambda response: 'kind=rows' in response.url and
-                                      'status=proposed' in response.url) as filtered:
-                queue.click()
-            self.assertEqual(filtered.value.status, 200)
-            self.assertEqual([record["row_id"] for record in filtered.value.json()["rows"]], [row.pk])
+            queue.click()
             expect(queue).to_have_attribute("aria-current", "true")
-            page.locator("#feedKbRowsBody .trk-confirm").click()
+            page.locator("#trkRecords .trk-confirm").click()
             expect(page.locator("#trkConfirmDialog")).to_be_visible()
             page.locator("#trkCfAllNew").click()
             page.locator("#trkCfOk").click()
             expect(queue.locator("b")).to_have_text("0")
             page.locator('[data-status-filter="done"]').click()
-            page.locator("#feedKbRowsBody .fkd-expand").click()
-            page.locator('#feedKbRowsBody a[href*="scope_row="]').click()
+            page.locator("#trkRecords .trk-expand").click()
+            page.locator('#trkRecords a[href*="scope_row="]').click()
             chat = page.frame_locator("#ragChatFrame")
             expect(chat.locator("#chatSourceName")).to_contain_text("inspection.txt")
             chat.locator("#input").fill("Which inspection is due?")
@@ -283,6 +280,10 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         from django.db import connections
         from django.utils import timezone
         from kb.models import TrackerRow
+        from kb.models import KnowledgeFeed
+        self.kb.category = "business"
+        self.kb.save(update_fields=["category"])
+        KnowledgeFeed.objects.create(kb=self.kb, name=self.kb.name, adapter_spec={"ingest_mode":"documents"})
         tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "Reading"}])
         child = KnowledgeBase.objects.create(name="Sources", slug="dashboard-progress", parent=self.kb,
                                              created_by=self.kb.created_by)
@@ -363,7 +364,6 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
                                         description="Original brake inspection.")
         Document.objects.create(kb=child, tracker_item=item, original_name="Approval.txt", status="completed")
         with self.browser_page("en") as page:
-            page.locator("#kbDocumentDetails > summary").click()
             card = page.locator("#docList > .record-entry")
             expect(card.locator(".record-descriptions")).to_contain_text("Original brake inspection.")
             card.locator(".record-controls summary").click()

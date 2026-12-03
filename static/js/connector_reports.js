@@ -66,11 +66,15 @@
   if(!config?.enabled)return null;
   const section=node('section',undefined,'cx-report-digest');section.append(node('h4','EnGenie Digest'));
   section.append(node('p',t('发送时包含简要总结和汇总数字。'),'cx-meta'));
-  section.append(node('p',t(config.include_source_links?'附上原文链接':'不附原文链接')+' · '+t('报告展示方式')+': '+t(config.email_format==='html_link'?'HTML 报告链接':config.email_format==='html_attachment'&&context.kind!=='teams'?'HTML 邮件附件':'摘要正文'),'cx-digest-presentation'));
+  let formatLabel='摘要正文';
+  if(context.kind==='desktop'&&['html_link','html_attachment'].includes(config.email_format))formatLabel='HTML 报告文件';
+  else if(config.email_format==='html_link')formatLabel='HTML 报告链接';
+  else if(config.email_format==='html_attachment'&&context.kind!=='teams')formatLabel='HTML 邮件附件';
+  section.append(node('p',t(config.include_source_links?'附上原文链接':'不附原文链接')+' · '+t('报告展示方式')+': '+t(formatLabel),'cx-digest-presentation'));
   if(config.email_format==='html_attachment'&&context.kind==='email'&&context.delivery?.html_attachments_supported!==true){
    const warning=node('p',t('当前邮件工作流尚未确认支持 HTML 附件；发送前请升级工作流并确认附件支持。'),'cx-digest-capability-warning');warning.setAttribute('role','status');section.append(warning);
   }
-  if((config.email_format==='html_link'&&['email','teams'].includes(context.kind)||config.email_format==='html_attachment'&&context.kind==='email')&&preview?.html){
+  if((config.email_format==='html_link'&&['desktop','email','teams'].includes(context.kind)||config.email_format==='html_attachment'&&['desktop','email'].includes(context.kind))&&preview?.html){
    const url=safeHTMLPreviewURL(preview.html.download_url);
    if(url){const download=node('p',undefined,'cx-digest-html-preview'),link=node('a',t('下载 HTML 预览'));link.href=url;link.setAttribute('download',preview.html.filename||'EnGenie-report.html');download.append(link,node('small',' '+(preview.html.filename||'EnGenie-report.html'),undefined,true));section.append(download);}
   }
@@ -130,7 +134,7 @@
   if(!url){hint.textContent='请刷新页面后重试发送报告。';return;}
   let state=requests.get(url);
   if(state?.pending)return;
-  if(state?.accepted){button.disabled=true;button.textContent='工作流已接收测试报告';return;}
+  if(state?.accepted){button.disabled=true;button.textContent=state.desktop?'测试报告已投递':'工作流已接收测试报告';return;}
   button.disabled=true;let timeout;
   try{
    if(!state){state={key:button.dataset.requestKey||requestKey()};requests.set(url,state);}
@@ -141,11 +145,14 @@
    if(type&&!type.includes('application/json'))throw Error('会话已失效或请求被拒绝，请刷新页面后重试。');
    const data=await reply.json();
    if(data.status)globalThis.TrackerDelivery?.refresh?.();
+   if(data.desktop_delivered&&!data.ok){
+    state.desktop=true;state.accepted=true;button.textContent='报告已送达桌面';hint.textContent=data.error||data.message;return;
+   }
    if(!reply.ok||!data.ok){if(data.status==='failed'){requests.delete(url);delete button.dataset.requestKey;}throw Error(data.error||'发送未完成');}
    if(data.status==='skipped'){
     requests.delete(url);delete button.dataset.requestKey;button.disabled=false;
     button.textContent='重新检查触发条件';hint.textContent=data.message||'当前数据未满足触发条件，本次未发送。';
-   }else{state.accepted=true;button.textContent='工作流已接收测试报告';hint.textContent=data.message;}
+   }else{state.accepted=true;state.desktop=data.desktop_delivered;button.textContent=state.desktop?'测试报告已投递':'工作流已接收测试报告';hint.textContent=data.message;}
   }catch(error){hint.textContent=error.name==='AbortError'?'发送结果尚未确认，请检查工作流记录；使用同一按钮重试不会重复发送。':error.message;button.textContent='查看发送状态 / 重试';button.disabled=false;}
   finally{clearTimeout(timeout);if(state)state.pending=false;}
  });

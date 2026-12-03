@@ -1,0 +1,14 @@
+{% extends "feedback/_base.html" %}
+{% block title %}提交反馈 · EnGenie{% endblock %}
+{% block feedback_content %}
+<header class="page-head fb-head">
+  <div class="page-head-main"><a class="page-back" href="{% url 'feedback:board' %}">反馈与建议</a><h1>提交反馈</h1></div>
+</header>
+<form class="card fb-form" method="post">
+  {% csrf_token %}{{ form.submission_key }}{{ form.submission_key.errors }}{{ form.non_field_errors }}
+  {% for field in form.visible_fields %}
+    <div class="field"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{{ field.errors }}</div>
+  {% endfor %}
+  <div class="fb-form-footer"><span>发布后，所有登录用户都可以查看和评论。</span><button type="submit" class="btn primary">发布反馈</button></div>
+</form>
+{% endblock %}

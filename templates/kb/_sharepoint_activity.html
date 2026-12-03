@@ -20,6 +20,7 @@
       <span><b>{{ run.counts.unchanged }}</b> <span>无变化</span></span>
       {% if run.counts.removed %}<span><b>{{ run.counts.removed }}</b> <span>已移除</span></span>{% endif %}
       {% if run.counts.skipped %}<span><b>{{ run.counts.skipped }}</b> <span>格式已跳过</span></span>{% endif %}
+      {% if run.counts.excluded %}<span><b>{{ run.counts.excluded }}</b> <span>本库已排除</span></span>{% endif %}
       {% if run.counts.waiting %}<span><b>{{ run.counts.waiting }}</b> <span>等待上一版本入库</span></span>{% endif %}
       {% if run.counts.retried %}<span><b>{{ run.counts.retried }}</b> <span>重新入库</span></span>{% endif %}
       {% if run.counts.failed %}<span><b>{{ run.counts.failed }}</b> <span>读取失败</span></span>{% endif %}

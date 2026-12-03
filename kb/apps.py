@@ -42,12 +42,10 @@ def _remove_synced_file(sender, instance, using, **kwargs):
     if not stored or not stored.name.startswith("documents/sharepoint/"):
         return
     from django.db import transaction
-    from .pipeline import doc_image_dir
-    import shutil
-
-    doc_images = doc_image_dir(instance.pk)
+    from .sharepoint_sync import discard_revision_files
+    doc_id = instance.pk
 
     def remove_files():
         stored.storage.delete(stored.name)
-        shutil.rmtree(doc_images, ignore_errors=True)
+        discard_revision_files(doc_id)
     transaction.on_commit(remove_files, using=using, robust=True)

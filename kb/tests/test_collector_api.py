@@ -169,7 +169,7 @@ class CollectorApproveTests(TestCase):
         feed = collector_api.approve(user=self.admin, job=self.ready_job(), run_now=False)
         self.assertEqual([f['label'] for f in feed.adapter_spec['body_fields']], ['温度','报警','采集日期'])
 
-    def test_document_mode_preserves_raw_fields_and_opens_document_page(self):
+    def test_document_mode_preserves_raw_fields_and_links_from_tracker_to_documents(self):
         from django.urls import reverse
 
         job = self.ready_job()
@@ -181,7 +181,10 @@ class CollectorApproveTests(TestCase):
         self.client.force_login(self.admin)
         response = self.client.get(reverse('kb:manage_detail', args=[feed.kb.slug]))
         self.assertEqual(response.status_code, 200)
-        self.assertTemplateUsed(response, 'kb/manage_detail.html')
+        self.assertTemplateUsed(response, 'kb/manage_feed_detail.html')
+        self.assertContains(response, '?view=documents')
+        docs = self.client.get(reverse('kb:manage_detail', args=[feed.kb.slug]), {'view': 'documents'})
+        self.assertContains(docs, 'id="docList"')
         self.assertContains(response, '配置 AI 提炼字段')
 
     def test_existing_feed_cannot_change_ingest_mode_in_place(self):

@@ -1,0 +1,31 @@
+{% extends "feedback/_base.html" %}
+{% block title %}反馈与建议 · EnGenie{% endblock %}
+{% block feedback_content %}
+<header class="page-head fb-head">
+  <div class="page-head-main"><h1>反馈与建议</h1></div>
+  <a class="btn primary" href="{% url 'feedback:create' %}"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>提交反馈</a>
+</header>
+<nav class="fb-filters" aria-label="反馈状态">
+  <a href="{% url 'feedback:board' %}"{% if status == "all" %} aria-current="page"{% endif %}>全部</a>
+  <a href="{% url 'feedback:board' %}?status=open"{% if status == "open" %} aria-current="page"{% endif %}>待处理</a>
+  <a href="{% url 'feedback:board' %}?status=completed"{% if status == "completed" %} aria-current="page"{% endif %}>已完成</a>
+</nav>
+<ul class="fb-list">
+  {% for post in page %}
+  <li class="fb-row">
+    <div class="fb-summary">
+      <div class="fb-tags"><span class="fb-kind">{{ post.get_kind_display }}</span>{% include "feedback/_status.html" %}</div>
+      <h2><a href="{% url 'feedback:detail' post.pk %}" translate="no">{{ post.title }}</a></h2>
+      <p class="fb-excerpt" translate="no">{{ post.body|truncatechars:155 }}</p>
+      <div class="fb-meta">{% include "feedback/_author.html" with author=post.author only %}<time datetime="{{ post.created_at|date:'c' }}">{{ post.created_at|date:"Y-m-d H:i" }}</time></div>
+    </div>
+    <a class="fb-comment-count" href="{% url 'feedback:detail' post.pk %}#comments"><svg class="ic" aria-hidden="true"><use href="#i-message-square-text"/></svg><span>{{ post.comment_count }} 条评论</span></a>
+  </li>
+  {% empty %}
+  <li class="fb-empty">
+    {% if status == "completed" %}暂无已完成的反馈。{% elif status == "open" %}暂无待处理的反馈。{% else %}还没有反馈，欢迎提出第一个问题或建议。{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% include "feedback/_pager.html" %}
+{% endblock %}

@@ -1,0 +1,42 @@
+{% extends "feedback/_base.html" %}
+{% block title %}{{ post.title }} · 反馈与建议 · EnGenie{% endblock %}
+{% block feedback_content %}
+<header class="page-head fb-head">
+  <div class="page-head-main">
+    <a class="page-back" href="{% url 'feedback:board' %}">反馈与建议</a>
+    <div class="fb-tags"><span class="fb-kind">{{ post.get_kind_display }}</span>{% include "feedback/_status.html" %}</div>
+    <h1 translate="no">{{ post.title }}</h1>
+  </div>
+  {% if can_complete and not post.completed_at %}
+  <form method="post" action="{% url 'feedback:complete' post.pk %}">{% csrf_token %}
+    <button type="submit" class="btn outline"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>标记已完成</button>
+  </form>
+  {% endif %}
+</header>
+<article class="fb-original">
+  <div class="fb-meta">{% include "feedback/_author.html" with author=post.author only %}<time datetime="{{ post.created_at|date:'c' }}">{{ post.created_at|date:"Y-m-d H:i" }}</time></div>
+  <p class="fb-text" translate="no">{{ post.body }}</p>
+  {% if post.completed_at %}
+    <div class="fb-resolution"><svg class="ic" aria-hidden="true"><use href="#i-circle-check-big"/></svg>{% include "feedback/_author.html" with author=post.completed_by only %}<span>标记为已完成</span><time datetime="{{ post.completed_at|date:'c' }}">{{ post.completed_at|date:"Y-m-d H:i" }}</time></div>
+  {% endif %}
+</article>
+<section id="comments" aria-labelledby="comments-title" class="fb-discussion">
+  <h2 id="comments-title">评论 <span>{{ page.paginator.count }}</span></h2>
+  {% if page.object_list %}
+  <ol class="fb-comments">
+    {% for comment in page %}
+    <li id="comment-{{ comment.pk }}">
+      <div class="fb-meta">{% include "feedback/_author.html" with author=comment.author only %}<time datetime="{{ comment.created_at|date:'c' }}">{{ comment.created_at|date:"Y-m-d H:i" }}</time></div>
+      <p class="fb-text" translate="no">{{ comment.body }}</p>
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}<p class="fb-no-comments">还没有评论。</p>{% endif %}
+  {% include "feedback/_pager.html" with fragment="#comments" %}
+  <form class="fb-reply" method="post" action="{% querystring %}#reply" id="reply">
+    {% csrf_token %}{{ form.submission_key }}{{ form.submission_key.errors }}{{ form.non_field_errors }}
+    <div class="field"><label for="{{ form.body.id_for_label }}">写评论</label>{{ form.body }}{{ form.body.errors }}</div>
+    <button type="submit" class="btn primary">发表评论</button>
+  </form>
+</section>
+{% endblock %}

@@ -173,3 +173,5 @@
 @media(max-width:900px){.fkd-analysis-primary{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.fkd-analysis-heading{align-items:flex-start!important}.fkd-analysis-form{padding:12px}.fkd-custom-range,.fkd-object-controls,.fkd-advanced-grid{grid-template-columns:minmax(0,1fr)}.fkd-analysis-heading .fkd-view-switch{align-self:flex-start}.fkd-object-popover{min-width:0}.fkd-analysis-footer{align-items:flex-start;flex-direction:column}.fkd-analysis-footer>.btn{width:100%}.fkd-chip-name{max-width:170px}}
 .fkd-analysis-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+.fkd-analysis-query{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px;margin-top:14px}

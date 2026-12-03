@@ -1,5 +1,7 @@
 import {packager} from '@electron/packager';
-import {copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -21,14 +23,17 @@ for (const target of targets) {
     throw Error('Signed Windows builds require Windows and ENGENIE_WINDOWS_CERT_SHA1.');
 }
 const stage = await mkdtemp(path.join(tmpdir(),'engenie-desktop-build-'));
-const out = path.resolve(process.env.ENGENIE_RELEASE_DIR || path.join(root, signed ? 'release/signed' : 'release'));
+const out = path.resolve(process.env.ENGENIE_RELEASE_DIR || path.join(root, signed ? 'release/signed' : 'release', meta.version));
+await mkdir(out,{recursive:true});
+const publishing = await mkdtemp(path.join(out,'.publishing-'));
 try {
-  for (const f of ['main.cjs','preload.cjs','site-language.cjs','i18n.js','queue.cjs','server.cjs','dock.html','dock.js','dock.css'])
+  for (const f of ['main.cjs','preload.cjs','site-language.cjs','i18n.js','queue.cjs','server.cjs','report-monitor.cjs','updates.cjs','dock.html','dock.js','dock.css'])
     await copyFile(path.join(root,f), path.join(stage,f));
   await mkdir(path.join(stage,'i18n'));
   for (const file of ['kb.json','system.json'])
     await copyFile(path.join(root,'../static/i18n',file),path.join(stage,'i18n',file));
   await mkdir(path.join(stage,'assets'));
+  await copyFile(path.join(root,'assets','menu-icons.png'),path.join(stage,'assets','menu-icons.png'));
   await cp(path.join(root,'assets/motions'),path.join(stage,'assets/motions'),{recursive:true});
   await writeFile(path.join(stage,'package.json'),JSON.stringify({name:meta.name,productName:meta.productName,version:meta.version,main:meta.main}));
   for (const target of targets) {
@@ -41,8 +46,8 @@ try {
       windowsSign,win32metadata:{CompanyName:'EnGenie',ProductName:'EnGenie'},
       appVersion:meta.version,electronVersion:meta.devDependencies.electron,electronZipDir:process.env.ELECTRON_ZIP_DIR,
       icon:path.join(root,'assets/companion'),asar:true,overwrite:true,prune:false});
-    const archive = path.join(out,'EnGenie-' + target + '.zip');
-    await rm(archive,{force:true});
+    const basename = 'EnGenie-' + target;
+    const archive = path.join(publishing,basename + '.zip');
     if (platform === 'darwin') {
       const bundle = path.join(folder,'EnGenie.app');
       for (const notice of ['LICENSE','LICENSES.chromium.html'])
@@ -65,6 +70,16 @@ try {
     } else {
       execFileSync('zip',['-q','-r',archive,'.'],{cwd:folder});
     }
-    console.log(archive);
+    const hash = createHash('sha256');
+    for await (const bytes of createReadStream(archive)) hash.update(bytes);
+    const manifest = {version:meta.version,target,size:(await stat(archive)).size,sha256:hash.digest('hex')};
+    const metadata = path.join(publishing,basename + '.json');
+    await writeFile(metadata,JSON.stringify(manifest)+'\n');
+    await rename(archive,path.join(out,basename + '.zip'));
+    await rename(metadata,path.join(out,basename + '.json'));
+    console.log(path.join(out,basename + '.zip'));
   }
-} finally { await rm(stage,{recursive:true,force:true}); }
+} finally {
+  await rm(publishing,{recursive:true,force:true});
+  await rm(stage,{recursive:true,force:true});
+}

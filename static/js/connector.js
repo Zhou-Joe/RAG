@@ -124,6 +124,7 @@
       const table=el('table'),head=el('tr');table.dataset.i18nIgnore='';card.querySelector('h3').dataset.i18nIgnore='';for(const label of job.preview.headers||[])head.append(el('th',null,label));table.append(head);
       for(const row of job.preview.preview||[]){const tr=el('tr');for(const label of job.preview.headers||[])tr.append(el('td',null,String(row[label]??'')));table.append(tr);}const scroll=el('div');scroll.style.overflowX='auto';scroll.append(table);card.append(scroll);
       const delivery=job.report_delivery||job.preview.delivery;
+      if(delivery?.kind)card.append(el('p','cx-meta',delivery.kind==='desktop'?'投递到桌面 EnGenie':delivery.kind==='teams'?'同时投递到桌面 EnGenie 和 Teams':'同时投递到桌面 EnGenie 和邮件'));
       if(delivery&&!delivery.configured){card.append(el('p','cx-note',delivery.missing?.includes('workflow_url')?delivery.workflow_setup_hint:'发送设置尚未齐全，请在对话中补充收件人或发送方式。'));}
       if(!trackerPlan&&job.status==='enabled'&&delivery&&!delivery.enabled&&job.spec.schedule?.mode!=='manual'){card.append(el('p','cx-note','报告发送计划当前未启用，请补充发送设置并确认。'));}
       if(job.spec.trigger&&window.ReportTriggerUI)card.append(window.ReportTriggerUI.render(job.spec.trigger,job.preview.trigger_evaluation));
@@ -141,7 +142,7 @@
       if(job.status==='enabled'&&delivery&&!delivery.configured){const configure=el('button','btn primary','补充发送设置');configure.type='button';configure.dataset.cxContinue='report';actions.append(configure);}
       if(job.status==='ready'&&!job.spec.schedule){const continueReport=el('button','btn primary','补充报告发送计划');continueReport.type='button';continueReport.dataset.cxContinue='report';actions.append(continueReport);}
       if(job.status==='ready'&&job.spec.schedule){const enable=el('button','btn primary',job.spec.schedule?.mode==='manual'?'确认报告设置':job.spec.trigger?'确认并启用条件触发':'确认并启用报告计划');enable.type='button';enable.dataset.cxEnable=job.id;actions.append(enable);}
-      const test=el('button','btn outline','发送测试报告');test.type='button';test.dataset.reportTest=job.report_test_url;test.disabled=!job.preview.valid||(!job.spec.trigger&&job.preview.items===0)||!['ready','enabled','revised'].includes(job.status);actions.append(test);card.append(actions,el('p','cx-note',trackerPlan?'工作流链接保存在本页的投递设置中。':'工作流链接在编辑配置中保存，报告内容和发送时间可在对话中调整。发送测试仅发送一次，不会启用定时报告。工作流接收请求后仍需查看邮件/Teams或工作流运行记录。'));
+      const test=el('button','btn outline','发送测试报告');test.type='button';test.dataset.reportTest=job.report_test_url;test.disabled=!job.preview.valid||(!job.spec.trigger&&job.preview.items===0)||!['ready','enabled','revised'].includes(job.status);actions.append(test);card.append(actions);if(delivery?.kind!=='desktop')card.append(el('p','cx-note',trackerPlan?'工作流链接保存在本页的投递设置中。':'工作流链接在编辑配置中保存，报告内容和发送时间可在对话中调整。发送测试仅发送一次，不会启用定时报告。工作流接收请求后仍需查看邮件/Teams或工作流运行记录。'));
       return card;
     }
     if (job.status === 'enabled' || job.first_run) {
@@ -154,8 +155,8 @@
       const actions = el('div', 'cx-actions');
       const again=el('button','btn primary','继续与 EnGenie 调整任务');again.type='button';again.dataset.cxContinue=job.id;actions.append(again);
       const link = el('a', 'btn outline', '查看数据源'); link.href = (globalThis.APP_BASE||'')+'/kb/feeds/'; actions.append(link); card.append(actions);
-      if(ingestMode(job)==='documents'&&job.kb_url){const library=el('a','btn outline','查看文档与 AI 提炼');library.href=job.kb_url;actions.prepend(library);}
-      else if(job.tracker_url){const table=el('a','btn outline','打开追踪表');table.href=job.tracker_url;actions.prepend(table);}
+      if(job.tracker_url){const table=el('a','btn outline','打开追踪表');table.href=job.tracker_url;actions.prepend(table);}
+      if(job.analysis_url){const analysis=el('a','btn outline','数据分析');analysis.href=job.analysis_url;actions.append(analysis);}
       card.append(el('p','cx-note','此任务的对话与 AI 上下文会保留。以后可从「自动更新」页面继续修改；新方案经你确认后才替换当前脚本。'));
       return card;
     }

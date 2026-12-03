@@ -1,7 +1,7 @@
 {% extends "kb/_base.html" %}
 {% load static %}
 {% block title %}EnGenie{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/home.css' %}?v=20261201-unified">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/home.css' %}?v=20261203-desktop">{% endblock %}
 {% block content %}
 <section class="home-hero" aria-labelledby="homeTitle">
   <div class="home-hero-copy">
@@ -31,6 +31,15 @@
     </div>
   </div>
   {% include "_loop_mark.html" with mark_class="home-mark" %}
+</section>
+
+<section id="desktop-app" class="desktop-packages" aria-labelledby="desktop-title">
+  <div class="desktop-label"><svg class="ic" aria-hidden="true"><use href="#i-layout-dashboard"/></svg><h2 id="desktop-title">下载 EnGenie 桌面端</h2></div>
+  {% if desktop_packages %}<div class="package-links">{% for package in desktop_packages %}
+    <a class="package-download" href="{{ package.url }}" download><span>{{ package.label }}</span>
+      <small translate="no">v{{ package.version }} · {{ package.size|filesizeformat }}</small>
+      <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></a>
+  {% endfor %}</div>{% else %}<p>此站点尚未发布桌面安装包。</p>{% endif %}
 </section>
 
 <nav class="home-tiles" aria-label="模块入口">

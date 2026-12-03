@@ -34,21 +34,23 @@ class TrackerKnowledgeBaseDetailTests(TestCase):
             values={"设备": device, "时长": duration},
         )
 
-    def test_main_page_shows_tracker_views_and_folds_document_list_below(self):
+    def test_library_opens_on_documents_and_links_to_standalone_analysis(self):
         self.row("报告A.pdf", "A", "3")
-        page = self.client.get(self.page_url)
-        self.assertEqual(page.status_code, 200)
-        self.assertContains(page, 'id="feedKbData"')
-        self.assertContains(page, 'id="feedKbAggregate"')
+        home = self.client.get(self.page_url)
+        analysis = reverse("kb:kb_analysis", args=[self.kb.slug])
+        self.assertContains(home, f'href="{analysis}"')
+        self.assertContains(home, 'id="docList"')
+        self.assertLess(home.content.index(b'id="docList"'), home.content.index(b'id="uploadForm"'))
+        self.assertNotContains(home, 'id="kbDocumentDetails"')
+        self.assertNotContains(home, 'id="feedKbAggregate"')
+        self.assertNotContains(home, 'id="trackerDesigner"')
+        page = self.client.get(analysis)
         self.assertContains(page, 'id="feedKbSummaryBody"', count=1)
-        self.assertNotContains(page, 'id="feedKbTrendBody"')
-        self.assertNotContains(page, 'id="feedKbTrend"')
-        self.assertContains(page, '<details class="fkd-documents" id="kbDocumentDetails">')
-        self.assertContains(page, 'id="docList"')
-        self.assertContains(page, 'id="uploadForm"')
-        body = page.content.decode()
-        self.assertLess(body.index('id="feedKbAggregate"'), body.index('id="uploadForm"'))
-        self.assertLess(body.index('id="uploadForm"'), body.index('id="kbDocumentDetails"'))
+        self.assertNotContains(page, 'id="docList"')
+        self.assertNotContains(page, 'id="feedKbRowsBody"')
+        data = self.client.get(reverse("kb:kb_analysis_data", args=[self.kb.slug]),
+                               {"kind": "summary", "group": "设备", "op": "sum", "measure": "时长"})
+        self.assertEqual(data.json()["groups"][0]["metrics"]["value"], 3)
 
     def test_completed_manual_rows_search_filter_and_aggregate(self):
         first = self.row("报告A.pdf", "A", "3")
@@ -67,6 +69,15 @@ class TrackerKnowledgeBaseDetailTests(TestCase):
         }).json()
         self.assertEqual(summary["total_matched"], 2)
         self.assertEqual(summary["groups"][0]["metrics"]["value"], 7)
+        analysis = reverse("kb:kb_analysis_data", args=[self.kb.slug])
+        self.assertEqual(self.client.get(analysis, {"kind":"summary", "op":"sum", "measure":"时长"})
+                         .json()["groups"][0]["metrics"]["value"], 57)
+        self.assertEqual(self.client.get(analysis, {"kind":"summary", "op":"distinct_count", "measure":"设备"})
+                         .json()["groups"][0]["metrics"]["value"], 2)
+        from kb.analysis_exports import query_analysis
+        for current, expected in [(True, 3), (False, 2)]:
+            _, data = query_analysis(self.manager, self.kb.slug, {"kind":"summary"}, use_current=current)
+            self.assertEqual(data["total_matched"], expected)
         expanded = self.client.get(self.data_url, {"kind": "record", "row": first.pk}).json()
         self.assertEqual(expanded["values"], {"设备": "A", "时长": "3"})
 

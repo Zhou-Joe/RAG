@@ -88,11 +88,12 @@ def settings(request, slug):
         try:
             with transaction.atomic():
                 now = timezone.now()
-                if not SharePointSource.objects.filter(sharepoint_sync.available(now), pk=source.pk).update(lease=None, lease_until=None):
-                    raise FolderError("正在同步，请在本轮结束后修改。")
-                source.refresh_from_db()
-                source.runs.filter(status="running").update(status="failed", finished_at=now,
-                                                           error="上次同步中断。")
+                if action != "restore_file":
+                    if not SharePointSource.objects.filter(sharepoint_sync.available(now), pk=source.pk).update(lease=None, lease_until=None):
+                        raise FolderError("正在同步，请在本轮结束后修改。")
+                    source.refresh_from_db()
+                    source.runs.filter(status="running").update(status="failed", finished_at=now,
+                                                               error="上次同步中断。")
                 if action == "save":
                     configure(source.kb, request.POST, source)
                 elif action == "pause":
@@ -105,10 +106,15 @@ def settings(request, slug):
                     source.next_run_at, source.requested = now, "manual"
                     source.save(update_fields=["enabled", "next_run_at", "requested"])
                     transaction.on_commit(lambda: sharepoint_sync.wake(source.pk), robust=True)
+                elif action == "restore_file":
+                    key = request.POST.get("remote_id", "")
+                    if not source.files.filter(remote_id=key).exclude(excluded_name="").update(excluded_name=""):
+                        raise FolderError("找不到已排除的文件。")
                 else:
                     raise FolderError("未知操作。")
             messages.success(request, {"save": "连接配置已保存。", "pause": "已暂停定时同步。",
-                                       "sync": "同步已排队。", "resume": "已恢复定时同步。"}[action])
+                                       "sync": "同步已排队。", "resume": "已恢复定时同步。",
+                                       "restore_file": "文件将在下次同步时重新入库。"}[action])
         except ValueError as exc:
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
                 return JsonResponse({"ok": False, "message": str(exc)}, status=400)
@@ -117,6 +123,7 @@ def settings(request, slug):
             return JsonResponse({"ok": True})
         return redirect("kb:sharepoint_settings", slug=slug)
     context = _context(source)
+    context["excluded_files"] = source.files.exclude(excluded_name="").order_by("excluded_name", "pk").values("remote_id", "excluded_name")
     try:
         config = unpack(source)
         context.update(layout=config.get("layout", "single"), tenant=config.get("tenant_id", ""),

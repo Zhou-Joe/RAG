@@ -10,18 +10,20 @@
     <p class="page-desc"><span id="feedKbDescription"{% if kb.description %} translate="no"{% endif %}>{{ kb.description|default:"自动采集的数据会在这里持续更新。" }}</span> · <span id="feedKbTotal">{{ total_rows }}</span> 条采集记录</p>
   </div>
   <div class="page-actions">
+    <a class="btn primary" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>
+    {% if is_document_feed %}<a class="btn outline" href="?view=documents">来源文档</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
     <a class="btn outline" href="{% url 'kb:graph' %}?focus={{ kb.slug|urlencode }}">查看库间关联</a>
     {% if can_manage_contributors and kb.contributors.exists %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
     {% if can_manage %}<a class="btn outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">管理采集任务</a><button type="button" class="btn outline" id="feedKbEdit">编辑知识库</button>{% endif %}
     {% if can_manage and tracker_enabled %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
-    {% if tracker_enabled or can_manage %}<a class="btn outline" href="{% url 'kb:tracker' kb.slug %}">追踪表</a>{% endif %}
+    {% if tracker_enabled or can_manage %}<a class="btn outline" href="{% url 'kb:tracker' kb.slug %}">{% if is_document_feed and can_manage %}配置 AI 提炼字段{% else %}追踪表{% endif %}</a>{% endif %}
   </div>
 </header>
 
 {% if can_manage %}
 <dialog id="feedKbEditDialog" class="fos-dialog">
-  <form id="feedKbEditForm">
+  <form id="feedKbEditForm" data-url="{% url 'kb:kb_rename' kb.slug %}">
     {% csrf_token %}
     <div class="dialog-title">编辑知识库</div>
     <div class="field"><label for="feedKbEditName">名称</label><input id="feedKbEditName" name="name" value="{{ kb.name }}" required maxlength="100"></div>
@@ -38,19 +40,20 @@
 </dialog>
 {% endif %}
 
-<section class="fkd-status" aria-labelledby="feedKbStatusHeading">
+{% if not is_document_feed %}<section class="fkd-status" aria-labelledby="feedKbStatusHeading">
   <div><span class="fkd-label">最近一次运行</span><h2 id="feedKbStatusHeading">正在读取采集状态…</h2><p id="feedKbRunMeta"></p></div>
   <div class="fkd-status-side"><span id="feedKbRunCount"></span><button type="button" class="btn sm outline" id="feedKbRefresh">刷新</button></div>
 </section>
-<p class="fkd-last-success" id="feedKbLastSuccess" hidden></p>
-
-{% include "kb/_tracker_analysis_controls.html" %}
+<p class="fkd-last-success" id="feedKbLastSuccess" hidden></p>{% endif %}
 
 {% if tracker_enabled %}{% include "kb/_tracker_designer.html" %}{% endif %}
+{% if is_document_feed %}
+  {% if has_tracker_rows %}{% include "kb/_tracker_kb_records.html" %}{% else %}<div class="empty">暂无追踪记录。</div>{% endif %}
+{% else %}
 {% if tracker_fields %}{% url 'kb:feed_kb_data' kb.slug as matrix_source %}{% include "kb/_tracker_layout.html" with matrix_source=matrix_source %}{% endif %}
 
 <section class="fkd-panel" id="feedKbData" data-ask-url="{% url 'kb:ask' %}" data-kb="{{ kb.slug }}" data-url="{% url 'kb:feed_kb_data' kb.slug %}" aria-labelledby="feedKbRowsHeading">
-  <div class="section-bar"><div><h2 id="feedKbRowsHeading">采集结果</h2><p>先看最新一次成功采集的数据，也可切换到全部历史记录{% if can_manage %}；展开记录可编辑字段或删除记录{% endif %}。</p></div><span class="count-chip" id="feedKbMatchCount">—</span></div>
+  <div class="section-bar"><div><h2 id="feedKbRowsHeading">追踪记录</h2></div><span class="count-chip" id="feedKbMatchCount">—</span></div>
   <form class="fkd-filters" id="feedKbFilters">
     <label>数据源<select id="feedKbFeed"><option value="">全部数据源</option>{% for feed in feeds %}<option value="{{ feed.pk }}" translate="no">{{ feed.name }}</option>{% endfor %}</select></label>
     <label>查看范围<select id="feedKbScope"><option value="latest">最新成功采集</option><option value="history">全部历史</option></select></label>
@@ -69,12 +72,13 @@
   <div class="fkd-footer"><span id="feedKbPageInfo"></span><button type="button" class="btn sm outline" id="feedKbMore" hidden>显示更多记录</button></div>
 </section>
 {% include "kb/_tracker_record_editor.html" %}
+{% endif %}
 
 {% endblock %}
 {% block scripts %}
 {% if can_manage %}<script src="{% static 'js/kb_descriptions.js' %}?v=1" defer></script>{% endif %}
 <script src="{% static 'js/kb_access.js' %}?v=3-shared-chips" defer></script>
 {% if can_manage %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>{% endif %}
-<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script>
-<script src="{% static 'js/feed_kb_detail.js' %}?v=19-record-time" defer></script>
+{% if is_document_feed and can_manage %}<script src="{% static 'js/tracker_review.js' %}?v=2-field-sources" defer></script>{% endif %}
+<script src="{% static 'js/feed_kb_detail.js' %}?v=20" defer></script>
 {% endblock %}

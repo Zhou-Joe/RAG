@@ -47,7 +47,6 @@
   let sheets = [], rawFields = [], active = null, editing = null, draft = null, examples = [];
   let selected = new Map(), filePage = 1, page = 1, colPage = 1, detail = false;
   let filesVersion = 0, liveVersion = 0, editorVersion = 0, poll, searchTimer, fileTimer, canManage = false;
-  const storageKey = 'tracker-sheet:' + root.dataset.url;
   const types = [['text','文本'],['number','数值'],['date','日期'],['time','时间']].map(([k,v])=>[k,t(v)]);
   const ops = [['last','最后非空值'],['count','记录数'],['sum','求和'],['avg','平均值'],['min','最小值'],['max','最大值']].map(([k,v])=>[k,t(v)]);
   const fieldInputs = new Map(), measureInputs = new Map();
@@ -73,40 +72,56 @@
         const cell = th(header,col.label,'col'); if (bands) cell.rowSpan = 2; i++;
       }
     }
-    const sources = data.rows.some(r=>r.url);
-    if (sources) {const h=th(header,t('原文'),'col'); if(bands) h.rowSpan=2;}
     for (const row of data.rows) {
       const tr = body.insertRow();
-      row.cells.forEach((v,i) => {
-        const cell = i===0 ? th(tr, v ?? '—','row') : tr.insertCell();
-        if (i) cell.textContent = v ?? '—'; cell.translate = false;
-      });
-      if (sources) {
-        const cell = tr.insertCell();
-        if (row.url) {
-          const a=node('a',row.source || t('查看原文')); a.href=row.url; a.translate=false;
-          if (row.quote) a.title=row.quote; cell.append(a);
+      row.cells.forEach((value, index) => {
+        const cell = index === 0 ? th(tr, undefined, 'row') : tr.insertCell();
+        const label = value ?? '—';
+        cell.translate = false;
+        if (index === 0 && row.url) {
+          const link = node('a', label);
+          const source = [t('查看原文'), row.source].filter(Boolean).join(' · ');
+          link.href = row.url;
+          link.title = [source, row.quote].filter(Boolean).join('\n');
+          link.setAttribute('aria-label', [label, source].join(' · '));
+          cell.append(link);
+        } else {
+          cell.textContent = label;
         }
-      }
+      });
     }
     target.append(table);
   }
   function drawTabs() {
-    const nav = get('tabs'); nav.replaceChildren();
+    const nav = get('tabs'), archive = get('archive-list');
+    nav.replaceChildren(); archive.replaceChildren();
+    get('navigation').hidden = !sheets.length;
     if (!sheets.length) return;
-    const items = [[null,t('原始记录')], ...sheets.map(s=>[s,s.definition.name])];
-    for (const [s,label] of items) {
-      const b = button(label, () => selectSheet(s));
-      b.setAttribute('aria-pressed',String(s?.id===active?.id)); nav.append(b);
+    for (const sheet of [...sheets, null]) {
+      const b = button(sheet ? sheet.definition.name : '原始记录', () => selectSheet(sheet));
+      b.setAttribute('aria-pressed', String(sheet?.id === active?.id));
+      (sheet === sheets[0] ? nav : archive).append(b);
     }
+    get('archive').open = active?.id !== sheets[0].id;
   }
   function closeEditor() {
     editorVersion++; filesVersion++; get('editor').hidden=true; get('controls').disabled=false; msg('progress');
   }
-  function selectSheet(sheet, persist=true) {
+  function selectSheet(sheet, updateUrl=true) {
     clearTimeout(poll); liveVersion++; closeEditor(); msg('error');
     active=sheet; detail=false; page=colPage=1;
-    if (persist) {try {localStorage.setItem(storageKey,sheet ? String(sheet.id) : 'raw');} catch {}}
+    if (updateUrl) {
+      const url = new URL(location.href);
+      if (!sheets.length || sheet?.id === sheets[0].id) {
+        url.searchParams.delete('tracker_view');
+        if (url.searchParams.has('record') || document.getElementById('trkRecords')) {
+          for (const key of ['record','status','page','per']) url.searchParams.delete(key);
+        }
+      } else {
+        url.searchParams.set('tracker_view', sheet ? sheet.id : 'archive');
+      }
+      history.replaceState(history.state, '', url);
+    }
     document.documentElement.dataset.designedSheet=sheet ? 'active' : '';
     get('live').hidden=!sheet; drawTabs();
     if (!sheet) return;
@@ -314,7 +329,7 @@
       const data=await api(action,params,true);
       if(generation!==editorVersion)return;
       if(action==='apply'){
-        sheets=sheets.filter(s=>s.id!==data.sheet.id).concat(data.sheet).sort((a,b)=>a.id-b.id);
+        sheets=sheets.filter(s=>s.id!==data.sheet.id).concat(data.sheet).sort((a,b)=>b.id-a.id);
         selectSheet(data.sheet);return;
       }
       writeDraft(data.definition);showSamples(data);
@@ -356,11 +371,20 @@
   bind('retry',async()=>{await api('retry',{sheet:active.id},true);await loadGrid();});
   document.addEventListener('tracker:reviewed',()=>{if(active?.definition.source==='records')loadGrid();});
   document.getElementById('feedKbFeed')?.addEventListener('change',()=>{page=colPage=1;loadGrid();});
-  api('list').then(data=>{
+  async function initialize(){
+    const initial = document.getElementById('trackerDesigns');
+    const data = (initial && JSON.parse(initial.textContent)) || await api('list');
     sheets=data.sheets;rawFields=data.fields;canManage=data.can_manage;
     if(get('new'))get('new').disabled=!canManage;
-    let saved='';try{saved=localStorage.getItem(storageKey);}catch{}
-    const record=new URL(location.href).searchParams.has('record');
-    selectSheet(record||saved==='raw'?null:(sheets.find(s=>String(s.id)===saved)||sheets[0]||null),false);
-  }).catch(err=>msg('error',err.message));
+    const params = new URL(location.href).searchParams;
+    const selected = params.get('tracker_view');
+    const rawLink = params.has('record') || params.has('status') ||
+      (document.getElementById('trkRecords') && (params.has('page') || params.has('per')));
+    const requested = sheets.find(sheet => String(sheet.id) === selected);
+    selectSheet(selected === 'archive' || (!selected && rawLink) ? null : requested || sheets[0] || null, false);
+  }
+  initialize().catch(err=>{
+    document.documentElement.dataset.designedSheet = '';
+    msg('error', err.message);
+  });
 })();

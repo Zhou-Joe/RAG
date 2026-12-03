@@ -83,10 +83,12 @@ class FeedWorkflowSettingsTests(TestCase):
         self.assertTrue(result.preview['setup_required']);self.assertIn('编辑配置',result.questions[0])
         self.assertNotIn('question_fields',result.preview);self.assertIn('edit='+str(self.feed.pk),result.preview['settings_url'])
 
-    def test_saved_links_do_not_require_reentry_before_choosing_type(self):
+    def test_multiple_saved_workflows_allow_desktop_by_default_and_explicit_selection(self):
         reports.save_workflow_settings(self.owner,self.feed,{'email_workflow_url':EMAIL,'teams_workflow_url':TEAMS})
         state=reports.summary(self.feed)
-        self.assertIn('kind',state['missing']);self.assertNotIn('workflow_url',state['missing'])
+        self.assertEqual(state['kind'],'desktop')
+        self.assertEqual(state['missing'],[])
+        self.assertEqual(state['saved_workflow_types'],['email','teams'])
         plan=reports.configure(self.owner,self.feed,{'kind':'teams'})
         self.assertEqual(reports.selected_workflow(reports.destination(plan)),TEAMS)
 

@@ -10,6 +10,7 @@ from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
@@ -88,8 +89,8 @@ def _run_page(source, before=None):
         runs = runs.filter(Q(created_at__lt=cursor.created_at) | Q(created_at=cursor.created_at, pk__lt=cursor.pk))
     # Fetch only the small audit fields. Attachments, tokens and full generated reports stay out of history.
     rows = list(runs.order_by("-created_at", "-pk").values(
-        "pk", "created_at", "scheduled_for", "status", "request_key", "error", "tracker_scope",
-        decision_reason=F("digest__decision__reason"))[:RUNS_PER_PAGE + 1])
+        "pk", "created_at", "scheduled_for", "expires_at", "status", "request_key", "error", "tracker_scope",
+        inbox_id=F("desktop_notice__id"), decision_reason=F("digest__decision__reason"))[:RUNS_PER_PAGE + 1])
     items, scopes = [], {}
     for row in rows[:RUNS_PER_PAGE]:
         scope = row["tracker_scope"] or {}
@@ -102,6 +103,8 @@ def _run_page(source, before=None):
             "scheduled_for": row["scheduled_for"].isoformat() if row["scheduled_for"] else None,
             "origin": "scheduled" if row["scheduled_for"] else "test" if row["request_key"].startswith("test:") else "manual",
             "status": row["status"], "error": row["error"] if visible else "",
+            "inbox_url": reverse("kb:desktop_report", args=[row["inbox_id"]]) if visible and row["inbox_id"] and
+                row["expires_at"] and row["expires_at"] > timezone.now() else "",
             "reason": row["decision_reason"] if visible and isinstance(row["decision_reason"], str) else "",
             "restricted": bool(scope and not visible),
             "detail_unavailable": bool(not scope and (row["error"] or row["decision_reason"])),

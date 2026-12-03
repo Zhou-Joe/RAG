@@ -25,9 +25,9 @@ from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_GET
 
 from . import access
-from .models import KbTracker, KnowledgeBase, KnowledgeFeed
+from .models import KbTracker, KnowledgeBase
 from .publication import digest
-from .tracker_query import RESPONSE_CHARS, encode
+from .tracker_query import CURRENT_SHEET, RESPONSE_CHARS, TrackerQuery, encode
 
 EXPORT_ROWS = 50000
 EXPORT_CHARS = 20_000_000
@@ -37,7 +37,7 @@ MIME = {'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.she
 COLORS = ('#2f6f9f', '#c2410c', '#3d7a3f', '#7b3fa0', '#a16207', '#0f766e', '#b91c1c', '#334155')
 
 
-def query_analysis(user, slug, params):
+def query_analysis(user, slug, params, *, service=None, use_current=True):
     """Internal full-result request; all row/document/feed scopes stay in the views."""
     from .feed_kb_views import feed_data, tracker_data
     kb = KnowledgeBase.objects.select_related('parent').filter(slug=slug).first()
@@ -54,19 +54,28 @@ def query_analysis(user, slug, params):
     request.user = user
     request.GET = query
     request.analysis_full_result = True
-    feeds = KnowledgeFeed.objects.filter(kb=kb)
-    view = (feed_data if kb.category == 'business' and feeds.exists()
-            and not feeds.filter(adapter_spec__ingest_mode='documents').exists() else tracker_data)
-    if view == tracker_data and query.get('feed'):
-        raise ValueError('文档追踪表请留空 feed_id，按知识库分析。')
-    try:
-        response = view(request, slug)
-    except Http404 as exc:
-        raise ValueError('知识库或已启用的追踪表不存在。') from exc
-    if response.status_code != 200:
-        message = json.loads(response.content).get('message', '无法分析此追踪表。') if response.status_code == 400 else '无权访问。'
-        raise ValueError(message)
-    data = json.loads(response.content)
+    if service is None:
+        service = TrackerQuery(lambda lib: access.kb_accessible(user, lib),
+                               source_libraries=KnowledgeBase.objects.filter(access.kb_q(user)))
+    sheet = service.resolve_sheet(slug, params.get('sheet_id', CURRENT_SHEET if use_current else None))
+    if sheet:
+        from .tracker_sheet_analysis import analyze_sheet
+        data = analyze_sheet(request, sheet, service)
+    else:
+        try:
+            if kb.engine_mode == 'records':
+                response = feed_data(request, slug)
+            else:
+                if query.get('feed'):
+                    raise ValueError('文档追踪表请留空 feed_id，按知识库分析。')
+                include_feed_rows = use_current or params.get("include_feed_rows") is True
+                response = tracker_data(request, slug, include_feed_rows=include_feed_rows)
+        except Http404 as exc:
+            raise ValueError('知识库或已启用的追踪表不存在。') from exc
+        if response.status_code != 200:
+            message = json.loads(response.content).get('message', '无法分析此追踪表。') if response.status_code == 400 else '无权访问。'
+            raise ValueError(message)
+        data = json.loads(response.content)
     criteria = {'query': query.get('analysis_search', ''),
                 'filters': json.loads(query.get('analysis_filters', '[]'))}
     if criteria['query'] or criteria['filters']:
@@ -76,7 +85,7 @@ def query_analysis(user, slug, params):
             'bucket_count', 'period_unit', 'span', 'period_label', 'operation', 'measure',
             'object_field', 'object_values', 'timezone', 'range_from', 'range_to', 'notice',
             'fields', 'numeric_fields', 'object_has_more', 'object_next_offset',
-            'criteria', 'data_from', 'data_to')
+            'criteria', 'data_from', 'data_to', 'sheet_id', 'date_field', 'source_files', 'all_files_ready')
     return kb, {key: data[key] for key in keys if key in data}
 
 
@@ -443,8 +452,11 @@ def agent_analysis(user, allowed, service, slug, params, output):
         cap = min(RESPONSE_CHARS, getattr(service, budget))
         if cap < 2500:
             return service._budget_notice(presentation=presentation)
-        kb, data = query_analysis(user, slug, params)
-        params = dict(params)
+        kb, data = query_analysis(user, slug, params, service=service)
+        # Remember the raw scope as earlier saved answers only counted document rows.
+        params = {**params, "include_feed_rows": True}
+        if data.get('sheet_id'):
+            params['sheet_id'] = data['sheet_id']
         if data['kind'] == 'trend':
             # Freeze implicit "now" bounds for later publication verification.
             params.update({'from': data['range_from'], 'to': data['range_to']})
@@ -489,7 +501,7 @@ def validate_analysis_snapshot(snapshot, user):
         if (not isinstance(text, str) or len(text) > RESPONSE_CHARS or digest(text) != snapshot['result_digest']
                 or type(limit) is not int or not 1 <= limit <= 20):
             return False
-        kb, data = query_analysis(user, snapshot['query']['kb_slug'], snapshot['analysis_query'])
+        kb, data = query_analysis(user, snapshot['query']['kb_slug'], snapshot['analysis_query'], use_current=False)
         if 'chart' in snapshot:
             chart_params = snapshot['analysis_query']
             # Before value cards, auto rendered an ungrouped summary as bars.

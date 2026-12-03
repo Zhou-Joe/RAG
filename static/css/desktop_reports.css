@@ -1,0 +1,8 @@
+.report-inbox {list-style:none;margin:0 0 20px;padding:0}
+.report-inbox li,.inbox-digest {border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface);padding:16px 20px;margin:0 0 10px}
+.report-inbox li {display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.inbox-title {font-weight:600;color:var(--text);overflow-wrap:anywhere}
+.inbox-meta,.inbox-files {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.inbox-meta {color:var(--dim);font-size:13px;margin-block:4px}
+.inbox-digest {line-height:1.65;overflow-wrap:anywhere}
+.inbox-digest h2 {font-size:16px;margin:0 0 8px}

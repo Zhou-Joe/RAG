@@ -4,26 +4,20 @@
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
-    {% if show_analysis %}<a class="page-back" href="{% url 'kb:manage_list' %}">业务数据</a>{% else %}<a class="page-back" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/">{{ kb.name }}</a>{% endif %}
-    <h1>{{ kb.name }} <span class="dept-badge">{% if show_analysis %}业务数据{% else %}追踪表{% endif %}</span>{% if can_contribute %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
+    <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
+    <h1>{{ kb.name }} <span class="dept-badge">追踪表</span>{% if can_contribute %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
     {% if not can_manage and not can_contribute %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
   </div>
-  <div class="page-actions">{% if can_submit %}<a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}#uploadForm">提交新记录</a>{% endif %}
+  <div class="page-actions"><a class="btn outline" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>{% if can_submit %}<a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}{% if is_document_feed %}?view=documents{% endif %}#uploadForm">提交新记录</a>{% endif %}
     {% if can_manage and tracker.enabled %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a></div>
 </header>
 
 {% if tracker.enabled %}{% include "kb/_tracker_designer.html" %}{% endif %}
 {% if displayed_fields %}{% include "kb/_tracker_layout.html" %}{% endif %}
-{% if show_analysis %}
-{% include "kb/_tracker_analysis.html" %}
-<details class="trk-raw" id="trkRawRecords"{% if focus_row or selected_status != "all" %} open{% endif %}>
-  <summary>原始记录 <span id="trkRawCount">全部 {{ total_rows }} 条采集记录 · 展开查看明细</span></summary>
-{% endif %}
 <div id="trkRecords" data-cursor="{{ tracker_cursor }}" data-processing="{{ processing|yesno:'true,false' }}">
   {% include "kb/_tracker_records.html" %}
 </div>
-{% if show_analysis %}</details>{% endif %}
 {% if can_manage and tracker.enabled %}
 <details id="trackerConfiguration">
   <summary>抽取配置</summary>

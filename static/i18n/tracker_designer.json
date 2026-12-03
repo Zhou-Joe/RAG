@@ -1,5 +1,6 @@
 {
   "messages": {
+    "归档": "Archive",
     "删除这张表": "Delete this table",
     "将删除这张表的设计与生成记录，原文件会保留。": "This deletes the table design and its generated records. The original files are kept.",
     "自定义追踪表": "Designed tracksheets",

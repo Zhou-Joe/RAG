@@ -21,6 +21,8 @@ load_dotenv(BASE_DIR / ".env")
 # 部署数据根目录：比赛工作站把 /data 挂进容器（唯一可持久化路径）。
 # 本地开发不设 FOS_DATA_DIR → 一切照旧落在项目根。
 DATA_ROOT = Path(os.environ["FOS_DATA_DIR"]) if os.environ.get("FOS_DATA_DIR") else BASE_DIR
+DESKTOP_RELEASE_DIR = Path(os.environ.get("ENGENIE_DESKTOP_RELEASE_DIR") or (
+    DATA_ROOT / "desktop-releases" if os.environ.get("FOS_DATA_DIR") else BASE_DIR / "desktop" / "release"))
 
 # 平台把应用挂在 /uc<NN>/ 下（Caddy 剥前缀后转发）；Django 生成 URL 时带上前缀。
 FORCE_SCRIPT_NAME = os.environ.get("APP_BASE_PATH") or None
@@ -64,6 +66,7 @@ INSTALLED_APPS = [
     "accounts",
     "kb",
     "dashboard",
+    "feedback",
 ]
 
 MIDDLEWARE = [

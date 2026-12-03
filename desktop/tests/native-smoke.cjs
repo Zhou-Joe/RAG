@@ -23,6 +23,11 @@ async function openQuickAction(dock, id) {
   await dock.locator('#' + id).click();
 }
 
+async function selectLibrary(dock,type,slug) {
+  await dock.locator('#type-'+type).click();
+  await dock.locator('.library-tile').filter({has:dock.locator('input[value="'+slug+'"]')}).click();
+}
+
 async function dropFile(dock, file) {
   await dock.evaluate(() => {
     const input = document.createElement('input');
@@ -38,7 +43,7 @@ async function dropFile(dock, file) {
 }
 
 async function run(cfg) {
-  const folder = path.join(repo,'desktop/release','EnGenie-' + process.platform + '-' + process.arch);
+  const folder = path.join(repo,'desktop/release',require('../package.json').version,'EnGenie-' + process.platform + '-' + process.arch);
   const exe = process.env.ENGENIE_TEST_BINARY || (win ? path.join(folder,'EnGenie.exe') : path.join(folder,'EnGenie.app/Contents/MacOS/EnGenie'));
   const opts={executablePath:exe,args:[],env:{...process.env,ENGENIE_SERVER:cfg.base,ENGENIE_PROFILE:path.join(cfg.root,'client')}};
   const newProfile = {...opts.env, ENGENIE_PROFILE:path.join(cfg.root,'first-launch')};
@@ -49,6 +54,7 @@ async function run(cfg) {
     await dock.waitForSelector('#settings:not([hidden])');
     assert.equal(await dock.locator('#address').inputValue(),'');
     assert.ok(await dock.locator('#signIn').isDisabled());
+    assert.ok(await dock.locator('#checkUpdate').isDisabled());
     await chooseLanguage(dock,'en');
     assert.equal(await dock.locator('#heading').innerText(),'Settings');
     assert.ok(await dock.getByRole('group',{name:'Language'}).isVisible());
@@ -77,6 +83,10 @@ async function run(cfg) {
   let app=await _electron.launch(opts);
   try {
     const dock=await app.firstWindow();
+    await app.evaluate(({Notification}) => {
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function() { global.fixtureReportToast = this; };
+    });
     dock.setDefaultTimeout(12000);
     await dock.waitForSelector('#avatar');
     const before=await dock.evaluate(()=>window.companion.command('state'));
@@ -86,7 +96,16 @@ async function run(cfg) {
     const capture=async (name,page=dock)=>{
       if (!screenshots) return;
       fs.mkdirSync(screenshots,{recursive:true});
-      await page.screenshot({path:path.join(screenshots,name+'.png'),omitBackground:true});
+      await page.evaluate(() => new Promise(resolve => {
+        let size='', stable=0;
+        function frame() {
+          const next=innerWidth+'x'+innerHeight;
+          stable=next===size ? stable+1 : 0; size=next;
+          if (stable>=6) resolve(); else requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      }));
+      await page.screenshot({path:path.join(screenshots,name+'.png'),omitBackground:true,animations:'disabled'});
     };
     await dock.waitForFunction(()=>document.querySelector('#genie').currentSrc.endsWith('idle.gif'));
     await dock.emulateMedia({reducedMotion:'reduce'});
@@ -104,9 +123,13 @@ async function run(cfg) {
     await capture('idle');
     await dock.locator('#avatar').click();
     await dock.waitForSelector('#actions:not([hidden])');
-    assert.equal(await dock.locator('#actions button:visible').count(),3);
+    assert.equal(await dock.locator('#actions button:visible').count(),5);
+    const icons=await dock.locator('#actions button use').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('href')));
+    assert.equal(new Set(icons).size,5);
+    assert.equal(await dock.locator('#quickHome').innerText(),'打开主页');
     assert.equal(await dock.locator('#quickFiles').innerText(),'上传文件');
     assert.equal(await dock.locator('#quickSettings').innerText(),'设置');
+    await capture('actions-zh');
     await dock.locator('#quickSettings').click();
     await chooseLanguage(dock,'en');
     assert.equal(await dock.locator('#heading').innerText(),'Settings');
@@ -131,13 +154,15 @@ async function run(cfg) {
       Menu.prototype.popup = function() {
         Menu.prototype.popup = popup;
         globalThis.testMenuLabels = this.items.filter(item => item.type !== 'separator').map(item => item.label);
+        globalThis.testMenuIcons = this.items.filter(item => item.type !== 'separator').map(item => item.icon?.toDataURL());
         this.items.find(item => item.label === 'Settings')?.click();
       };
     });
     await dock.locator('#avatar').click({button:'right'});
     await dock.waitForSelector('#settings:not([hidden])');
     assert.deepEqual(await app.evaluate(() => globalThis.testMenuLabels),
-      ['Open chat','Upload files','Settings','Quit EnGenie']);
+      ['Open home','Open chat','Upload files','Report inbox','Settings','Check for updates','Quit EnGenie']);
+    assert.equal(new Set(await app.evaluate(() => globalThis.testMenuIcons)).size,7);
     await dock.locator('#address').fill('invalid address');
     await dock.locator('#save').click();
     await dock.waitForFunction(()=>document.querySelector('#notice').textContent.includes('Enter a full HTTP or HTTPS'));
@@ -186,6 +211,53 @@ async function run(cfg) {
     await chat.waitForFunction(()=>window.FOSI18n.language==='en' && document.cookie.includes('fos_language=en'));
     assert.equal(await chat.locator('#input').inputValue(),'保留草稿 · draft');
     console.log('Settings updated the open login and chat windows while preserving the draft');
+    await dock.waitForFunction(() => document.querySelector('#reportCount').textContent === '1', null, {timeout:45000});
+    assert.equal(await app.evaluate(() => global.fixtureReportToast.body), 'Companion delivery check');
+    const inboxOpened = app.waitForEvent('window');
+    await app.evaluate(() => global.fixtureReportToast.emit('click'));
+    const inbox = await inboxOpened;
+    await inbox.locator('h1').filter({hasText:'Companion delivery check'}).waitFor();
+    const workbookPath = path.join(cfg.root,'downloaded-report.xlsx');
+    await app.evaluate(({BrowserWindow},target) => {
+      const report = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('/kb/desktop/reports/'));
+      global.fixtureDownload = new Promise(resolve => {
+        report.webContents.session.once('will-download', (_event, item) => {
+          item.setSavePath(target);
+          item.once('done', (_event, state) => resolve(state));
+        });
+        setTimeout(() => resolve('timeout'),12000).unref();
+      });
+    },workbookPath);
+    await inbox.locator('a[download]').first().click();
+    assert.equal(await app.evaluate(() => global.fixtureDownload),'completed');
+    assert.deepEqual([...fs.readFileSync(workbookPath).subarray(0,2)],[80,75]);
+    await dock.waitForFunction(() => document.querySelector('#reportCount').hidden);
+    await inbox.close();
+    await dock.evaluate(() => window.companion.command('panel','settings'));
+    console.log('Offline delivery reached the native report notification and opened its authenticated workbook');
+    const homeOpened = app.waitForEvent('window');
+    await openQuickAction(dock,'quickHome');
+    const home = await homeOpened;
+    await home.waitForURL(cfg.base);
+    assert.ok(await home.locator('#homeTitle').isVisible());
+    const packageUrl = await home.locator('#desktop-app a[download]').first().getAttribute('href');
+    assert.match(packageUrl,/desktop\/releases\/9\.9\.9\//);
+    await home.goto(cfg.base+'kb/manage/');
+    await dock.evaluate(() => window.companion.command('home'));
+    await home.waitForURL(cfg.base);
+    await home.close();
+    await dock.evaluate(() => window.companion.command('panel','settings'));
+    await dock.locator('#checkUpdate').click();
+    await dock.waitForFunction(() => document.querySelector('#updateStatus').textContent.includes('9.9.9'));
+    const savedPackage = path.join(cfg.root,'checked-update.zip');
+    await app.evaluate(({dialog},target) => {
+      const original = dialog.showSaveDialog;
+      dialog.showSaveDialog = async () => { dialog.showSaveDialog = original; return {canceled:false,filePath:target}; };
+    },savedPackage);
+    await dock.locator('#updateAction').click();
+    await dock.waitForFunction(() => document.querySelector('#updateStatus').textContent.includes('Download complete'));
+    assert.deepEqual(fs.readFileSync(savedPackage),fs.readFileSync(path.join(cfg.root,'data','desktop-releases','9.9.9','EnGenie-'+process.platform+'-'+process.arch+'.zip')));
+    console.log('Home reused the signed-in site window and the update checker downloaded the matching verified ZIP');
     await chat.locator('#input').fill('The short name for the west platform is Cedar Two.');
     await chat.locator('#sendBtn').click();
     await chat.locator('.msg.ai .answer').filter({hasText:'Saved to your personal memory'}).waitFor();
@@ -231,16 +303,23 @@ async function run(cfg) {
     console.log('A fresh desktop chat searched the same agent.md as the account memory editor');
     await openQuickAction(dock,'quickFiles');
     await dock.locator('#choose').click();
-    await dock.waitForFunction(()=>document.querySelectorAll('#libraries input').length===4);
+    await dock.waitForFunction(()=>document.querySelectorAll('#libraryTypes [role=tab]').length===5);
     await dock.locator('#back').click();
     assert.ok(await dock.locator('#uploads').isVisible());
     assert.equal(await dock.locator('#files li').count(),2);
     await dock.locator('#choose').click();
-    await dock.waitForFunction(()=>document.querySelectorAll('#libraries input').length===4);
+    await dock.waitForFunction(()=>document.querySelectorAll('#libraryTypes [role=tab]').length===5);
+    assert.ok(await dock.locator('#libraryPanel').evaluate(node=>node.scrollHeight>node.clientHeight));
+    await dock.locator('#type-documents').focus();
+    await dock.locator('#type-documents').press('ArrowDown');
+    assert.equal(await dock.locator('#type-records').getAttribute('aria-selected'),'true');
     assert.equal(await dock.locator('#libraries input[value="hidden"]').count(),0);
     assert.equal(await dock.locator('#confirm').isEnabled(),false);
     await dock.waitForFunction(()=>document.querySelector('#genie').currentSrc.endsWith('choose.gif'));
-    await dock.locator('.library-tile').filter({has:dock.locator('input[value="desk-sheets"]')}).click();
+    await selectLibrary(dock,'spreadsheets','desk-sheets');
+    await dock.locator('#type-gallery').click();
+    assert.ok(await dock.locator('#confirm').isDisabled());
+    await selectLibrary(dock,'spreadsheets','desk-sheets');
     assert.equal(await dock.locator('#confirm').isEnabled(),true);
     const chosen=dock.locator('input[name="library"]:checked');
     await openQuickAction(dock,'quickSettings');
@@ -252,7 +331,8 @@ async function run(cfg) {
     await chosen.waitFor();
     assert.equal(await chosen.inputValue(),'desk-sheets');
     assert.equal(await dock.locator('.library-tile:has(input:checked) strong').innerText(),'桌面验收 · 表格');
-    assert.equal(await dock.locator('.library-tile:has(input:checked) small').innerText(),'Personal · Spreadsheets');
+    assert.equal(await dock.locator('.library-tile:has(input:checked) small').innerText(),'Personal');
+    assert.equal(await dock.locator('#type-spreadsheets').getAttribute('aria-selected'),'true');
     await capture('libraries');
     // Delay status delivery so the user can add a file while the first batch is active.
     await app.evaluate(({BrowserWindow},base) => {
@@ -322,7 +402,7 @@ async function run(cfg) {
     await capture('uploads',restored);
     await fs.promises.rename(file,file+'.hold');
     await restored.locator('#choose').click();
-    await restored.locator('.library-tile').filter({has:restored.locator('input[value="desk-sheets"]')}).click();
+    await selectLibrary(restored,'spreadsheets','desk-sheets');
     await restored.locator('#confirm').click();
     await restored.waitForFunction(()=>document.querySelector('#genie').currentSrc.endsWith('attention.gif'));
     assert.match(await restored.locator('#bubbleText').innerText(),/1 file needs attention/);
@@ -346,9 +426,10 @@ async function run(cfg) {
     for (const name of sourceNames) await dropFile(restored,path.join(cfg.root,name));
     await restored.waitForFunction(() => document.querySelectorAll('#files li').length === 3);
     await restored.locator('#choose').click();
-    await restored.locator('.library-tile:has(input[value="desk-sheets"])').click();
+    await selectLibrary(restored,'spreadsheets','desk-sheets');
     assert.ok(await restored.locator('#recordOptions').isHidden());
-    await restored.locator('.library-tile:has(input[value="records"])').click();
+    await capture('libraries-zh',restored);
+    await selectLibrary(restored,'records','records');
     await restored.locator('#groupRecord').check();
     assert.ok(await restored.locator('#confirm').isDisabled());
     const recordName = 'Application 017 · 申请';
@@ -368,12 +449,16 @@ async function run(cfg) {
     const reader = await readerWindow;
     await reader.waitForURL('**/kb/ask/**');
     const endpoint = cfg.base + 'kb/manage/records/tracker-data/';
-    await reader.waitForFunction(async url => (await (await fetch(url)).json()).total_matched === 1,
-      endpoint,{polling:300,timeout:60000});
-    const record = await reader.evaluate(async url => {
-      const {rows} = await (await fetch(url)).json();
-      return (await fetch(url + '?kind=record&row=' + rows[0].row_id)).json();
-    },endpoint);
+    let row;
+    const until = Date.now()+60000;
+    while (!row && Date.now()<until) {
+      const data = await reader.evaluate(async url => (await fetch(url)).json(),endpoint);
+      assert.equal(data.ok,true,data.message);
+      row = data.rows[0];
+      if (!row) await new Promise(resolve => setTimeout(resolve,300));
+    }
+    assert.ok(row,'Grouped tracker extraction did not finish');
+    const record = await reader.evaluate(async url => (await fetch(url)).json(),endpoint+'?kind=record&row='+row.row_id);
     assert.deepEqual(record.sources.map(s => s.name).sort(),sourceNames.toSorted());
     assert.equal(record.values.Evidence,'CASE-101 / REVIEW-202 / APPROVED-303');
     console.log('Three separately dropped documents produced one tracker row with all three sources and a jointly extracted field');

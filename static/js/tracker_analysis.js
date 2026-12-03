@@ -116,7 +116,6 @@ function init(panel) {
   const initialRow=new URLSearchParams(location.search).get('item');
   let data=null, controller=null, version=0, optionsVersion=0, searchTimer=null;
   let view='table';
-  let ready;
   const queryURL=params=>{const url=new URL(panel.dataset.url,location.href);Object.entries(params).forEach(([k,v])=>{if(v)url.searchParams.set(k,v);});return url;};
   async function request(url, signal) {
     const response=await fetch(url,{signal,headers:{'X-Requested-With':'XMLHttpRequest',Accept:'application/json'}});
@@ -244,18 +243,7 @@ function init(panel) {
     void loadOptions(search.value.trim()).catch(exc=>{error.textContent=exc.message;error.hidden=false;});
   },300);});
   search.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();clearTimeout(searchTimer);void loadOptions(search.value.trim()).catch(exc=>showError(exc.message));}});
-  document.addEventListener('click',async event=>{
-    const button=event.target.closest('.trk-analyze');if(!button)return;
-    await ready;
-    const id=button.dataset.rowId;
-    if(![...controls.item.options].some(option=>option.value===id)) {
-      const option=node('option','',button.closest('td')?.getAttribute('title')||'所选采集对象');option.value=id;controls.item.append(option);
-    }
-    controls.item.value=id;
-    panel.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',block:'start'});
-    controls.item.focus({preventScroll:true});void load();
-  });
-  ready=loadOptions('',true).then(load).catch(exc=>{status.textContent='分析未完成';showError(exc.message);});
+  void loadOptions('',true).then(load).catch(exc=>{status.textContent='分析未完成';showError(exc.message);});
 }
 
 if(typeof document!=='undefined') {

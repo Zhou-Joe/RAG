@@ -64,7 +64,7 @@ test('redraw removes old portal/listeners and restores existing aria description
   assert.equal((h.window.events.scroll||[]).length,0);assert.equal(h.host._fosChartTooltip,undefined);
 });
 test('real trend renderer uses small marks, accessible hover targets and preserves missing-data gaps',()=>{
-  const h=fixture(),mode={value:'value'},source=fs.readFileSync(path.join(__dirname,'../../static/js/feed_kb_detail.js'),'utf8');
+  const h=fixture(),mode={value:'value'},source=fs.readFileSync(path.join(__dirname,'../../static/js/kb_analysis.js'),'utf8');
   const start=source.indexOf('  function drawTrend() {'),end=source.indexOf('  function changeText(',start);
   const state={trendSeries:[{object_value:'Ride <A>',points:[{label:'Day 1',value:0},{label:'Day 2',value:null},{label:'Day 3',value:5},{label:'Day 4',value:6}]}],hiddenObjects:new Set()};
   function element(tag,cls,text){const node=h.document.createElement(tag);node.className=cls||'';if(text!==undefined)node.textContent=text;return node;}

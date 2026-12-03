@@ -81,6 +81,9 @@ class Server {
     return decode(response.status, await response.text());
   }
   libraries() { return this.json('kb/desktop/libraries/'); }
+  reportUpdates(user, after) {
+    return this.json('kb/desktop/reports/updates/?' + new URLSearchParams({user,after}));
+  }
   progress(ids, user) {
     const query = new URLSearchParams(ids.map(id => ['id', id]));
     return this.json('kb/desktop/progress/?' + query, {headers: {'X-EnGenie-User': user}});

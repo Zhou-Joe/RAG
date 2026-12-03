@@ -1,0 +1,5 @@
+{% if post.completed_at %}
+<span class="fb-status fb-done"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>已完成</span>
+{% else %}
+<span class="fb-status fb-open"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg>待处理</span>
+{% endif %}

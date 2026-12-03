@@ -115,7 +115,6 @@ class DocumentReaderBrowserTests(StaticLiveServerTestCase):
             expect(page.locator('.record-files [aria-current="page"]')).to_contain_text("工具手册.pdf")
             page.evaluate("localStorage.setItem('fos-language', 'en')")
             page.locator(".page-back").click()
-            page.locator("#kbDocumentDetails > summary").click()
             entries = page.locator("#docList > .doc-item")
             expect(entries).to_have_count(1)
             entry = entries.first

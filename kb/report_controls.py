@@ -12,7 +12,7 @@ from .report_sources import TrackerReportSource, report_plan
 
 def selection(plan):
     saved=plan.spec.get('delivery')
-    if isinstance(saved,dict) and saved.get('kind') in ('email','teams'):return saved
+    if isinstance(saved,dict) and saved.get('kind') in ('desktop','email','teams'):return saved
     if plan.tracker_id:
         return {}
     # Legacy approvals did not persist their channel in the plan. Recover only
@@ -37,6 +37,7 @@ def state(feed,user):
 
 def require_ready(plan,chosen,digest=None):
     config=reports.select_destination(reports.destination(plan),chosen)
+    if config.get('kind') == 'desktop':return
     reports.selected_workflow(config)
     digest=plan.spec.get('digest',{}) if digest is None else digest
     reports.require_html_attachment_mapping(config,digest)

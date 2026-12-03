@@ -9,10 +9,32 @@
   <script src="dock.js" defer></script>
 </head>
 <body>
+  <!-- Navigation symbols follow the website icon set in kb/_ui_icons.html (Lucide, ISC). -->
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false"><defs>
+<symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/> <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="i-message-square-text" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/> <path d="M7 11h10"/> <path d="M7 15h6"/> <path d="M7 7h8"/></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 3v12"/> <path d="m17 8-5-5-5 5"/> <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></symbol>
+<symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/> <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+<symbol id="i-settings-2" viewBox="0 0 24 24"><path d="M14 17H5"/> <path d="M19 7h-9"/> <circle cx="17" cy="17" r="3"/> <circle cx="7" cy="7" r="3"/></symbol>
+<symbol id="i-book-open-text" viewBox="0 0 24 24"><path d="M12 5v16"/> <path d="M16 13h2"/> <path d="M16 9h2"/> <path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/> <path d="M6 13h2"/> <path d="M6 9h2"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="i-file-text" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/> <path d="M14 2v5a1 1 0 0 0 1 1h5"/> <path d="M10 9H8"/> <path d="M16 13H8"/> <path d="M16 17H8"/></symbol>
+<symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/> <path d="M21 3v5h-5"/> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/> <path d="M8 16H3v5"/></symbol>
+<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/> <circle cx="12" cy="7" r="4"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/> <path d="M16 3.128a4 4 0 0 1 0 7.744"/> <path d="M22 21v-2a4 4 0 0 0-3-3.87"/> <circle cx="9" cy="7" r="4"/></symbol>
+<symbol id="i-library-big" viewBox="0 0 24 24"><rect width="8" height="18" x="3" y="3" rx="1"/> <path d="M7 3v18"/> <path d="M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z"/></symbol>
+<symbol id="i-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/> <path d="M7 11v4a2 2 0 0 0 2 2h4"/> <rect width="8" height="8" x="13" y="13" rx="2"/></symbol>
+<symbol id="i-records" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1.5"/><path d="M9 12h6m-6 4h4"/></symbol>
+<symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 10v10"/></symbol>
+<symbol id="i-gallery" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m21 15-4-4-8 9"/></symbol>
+</defs></svg>
   <nav id="actions" aria-label="快捷操作" hidden>
-    <button id="quickChat" class="orbit-button lilac"><i class="planet" aria-hidden="true"></i><span data-i18n>打开聊天</span></button>
-    <button id="quickFiles" class="orbit-button aqua"><i class="planet" aria-hidden="true"></i><span data-i18n>上传文件</span></button>
-    <button id="quickSettings" class="orbit-button rose"><i class="planet" aria-hidden="true"></i><span data-i18n>设置</span></button>
+    <button id="quickHome" class="orbit-button sky"><svg class="dock-icon" aria-hidden="true"><use href="#i-house"/></svg><span data-i18n>打开主页</span></button>
+    <button id="quickChat" class="orbit-button lilac"><svg class="dock-icon" aria-hidden="true"><use href="#i-message-square-text"/></svg><span data-i18n>打开聊天</span></button>
+    <button id="quickFiles" class="orbit-button aqua"><svg class="dock-icon" aria-hidden="true"><use href="#i-upload"/></svg><span data-i18n>上传文件</span></button>
+    <button id="quickReports" class="orbit-button amber"><svg class="dock-icon" aria-hidden="true"><use href="#i-inbox"/></svg><span data-i18n>投递收件箱</span><span id="reportCount" hidden></span></button>
+    <button id="quickSettings" class="orbit-button rose"><svg class="dock-icon" aria-hidden="true"><use href="#i-settings-2"/></svg><span data-i18n>设置</span></button>
   </nav>
   <section id="card" hidden aria-label="EnGenie">
     <header>
@@ -42,7 +64,10 @@
     <section id="chooseView" class="view" hidden>
       <div class="choose-content">
         <p id="who"></p>
-        <fieldset id="library"><legend class="sr-only" data-i18n>目标知识库</legend><div id="libraries" class="scroll-list"></div></fieldset>
+        <div id="libraryPicker" hidden>
+          <div id="libraryTypes" role="tablist" aria-orientation="vertical" aria-label="知识库类型"></div>
+          <div id="libraryPanel" role="tabpanel"><fieldset id="library"><legend class="sr-only" data-i18n>目标知识库</legend><div id="libraries"></div></fieldset></div>
+        </div>
         <p id="emptyKb" class="empty" hidden data-i18n>当前账号没有可上传的知识库。</p>
         <p id="groupHint" hidden></p>
         <div id="recordOptions" hidden>
@@ -65,11 +90,16 @@
           <label for="address" data-i18n>EnGenie 网站地址</label>
           <input type="url" id="address" placeholder="https://server.example/">
         </div>
+        <section id="appUpdate" aria-label="桌面版本">
+          <div class="update-line"><span><span data-i18n>桌面版本</span> <b id="installedVersion"></b></span><button type="button" id="checkUpdate" data-i18n>检查更新</button></div>
+          <p id="updateStatus" role="status" hidden></p><progress id="updateProgress" aria-label="下载进度" max="100" hidden></progress>
+          <button type="button" id="updateAction" hidden></button>
+        </section>
       </div>
       <footer><button id="signIn" data-i18n>打开登录 / 聊天</button><button class="primary" id="save" data-i18n>保存地址</button></footer>
     </section>
     <section id="bubble" class="view" hidden>
-      <div class="bubble-head"><i id="statusPlanet" class="planet" aria-hidden="true"></i><strong id="bubbleTitle"></strong><button id="collapseBubble" title="收起" aria-label="收起">×</button></div>
+      <div class="bubble-head"><span id="statusSymbol" aria-hidden="true"></span><strong id="bubbleTitle"></strong><button id="collapseBubble" title="收起" aria-label="收起">×</button></div>
       <p id="bubbleText" role="status"></p>
       <progress id="overall" max="100" aria-label="入库进度"></progress>
       <div class="bubble-actions"><button id="resumeLogin" hidden data-i18n>登录继续</button><button id="details"><span data-i18n>查看进度</span> <span aria-hidden="true">→</span></button></div>

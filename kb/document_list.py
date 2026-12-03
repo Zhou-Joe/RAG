@@ -2,7 +2,7 @@
 from collections import Counter
 from dataclasses import dataclass
 
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.db.models.fields.json import KeyTransform
 
 from .active_fields import visible_fields
@@ -42,8 +42,17 @@ class DocumentEntry:
                    for doc in self.sources)
 
 
+def with_folder_identity(files, kb):
+    if kb.purpose != KnowledgeBase.Purpose.SHAREPOINT:
+        return files
+    from .models import SharePointFile
+    linked = SharePointFile.objects.filter(Q(current_id=OuterRef("pk")) | Q(pending_id=OuterRef("pk")),
+                                           source__kb_id=kb.parent_id or kb.pk)
+    return files.annotate(folder_file=Subquery(linked.values("remote_id")[:1]))
+
+
 def _listing_files(scope, kb):
-    files = scope.select_related("kb__parent").defer("html_content")
+    files = with_folder_identity(scope.select_related("kb__parent").defer("html_content"), kb)
     return files if kb.purpose == KnowledgeBase.Purpose.GALLERY else files.defer("md_content")
 
 

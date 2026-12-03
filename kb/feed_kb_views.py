@@ -17,15 +17,73 @@ from django.db.models import Case, Count, F, FloatField, Max, Min, Q, Sum, TextF
 from django.db.models.functions import (
     Cast, Length, TruncDay, TruncHour, TruncMinute, TruncMonth, TruncWeek, TruncYear)
 from django.http import Http404, JsonResponse
-from django.shortcuts import get_object_or_404
+from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 from .tracker_items import item_name_expression, visible_items, accepts_items
 from . import access
-from .active_fields import visible_fields
+from .active_fields import shows_all_fields, visible_fields
 from .models import Document, FeedRun, KbTracker, KnowledgeBase, KnowledgeFeed, TrackerRow
 from .tracker_query import NUMERIC, TrackerQuery, TrackerText, cell
+
+
+def _analysis_library(request, slug):
+    from .tracker_sheets import readable_sheets
+    kb = get_object_or_404(KnowledgeBase.objects.select_related("parent"), slug=slug)
+    if not access.kb_accessible(request.user, kb):
+        raise Http404("知识库不存在")
+    tracker = getattr(kb, "tracker", None)
+    if tracker and not tracker.enabled and not access.can_manage_kb(request.user, kb):
+        tracker = None
+    sheet = next(readable_sheets(tracker.sheets.all()), None) if tracker and tracker.enabled else None
+    return kb, tracker, sheet
+
+
+@login_required
+@require_GET
+def analysis_page(request, slug):
+    kb, tracker, sheet = _analysis_library(request, slug)
+    engine = kb.engine_mode
+    fields = [f["label"] for f in sheet.definition["fields"]] if sheet else visible_fields(kb, tracker)
+    has_data = bool(tracker and (sheet or tracker.has_fields_or_items))
+    object_fields = (sheet.definition["view"].get("rows") or fields) if sheet else ()
+    return render(request, "kb/analysis.html", {
+        "kb": kb, "tracker": tracker, "current_sheet": sheet, "has_data": has_data,
+        "can_manage": access.can_manage_kb(request.user, kb), "tracker_fields": fields,
+        "feeds": kb.feeds.order_by("created_at") if engine == "records" else (),
+        "record_feed": engine == "records", "active_fields_all": shows_all_fields(kb),
+        "default_object_field": object_fields[0] if object_fields else "",
+        "show_parameters": bool(tracker and (not engine or request.GET.get("item")) and
+                                tracker.rows.filter(feed__kb=kb, status="done").exists()),
+    })
+
+
+@login_required
+@require_GET
+def analysis_data(request, slug):
+    kb, tracker, sheet = _analysis_library(request, slug)
+    if tracker is None:
+        raise Http404("追踪表不存在")
+    kind, export = request.GET.get("kind"), request.GET.get("export", "")
+    if kind not in ("options", "summary", "trend") or (export and (kind == "options" or export not in ("xlsx", "svg"))):
+        return JsonResponse({"ok": False, "message": "视图或导出格式无效。"}, status=400)
+    if request.GET.get("object_field") in ("$source_id", "$document_name") and not shows_all_fields(kb):
+        return JsonResponse({"ok": False, "message": "请选择有效的对象字段。"}, status=400)
+    if not sheet:
+        if kb.engine_mode == "records":
+            return feed_data(request, slug, history=True)
+        if request.GET.get("feed"):
+            return JsonResponse({"ok": False, "message": "文档追踪表请按知识库分析。"}, status=400)
+        return tracker_data(request, slug, include_feed_rows=True)
+    from .tracker_sheet_analysis import analyze_sheet
+    service = TrackerQuery(lambda lib: access.kb_accessible(request.user, lib),
+                           source_libraries=KnowledgeBase.objects.filter(access.kb_q(request.user)))
+    try:
+        data = analyze_sheet(request, sheet, service, full=bool(export))
+    except (TypeError, ValueError, OverflowError) as exc:
+        return JsonResponse({"ok": False, "message": str(exc)[:400]}, status=400)
+    return _analysis_response(request, kb, {"ok": True, **data})
 
 
 def _run_info(run, *, show_error=False):
@@ -46,7 +104,7 @@ def _run_info(run, *, show_error=False):
 @user_passes_test(access.can_use_kbs)
 @login_required
 @require_GET
-def feed_data(request, slug):
+def feed_data(request, slug, *, history=False):
     kb = get_object_or_404(KnowledgeBase, slug=slug, category="business")
     if not access.kb_accessible(request.user, kb):
         raise Http404("知识库不存在")
@@ -73,7 +131,7 @@ def feed_data(request, slug):
         if latest_mode not in ("append", "upsert"):
             latest_mode = ("append" if TrackerRow.objects.filter(feed_run=latest_success).exists()
                            else latest_success.feed.write_mode)
-    scope = request.GET.get("scope", "latest")
+    scope = "history" if history else request.GET.get("scope", "latest")
     if scope not in ("latest", "history"):
         return JsonResponse({"ok": False, "message": "查看范围无效。"}, status=400)
     if scope == "history":
@@ -101,7 +159,7 @@ def feed_data(request, slug):
 @user_passes_test(access.can_use_kbs)
 @login_required
 @require_GET
-def tracker_data(request, slug):
+def tracker_data(request, slug, *, include_feed_rows=False):
     """Browse visible tracker rows. Clients can opt into status filters and progress updates."""
     from .views import _scope_docs
 
@@ -113,6 +171,8 @@ def tracker_data(request, slug):
         raise Http404("追踪表不存在")
     docs = _scope_docs(kb, request.user)
     scope = Q(tracker=tracker, feed__isnull=True) & (Q(document__in=docs) | visible_items(docs))
+    if include_feed_rows:
+        scope |= Q(tracker=tracker, feed__kb=kb, document__isnull=True, item__isnull=True)
     # Append-mode document feeds retain completed old versions as superseded
     # documents. Only the trend needs their past snapshots; the record list
     # and ordinary aggregation continue to show current documents.
@@ -195,7 +255,17 @@ def _numeric_fields(rows, fields):
     return [field for index, field in enumerate(fields) if counts[f"field_{index}"]]
 
 
-def _analysis_options(request, tracker, scope, fields, first, last, zone, data_scope):
+def _in_period(rows, first, last, mapped=None):
+    if mapped is not None:
+        return rows.filter(time_range(mapped, first=first, last=last))
+    if first is not None:
+        rows = rows.filter(record_at__gte=first)
+    if last is not None:
+        rows = rows.filter(record_at__lt=last)
+    return rows
+
+
+def _analysis_options(request, rows, fields, first, last, zone, *, mapped=None):
     object_field = request.GET.get("object_field", "")
     query = request.GET.get("object_query", "").strip()
     try:
@@ -206,14 +276,13 @@ def _analysis_options(request, tracker, scope, fields, first, last, zone, data_s
         return JsonResponse({"ok": False, "message": "对象搜索或分页参数无效。"}, status=400)
     if object_field and object_field not in fields and object_field not in ("$source_id", "$document_name"):
         return JsonResponse({"ok": False, "message": "请选择有效的对象字段。"}, status=400)
-    rows = TrackerRow.objects.filter(scope, tracker=tracker, status=TrackerRow.Status.DONE)
-    bounds = TrackerRow.objects.filter(data_scope, tracker=tracker, status=TrackerRow.Status.DONE).aggregate(
-        data_from=Min(record_time(mapped_time(fields))), data_to=Max(record_time(mapped_time(fields))))
+    bounds = rows.aggregate(data_from=Min('record_at'), data_to=Max('record_at'))
+    rows = _in_period(rows, first, last, mapped)
     numeric_fields = _numeric_fields(rows, fields)
     values = []
     if object_field:
         expression = (Cast(F("external_id"), TextField()) if object_field == "$source_id" else
-                      item_name_expression() if object_field == "$document_name" else
+                      F("record_title") if object_field == "$document_name" else
                       Cast(TrackerText(object_field, "values"), TextField()))
         choices = rows.order_by().annotate(option_value=expression).annotate(
             option_length=Length("option_value"),
@@ -280,11 +349,13 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         except (TypeError, ValueError, OverflowError) as exc:
             return JsonResponse({"ok": False, "message": str(exc)[:400]}, status=400)
     analysis_scope = analysis_base_scope & time_scope
-    if kind == "options":
-        return _analysis_options(request, tracker, analysis_scope, fields, first, last, zone,
-                                 analysis_base_scope)
-    if kind == "trend":
-        response = _trend_data(request, tracker, analysis_base_scope, fields, first, last, str(zone))
+    if kind in ("options", "trend"):
+        mapped = mapped_time(fields)
+        rows = TrackerRow.objects.filter(analysis_base_scope, tracker=tracker, status="done").annotate(
+            record_at=record_time(mapped), record_title=item_name_expression())
+        if kind == "options":
+            return _analysis_options(request, rows, fields, first, last, zone, mapped=mapped)
+        response = _trend_data(request, rows, fields, first, last, str(zone), mapped=mapped)
         if export_format and response.status_code == 200:
             return _analysis_response(request, kb, json.loads(response.content))
         return response
@@ -331,7 +402,7 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
     common = {**common,
         "ok": True,
         "fields": fields,
-        "active_fields_all": kb.active_fields is None,
+        "active_fields_all": shows_all_fields(kb),
         "column_offset": column_offset,
         "timezone": str(zone),
         "range_from": first.isoformat() if first else None,
@@ -366,10 +437,10 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
             measure = request.GET.get("measure", "")
             if group and group not in fields:
                 raise ValueError("分组字段无效。")
-            if operation not in ("count", "sum", "avg", "min", "max"):
+            if operation not in ("count", "distinct_count", "sum", "avg", "min", "max"):
                 raise ValueError("统计方式无效。")
             if operation != "count" and measure not in fields:
-                raise ValueError("请选择数值字段。")
+                raise ValueError("请选择统计字段。")
             metrics = [{"op": operation, "as": "value"} if operation == "count"
                        else {"op": operation, "field": measure, "as": "value"}]
             result = query.lookup(kb_slug=slug, query=search, filters=filters,
@@ -519,7 +590,7 @@ def _finite(value):
     return round(value, 8) if math.isfinite(value) else None
 
 
-def _trend_data(request, tracker, record_scope, fields, first, last, timezone_name):
+def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=None):
     """把若干个对象按自定义周期（每 N 个单位）对比，每个对象返回一条曲线。"""
     parsed = _trend_period(request)
     if parsed is None:
@@ -561,20 +632,18 @@ def _trend_data(request, tracker, record_scope, fields, first, last, timezone_na
                              "message": f"时间范围超过 {_TREND_LIMIT} 个周期，请缩小日期范围或拉长周期。"},
                             status=400)
 
-    rows = TrackerRow.objects.filter(
-        record_scope, time_range(mapped_time(fields), first=start, last=end), tracker=tracker, status=TrackerRow.Status.DONE,
-    )
+    rows = _in_period(rows, start, end, mapped)
     if object_field == "$source_id":
         rows = rows.filter(external_id__in=objects).annotate(
             trend_object=Cast(F("external_id"), TextField()))
     elif object_field == "$document_name":
-        rows = rows.annotate(trend_object=item_name_expression()).filter(trend_object__in=objects)
+        rows = rows.annotate(trend_object=F("record_title")).filter(trend_object__in=objects)
     else:
         rows = rows.annotate(trend_object=Cast(TrackerText(object_field, "values"), TextField()))
         rows = rows.filter(trend_object__in=objects)
 
     truncate = _TREND_UNITS[unit][0]
-    rows = rows.order_by().annotate(trend_bucket=truncate(record_time(mapped_time(fields)), tzinfo=zone))
+    rows = rows.order_by().annotate(trend_bucket=truncate("record_at", tzinfo=zone))
     if operation == "count":
         grouped = rows.values("trend_object", "trend_bucket").annotate(records=Count("pk"))
     else:

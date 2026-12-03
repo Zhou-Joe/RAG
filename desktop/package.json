@@ -1,7 +1,7 @@
 {
   "name": "engenie-desktop",
   "productName": "EnGenie",
-  "version": "1.4.0",
+  "version": "1.6.0",
   "private": true,
   "description": "EnGenie desktop companion for chat and knowledge library uploads",
   "main": "main.cjs",

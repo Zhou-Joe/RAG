@@ -21,8 +21,8 @@ from .db_retry import retry_on_db_lock
 from .models import KbTracker, KnowledgeBase, TrackerSheet, TrackerSheetSource
 from .tracker_query import TrackerQuery
 from .tracker_sheet_grid import live_grid, preview_grid
-from .tracker_sheets import (MAX_REFERENCES, available_sheets, can_read_definition, definition, document_examples,
-                             mapped_row, permitted_docs, reference_sample, row_text, suggest, text)
+from .tracker_sheets import (MAX_REFERENCES, can_read_definition, definition, document_examples, mapped_row,
+                             permitted_docs, reference_sample, row_text, sheet_catalog, sheet_info, suggest, text)
 from .views import _editable_tracker_rows, _scope_docs
 
 
@@ -38,10 +38,6 @@ def sources(data, docs):
     if len(items) != len(ids):
         raise ValueError("参考文件不可用，请重新选择。")
     return [items[pk] for pk in ids]
-
-
-def sheet_info(sheet):
-    return {"id": sheet.pk, "revision": sheet.revision, "auto":sheet.auto_include, "definition":sheet.definition}
 
 
 def sample_data(source, documents, tracker, user, fields):
@@ -160,8 +156,7 @@ def sheets(request, slug):
                 raise Http404
         if request.method == "GET":
             if action == "list":
-                return JsonResponse({"sheets":[sheet_info(s) for s in available_sheets(tracker)],
-                                     "fields":fields, "can_manage":can_manage})
+                return JsonResponse(sheet_catalog(tracker, can_manage))
             if action == "files" and can_manage:
                 matched = docs.filter(original_name__icontains=data.get("q", "")[:200]).order_by("-created_at", "pk")
                 page = Paginator(matched.values("id", "original_name"), 25).get_page(data.get("page"))

@@ -160,6 +160,10 @@ def model_tools(tools):
                     'mode': {'type': 'string', 'enum': ['cron','manual'] if tool.name == 'preview_triggered_report' else ['cron','manual','after_collection']},
                     'cron': {'type': 'string', 'description': 'Five-field schedule for cron mode.'},
                     'timezone': {'type': 'string', 'description': 'IANA timezone for the check or delivery.'}}},
+                'delivery': {'type': 'object', 'properties': {
+                    'kind': {'type': 'string', 'enum': ['desktop','email','teams'],
+                             'description': 'Desktop inbox is the default. Email and Teams also deliver to the plan owner’s desktop.'},
+                    'recipient': {'type': 'string', 'description': 'Email recipient, only for email.'}}},
                 'filters': {'type': 'array', 'items': {'type': 'object', 'required': ['field','op','value'],
                     'properties': {'field': {'type': 'string'}, 'op': {'type': 'string','enum': ['eq','contains','gte','lte']}, 'value': {}}}},
                 'group_by': {'type': 'array', 'items': {'type': 'string'}},

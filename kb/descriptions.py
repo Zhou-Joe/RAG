@@ -57,6 +57,8 @@ def short_sentence(text, limit=MAX_SENTENCE):
 
 
 def _file_needs_description(doc, library):
+    if library.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        return True
     if doc.uses_spreadsheet_rows or library.table_query:
         # Spreadsheet rows use a tracker internally; each workbook still needs a catalogue entry.
         return True

@@ -82,9 +82,31 @@ def can_read_definition(sheet):
     return not owner or owner.active_fields is None
 
 
+def readable_sheets(sheets):
+    """Newest creation wins. Editing an archive does not change the current table."""
+    ordered = sheets.filter(tracker__enabled=True).select_related("tracker__kb__parent").order_by("-pk")
+    return (sheet for sheet in ordered.iterator(chunk_size=100) if can_read_definition(sheet))
+
+
 def available_sheets(tracker):
-    return [s for s in TrackerSheet.objects.filter(tracker=tracker).select_related("tracker__kb__parent").order_by("pk")
-            if can_read_definition(s)]
+    return list(readable_sheets(TrackerSheet.objects.filter(tracker=tracker)))
+
+
+def sheet_info(sheet):
+    return {"id": sheet.pk, "revision": sheet.revision, "auto": sheet.auto_include, "definition": sheet.definition}
+
+
+def sheet_catalog(tracker, can_manage):
+    if not tracker or not tracker.enabled:
+        return None
+    return {"sheets": [sheet_info(sheet) for sheet in available_sheets(tracker)],
+            "fields": visible_fields(tracker.kb, tracker), "can_manage": can_manage}
+
+
+def business_date_field(spec):
+    dates = [f["label"] for f in spec["fields"] if f.get("type") == "date"]
+    pivot = spec["view"].get("column", "")
+    return pivot if pivot in dates else next(iter(dates), None)
 
 
 def permitted_docs(docs):
@@ -133,6 +155,14 @@ def checked_rows(entries, spec, evidence):
             raise ValueError("生成了一条空记录，请重试。")
         verified.append({"values": cells, "quote": quote})
     return verified
+
+
+def temporal_value(value, kind):
+    """Normalize a typed date/time for SQL comparisons, including pre-existing raw record values."""
+    try:
+        return field_value(value, kind)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def invoke(system, data):
@@ -201,6 +231,14 @@ def reference_sample(doc, budget):
 DESIGN_PROMPT = """Design a queryable tracksheet for the user's materials and question. Respond only with JSON.
 Choose the grain (what ONE row represents). Split lists, dates, line items or objects into independent records
 when that makes comparisons useful. Design the fields yourself from the references. Do not require existing headers.
+This will be the primary database table for answering questions. Choose the smallest meaningful observation:
+one entity, business date and event per row. Put stable identifiers, searchable names/categories and business
+dates in separate typed fields. Put each comparable measure in its own numeric field with a consistent unit.
+Keep nulls for missing observations and keep zero distinct from missing. Never duplicate totals or subtotals
+alongside their component observations. Use the view to aggregate or pivot the underlying facts; a new date
+or entity adds rows without changing the schema. For operating hours, use entity/date/open/close fields.
+Each row already links to its source. Keep the original upload filename out of fields, grouping dimensions
+and measures unless the user explicitly wants to track filenames. Use examples.source for provenance.
 For source=records use only exact visible field names. For documents, column is optional: set it ONLY if this
 output directly copies that existing spreadsheet header one-to-one. Leave it empty for unpivoting or derived rows.
 Keep identifiers as text (preserve leading zeroes). For comparable amounts, retain the currency or unit.

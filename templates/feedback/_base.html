@@ -1,0 +1,6 @@
+{% extends "kb/_base.html" %}
+{% load static %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/feedback.css' %}?v=1">{% endblock %}
+{% block content %}
+<div class="feedback-page">{% block feedback_content %}{% endblock %}</div>
+{% endblock %}

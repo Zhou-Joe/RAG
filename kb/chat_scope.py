@@ -95,7 +95,7 @@ def record_tools(scope, actor, tracker_query, selection, document_allowed):
     def read_record_fields(columns: list[str] | None = None) -> str:
         """Read only this record's extracted values and status. Select fields from record_sources."""
         bound = current()
-        return tracker_query.call("lookup", kb_slug=bound.kb.slug, status="all", columns=columns,
+        return tracker_query.call("lookup", kb_slug=bound.kb.slug, sheet_id=None, status="all", columns=columns,
                                   filters=[{"field": "$row_id", "op": "eq", "value": str(bound.row.pk)}], limit=1)
 
     def read_record_source(document_id: str, contains: str = "", offset: int = 0) -> str:

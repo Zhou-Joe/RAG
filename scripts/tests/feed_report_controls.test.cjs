@@ -24,7 +24,8 @@ function setup(){
  const make=()=>({dataset:{},children:[],events:{},value:'',append(...nodes){this.children.push(...nodes);},addEventListener(type,fn){this.events[type]=fn;},focus(){},querySelectorAll(){return [];}});
  const frequency=make(),legacy=make();frequency.querySelector=()=>legacy;
  const form=make();form.elements={frequency};for(const name of ['time','weekday','interval','minute','cron','timezone','digest_enabled','digest_instructions','digest_language','digest_source_links','digest_email_format'])form.elements[name]=make();form.elements.digest_enabled.checked=false;form.elements.digest_source_links.checked=false;form.reset=()=>{};
- const attachmentOption=make();form.elements.digest_email_format.querySelector=()=>attachmentOption;
+ const attachmentOption=make(), linkOption=make();
+ form.elements.digest_email_format.querySelector=selector=>({'[value=html_attachment]':attachmentOption,'[value=html_link]':linkOption}[selector]);
  const labels={};form.querySelector=selector=>labels[selector]||(labels[selector]=make());
  const dialog=make();dialog.showModal=()=>dialog.open=true;dialog.close=()=>{dialog.open=false;dialog.events.close?.();};
  const error=make(),save=make(),title=make(),list=make(),message=make(),digestFields=make(),emailFields=make(),attachmentWarning=make();digestFields.querySelectorAll=()=>[form.elements.digest_instructions,form.elements.digest_language,form.elements.digest_source_links,form.elements.digest_email_format];let refreshes=0;
@@ -36,7 +37,7 @@ function setup(){
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../static/js/feed_report_controls.js'),'utf8'),scope);
  scope.FeedReportControls.init({list,message,getFeed:id=>id==='feed'?feed:null,csrf:()=> 'csrf',refresh:async()=>refreshes++});
  const click=action=>list.events.click({target:{closest:()=>({dataset:{reportAction:action,feedId:'feed'},disabled:false})}});
- return {feed,form,dialog,error,calls,click,labels,digestFields,emailFields,attachmentWarning,attachmentOption,render:()=>scope.FeedReportControls.render(feed),refreshes:()=>refreshes};
+ return {feed,form,dialog,error,calls,click,labels,digestFields,emailFields,attachmentWarning,attachmentOption,linkOption,render:()=>scope.FeedReportControls.render(feed),refreshes:()=>refreshes};
 }
 function buttons(node){return [node,...node.children.flatMap(buttons)].filter(node=>node.dataset.reportAction);}
 
@@ -148,6 +149,15 @@ test('Teams HTML report links round-trip without requiring email attachment mapp
  const request=JSON.parse(h.calls[0].options.body);assert.equal(request.digest.email_format,'html_link');assert.deepEqual(request.digest.charts,charts);assert.equal('schedule' in request,false);
  assert.equal(controls.parseDigest({email_format:'html_link'}).email_format,'html_link');
  assert.equal(controls.buildDigest({enabled:true,instructions:'',language:'en',email_format:'html_link'}).email_format,'html_link');
+});
+
+test('desktop offers an HTML report file without requiring an email attachment workflow',async()=>{
+ const h=setup();h.feed.report.kind='desktop';h.feed.report.digest={enabled:true,language:'en',email_format:'body'};
+ await h.click('digest');
+ assert.equal(h.linkOption.textContent,'HTML 报告文件');assert.equal(h.linkOption.hidden,false);
+ assert.equal(h.attachmentOption.hidden,true);assert.equal(h.attachmentWarning.hidden,true);
+ h.form.elements.digest_email_format.value='html_link';await h.form.events.submit({preventDefault(){}});
+ assert.equal(JSON.parse(h.calls[0].options.body).digest.email_format,'html_link');
 });
 
 test('HTML email and source-link selection are saved without changing the paused schedule',async()=>{

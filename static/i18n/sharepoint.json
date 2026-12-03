@@ -1,5 +1,12 @@
 {
   "messages": {
+    "已排除的文件": "Excluded files",
+    "本库已排除": "Excluded from this library",
+    "恢复文件同步": "Resume syncing this file",
+    "找不到已排除的文件。": "The excluded file was not found.",
+    "文件将在下次同步时重新入库。": "The next sync will import this file again.",
+    "文档版本已更新，请刷新后重试。": "The file has changed. Refresh the page and try again.",
+    "此文件将从本库移除，并在后续同步中跳过。云端原文件会保留。": "This removes the file from this library and skips future syncs. The cloud original is kept.",
     "SharePoint 文件夹": "SharePoint folder",
     "通过 Power Automate 定时同步 SharePoint 或企业 OneDrive 文件夹。": "Sync a SharePoint or OneDrive for Business folder with Power Automate.",
     "同步文件按知识库的访问范围共享。请选择可以读取这些文件的成员范围。": "Synced files use the library’s access settings. Choose who can read these files.",

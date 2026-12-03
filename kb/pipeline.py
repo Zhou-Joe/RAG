@@ -1336,10 +1336,11 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
             from .personal_services import scoped_worker
             work = partial(_finish_document, doc, md, content_list, started, parsed)
             index_lane.submit(scoped_worker(work))
-    except SpreadsheetModeChanged:
-        return
     except Exception as exc:
-        _document_failed(doc_id, exc, doc.spreadsheet_revision if doc and doc.is_spreadsheet else None)
+        if not isinstance(exc, SpreadsheetModeChanged):
+            _document_failed(doc_id, exc, doc.spreadsheet_revision if doc and doc.is_spreadsheet else None)
+        from .sharepoint_sync import clean_interrupted_revision
+        clean_interrupted_revision(doc)
 
 
 @retry_on_db_lock(base_delay=0.05)
@@ -1390,10 +1391,11 @@ def _finish_document(doc, md, content_list, started, parsed):
             logging.getLogger(__name__).exception(
                 "追踪表抽取调度失败（不影响文档入库）doc=%s", doc_id)
 
-    except SpreadsheetModeChanged:
-        return
     except Exception as exc:
-        _document_failed(doc_id, exc, doc.spreadsheet_revision if doc.is_spreadsheet else None)
+        if not isinstance(exc, SpreadsheetModeChanged):
+            _document_failed(doc_id, exc, doc.spreadsheet_revision if doc.is_spreadsheet else None)
+        from .sharepoint_sync import clean_interrupted_revision
+        clean_interrupted_revision(doc)
     finally:
         logging.getLogger("kb.ingestion.timing").info(
             "doc=%s parse_s=%.3f index_wait_s=%.3f index_s=%.3f",

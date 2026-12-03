@@ -1,6 +1,6 @@
 .ts{margin:18px 0;color:var(--text);min-width:0}.ts [hidden]{display:none!important}
 .ts-bar,.ts-heading,.ts-actions,.ts-pager,.ts-query,.ts-view,.ts-range,.ts-picked,.ts-bar nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ts-bar,.ts-heading{justify-content:space-between}.ts-bar nav:empty{display:none}.ts-bar nav:empty+button{margin-left:auto}
+.ts-bar,.ts-heading{justify-content:space-between}.ts-bar nav[hidden]+button{margin-left:auto}
 .ts-bar nav{gap:4px}.ts-bar nav button[aria-pressed=true]{background:var(--brand-soft);color:var(--brand);border-color:var(--brand)}
 .ts-panel{margin-top:12px;padding:clamp(14px,2vw,24px);border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface);min-width:0}
 .ts h2,.ts h3{margin:0}.ts h2{font-size:20px}.ts h3{font-size:15px}.ts p{margin:6px 0;color:var(--dim)}
@@ -20,7 +20,10 @@
 .ts-scroll th,.ts-scroll td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--rule-soft);max-width:32rem;overflow-wrap:anywhere}
 .ts-scroll thead th{position:sticky;top:0;background:var(--surface-2);z-index:2;white-space:nowrap;height:34px;box-sizing:border-box}
 .ts-scroll thead tr+tr th{top:34px}.ts-scroll tbody th{position:sticky;left:0;background:var(--surface);z-index:1;min-width:6rem}
+.ts-scroll tbody th a{color:var(--brand);text-decoration:underline;text-underline-offset:.18em}
 .ts-scroll td{min-width:5rem}.ts-scroll [scope=colgroup]{text-align:center;border-left:1px solid var(--rule)}
 .ts-pager{justify-content:flex-end;margin:8px 0;font-size:12px;color:var(--dim)}.ts-pager>span:first-child{margin-right:auto}.ts [data-proof] li{overflow-wrap:anywhere}
-html[data-designed-sheet=active] :is(#trackerLayout,#trkRecords,#trkRawRecords,#feedKbData){display:none}
+.ts-bar [data-archive]{margin:0}.ts-bar [data-archive] summary{padding:6px 9px}.ts-bar [data-archive-list]{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+html[data-designed-sheet=active] :is(#trackerLayout,#trkRecords,#trkRawRecords,#feedKbData,#trackerAnalysis,#feedKbAggregate,#trackerConfiguration){display:none}
+@media(scripting:enabled){html:not([data-designed-sheet]):has(#trackerDesigner[data-has-current]) :is(#trackerLayout,#trkRecords,#trkRawRecords,#feedKbData,#trackerAnalysis,#feedKbAggregate,#trackerConfiguration){display:none}}
 @media(max-width:650px){.ts-source{grid-template-columns:1fr}.ts-query label,.ts-view label{flex:1 1 7rem}.ts .ts-field label{flex-basis:42%}.ts-scroll td,.ts-scroll th{padding:6px 8px}.ts-scroll tbody th{max-width:40vw}.ts-pager{justify-content:flex-start}}

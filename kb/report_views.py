@@ -48,12 +48,17 @@ def test_send(request,job_id):
         feed=reports.source_feed(job);access.require_feed_builder(request.user,feed);reports.remember_request_site(request.user,feed,request);data=json.loads(request.body or '{}')
         key=data.get('request_key')
         if not isinstance(key,str) or not 8<=len(key)<=100:raise ValueError('请使用有效的发送请求编号。')
-        plan=report_plan(feed)
-        if plan is None:raise ValueError('请先配置投递方式。')
+        plan=report_plan(feed,create_for=request.user)
         delivery=reports.send(plan,spec=job.spec,selection=reports.delivery_selection(job),request_key='test:'+str(job.pk)+':'+key)
         skipped = delivery.status == 'skipped'
-        return JsonResponse({'ok':delivery.status in ('accepted', 'skipped'),'status':delivery.status,'error':delivery.error,
-            'message':'当前数据未满足触发条件，本次未发送。' if skipped else '工作流已接收请求，请检查邮件/Teams及工作流运行记录。'},
+        desktop_ready = hasattr(delivery, 'desktop_notice')
+        selected = reports.select_destination(reports.destination(plan), reports.delivery_selection(job)).get('kind')
+        message = ('当前数据未满足触发条件，本次未发送。' if skipped else
+                   '报告已投递到桌面收件箱。' if selected == 'desktop' else '桌面收件箱已收到报告，M365 工作流已接收请求。')
+        if delivery.status not in ('accepted', 'skipped'):
+            message = ('桌面收件箱已收到报告。' if desktop_ready else '') + delivery.error
+        return JsonResponse({'ok':delivery.status in ('accepted', 'skipped'),'status':delivery.status,'error':message if desktop_ready and delivery.error else delivery.error,
+            'desktop_delivered':desktop_ready,'message':message},
             status=200 if delivery.status in ('accepted', 'skipped') else 400)
     except (ValueError,TypeError,AttributeError,KnowledgeFeed.report_plan.RelatedObjectDoesNotExist) as exc:
         return JsonResponse({'ok':False,'error':str(exc)},status=400)

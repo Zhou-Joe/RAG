@@ -6,9 +6,10 @@ The chat agent uses three analysis tools. None modifies records or starts a coll
 - `tracker_lookup`: filter all matching database history, select columns, sort, paginate or compute summaries.
 - `tracker_analyze`: use the same summary/period comparison as the KB page and generate Excel or SVG plots directly from the database, in both ordinary and enhanced modes.
 
-All tools require an explicit knowledge-base slug; chats never pick a default. For preview/lookup, a library with its own tracking table uses that table;
-otherwise the tool can find tables on its children or parent, within the caller's knowledge-base scope.
-The preview returns `kb_slug` so the agent can address a particular table directly.
+All tools take a knowledge-base slug. The tracker page, chat preview, lookup, analytics and charts default to the newest
+readable design in that library. The initial chat catalog includes its row grain and typed fields when space permits.
+Original records and earlier designs remain available in Archive and continue to receive their configured updates.
+Libraries without a readable design use their original records. A folder preview lists the owning library for each tracker.
 
 ## Period analysis and files
 
@@ -30,21 +31,20 @@ The preview returns `kb_slug` so the agent can address a particular table direct
 
 `mode="options"` discovers numeric fields and exact object values. `summary` accepts
 one `group` field (blank means overall); `trend` compares up to 8 objects in up to
-500 periods. Time bounds filter **record update time**, not a business-date column.
-Local times use the selected feed/site timezone. Datetime ends are exclusive;
+500 periods. Local times use the selected feed or site timezone. Datetime ends are exclusive and
 date-only ends include that calendar day. Missing periods stay blank, and a zero
 previous value has no percentage change. `chart_metric` selects `value`, `change`
 or `change_pct` for trend plots.
 
 Use `query` for keyword matching and `filters` (the same typed AND conditions as
 `tracker_lookup`) for specific objects, sources, values and business-date ranges.
-These predicates run in SQL **before** options, summaries, trends and file creation;
-they never require loading raw rows into the model. Keep business dates in field
-filters separate from `date_from`/`date_to`, which filter record update times.
+The database applies these predicates before computing options, summaries, trends or files.
+Use a field filter when the question calls for a particular date field. On designed sheets, `date_from`/`date_to` and trend buckets use the pivot's date
+dimension or the first date field. Without a date field, they use the record timestamp.
 Reuse known schema and results; request only necessary columns and 5–20 detail
 rows initially. Statistics should use database aggregates rather than paging the
 entire dataset into the conversation. Explicit all-history questions stay all-history.
-`tracker_preview` includes completed-row counts and update-time coverage bounds.
+`tracker_preview` includes completed-row counts and time coverage for the current table.
 
 `output="excel"`, `"plot"` or `"both"` creates real files and returns `files` with
 authenticated download URLs (24-hour lifetime, bound to the requesting account).
@@ -55,8 +55,10 @@ explicitly instead of producing a silently partial file. Source text is written
 as Excel text, never as executable formulas. Enhanced publication rechecks both
 the database result and file fingerprints. Downloading rechecks current KB access.
 
-The KB page's **Export Excel** button exports the last successfully applied
-analysis settings. Changing settings disables it until the new analysis is applied.
+Open **Data Analysis** from a library or its tracksheet to filter and aggregate its
+current table. Document libraries open on their files, and autonomous data engine
+libraries open on tracking records. **Export Excel** on the analysis page downloads
+all groups for the last applied settings.
 
 ## Preview
 

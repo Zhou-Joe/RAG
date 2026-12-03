@@ -223,14 +223,21 @@ class ReportDigestDeliveryTests(TestCase):
         self.assertEqual(preview['digest_preview']['facts']['row_count'], 3)
         generate.assert_not_called()
 
-    def test_html_attachment_requires_confirmed_workflow_mapping_before_llm(self):
+    def test_unmapped_email_attachment_still_delivers_digest_and_files_to_desktop(self):
         self.spec['digest']['email_format']='html_attachment'
         self.enable()
-        with patch('kb.report_digest.generate_digest') as generate, patch('kb.feed_reports.post_workflow') as post:
+        with patch('kb.report_digest.generate_digest', side_effect=self.generated) as generate, patch('kb.feed_reports.post_workflow') as post:
             delivery=self.tick()
         self.assertEqual(delivery.status,'failed')
         self.assertIn('ContentBytes',delivery.error)
-        generate.assert_not_called();post.assert_not_called()
+        generate.assert_called_once();post.assert_not_called()
+        self.assertTrue(delivery.desktop_notice.has_html)
+        self.assertTrue(delivery.content)
+        self.client.force_login(self.user)
+        url = reverse('kb:desktop_report_file', args=[delivery.desktop_notice.pk, 'html'])
+        response = self.client.get(url)
+        self.assertEqual(response.content, bytes(delivery.html_content))
+        self.assertIn('attachment;', response['Content-Disposition'])
 
     def test_html_attachment_is_a_real_offline_file_and_does_not_require_public_link(self):
         reports.save_workflow_settings(self.user,self.feed,{'html_attachments_supported':True})

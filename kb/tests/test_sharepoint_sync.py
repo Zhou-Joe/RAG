@@ -4,10 +4,13 @@ import json
 import tempfile
 import uuid
 from datetime import timedelta
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.core.management import call_command
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
@@ -133,11 +136,11 @@ class SyncTests(TestCase):
             run = sync.execute(self.source.pk)
         return run, http
 
-    def index(self, doc):
+    def index(self, doc, *, descriptions=False):
         # Publish through the normal document pipeline using real local text extraction.
         from kb.pipeline import _process_document
         with patch("kb.pipeline.run_indexing", return_value=1), patch("kb.document_outline.document_index"), \
-                patch("kb.descriptions.enqueue_import"), patch("kb.tracker.run_extraction_async"), self.captureOnCommitCallbacks(execute=True):
+                (nullcontext() if descriptions else patch("kb.descriptions.enqueue_import")), patch("kb.tracker.run_extraction_async"), self.captureOnCommitCallbacks(execute=True):
             _process_document(str(doc.pk))
         doc.refresh_from_db()
         self.assertEqual(doc.status, Document.Status.COMPLETED, doc.error_msg)
@@ -430,7 +433,7 @@ class SyncTests(TestCase):
         self.assertIn("权限", failed.error)
         http.assert_not_called()
 
-    def test_protected_docs_and_private_default_for_admin(self):
+    def test_can_remove_a_queued_cloud_file_and_private_default_for_admin(self):
         self.owner.is_staff = True
         self.owner.save(update_fields=["is_staff"])
         self.client.post(reverse("kb:manage_list"), {"purpose": "sharepoint", "name": "Private by default"})
@@ -438,11 +441,189 @@ class SyncTests(TestCase):
         self.scan(reply([ROW]), reply(b"hello"))
         doc = self.source.files.get().pending
         remove = self.client.post(reverse("kb:doc_delete", args=[self.kb.slug, doc.pk]), HTTP_X_REQUESTED_WITH="XMLHttpRequest")
-        self.assertEqual(remove.status_code, 409)
-        self.assertTrue(Document.objects.filter(pk=doc.pk).exists())
+        self.assertEqual(remove.status_code, 200)
+        self.assertFalse(Document.objects.filter(pk=doc.pk).exists())
+        run, http = self.scan(reply([ROW]))
+        self.assertEqual((run.counts["excluded"], http.call_count), (1, 1))
+
+    def test_summary_uses_synchronized_contents_and_user_saved_text_survives_replacement(self):
+        from kb import descriptions
+        self.source.provider = "sharepoint"
+        self.source.save(update_fields=["provider"])
+        self.scan(reply([ROW]), reply(b"hello"))
+        item = self.source.files.get()
+        first = item.pending
+        self.index(first, descriptions=True)
+        self.assertEqual(first.description_state, "queued")
+        detail = reverse("kb:manage_detail", args=[self.kb.slug])
+        self.assertContains(self.client.get(detail), 'class="btn sm outline desc-edit-btn"')
+        listing = self.client.get(reverse("kb:doc_status", args=[self.kb.slug]), {"listing":1}).json()
+        self.assertIn("data-folder-synced", listing["rows_html"])
+        url = reverse("kb:doc_desc_update", args=[self.kb.slug, first.pk])
+        with patch.object(descriptions, "_invoke", return_value="本文件记录营业时间。") as model:
+            draft = self.client.post(url, {"action":"generate"})
+        self.assertEqual(draft.json()["description"], "本文件记录营业时间。")
+        self.assertIn("hello", str(model.call_args.args[1]["files"]))
+        self.assertEqual(self.client.post(url, {"description":"已核对的营业时间。"}).status_code, 200)
+        self.scan(reply([{**ROW, "ETag":"v2"}]), reply(b"world"))
+        item.refresh_from_db()
+        second = item.pending
+        self.index(second, descriptions=True)
+        self.assertEqual((second.description, second.description_state), ("已核对的营业时间。","manual"))
+
+    def test_remove_skips_later_versions_and_restore_imports_again_without_touching_siblings(self):
+        other = {**ROW, "Id":"other-id", "Path":"/Contracts/other/terms.txt"}
+        self.scan(reply([ROW, other]), reply(b"hello"), reply(b"world"))
+        items = list(self.source.files.order_by("pk"))
+        for item in items:
+            self.index(item.pending)
+            item.refresh_from_db()
+        target, sibling = items
+        doc = target.current
+        later = {**ROW, "ETag":"v2"}
+        self.scan(reply([later, other]), reply(b"newer"))
+        target.refresh_from_db()
+        pending = target.pending
+        url = reverse("kb:doc_delete", args=[self.kb.slug, doc.pk])
+        outsider = get_user_model().objects.create_user("other-cloud-reader")
+        self.client.force_login(outsider)
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.assertEqual(self.client.post(reverse("kb:doc_desc_update", args=[self.kb.slug, doc.pk]),
+                                          {"description":"不可写"}).status_code, 404)
+        self.client.force_login(self.owner)
+        with self.captureOnCommitCallbacks(execute=True):
+            removed = self.client.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertTrue(removed.json()["ok"])
+        self.assertFalse(Document.objects.filter(pk__in=[doc.pk, pending.pk]).exists())
+        self.assertFalse(doc.file.storage.exists(doc.file.name))
+        self.assertTrue(Document.objects.filter(pk=sibling.current_id).exists())
+        self.assertTrue(self.client.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest").json()["already_deleted"])
+        self.source.mirror_deletes = True
+        self.source.save(update_fields=["mirror_deletes"])
+        self.scan(reply([other]))
+        renamed = {**ROW, "Name":"renamed.txt", "ETag":""}
+        skipped, http = self.scan(reply([renamed, other]))
+        self.assertEqual((skipped.counts["excluded"], http.call_count), (1, 1))
+        settings_url = reverse("kb:sharepoint_settings", args=[self.kb.slug])
+        self.assertContains(self.client.get(settings_url), "恢复文件同步")
+        self.client.post(settings_url, {"action":"restore_file", "remote_id":target.remote_id})
+        restored, _ = self.scan(reply([renamed, other]), reply(b"again"))
+        self.assertEqual(restored.counts["created"], 1)
+        target.refresh_from_db()
+        self.assertEqual(target.pending.original_name, "renamed.txt")
+
+    def test_deleting_from_a_stale_listing_excludes_the_newly_published_revision(self):
+        self.scan(reply([ROW]), reply(b"hello"))
+        item = self.source.files.get()
+        first = item.pending
+        self.index(first)
+        self.assertContains(self.client.get(reverse("kb:manage_detail", args=[self.kb.slug])),
+                            f'data-folder-synced="{item.remote_id}"')
+        self.scan(reply([{**ROW, "ETag":"v2"}]), reply(b"world"))
+        item.refresh_from_db()
+        latest = item.pending
+        self.index(latest)
+        self.assertFalse(Document.objects.filter(pk=first.pk).exists())
+
+        endpoint = reverse("kb:doc_delete", args=[self.kb.slug, first.pk])
+        response = self.client.post(endpoint, {"folder_file":item.remote_id}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertFalse(response.json()["already_deleted"])
+        self.assertFalse(Document.objects.filter(pk=latest.pk).exists())
+        run, http = self.scan(reply([ROW]))
+        self.assertEqual((run.counts["excluded"], http.call_count), (1, 1))
+
+    def test_delete_during_download_and_late_index_write_cannot_restore_the_source(self):
+        from kb.pipeline import _process_document, doc_image_dir
+        from kb.provenance import _meta_dir
+        self.scan(reply([ROW]), reply(b"hello"))
+        doc = self.source.files.get().pending
+        self.index(doc)
+        url = reverse("kb:doc_delete", args=[self.kb.slug, doc.pk])
+
+        def delete_while_downloading(file):
+            response = self.client.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertTrue(response.json()["ok"])
+            return b"world"
+
+        with patch.object(FolderClient, "content", side_effect=delete_while_downloading):
+            run, http = self.scan(reply([{**ROW, "ETag":"v2"}]))
+        self.assertEqual((run.counts["excluded"], http.call_count), (1, 1))
+        self.assertFalse(Document.objects.filter(kb__parent=self.kb).exists())
+        item = self.source.files.get()
+        self.client.post(reverse("kb:sharepoint_settings", args=[self.kb.slug]),
+                         {"action":"restore_file", "remote_id":item.remote_id})
+        self.scan(reply([ROW]), reply(b"hello"))
+        item.refresh_from_db()
+        pending = item.pending
+
+        def write_after_removal(*args, **kwargs):
+            self.client.post(reverse("kb:doc_delete", args=[self.kb.slug, pending.pk]),
+                             HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            for directory in (doc_image_dir(pending.pk), _meta_dir(pending.pk)):
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "late").write_text("retired revision")
+            return 1
+
+        with patch("kb.pipeline.run_indexing", side_effect=write_after_removal), patch("kb.document_outline.document_index"), \
+                self.captureOnCommitCallbacks(execute=True):
+            _process_document(str(pending.pk))
+            self.assertFalse(_meta_dir(pending.pk).exists())
+            self.assertFalse(doc_image_dir(pending.pk).exists())
+        self.assertFalse(Document.objects.filter(pk=pending.pk).exists())
 
     def test_existing_cron_and_standalone_scheduler_process_due_folder_once(self):
         with patch("kb.sharepoint_client.read_url", return_value=reply([])) as http:
             call_command("sync_feeds", due=True, stdout=io.StringIO())
             call_command("run_report_scheduler", once=True, stdout=io.StringIO())
         self.assertEqual((self.source.runs.count(), http.call_count), (1, 1))
+
+
+class FolderDocumentBrowserTests(StaticLiveServerTestCase):
+    def test_owner_generates_summary_removes_from_child_and_restores_in_settings(self):
+        from playwright.sync_api import expect, sync_playwright
+        from kb.browser_runtime import launch_options
+
+        owner = get_user_model().objects.create_user("cloud-browser")
+        self.client.force_login(owner)
+        root = KnowledgeBase.objects.create(name="部门合同", slug="cloud-browser", purpose="sharepoint",
+                                            created_by=owner, is_folder=True, visibility="individual")
+        child = KnowledgeBase.objects.create(name="合同附件", slug="spfile-browser", parent=root, purpose="sharepoint",
+                                             created_by=owner)
+        source = SharePointSource.objects.create(kb=root, provider="onedrive", connection=pack(CONFIG))
+        doc = Document.objects.create(kb=child, original_name="租约.txt", file_type="txt", status="completed",
+                                      md_content="租约于明年五月到期。")
+        item = SharePointFile.objects.create(source=source, remote_id="a"*64, current=doc)
+        root_url = self.live_server_url + reverse("kb:manage_detail", args=[root.slug])
+        child_url = self.live_server_url + reverse("kb:manage_detail", args=[child.slug])
+        with (patch("kb.descriptions._invoke", return_value="本文件说明租约到期时间。"),
+              patch("kb.sharepoint_sync._clean_indexes"), sync_playwright() as p):
+            browser = p.chromium.launch(**launch_options())
+            try:
+                page = browser.new_page(viewport={"width":390, "height":820})
+                page.context.add_cookies([{"name":settings.SESSION_COOKIE_NAME, "url":self.live_server_url,
+                                          "value":self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
+                page.goto(root_url)
+                row = page.locator(f'.doc-item[data-doc-id="{doc.pk}"]')
+                row.get_by_role("button", name="更新描述").click()
+                dialog = page.locator("#documentDescriptionDialog")
+                dialog.get_by_role("button", name="AI 生成一句话").click()
+                expect(dialog.locator("textarea")).to_have_value("本文件说明租约到期时间。")
+                dialog.get_by_role("button", name="保存").click()
+                expect(row.locator("[data-doc-desc]")).to_have_text("本文件说明租约到期时间。")
+                page.goto(child_url)
+                row.get_by_role("button", name="删除").click()
+                confirmation = page.locator("dialog[open]")
+                expect(confirmation).to_contain_text("云端原文件会保留")
+                confirmation.get_by_role("button", name="删除").click()
+                expect(page).to_have_url(root_url)
+                expect(row).to_have_count(0)
+                page.goto(self.live_server_url + reverse("kb:sharepoint_settings", args=[root.slug]))
+                page.get_by_text("已排除的文件", exact=True).click()
+                restore = page.get_by_role("button", name="恢复文件同步")
+                expect(restore).to_be_visible()
+                restore.click()
+                expect(restore).to_have_count(0)
+            finally:
+                browser.close()
+        item.refresh_from_db()
+        self.assertEqual(item.excluded_name, "")
