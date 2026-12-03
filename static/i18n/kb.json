@@ -1,5 +1,7 @@
 {
   "messages": {
+    "合订 PDF，每份报告一条记录": "Combined PDF, one record per report",
+    "按 OCR 识别出的报告数登记": "Record count determined from the reports found by OCR",
     "下载 EnGenie 桌面端": "Download EnGenie Desktop",
     "Mac · Apple 芯片": "Mac · Apple silicon",
     "此站点尚未发布桌面安装包。": "No desktop packages have been published on this site yet.",

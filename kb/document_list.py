@@ -68,7 +68,7 @@ def _add_tracker_descriptions(kb, scope, entries):
         return
     # An item summary can describe every attachment. Use it only when all members are visible.
     rows = tracker.rows.filter(Q(document__in=scope, document__tracker_item__isnull=True) | visible_items(scope),
-                               source_row__isnull=True, feed__isnull=True)
+                               source_row__isnull=True, feed__isnull=True, report_number=0)
     by_item = {entry.sources[0].tracker_item_id: entry for entry in entries.values()}
     for doc_id, item_id, state, *values in rows.order_by().values_list(
             "document_id", "item_id", "status", *(KeyTransform(label, "values") for label in labels)):

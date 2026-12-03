@@ -55,6 +55,7 @@ def libraries(request):
             else:
                 purpose = 'documents'
         choices.append({'slug':kb.slug, 'name':kb.name, 'purpose':purpose, 'visibility':kb.visibility,
+                        'split_pdf_reports':not kb.table_query and kb.purpose != 'gallery',
                         'group_records':accepts_items(kb,tracker,has_feeds=kb.has_feeds)})
     return JsonResponse({'user': str(request.user.pk), 'username': request.user.get_username(),
                          'csrf': get_token(request), 'libraries': choices})
@@ -84,7 +85,10 @@ def upload(request, slug, key, grouped=False):
                     raise ValueError('收到的文件数量与确认的记录不一致，请重新上传。')
                 if not grouped and len(files) != 1:
                     raise ValueError('请选择登记方式。')
+                split_reports = request.POST.get('split_pdf_reports') == '1'
                 if grouped or is_zip(files[0]):
+                    if split_reports:
+                        raise ValueError('请分别上传需要按报告拆分的 PDF。')
                     options = {'tracker_upload_key': str(key)}
                     if 'spreadsheet_modes' in request.POST:
                         options['spreadsheet_modes'] = request.POST['spreadsheet_modes']
@@ -94,7 +98,7 @@ def upload(request, slug, key, grouped=False):
                     ids = Document.objects.filter(tracker_item_id__in=items).order_by('created_at', 'pk').values_list('pk', flat=True)
                     receipt.document_ids = [str(pk) for pk in ids]
                 else:
-                    doc = _create_manual_document(kb, files[0], request.user,
+                    doc = _create_manual_document(kb, files[0], request.user, split_pdf_reports=split_reports,
                                                   spreadsheet_mode=request.POST.get("spreadsheet_mode", ""))
                     receipt.document_ids = [str(doc.pk)]
                     transaction.on_commit(lambda: process_document_async(doc.pk))

@@ -374,10 +374,13 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         members = ({str(d.pk): d for d in row.item.documents.only("pk", "original_name").order_by("created_at", "pk")}
                    if row.item_id else {})
         sources = [{"name": d.original_name, "url": reverse("kb:document_html", args=[d.pk])} for d in members.values()]
+        if row.report_source:
+            from .pdf_reports import source_link
+            sources.append(source_link(row.document_id, row.report_source))
         field_sources = field_links(row.field_sources, members, fields)
         append_url = ""
         if (not row.feed_id and row.source_row is None and access.can_manage_kb(request.user, kb)
-                and accepts_items(kb, tracker) and (row.item_id or (row.document_id and not row.document.tracker_item_id))):
+                and accepts_items(kb, tracker) and (row.item_id or (row.document_id and not row.document.tracker_item_id and not row.document.split_pdf_reports))):
             append_url = reverse("kb:manage_detail", args=[kb.slug]) + f"?append_to={row.pk}#uploadForm"
         review = None
         if row.status == TrackerRow.Status.PROPOSED and access.can_manage_kb(request.user, kb):

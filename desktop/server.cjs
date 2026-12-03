@@ -10,13 +10,7 @@ class ServiceError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-function serverAddress(value) {
-  let url;
-  try { url = new URL(value); } catch { /* Use the same localized error for all invalid addresses. */ }
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-    throw new Error('请输入完整的 HTTP 或 HTTPS 服务地址，可包含部署路径。');
-  return url.href.replace(/\/*$/, '/');
-}
+const {serverAddress} = require('./companion-core.js');
 
 function decode(status, body) {
   let data;
@@ -37,7 +31,10 @@ async function multipartUpload(job, onBytes) {
   const boundary = 'EnGenie' + randomUUID();
   const sources = job.members || [job];
   const field = (name,value) => '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
-  const fields = Buffer.from(job.members ? field('item_name', job.name) + field('file_count', sources.length) : '');
+  let options = '';
+  if (job.members) options = field('item_name', job.name) + field('file_count', sources.length);
+  else if (job.splitReports) options = field('split_pdf_reports', '1');
+  const fields = Buffer.from(options);
   const end = Buffer.from('--' + boundary + '--\r\n');
   const newline = Buffer.from('\r\n');
   const parts = [];

@@ -5,6 +5,7 @@ const path = require('node:path');
 const {createHash} = require('node:crypto');
 const {Server, serverAddress} = require('./server.cjs');
 const {Queue, activeStates} = require('./queue.cjs');
+const {panelSize} = require('./companion-core.js');
 const {ReportMonitor, registerWindowsNotifications} = require('./report-monitor.cjs');
 const {checkRelease,downloadRelease} = require('./updates.cjs');
 const i18n = require('./i18n.js');
@@ -35,25 +36,14 @@ function visibleJobs() {
 function state() {
   return {pane, language:saved.language, issue:translatedDetail(issue), left, below, base:service?.base || '', user:account?.username, needsSignIn:account === null, libraries:account?.libraries || [], choice, trackedBatches:[...trackedBatches],
     unseenReports:reportMonitor?.unseen || 0,
-    version:app.getVersion(), update:{stage:updateStage,latest:release?.version,percent:updatePercent},
+    version:app.getVersion(), update:{stage:updateStage,latest:release?.version,target:release?.target,percent:updatePercent},
     jobs:visibleJobs().map(({id,name,size,state,percent,detail,library,batch,members}) => ({id,name,size,state,percent,detail:translatedDetail(detail,state === 'failed'),library,batch,sources:members?.map(file => file.name)}))};
-}
-function panelSize() {
-  if (pane === 'idle') return [104,104];
-  if (pane === 'actions') return [235,306];
-  const extra = issue ? 42 : 0;
-  if (pane === 'bubble') return [344,228+extra];
-  if (pane === 'settings') return [400,497+extra+(updateStage === 'idle' ? 0 : 44)];
-  if (pane === 'choose') return [432,pickerHeight];
-  const jobs = visibleJobs();
-  const mixed = jobs.some(j => j.state === 'draft') && jobs.some(j => j.state !== 'draft');
-  return [424,Math.min(565,325+Math.max(1,jobs.length)*60+(mixed ? 48 : 0)+extra)];
 }
 function layout() {
   if (!dock || dock.isDestroyed()) return;
   const area = screen.getDisplayNearestPoint(anchor).workArea;
   const clamp = (n,min,max) => Math.max(min,Math.min(max,n));
-  const [w,h] = panelSize();
+  const [w,h] = panelSize({pane,issue,update:{stage:updateStage},jobs:visibleJobs()},pickerHeight);
   const midpoint = {x:clamp(anchor.x-52,area.x+52,area.x+area.width-52),
                     y:clamp(anchor.y-51,area.y+51,area.y+area.height-51)};
   const beforeX = midpoint.x-area.x, beforeY = midpoint.y-area.y;
@@ -401,7 +391,7 @@ async function action(name, data) {
       if (pane !== 'choose' || choice !== confirmed) break;
       if (account.user !== selectedUser) throw Error('登录账号已变更，请重新选择知识库。');
       const slug = typeof data === 'string' ? data : data?.slug;
-      const batch = queue.confirm(choice,service.base,account,slug,data?.recordName);
+      const batch = queue.confirm(choice,service.base,account,slug,data?.recordName,data?.reportFiles);
       track(batch);
       choice = []; minimizedBatch = false; show('bubble'); schedule(); break;
     }

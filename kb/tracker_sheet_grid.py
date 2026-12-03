@@ -107,11 +107,16 @@ def live_grid(sheet, query, params):
         page = Paginator(qs, page_size).get_page(params.get("page"))
         records = []
         from_docs = spec["source"] == "documents"
-        for r in page.object_list.values("pk", "values", "record_title", *(["source__document_id", "quote"] if from_docs else ["document_id"])):
+        for r in page.object_list.values("pk", "values", "record_title", "report_source", *(["source__document_id", "quote"] if from_docs else ["document_id"])):
             doc_id = r["source__document_id"] if from_docs else r["document_id"]
             url = (reverse("kb:document_html", args=[doc_id]) if doc_id else
                    reverse("kb:tracker", args=[sheet.tracker.kb.slug]) + "?record=" + str(r["pk"]))
-            records.append({**r, "source": r["record_title"], "url": url})
+            name = r["record_title"]
+            if r["report_source"]:
+                from .pdf_reports import source_link
+                link = source_link(doc_id, r["report_source"])
+                name, url = f"{name} · {link['name']}", link["url"]
+            records.append({**r, "source": name, "url": url})
         result = detail_grid(spec, records)
         columns = None
     else:

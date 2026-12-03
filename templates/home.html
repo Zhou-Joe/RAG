@@ -36,8 +36,8 @@
 <section id="desktop-app" class="desktop-packages" aria-labelledby="desktop-title">
   <div class="desktop-label"><svg class="ic" aria-hidden="true"><use href="#i-layout-dashboard"/></svg><h2 id="desktop-title">下载 EnGenie 桌面端</h2></div>
   {% if desktop_packages %}<div class="package-links">{% for package in desktop_packages %}
-    <a class="package-download" href="{{ package.url }}" download><span>{{ package.label }}</span>
-      <small translate="no">v{{ package.version }} · {{ package.size|filesizeformat }}</small>
+    <a class="package-download" href="{{ package.installer.url|default:package.url }}" download><span>{{ package.label }}</span>
+      <small translate="no">v{{ package.version }} · {{ package.installer.size|default:package.size|filesizeformat }}</small>
       <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></a>
   {% endfor %}</div>{% else %}<p>此站点尚未发布桌面安装包。</p>{% endif %}
 </section>

@@ -40,7 +40,7 @@ def sources(data, docs):
     return [items[pk] for pk in ids]
 
 
-def sample_data(source, documents, tracker, user, fields):
+def sample_data(source, documents, tracker, user, fields, split_pdf_reports=False):
     if source == "records":
         rows = (_editable_tracker_rows(tracker, tracker.kb, user).filter(status="done").order_by("-updated_at", "-pk")
                 .values("pk", "values")[:12])
@@ -54,10 +54,17 @@ def sample_data(source, documents, tracker, user, fields):
         raise ValueError("请至少选择一份已完成入库的参考文件。")
     refs = []
     for doc in documents:
-        excerpt, cells = reference_sample(doc, min(6500, 16000 // len(documents)))
+        budget = min(6500, 16000 // len(documents))
+        report_pdf = doc.file_type == "pdf" and (split_pdf_reports or doc.split_pdf_reports)
+        if report_pdf:
+            from .document_outline import document_index
+            from .pdf_reports import report_lines, sample_pages
+            excerpt, cells = sample_pages(report_lines(document_index(doc)), budget), []
+        else:
+            excerpt, cells = reference_sample(doc, budget)
         if not excerpt.strip():
             raise ValueError("文件暂无可读取的文字：" + doc.original_name)
-        refs.append({"id":str(doc.pk), "name":doc.original_name, "text":excerpt, "cells":cells})
+        refs.append({"id":str(doc.pk), "name":doc.original_name, "text":excerpt, "cells":cells, "report_pdf":report_pdf})
     return refs, []
 
 
@@ -75,7 +82,14 @@ def sample_response(spec, references, rows, examples=None):
                 mapped = mapped_row(spec, values)
                 if mapped is not None and any(v is not None for v in mapped.values()):
                     rows.append({"values":mapped, "quote":row_text(values)[:500]})
-            if not rows:
+            if ref.get("report_pdf"):
+                from .tracker_sheets import checked_rows, invoke
+                reply = invoke('Preview up to three identifiable reports in the sampled OCR pages. '
+                               'One row per report, including continuations. Omit incomplete examples if necessary. '
+                               'Return {"rows":[{"values":{"field":value},"quote":"exact short OCR excerpt"}]}.',
+                               {"fields": spec["fields"], "sample": ref["text"]})
+                rows = checked_rows(reply.get("rows"), spec, ref["text"])
+            elif not rows:
                 rows = extract_part(spec, ref["name"], "", ref["text"][:2200])
             samples.extend({**row, "source":ref["name"], "document":ref["id"]} for row in rows[:6])
     for row in samples:
@@ -100,7 +114,8 @@ def apply_sheet(tracker, existing, data, spec, selected, docs):
         old = sheet.definition
         if spec["source"] != old["source"]:
             raise ValueError("请为不同的数据来源新建设计。")
-        for_extraction = lambda s: (s["grain"], sorted((f["label"], f["type"], f["hint"], f["column"]) for f in s["fields"]))
+        for_extraction = lambda s: (s["grain"], s.get("split_pdf_reports", False),
+                                    sorted((f["label"], f["type"], f["hint"], f["column"]) for f in s["fields"]))
         changed = for_extraction(old) != for_extraction(spec)
         sheet.definition, sheet.auto_include = spec, auto
         sheet.revision += 1
@@ -159,7 +174,7 @@ def sheets(request, slug):
                 return JsonResponse(sheet_catalog(tracker, can_manage))
             if action == "files" and can_manage:
                 matched = docs.filter(original_name__icontains=data.get("q", "")[:200]).order_by("-created_at", "pk")
-                page = Paginator(matched.values("id", "original_name"), 25).get_page(data.get("page"))
+                page = Paginator(matched.values("id", "original_name", "split_pdf_reports"), 25).get_page(data.get("page"))
                 selected = (docs.filter(designed_sources__sheet=sheet, designed_sources__is_reference=True).order_by("created_at", "pk")
                             .values("id", "original_name")[:MAX_REFERENCES]) if sheet else []
                 return JsonResponse({"files": list(page.object_list), "selected":list(selected),
@@ -195,20 +210,24 @@ def sheets(request, slug):
                 spec = definition(data.get("definition"), fields)
                 return apply_sheet(tracker, sheet, data, spec, selected, docs)
             source = data.get("source")
-            refs, rows = sample_data(source, selected, tracker, user, fields)
             if action == "preview":
                 spec = definition(data.get("definition"), fields)
                 if spec["source"] != source:
                     raise ValueError("参考来源与表格不一致。")
+                refs, rows = sample_data(source, selected, tracker, user, fields, spec.get("split_pdf_reports", False))
                 return JsonResponse(sample_response(spec, refs, rows))
+            split_reports = data.get("split_pdf_reports", False)
+            if type(split_reports) is not bool or (split_reports and source != "documents"):
+                raise ValueError("按报告分别登记仅适用于来源文件。")
+            refs, rows = sample_data(source, selected, tracker, user, fields, split_reports)
             instruction = text(data.get("instruction",""), 1500, required=False)
             current = definition(data["current"], fields) if data.get("current") else None
             try:
-                spec, samples = suggest(source, refs, fields, instruction, current)
+                spec, samples = suggest(source, refs, fields, instruction, current, split_pdf_reports=split_reports)
                 return JsonResponse(sample_response(spec, refs, rows, samples))
             except ValueError as exc:
                 correction = instruction + "\n请修正上次输出的格式或引文错误：" + str(exc)[:240]
-                spec, samples = suggest(source, refs, fields, correction, current)
+                spec, samples = suggest(source, refs, fields, correction, current, split_pdf_reports=split_reports)
                 return JsonResponse(sample_response(spec, refs, rows, samples))
         raise ValueError("未知操作。")
     except (ValueError, TypeError, OverflowError) as exc:

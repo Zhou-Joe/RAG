@@ -31,6 +31,21 @@ class CompanionTests(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             return self.client.post(self.url,{'file':SimpleUploadedFile(name,content)}, HTTP_X_ENGENIE_USER=str(self.owner.pk))
 
+    def test_combined_pdf_upload_survives_receipt_replay_and_rejects_unsupported_files(self):
+        listing = reverse('kb:desktop_libraries')
+        self.assertTrue(self.client.get(listing).json()['libraries'][0]['split_pdf_reports'])
+        data = {'file': SimpleUploadedFile('notes.txt', b'text'), 'split_pdf_reports': '1'}
+        self.assertEqual(self.client.post(self.url, data).status_code, 400)
+        self.assertFalse(DesktopUpload.objects.filter(pk=self.key).exists())
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self.client.post(self.url, {'file': SimpleUploadedFile('reports.PDF', b'%PDF-1.7'), 'split_pdf_reports': '1'})
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(self.client.post(self.url).status_code, 200)
+        self.assertTrue(Document.objects.get().split_pdf_reports)
+        self.enqueue.assert_called_once()
+        KnowledgeBase.objects.filter(pk=self.kb.pk).update(table_query=True)
+        self.assertFalse(self.client.get(listing).json()['libraries'][0]['split_pdf_reports'])
+
     def test_library_picker_infers_legacy_types_and_respects_template_purpose(self):
         from kb.models import SharePointSource
         listing = reverse('kb:desktop_libraries')

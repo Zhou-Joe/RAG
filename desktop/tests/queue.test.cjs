@@ -4,6 +4,37 @@ const {Queue} = require('../queue.cjs');
 const {serverAddress} = require('../server.cjs');
 const account = {user:'123',libraries:[{slug:'manual',name:'Manual'}]};
 const base = 'http://127.0.0.1:8000/uc12/';
+test('a confirmed combined PDF retains its option on restart and sends it only for that file',async t => {
+  const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os');
+  const {createServer} = require('node:http');
+  const {Server} = require('../server.cjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'engenie-pdf-upload-'));
+  t.after(() => fs.rm(root,{recursive:true,force:true}));
+  const pdf = path.join(root,'reports.PDF'), notes = path.join(root,'notes.txt');
+  await fs.writeFile(pdf,'%PDF-1.7');
+  await fs.writeFile(notes,'ordinary notes');
+  const {queue} = setup();
+  await queue.stage([pdf,notes]);
+  const ids = queue.jobs.map(job => job.id);
+  const libraries = [{slug:'manual',name:'Manual',split_pdf_reports:true}];
+  assert.throws(() => queue.confirm(ids,base,account,'manual',null,[ids[0]]));
+  assert.throws(() => queue.confirm(ids,base,{...account,libraries},'manual',null,[ids[1]]));
+  queue.confirm(ids,base,{...account,libraries},'manual',null,[ids[0]]);
+  const saved = new Queue(JSON.parse(JSON.stringify(queue.jobs)),()=>{},()=>{});
+  const requests = [];
+  const http = createServer(async (req,res) => {
+    const body = [];
+    for await (const chunk of req) body.push(chunk);
+    requests.push(Buffer.concat(body).toString());
+    res.end('{}');
+  });
+  await new Promise(resolve => http.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => http.close(resolve)));
+  const service = new Server('http://127.0.0.1:'+http.address().port,{cookies:{get:async()=>[]}});
+  for (const job of saved.jobs) await service.post(job,{csrf:'test'},false,()=>{});
+  assert.match(requests[0],/name="split_pdf_reports"\r\n\r\n1\r\n/);
+  assert.doesNotMatch(requests[1],/name="split_pdf_reports"/);
+});
 function setup() {
   const queue = new Queue([],()=>{},()=>{});
   const remote = {base, progress:async () => ({uploads:{}}), post:async () => {}};

@@ -156,6 +156,17 @@ def _mark_extraction_failed(rows, error):
     rows.update(status=TrackerRow.Status.FAILED, error=str(error)[:280], updated_at=timezone.now())
 
 
+def _extraction_allowed(doc, record):
+    from .models import Document
+    if record is None:
+        return doc.status == Document.Status.COMPLETED
+    if record.deleted:
+        return False
+    if doc.status == Document.Status.COMPLETED:
+        return record.document_id == doc.id
+    return doc.status == Document.Status.SUPERSEDED and record.feed.write_mode == "append"
+
+
 @_retry_tracker_write
 def _run_extraction(doc_id, tracker_id=None) -> bool:
     """对一份文档执行抽取（幂等入口）。返回是否成功改到 done。
@@ -165,18 +176,7 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
     """
     import django
     django.setup()
-    from .models import Document, FeedRecord, KbTracker, TrackerRow
-
-    def extraction_allowed(current_doc, record):
-        if record is None:
-            return current_doc.status == Document.Status.COMPLETED
-        if record.deleted:
-            return False
-        if current_doc.status == Document.Status.COMPLETED:
-            return record.document_id == current_doc.id
-        # Append mode keeps a version that was current when AI extraction began.
-        return (current_doc.status == Document.Status.SUPERSEDED
-                and record.feed.write_mode == "append")
+    from .models import Document, FeedRecord, KbTracker
 
     doc = Document.objects.select_related("kb", "kb__parent").defer("md_content", "html_content").filter(id=doc_id).first()
     if doc is None:
@@ -185,7 +185,7 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
     if not doc.tracker_item_id and (uses_rows(doc) or is_table_query_kb(doc.kb)):
         return False
     record = FeedRecord.objects.select_related("feed").filter(kb_id=doc.kb_id).first()
-    if not extraction_allowed(doc, record):
+    if not _extraction_allowed(doc, record):
         return False
     if not doc.tracker_item_id:
         if tracker_id is not None:
@@ -193,11 +193,85 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
         else:
             # Individual documents use the nearest enabled tracker with extraction fields.
             candidates = (getattr(doc.kb, "tracker", None), getattr(doc.kb.parent, "tracker", None))
-            tracker = next((t for t in candidates if t and t.enabled and t.fields), None)
+            tracker = next((t for t in candidates if t and t.enabled and (t.fields or doc.split_pdf_reports)), None)
+        if tracker and doc.file_type == "pdf" and doc.split_pdf_reports:
+            return _extract_pdf_collection(doc, tracker)
         if tracker is None or not any(not field.get("spreadsheet") for field in tracker.fields):
             return False
+    else:
+        tracker = None
+    return _extract_row(doc, tracker, tracker_id)
 
-    from django.db import transaction
+
+def _extract_pdf_collection(doc, tracker):
+    from django.utils import timezone
+    from .models import Document, KbTracker, TrackerRow
+    from .pdf_reports import report_sections
+
+    rows = tracker.rows.filter(document=doc)
+    with transaction.atomic():
+        if not KbTracker.objects.select_for_update().filter(pk=tracker.pk, enabled=True).exists():
+            return False
+        planning = not rows.filter(report_number__gt=0).exists()
+        if planning:
+            placeholder, _ = TrackerRow.objects.get_or_create(tracker=tracker, document=doc,
+                                                             report_number=0, source_row__isnull=True)
+            started = timezone.now()
+            claim = rows.filter(pk=placeholder.pk, report_number=0)
+            if not claim.filter(status__in=["pending", "failed"]).update(status="running", error="", updated_at=started):
+                return False
+    if planning:
+        def heartbeat():
+            nonlocal started
+            now = timezone.now()
+            if not claim.filter(status="running", updated_at=started).update(updated_at=now):
+                raise ValueError("报告拆分任务已失效。")
+            started = now
+        try:
+            lines, sections = report_sections(doc, progress=heartbeat)
+            with transaction.atomic():
+                if (not Document.objects.filter(pk=doc.pk, status="completed", tracker_item=None).exists()
+                        or not KbTracker.objects.filter(pk=tracker.pk, enabled=True).exists()):
+                    claim.filter(status="running", updated_at=started).update(status="pending", updated_at=timezone.now())
+                    return False
+                if not claim.filter(status="running", updated_at=started).update(
+                        report_number=1, report_source=sections[0], status="pending", updated_at=timezone.now()):
+                    return False
+                TrackerRow.objects.bulk_create([TrackerRow(tracker=tracker, document=doc, report_number=i,
+                    report_source=source) for i, source in enumerate(sections[1:], 2)], batch_size=200)
+        except Exception as exc:
+            _mark_extraction_failed(claim.filter(status="running", updated_at=started), exc)
+            return False
+    else:
+        from .document_outline import document_index
+        from .pdf_reports import current_ref, report_lines
+        if not rows.filter(report_number__gt=0, status="pending").exists():
+            return False
+        try:
+            index = document_index(doc)
+            lines = report_lines(index)
+        except ValueError as exc:
+            _mark_extraction_failed(rows.filter(status="pending"), exc)
+            return False
+    succeeded = False
+    pending = rows.filter(report_number__gt=0, status="pending").order_by("report_number")
+    for row in list(pending):
+        source = row.report_source
+        if not planning and source["revision"] != index["revision"]:
+            try:
+                source = current_ref(index, lines, source)
+            except ValueError as exc:
+                _mark_extraction_failed(pending.filter(pk=row.pk), exc)
+                continue
+            pending.filter(pk=row.pk, report_source=row.report_source).update(report_source=source)
+        part = lines[source["start"]:source["stop"]]
+        if _extract_row(doc, tracker, tracker.pk, report=row, lines=part):
+            succeeded = True
+    return succeeded
+
+
+def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None):
+    from .models import Document, FeedRecord, KbTracker, TrackerRow
     from django.utils import timezone as _tz
     with transaction.atomic():
         # A single-file row may have been promoted while the hook was waiting.
@@ -218,12 +292,17 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
         else:
             identity = {"document": doc}
         tracker.fields = [f for f in tracker.fields if not f.get("spreadsheet")]
-        row, _ = TrackerRow.objects.get_or_create(tracker=tracker, source_row__isnull=True, **identity)
+        if report is None:
+            row, _ = TrackerRow.objects.get_or_create(tracker=tracker, source_row__isnull=True, report_number=0, **identity)
+        else:
+            row = TrackerRow.objects.filter(pk=report.pk, tracker__enabled=True, status="pending", **identity).first()
+            if row is None:
+                return False
         started = _tz.now()
         pending = TrackerRow.objects.filter(
             pk=row.pk, status__in=[TrackerRow.Status.PENDING, TrackerRow.Status.FAILED],
         )
-        if doc.tracker_item_id and not tracker.fields:
+        if (doc.tracker_item_id or report is not None) and not tracker.fields:
             # The record already contains its name and sources. Nothing needs model extraction.
             return bool(pending.update(status=TrackerRow.Status.DONE, schema_version=tracker.schema_version,
                                        proposed_values={}, proposed_sources={}, error="", updated_at=started))
@@ -237,7 +316,10 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
     try:
         name, instruction = doc.kb.name, tracker.instruction
         field_sources = {}
-        if doc.tracker_item_id:
+        if report is not None:
+            from .pdf_reports import extract_report
+            data = extract_report(lines, tracker.fields, instruction, prior)["values"]
+        elif doc.tracker_item_id:
             from .tracker_evidence import extract_cells, extraction_instructions, select_passages
             item = doc.tracker_item
             selected = select_passages(item, tracker.fields, _MAX_CONTENT_CHARS,
@@ -274,8 +356,11 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
                 return False
             record = (FeedRecord.objects.select_for_update().select_related("feed")
                       .filter(kb_id=doc.kb_id).first())
-            if not extraction_allowed(current_doc, record):
-                active.delete()
+            if not _extraction_allowed(current_doc, record):
+                if report is not None and current_doc.status in (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING):
+                    active.update(status=TrackerRow.Status.PENDING, error="", updated_at=_tz.now())
+                else:
+                    active.delete()
                 return False
             # A retained manual correction has no machine-attributed source. Preserve
             # that distinction across retries, even if a model repeats the same value.
@@ -301,7 +386,7 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
     except Exception as e:  # noqa: BLE001 —— 失败要落到行上可见可重试
         _mark_extraction_failed(active, e)
         log.warning("追踪表抽取失败 doc=%s tracker=%s: %s",
-                    doc_id, tracker.id, str(e)[:160])
+                    doc.pk, tracker.id, str(e)[:160])
         return False
 
 
@@ -322,14 +407,15 @@ def run_extraction_async(doc_id, tracker_id=None) -> None:
 
 @retry_on_db_lock()
 @transaction.atomic
-def _queue_backfill(tracker_id):
+def _queue_backfill(tracker_id, *, reports_only=False):
     from django.db.models import F, Min, Q
     from django.utils import timezone
     from .models import Document, KbTracker, TrackerRow
 
     tracker = KbTracker.objects.select_for_update().filter(pk=tracker_id, enabled=True).first()
-    if not tracker or not any(not field.get("spreadsheet") for field in tracker.fields):
+    if not tracker:
         return []
+    reports_only = reports_only or not any(not field.get("spreadsheet") for field in tracker.fields)
     # 遮蔽规则与自动钩子一致：子库 tracker 仅在「启用且已配置字段」时接管
     # 自己的文档（停用/空字段的子库 tracker 不遮蔽，父文件夹表可覆盖）
     shadowed_kb_ids = set(
@@ -343,14 +429,24 @@ def _queue_backfill(tracker_id):
     ).exclude(kb__parent__table_query=True)
     from .spreadsheet_rows import row_documents_q
     scope = scope.exclude(row_documents_q())
+    if reports_only:
+        scope = scope.filter(split_pdf_reports=True, tracker_item__isnull=True)
+    # An enabled child without fields can still register report boundaries for its own PDFs.
+    child_trackers = KbTracker.objects.filter(enabled=True).exclude(pk=tracker.pk).values("kb_id")
+    scope = scope.exclude(split_pdf_reports=True, kb_id__in=child_trackers)
     finished = [TrackerRow.Status.DONE, TrackerRow.Status.PROPOSED]
-    doc_ids = list(scope.filter(tracker_item__isnull=True).exclude(kb_id__in=shadowed_kb_ids)
-                   .exclude(pk__in=tracker.rows.filter(status__in=finished, document__isnull=False).values("document_id"))
+    scope_individual = scope.filter(tracker_item__isnull=True).exclude(kb_id__in=shadowed_kb_ids)
+    tracker.rows.filter(report_number__gt=0, status=TrackerRow.Status.DONE, values={},
+                        schema_version__lt=tracker.schema_version).update(status="pending", updated_at=timezone.now())
+    registered = tracker.rows.filter(status__in=finished, document__isnull=False).values("document_id")
+    unfinished_reports = tracker.rows.filter(report_number__gt=0, status__in=["pending", "failed"]).values("document_id")
+    doc_ids = list(scope_individual.filter(~Q(pk__in=registered) | Q(pk__in=unfinished_reports))
                    .values_list("id", flat=True))
     # An explicit backfill can populate named records created before the tracker had fields.
-    tracker.rows.filter(item__isnull=False, status=TrackerRow.Status.DONE, values={},
-                        schema_version__lt=tracker.schema_version).update(
-        status=TrackerRow.Status.PENDING, updated_at=timezone.now())
+    if not reports_only:
+        tracker.rows.filter(item__isnull=False, status=TrackerRow.Status.DONE, values={},
+                            schema_version__lt=tracker.schema_version).update(
+            status=TrackerRow.Status.PENDING, updated_at=timezone.now())
     grouped = (scope.filter(tracker_item__tracker=tracker)
                .exclude(tracker_item__row__status__in=finished)
                .exclude(tracker_item__documents__status__in=[
@@ -359,8 +455,9 @@ def _queue_backfill(tracker_id):
     groups = list(grouped.values_list("tracker_item", "first_id"))
     # Persist the queue before starting inference so even the last record in a slow
     # batch is visible. Unique source constraints also cover concurrent ingestion.
+    partitioned = set(tracker.rows.filter(report_number__gt=0, document_id__in=doc_ids).values_list("document_id", flat=True))
     TrackerRow.objects.bulk_create(
-        [TrackerRow(tracker=tracker, document_id=pk) for pk in doc_ids] +
+        [TrackerRow(tracker=tracker, document_id=pk) for pk in doc_ids if pk not in partitioned] +
         [TrackerRow(tracker=tracker, item_id=item_id) for item_id, _ in groups],
         ignore_conflicts=True, batch_size=200)
     tracker.rows.filter(Q(document_id__in=doc_ids, source_row__isnull=True) |
@@ -370,7 +467,7 @@ def _queue_backfill(tracker_id):
     return doc_ids + [pk for _, pk in groups]
 
 
-def backfill_async(tracker: "KbTracker") -> int:
+def backfill_async(tracker: "KbTracker", *, reports_only=False) -> int:
     """补录：为库内所有已完成、且尚无 done/proposed 行的文档排队抽取。
 
     排除子库自身带 tracker 的文档（与自动钩子的遮蔽语义一致：子库
@@ -380,7 +477,7 @@ def backfill_async(tracker: "KbTracker") -> int:
     import django
     django.setup()
     from django.db import connection
-    doc_ids = _queue_backfill(tracker.pk)
+    doc_ids = _queue_backfill(tracker.pk, reports_only=reports_only)
 
     def _worker():
         try:

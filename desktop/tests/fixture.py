@@ -34,8 +34,12 @@ for target in ('darwin-arm64','darwin-x64','win32-x64','win32-arm64'):
     with ZipFile(release,'w') as archive:
         archive.writestr('fixture.txt','Desktop update '+target)
     body = release.read_bytes()
-    release.with_suffix('.json').write_text(json.dumps({'version':version,'target':target,'size':len(body),
-                                            'sha256':hashlib.sha256(body).hexdigest()}))
+    metadata = {'version':version,'target':target,'size':len(body),'sha256':hashlib.sha256(body).hexdigest()}
+    if target.startswith('win32'):
+        installer = b'MZ fixture installer'
+        release.with_suffix('.exe').write_bytes(installer)
+        metadata['installer'] = {'size':len(installer),'sha256':hashlib.sha256(installer).hexdigest()}
+    release.with_suffix('.json').write_text(json.dumps(metadata))
 password = secrets.token_urlsafe(24)
 user = get_user_model().objects.create_user('desk-test', password=password)
 kb = KnowledgeBase.objects.create(name='桌面验收 · 表格', slug='desk-sheets', is_folder=True, created_by=user,

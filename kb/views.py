@@ -228,7 +228,7 @@ def doc_spreadsheet_mode(request, slug, doc_id):
 
 @retry_on_db_lock()
 def _create_manual_document(kb: KnowledgeBase, upload, user,
-                            page_embed: bool | None = None, *, child_slug=None, spreadsheet_mode="") -> Document:
+                            page_embed: bool | None = None, *, child_slug=None, spreadsheet_mode="", split_pdf_reports=False) -> Document:
     """把文件上传到指定知识库；文件夹库自动创建隔离的子文档库。
 
     page_embed：视觉文档模式（图纸或图片型 PDF）——PDF 每页渲染成图入多模态
@@ -241,6 +241,8 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
     from .spreadsheet_rows import SPREADSHEET_TYPES, checked_mode, is_table_query_kb
     spreadsheet_mode = checked_mode(spreadsheet_mode) if ext in SPREADSHEET_TYPES else ""
     table_query = is_table_query_kb(kb)
+    if split_pdf_reports and (ext != "pdf" or table_query or kb.purpose == KnowledgeBase.Purpose.GALLERY):
+        raise ValueError("按报告分别登记仅适用于文档知识库中的 PDF。")
     if page_embed is None:
         page_embed = kb.default_page_embed
     if table_query and ext not in {"csv", "tsv", "xlsx", "xlsm"}:
@@ -275,6 +277,7 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
             file=upload,
             file_type=MANUAL_FILE_TYPES[ext],
             spreadsheet_mode=spreadsheet_mode,
+            split_pdf_reports=split_pdf_reports,
             page_embed=bool(page_embed) and MANUAL_FILE_TYPES[ext] == "pdf",
             status=Document.Status.PENDING,
         )
@@ -396,11 +399,14 @@ def manage_list(request):
                     from .tracker_archives import is_zip
                     vision = request.POST["page_embed"] == "on" if "page_embed" in request.POST else None
                     if is_zip(upload):
+                        if request.POST.get("split_pdf_reports") == "1":
+                            raise ValueError("请分别上传需要按报告拆分的 PDF。")
                         from .tracker_items import upload as upload_items
                         upload_items(kb, request.user, [upload], request.POST, vision)
                         return redirect("kb:tracker", slug=kb.slug)
                     doc = _create_manual_document(kb, upload, request.user, page_embed=vision,
-                                                  spreadsheet_mode=request.POST.get("spreadsheet_mode", ""))
+                                                  spreadsheet_mode=request.POST.get("spreadsheet_mode", ""),
+                                                  split_pdf_reports=request.POST.get("split_pdf_reports") == "1")
                     from .pipeline import process_document_async
                     process_document_async(doc.id)
                     messages.success(request, f"已上传手册「{doc.original_name}」，正在后台处理。")
@@ -525,6 +531,8 @@ def manage_detail(request, slug):
             from .tracker_archives import is_zip
             files = request.FILES.getlist("file")
             if request.POST.get("record_mode", "individual") != "individual" or any(is_zip(file) for file in files):
+                if request.POST.get("split_pdf_reports") == "1":
+                    raise ValueError("请分别上传需要按报告拆分的 PDF。")
                 from .tracker_items import upload as upload_items
                 ids = upload_items(kb, request.user, files, request.POST,
                                    request.POST["page_embed"] == "on" if "page_embed" in request.POST else None)
@@ -541,7 +549,8 @@ def manage_detail(request, slug):
             doc = _create_manual_document(
                 kb, upload, request.user,
                 page_embed=request.POST["page_embed"] == "on" if "page_embed" in request.POST else None,
-                spreadsheet_mode=request.POST.get("spreadsheet_mode", ""))
+                spreadsheet_mode=request.POST.get("spreadsheet_mode", ""),
+                split_pdf_reports=request.POST.get("split_pdf_reports") == "1")
             from .pipeline import process_document_async
             process_document_async(doc.id)
             msg = f"已上传「{doc.original_name}」，正在后台处理…"
@@ -1001,6 +1010,12 @@ def _editable_tracker_rows(tracker, kb, user):
     return tracker.rows.filter(source)
 
 
+def _tracker_record_order(mapped):
+    from django.db.models import Case, When
+    fallback = Case(When(report_number__gt=0, then=F("document__created_at")), default=F("created_at"))
+    return record_time(mapped, fallback).desc(nulls_last=True), "report_number", "-pk"
+
+
 @_is_manager
 @login_required
 def tracker_view(request, slug):
@@ -1071,8 +1086,7 @@ def tracker_view(request, slug):
         error_status = 200
         response_data = {}
         if action == "enable":
-            tr.enabled = True
-            tr.save(update_fields=["enabled", "updated_at"])
+            tr.set_enabled(True)
             ok, msg = True, "追踪表已启用：先在下方配置字段，之后新文档入库即自动登记。"
         elif action == "disable":
             tr.set_enabled(False)
@@ -1089,6 +1103,8 @@ def tracker_view(request, slug):
             if labels != old_labels:
                 tr.schema_version += 1  # 老行落版本 → 页面打「字段已变更」标
             tr.save()
+            if tr.enabled and labels and labels != old_labels:
+                transaction.on_commit(lambda: tracker_svc.backfill_async(tr, reports_only=True), robust=True)
             ok, msg = True, "追踪表配置已保存。"
             if labels and request.POST.get("suggest_layout") == "1":
                 from .tracker_layout import recommend_initial
@@ -1142,7 +1158,7 @@ def tracker_view(request, slug):
                     n_new = sum(1 for k in choices.values() if k == "new")
                     ok, msg = True, f"已确认：采纳 {n_new} 个新值。"
         elif action == "backfill":
-            if not tr.enabled or not tr.fields:
+            if not tr.enabled or (not tr.fields and not docs_qs.filter(split_pdf_reports=True).exists()):
                 ok, msg = False, "请先启用追踪表并配置字段，再补录。"
             else:
                 n = tracker_svc.backfill_async(tr)
@@ -1323,8 +1339,7 @@ def tracker_view(request, slug):
 
         smap = dict(TrackerRow.Status.choices)
 
-        for r in scoped_rows.select_related("document", "item").order_by(
-                record_time(mapped_time(displayed_fields), F('created_at')).desc(nulls_last=True), '-pk'):
+        for r in scoped_rows.select_related("document", "item").order_by(*_tracker_record_order(mapped_time(displayed_fields))):
             formatted_time = display_time(r, displayed_fields)
             if r.source_row is not None and any(isinstance(r.values.get(label), str) and len(r.values[label]) > 32767
                                       for label in displayed_fields):
@@ -1366,6 +1381,7 @@ def _tracker_stamp(status, updated_at, display=None):
 
 def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
     from .models import TrackerRow
+    from .pdf_reports import source_link
 
     rows = []
     for r in records:
@@ -1392,8 +1408,9 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
             "stamp": _tracker_stamp(r.status, r.updated_at, formatted_time),
             "doc_name": r.record_name,
             "sources": r.item.documents.all() if r.item_id else [],
+            "report_link": source_link(r.document_id, r.report_source) if r.report_source else None,
             "can_append": bool(can_add_sources and not r.feed_id and not r.source_row
-                               and (r.item_id or (r.document_id and not r.document.tracker_item_id))),
+                               and (r.item_id or (r.document_id and not r.document.tracker_item_id and not r.document.split_pdf_reports))),
             "is_feed": bool(r.feed_id),
             "status": r.status,
             "error": r.error,
@@ -1443,7 +1460,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     from django.db.models import Case, When
     mapped = mapped_time(fields)
     ordered = filtered.annotate(display=Case(When(mapped, then=F('event_time_text')))).order_by(
-        record_time(mapped, F('created_at')).desc(nulls_last=True), '-pk')
+        *_tracker_record_order(mapped))
     paginator = Paginator(ordered.values_list('pk', 'status', 'updated_at', 'display'), per_page)
     page = paginator.get_page(request.GET.get("page"))
     states = list(page.object_list)
@@ -1682,7 +1699,7 @@ def document_html(request, doc_id):
                 if len(sources) > 1:
                     reader_kb, source_item, source_documents = item.tracker.kb, item, sources
     else:
-        ask_record = doc.tracker_rows.filter(source_row__isnull=True, feed__isnull=True,
+        ask_record = doc.tracker_rows.filter(source_row__isnull=True, feed__isnull=True, report_number=0,
                                              tracker__enabled=True).select_related("tracker__kb").first()
     if ask_record and not (kb_access.kb_accessible(request.user, ask_record.tracker.kb)
                            and (ask_record.tracker.enabled or kb_access.can_manage_kb(request.user, ask_record.tracker.kb))):

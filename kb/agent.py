@@ -1576,12 +1576,13 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         from .models import KnowledgeBase
         system_prompt += knowledge_prompt(_readable_libraries(KnowledgeBase.objects.all()), _structured_target,
                                          catalog_question, row_scopes=spreadsheet_scopes()[0])
-    tools.extend(outline_tools(_document_allowed, rag_selection, allowed_document=allowed_document,
-                               record_id=search_scope["row"] if record_scope else None))
-    system_prompt += ("\n查手册适用范围、型号例外、附录、跨页表格或多个修订版时，用 kb_document_outline"
-                      " 查看选定文件的目录，再用 kb_section_passages 选择章节或物理页；读到脚注时可补查引用的页。"
-                      "用 kb_read_chunks 读取这些候选，最后用 kb_select_evidence 选择支持答案的原文。"
-                      "目录和预览只用于导航。")
+    if not (record_scope and search_scope.get("report_number")):
+        tools.extend(outline_tools(_document_allowed, rag_selection, allowed_document=allowed_document,
+                                   record_id=search_scope["row"] if record_scope else None))
+        system_prompt += ("\n查手册适用范围、型号例外、附录、跨页表格或多个修订版时，用 kb_document_outline"
+                          " 查看选定文件的目录，再用 kb_section_passages 选择章节或物理页；读到脚注时可补查引用的页。"
+                          "用 kb_read_chunks 读取这些候选，最后用 kb_select_evidence 选择支持答案的原文。"
+                          "目录和预览只用于导航。")
     if memory_tools and actor is not None:
         from .memory_tools import MEMORY_INSTRUCTIONS, MEMORY_READ_INSTRUCTIONS
         system_prompt += MEMORY_READ_INSTRUCTIONS

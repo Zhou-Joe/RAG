@@ -246,6 +246,8 @@ class Document(models.Model):
     # 页面文本锚定作为多模态块入库（WeMM VisDoc 强项）。纯 CAD 图纸页 OCR
     # 文本弱，整页视觉表示才能被文本查询命中；普通文本手册无需开启。
     page_embed = models.BooleanField("整页视觉入库", default=False)
+    split_pdf_reports = models.BooleanField("PDF 按报告分别登记", default=False)
+    pdf_report_map = models.JSONField("已识别的报告边界", default=dict, blank=True)
     spreadsheet_mode = models.CharField("表格入库方式", max_length=8, blank=True, default="")
     spreadsheet_revision = models.PositiveIntegerField(default=0)
     status = models.CharField(
@@ -479,8 +481,12 @@ class KbTracker(models.Model):
     @transaction.atomic
     def set_enabled(self, enabled: bool) -> None:
         """关闭追踪表时一并暂停它的投递计划。"""
+        newly_enabled = enabled and not self.enabled
         self.enabled = enabled
         self.save(update_fields=["enabled", "updated_at"])
+        if newly_enabled:
+            from .tracker import backfill_async
+            transaction.on_commit(lambda: backfill_async(self, reports_only=True), robust=True)
         if not enabled:
             from django.utils import timezone
             self.report_plans.filter(enabled=True).update(enabled=False, next_run_at=None, updated_at=timezone.now())
@@ -520,6 +526,7 @@ class TrackerSheetEntry(models.Model):
     position = models.PositiveIntegerField()
     values = models.JSONField(default=dict)
     quote = models.TextField(blank=True)
+    report_source = models.JSONField(default=dict, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["source", "position"], name="unique_designed_sheet_position")]
@@ -558,6 +565,8 @@ class TrackerRow(models.Model):
     )
     source_sheet = models.CharField("来源工作表", max_length=255, blank=True, default="")
     source_row = models.PositiveIntegerField("来源行号", null=True, blank=True)
+    report_number = models.PositiveIntegerField("合订报告序号", default=0)
+    report_source = models.JSONField("报告原文范围", default=dict, blank=True)
     feed = models.ForeignKey('KnowledgeFeed',null=True,blank=True,on_delete=models.CASCADE,related_name='tracker_rows')
     feed_run = models.ForeignKey('FeedRun',null=True,blank=True,on_delete=models.RESTRICT,related_name='tracker_rows')
     external_id = models.CharField(max_length=200,blank=True,default='')
@@ -579,7 +588,7 @@ class TrackerRow(models.Model):
     class Meta:
         ordering = ["-document__created_at"]
         constraints = [
-            models.UniqueConstraint(fields=['tracker', 'document'], condition=models.Q(source_row__isnull=True), name='unique_tracker_document_summary'),
+            models.UniqueConstraint(fields=['tracker', 'document', 'report_number'], condition=models.Q(source_row__isnull=True), name='unique_tracker_document_report'),
             models.UniqueConstraint(fields=['tracker', 'document', 'source_sheet', 'source_row'], condition=models.Q(source_row__isnull=False), name='unique_tracker_spreadsheet_row'),
             models.UniqueConstraint(fields=['tracker','feed','external_id'],condition=models.Q(feed_run__isnull=True),name='unique_tracker_feed_current'),
             models.UniqueConstraint(fields=['tracker','feed','external_id','feed_run'],name='unique_tracker_feed_snapshot'),
@@ -594,6 +603,8 @@ class TrackerRow(models.Model):
     def record_name(self):
         if self.item_id:
             return self.item.name
+        if self.report_number and self.document_id:
+            return f"{self.document.original_name} · 报告 {self.report_number}"
         if self.document_id and self.source_row is not None:
             return f'{self.document.original_name} · {self.source_sheet}!{self.source_row}'
         return self.document.original_name if self.document_id else str(self.values.get('标题') or self.external_id or '数据记录')

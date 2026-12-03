@@ -55,6 +55,15 @@ def extract_part(spec, name, context, body):
 
 
 def extracted(doc, spec):
+    if doc.file_type == "pdf" and (doc.split_pdf_reports or spec.get("split_pdf_reports")):
+        from .pdf_reports import extract_report, report_sections
+        from .tracker_sheets import field_value
+        lines, sections = report_sections(doc)
+        for section in sections:
+            report = extract_report(lines[section["start"]:section["stop"]], spec["fields"], spec["grain"])
+            values = {f["label"]: field_value(report["values"][f["label"]], f["type"]) for f in spec["fields"]}
+            yield {"values": values, "quote": report["quote"], "report_source": section}
+        return
     if doc.is_spreadsheet:
         for name, records in workbook_tables(doc):
             batch = []

@@ -86,6 +86,25 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
                      'X-CSRFToken': page.locator('#uploadForm [name=csrfmiddlewaretoken]').input_value()})
         self.assertTrue(result.json()['ok'])
 
+    def test_combined_pdf_choice_stays_with_the_file_on_mobile(self):
+        KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label":"ID"}])
+        with self.browser_page() as page:
+            page.set_viewport_size({"width":390, "height":844})
+            self.drop(page, "combined.pdf", "single.pdf", "note.txt")
+            options = page.get_by_role("checkbox", name="合订 PDF，每份报告一条记录")
+            expect(options).to_have_count(2)
+            options.first.check()
+            expect(page.locator("#recordPreview")).to_contain_text("按 OCR 识别出的报告数登记")
+            page.get_by_role("radio", name="将所选文件合为一条记录").check()
+            expect(options).to_have_count(0)
+            page.get_by_role("radio", name="分别上传").check()
+            expect(options.first).to_be_checked()
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+            page.locator("#uploadBtn").click()
+            expect(page.locator("#uploadQueue")).to_be_hidden()
+        self.assertEqual(dict(Document.objects.values_list("original_name", "split_pdf_reports")),
+                         {"combined.pdf":True, "single.pdf":False, "note.txt":False})
+
     @contextmanager
     def held_extraction(self, result):
         release = Event()

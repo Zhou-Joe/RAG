@@ -23,6 +23,7 @@
         <div data-files class="ts-files"></div>
         <div class="ts-pager"><button type="button" class="btn sm outline" data-file-prev>上一页</button><span data-file-page></span><button type="button" class="btn sm outline" data-file-next>下一页</button></div>
         <div data-picked class="ts-picked"></div>
+        {% if not kb.table_query and kb.purpose != 'gallery' %}<div class="ts-range"><label><input type="checkbox" data-split-reports> 这张表中的 PDF 均按报告拆分</label></div>{% endif %}
       </div>
       <div class="ts-actions"><button type="button" class="btn primary" data-suggest>让 EnGenie 设计</button>
         <button type="button" class="btn outline" data-manual>手动设计</button></div>
@@ -56,4 +57,4 @@
       <span data-col-controls><button type="button" class="btn sm outline" data-col-prev>上一组列</button><span data-col-page></span><button type="button" class="btn sm outline" data-col-next>下一组列</button></span></div>
   </section>
 </section>
-<script src="{% static 'js/tracker_designer.js' %}?v=3" defer></script>
+<script src="{% static 'js/tracker_designer.js' %}?v=4" defer></script>

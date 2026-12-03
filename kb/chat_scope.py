@@ -26,6 +26,7 @@ class ChatScope:
 
     def public(self):
         return {"kb": self.kb.slug, "kb_name": self.kb.name, "row": self.row.pk if self.row else None,
+                **({"report_number": self.row.report_number} if self.row and self.row.report_number else {}),
                 "name": self.row.record_name if self.row else self.kb.name}
 
     def documents(self, user):
@@ -60,7 +61,7 @@ def resolve(user, slug, row_id=None):
     return ChatScope(kb, row)
 
 
-def contains_source(user, row_id, doc):
+def contains_source(user, row_id, doc, *, text=None):
     if type(row_id) is not int or row_id < 1:
         return False
     from .active_fields import field_selection_owner
@@ -71,7 +72,19 @@ def contains_source(user, row_id, doc):
     source = Q(document_id=doc.pk)
     if doc.tracker_item_id:
         source |= Q(item_id=doc.tracker_item_id)
-    return visible_record_rows(user).filter(source, pk=row_id).exists()
+    rows = visible_record_rows(user).filter(source, pk=row_id)
+    if text is None:
+        return rows.exists()
+    ref = rows.values_list("report_source", flat=True).first()
+    if ref is None:
+        return False
+    if ref:
+        from .pdf_reports import section_lines
+        try:
+            return text in "\n".join(line.text for line in section_lines(doc, ref))
+        except ValueError:
+            return False
+    return text in (doc.md_content or "")
 
 
 def record_tools(scope, actor, tracker_query, selection, document_allowed):
@@ -87,6 +100,8 @@ def record_tools(scope, actor, tracker_query, selection, document_allowed):
         docs = bound.documents(actor).select_related("kb__parent").order_by("created_at", "pk")
         batch = list(docs.only("pk", "kb", "kb__slug", "kb__parent", "original_name", "status")[offset:offset+41])
         return json.dumps({"record": bound.row.record_name, "status": bound.row.status,
+            **({"start_page": bound.row.report_source.get("page"), "end_page": bound.row.report_source.get("end_page")}
+               if bound.row.report_number else {}),
             "fields": visible_fields(bound.kb, bound.row.tracker),
             "sources": [{"id": str(d.pk), "kb_slug": d.kb.slug, "name": d.original_name, "status": d.status} for d in batch[:40]
                         if document_allowed(d.kb)],
@@ -108,10 +123,18 @@ def record_tools(scope, actor, tracker_query, selection, document_allowed):
             pk = UUID(document_id)
         except (ValueError, TypeError):
             return "找不到来源文件"
-        doc = current().documents(actor).select_related("kb__parent").filter(pk=pk, status=Document.Status.COMPLETED).first()
+        bound = current()
+        doc = bound.documents(actor).select_related("kb__parent").filter(pk=pk, status=Document.Status.COMPLETED).first()
         if not doc or not document_allowed(doc.kb):
             return "此记录中没有可读取的该来源文件"
-        markdown = doc.md_content or ""
+        if bound.row.report_source:
+            from .pdf_reports import section_lines
+            try:
+                markdown = "\n".join(line.text for line in section_lines(doc, bound.row.report_source))
+            except ValueError as exc:
+                return str(exc)
+        else:
+            markdown = doc.md_content or ""
         start = offset
         if contains:
             import re

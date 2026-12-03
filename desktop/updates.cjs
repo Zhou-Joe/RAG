@@ -5,22 +5,7 @@ const {createHash,randomUUID} = require('node:crypto');
 const {Readable,Transform} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
 
-const versionPattern = /^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/;
-const targets = new Set(['darwin-arm64','darwin-x64','win32-x64','win32-arm64']);
-
-async function checkRelease(server, target, current) {
-  if (!targets.has(target)) return {stage:'unpublished'};
-  const {release} = await server.json('desktop/releases/latest/'+target+'/');
-  if (release === null) return {stage:'unpublished'};
-  if (!release || release.target !== target || !versionPattern.test(release.version) || !versionPattern.test(current) ||
-      !/^[0-9a-f]{64}$/.test(release.sha256) || !Number.isSafeInteger(release.size) || release.size < 1)
-    throw Error('Invalid desktop release manifest');
-  const installed = current.split('.').map(Number), available = release.version.split('.').map(Number);
-  const index = available.findIndex((part,i) => part !== installed[i]);
-  if (index === -1) return {stage:'current'};
-  if (available[index] < installed[index]) return {stage:'ahead'};
-  return {stage:'available',release};
-}
+const {checkRelease} = require('./companion-core.js');
 
 async function downloadRelease(server, release, destination, signal, progress) {
   const route = 'desktop/releases/'+release.version+'/'+release.target+'/download/';

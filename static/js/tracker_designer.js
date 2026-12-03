@@ -192,6 +192,7 @@
       for(const f of data.files) {
         const l=node('label'),check=node('input'); check.type='checkbox';check.value=f.id;
         const name=node('span',f.original_name);name.translate=false;l.append(check,name);get('files').append(l);
+        if(f.split_pdf_reports) l.append(node('small',t('合订报告')));
         check.onchange=()=>{if(check.checked)selected.set(f.id,f.original_name);else selected.delete(f.id);showSelected();syncChecks();};
       }
       if(!data.files.length)get('files').append(node('p',t('没有可选文件。请先上传文件并等待入库完成。')));
@@ -251,6 +252,7 @@
   }
   function readDraft(){
     return {source:get('source').value,name:get('name').value.trim(),grain:get('grain').value.trim(),
+      split_pdf_reports:get('source').value==='documents' && !!get('split-reports')?.checked,
       fields:[...get('fields').children].map(w=>Object.fromEntries(Object.entries(fieldInputs.get(w)).map(([k,v])=>[k,v.value.trim()]))),
       view:{kind:get('kind').value,rows:[...get('axes').querySelectorAll('select')].map(s=>s.value).filter(Boolean),
         column:get('column').value, measures:[...measureInputs.values()].map(m=>({op:m.op.value,field:m.field.value,
@@ -305,6 +307,7 @@
     get('source').value=item?.definition.source||'documents';
     get('source').querySelector('[value=records]').disabled=!rawFields.length;
     get('file-box').hidden=get('source').value!=='documents';
+    if (get('split-reports')) get('split-reports').checked=!!item?.definition.split_pdf_reports;
     get('all').checked=false;get('auto').checked=item?.auto??true;
     get('remove').hidden=!item;
     get('draft').hidden=true;get('proof').hidden=true;get('preview-grid').replaceChildren();
@@ -314,6 +317,7 @@
     get('editor').scrollIntoView({block:'nearest'});
   }
   function payload(){return {sheet:editing?.id??null,revision:editing?.revision??null,source:get('source').value,
+    split_pdf_reports:get('source').value==='documents' && !!get('split-reports')?.checked,
     documents:get('source').value==='documents'?[...selected.keys()]:[]};}
   async function perform(action){
     if(get('controls').disabled)return;
@@ -347,12 +351,17 @@
   bind('manual',()=>{
     if(draft){get('schema').open=true;get('name').focus();return;}
     const cols=get('source').value==='records'?rawFields.slice(0,8):[''];
-    writeDraft({name:'',grain:'',fields:cols.map(label=>({...blank(),label})),source:get('source').value,
+    writeDraft({name:'',grain:payload().split_pdf_reports?t('每份报告一条记录'):'',fields:cols.map(label=>({...blank(),label})),source:get('source').value,
       view:{kind:'detail',rows:[],column:'',measures:[]}});
     get('schema').open=true;get('name').focus();
   });
   for(const a of ['suggest','preview','apply'])bind(a,()=>perform(a));
   get('source').onchange=()=>{draft=null;examples=[];get('draft').hidden=true;get('file-box').hidden=get('source').value!=='documents';};
+  get('split-reports')?.addEventListener('change',()=>{
+    if(!draft)return;
+    examples=[];get('proof').hidden=true;
+    get('preview-grid').replaceChildren(node('p',t('登记方式已更改，请重新读取样例。')));
+  });
   bind('add-field',()=>addField(blank()));bind('add-measure',()=>addMeasure());
   get('kind').onchange=()=>{formMode();if(get('kind').value!=='detail'&&!measureInputs.size)addMeasure({op:'count',field:'',label:t('记录数')});};
   get('draft').addEventListener('input',rearrange);

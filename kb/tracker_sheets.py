@@ -22,6 +22,9 @@ def text(value, limit, *, required=True):
 def definition(raw, available=()):
     if not isinstance(raw, dict) or raw.get("source") not in ("documents", "records"):
         raise ValueError("请选择参考文件或现有追踪记录。")
+    split_reports = raw.get("split_pdf_reports", False)
+    if type(split_reports) is not bool or (split_reports and raw["source"] != "documents"):
+        raise ValueError("按报告分别登记仅适用于来源文件。")
     fields = raw.get("fields")
     if not isinstance(fields, list) or not 1 <= len(fields) <= 24:
         raise ValueError("每张表需要 1 至 24 个字段。")
@@ -69,6 +72,7 @@ def definition(raw, available=()):
             raise ValueError("请给每个指标起不同的名称。")
         values.append({"op": op, "field": field, "label": label})
     return {"name": text(raw.get("name"), 80), "grain": text(raw.get("grain"), 240),
+            **({"split_pdf_reports": True} if split_reports else {}),
             "source": raw["source"], "fields": cleaned,
             "view": {"kind": view["kind"], "rows": axes, "column": pivot, "measures": values}}
 
@@ -165,11 +169,11 @@ def temporal_value(value, kind):
         return None
 
 
-def invoke(system, data):
+def invoke(system, data, *, timeout=120):
     from .agent import _get_llm
     from .config import llm_settings
     model = _get_llm({**llm_settings(), "temperature": 0, "single_request_connections": True})
-    reply = model.bind(max_tokens=4096, timeout=120).invoke(
+    reply = model.bind(max_tokens=4096, timeout=timeout).invoke(
         [("system", system), ("user", json.dumps(data, ensure_ascii=False, allow_nan=False))])
     content = reply.content
     if isinstance(content, list):
@@ -254,14 +258,21 @@ Provide a few REAL examples, covering selected references where possible. Do not
 Dates ISO YYYY-MM-DD, times HH:MM, numbers as numbers. Examples are a preview, not the final data."""
 
 
-def suggest(source, references, fields, instruction, current):
+def suggest(source, references, fields, instruction, current, *, split_pdf_reports=False):
     context = [{k:r[k] for k in ("id","name","text")} for r in references]
-    result = invoke(DESIGN_PROMPT, {"source": source, "references": context,
+    report_files = [r["id"] for r in references if r.get("report_pdf")]
+    prompt = DESIGN_PROMPT
+    if report_files:
+        prompt += ("\nFor files in report_pdfs, the excerpts are samples of a bound collection. "
+                   "Infer its repeated form from the OCR pages. One row is one complete report, including its "
+                   "continuation pages. Choose report-level identifiers and fields. Examples must each refer "
+                   "to one identifiable report. Skip cover pages, contents and repeated headers.")
+    result = invoke(prompt, {"source": source, "references": context, "report_pdfs": report_files,
                     "visible_fields": fields if source == "records" else [], "request": instruction, "current": current})
     raw = result.get("definition")
     if not isinstance(raw, dict):
         raise ValueError("EnGenie 未返回表格结构，请重试。")
-    return definition({**raw, "source": source}, fields), result.get("examples", [])
+    return definition({**raw, "source": source, "split_pdf_reports": split_pdf_reports}, fields), result.get("examples", [])
 
 
 def document_examples(spec, references, examples):

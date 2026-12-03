@@ -40,6 +40,7 @@
 <tr id="record-detail-{{ r.id }}" class="trk-detail"{% if focus_row != r.id|stringformat:'s' %} hidden{% endif %}>
   <td colspan="{{ r.pairs|length|add:4 }}">
     <a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}&amp;scope_row={{ r.id }}">询问此记录</a>
+    {% if r.report_link %}<a class="btn sm outline" href="{{ r.report_link.url }}" target="_blank" rel="noopener">原文 · {{ r.report_link.name }}</a>{% endif %}
     {% if r.sources %}<div class="trk-sources"><strong>来源文件</strong><ul>
       {% for doc in r.sources %}<li><a href="{% url 'kb:document_html' doc.pk %}" target="_blank" rel="noopener" translate="no">{{ doc.original_name }}</a> · {{ doc.get_status_display }}</li>{% endfor %}
     </ul></div>{% endif %}

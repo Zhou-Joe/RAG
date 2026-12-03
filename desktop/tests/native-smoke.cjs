@@ -462,6 +462,22 @@ async function run(cfg) {
     assert.deepEqual(record.sources.map(s => s.name).sort(),sourceNames.toSorted());
     assert.equal(record.values.Evidence,'CASE-101 / REVIEW-202 / APPROVED-303');
     console.log('Three separately dropped documents produced one tracker row with all three sources and a jointly extracted field');
+    const collection = path.join(cfg.root,'combined.PDF');
+    fs.writeFileSync(collection,'%PDF-1.7');
+    await dropFile(restored,collection);
+    await dropFile(restored,__filename);
+    await restored.locator('#choose').click();
+    await selectLibrary(restored,'records','records');
+    const report = restored.locator('#pdfReportFiles').getByRole('checkbox',{name:'combined.PDF'});
+    assert.equal(await restored.locator('#pdfReportFiles input').count(),1);
+    await report.check();
+    await restored.locator('#groupRecord').check();
+    assert.ok(await restored.locator('#pdfReportOptions').isHidden());
+    await restored.locator('#groupRecord').uncheck();
+    assert.ok(await report.isChecked());
+    await selectLibrary(restored,'spreadsheets','desk-sheets');
+    assert.ok(await restored.locator('#pdfReportOptions').isHidden());
+    console.log('The desktop picker offers per-report extraction only for individual PDFs in a document library');
   } finally {await app.close();}
 
 }
@@ -480,7 +496,8 @@ async function main() {
       try { if ((await fetch(config.base+'health/')).ok) break; } catch {}
       await new Promise(resolve=>setTimeout(resolve,200));
     }
-    await run({...config,root});
+    if (win) await require('./windows-smoke.cjs')({...config,root},driver,dropFile);
+    else await run({...config,root});
   } finally {
     if (server.exitCode === null) server.kill();
     await closed;

@@ -138,16 +138,17 @@ def validate_sources(evidence, user_id):
             from .models import FeedRecord
             from .chat_scope import contains_source
             excerpt = ev.get("record_excerpt")
-            eligible = (contains_source(user, excerpt, doc) if excerpt is not None else
-                        FeedRecord.objects.filter(document=doc, deleted=False,
-                                                  feed__adapter_spec__ingest_mode="documents").exists())
             text = ev.get('text')
             if (not isinstance(text, str) or not text
                     or digest(text) != ev.get('chunk_digest')
-                    or text not in (doc.md_content or '')
                     or ev.get('source') != doc.original_name
-                    or ev.get('kb_slug') != doc.kb.slug
-                    or not eligible):
+                    or ev.get('kb_slug') != doc.kb.slug):
+                return False
+            if excerpt is not None:
+                if not contains_source(user, excerpt, doc, text=text):
+                    return False
+            elif (text not in (doc.md_content or '') or not FeedRecord.objects.filter(
+                    document=doc, deleted=False, feed__adapter_spec__ingest_mode="documents").exists()):
                 return False
             continue
         rows = get_chunks(doc.kb.slug, doc.original_name)

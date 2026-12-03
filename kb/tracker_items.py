@@ -36,7 +36,11 @@ def status_summary(rows):
 
 
 def item_name_expression():
-    return Coalesce("item__name", "document__original_name", output_field=TextField())
+    from django.db.models import Case, Value, When
+    from django.db.models.functions import Cast, Concat
+    return Case(When(report_number__gt=0, then=Concat("document__original_name", Value(" · 报告 "),
+                                                       Cast("report_number", TextField()), output_field=TextField())),
+                default=Coalesce("item__name", "document__original_name"), output_field=TextField())
 
 
 def _visible_members(visible_docs, item_key):
@@ -70,7 +74,7 @@ def accepts_items(kb, tracker, *, has_feeds=None):
 
 def appendable_rows(tracker, docs):
     return tracker.rows.filter(Q(document__in=docs, document__tracker_item__isnull=True) | visible_items(docs),
-                               source_row__isnull=True, feed__isnull=True)
+                               source_row__isnull=True, feed__isnull=True, report_number=0).exclude(document__split_pdf_reports=True)
 
 
 def _item_for_upload(kb, tracker, user, title, target_id):

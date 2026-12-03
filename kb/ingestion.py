@@ -75,6 +75,13 @@ def _recover_logged():
         if recovered:
             logger.warning("服务重启，%d 份处理中的文档退回队列继续", recovered)
         resume_ready_items()
+        from .models import TrackerRow
+        from .tracker import run_extraction_async
+        reports = TrackerRow.objects.filter(document__split_pdf_reports=True, document__status="completed",
+                                           tracker__enabled=True)
+        reports.filter(status="running").update(status="pending", updated_at=timezone.now())
+        for doc_id, tracker_id in reports.filter(status="pending").order_by().values_list("document_id", "tracker_id").distinct():
+            run_extraction_async(doc_id, tracker_id)
     except Exception:
         logger.exception("重启恢复失败，直接开始处理队列")
 

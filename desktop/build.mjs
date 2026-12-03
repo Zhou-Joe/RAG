@@ -7,11 +7,19 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+import {buildWindowsHost, windowsInstaller, wrapInstaller} from './build-windows.mjs';
+
 const root = path.dirname(fileURLToPath(import.meta.url));
 const signed = process.argv.includes('--signed');
 const targets = process.argv.slice(2).filter(arg => arg !== '--signed');
 if (!targets.length) targets.push(process.platform + '-' + process.arch);
 const meta = JSON.parse(await readFile(path.join(root,'package.json'),'utf8'));
+
+async function fingerprint(file) {
+  const hash = createHash('sha256');
+  for await (const bytes of createReadStream(file)) hash.update(bytes);
+  return {size:(await stat(file)).size,sha256:hash.digest('hex')};
+}
 for (const target of targets) {
   if (!['darwin-arm64','darwin-x64','win32-x64','win32-arm64'].includes(target)) throw Error('Unsupported target: ' + target);
   if (!signed) continue;
@@ -27,28 +35,26 @@ const out = path.resolve(process.env.ENGENIE_RELEASE_DIR || path.join(root, sign
 await mkdir(out,{recursive:true});
 const publishing = await mkdtemp(path.join(out,'.publishing-'));
 try {
-  for (const f of ['main.cjs','preload.cjs','site-language.cjs','i18n.js','queue.cjs','server.cjs','report-monitor.cjs','updates.cjs','dock.html','dock.js','dock.css'])
-    await copyFile(path.join(root,f), path.join(stage,f));
-  await mkdir(path.join(stage,'i18n'));
-  for (const file of ['kb.json','system.json'])
-    await copyFile(path.join(root,'../static/i18n',file),path.join(stage,'i18n',file));
-  await mkdir(path.join(stage,'assets'));
-  await copyFile(path.join(root,'assets','menu-icons.png'),path.join(stage,'assets','menu-icons.png'));
-  await cp(path.join(root,'assets/motions'),path.join(stage,'assets/motions'),{recursive:true});
-  await writeFile(path.join(stage,'package.json'),JSON.stringify({name:meta.name,productName:meta.productName,version:meta.version,main:meta.main}));
+  if (targets.some(target => target.startsWith('darwin'))) {
+    for (const f of ['companion-core.js','main.cjs','preload.cjs','site-language.cjs','i18n.js','queue.cjs','server.cjs','report-monitor.cjs','updates.cjs','dock.html','dock.js','dock.css'])
+      await copyFile(path.join(root,f), path.join(stage,f));
+    await mkdir(path.join(stage,'i18n'));
+    for (const file of ['kb.json','system.json'])
+      await copyFile(path.join(root,'../static/i18n',file),path.join(stage,'i18n',file));
+    await mkdir(path.join(stage,'assets'));
+    await copyFile(path.join(root,'assets','menu-icons.png'),path.join(stage,'assets','menu-icons.png'));
+    await cp(path.join(root,'assets/motions'),path.join(stage,'assets/motions'),{recursive:true});
+    await writeFile(path.join(stage,'package.json'),JSON.stringify({name:meta.name,productName:meta.productName,version:meta.version,main:meta.main}));
+  }
+  let installer;
   for (const target of targets) {
     const [platform,arch] = target.split('-');
-    const windowsSign = signed && platform === 'win32' ? {
-      signWithParams: '/sha1 ' + process.env.ENGENIE_WINDOWS_CERT_SHA1 + ' /fd SHA256 /tr http://timestamp.digicert.com /td SHA256',
-      continueOnError: false,
-    } : undefined;
-    const [folder] = await packager({dir:stage,out,platform,arch,name:'EnGenie',appBundleId:'com.engenie.companion',
-      windowsSign,win32metadata:{CompanyName:'EnGenie',ProductName:'EnGenie'},
-      appVersion:meta.version,electronVersion:meta.devDependencies.electron,electronZipDir:process.env.ELECTRON_ZIP_DIR,
-      icon:path.join(root,'assets/companion'),asar:true,overwrite:true,prune:false});
     const basename = 'EnGenie-' + target;
     const archive = path.join(publishing,basename + '.zip');
     if (platform === 'darwin') {
+      const [folder] = await packager({dir:stage,out,platform,arch,name:'EnGenie',appBundleId:'com.engenie.companion',
+        appVersion:meta.version,electronVersion:meta.devDependencies.electron,electronZipDir:process.env.ELECTRON_ZIP_DIR,
+        icon:path.join(root,'assets/companion'),asar:true,overwrite:true,prune:false});
       const bundle = path.join(folder,'EnGenie.app');
       for (const notice of ['LICENSE','LICENSES.chromium.html'])
         await copyFile(path.join(folder,notice),path.join(bundle,'Contents','Resources',notice));
@@ -63,16 +69,22 @@ try {
       }
       execFileSync('codesign',['--verify','--deep','--strict',bundle]);
       execFileSync('ditto',['-c','-k','--keepParent',bundle,archive]);
-    } else if (process.platform === 'win32') {
-      if (signed) execFileSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
-        "$s = Get-AuthenticodeSignature -LiteralPath 'EnGenie.exe'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $env:ENGENIE_WINDOWS_CERT_SHA1) { exit 1 }"], {cwd:folder});
-      execFileSync('tar.exe',['-a','-cf',archive,'-C',folder,'.']);
     } else {
-      execFileSync('zip',['-q','-r',archive,'.'],{cwd:folder});
+      if (!installer) {
+        const folder = path.join(publishing,'windows-host');
+        await buildWindowsHost(folder,meta.version);
+        installer = await windowsInstaller(folder,publishing,meta.version,signed);
+      }
+      wrapInstaller(installer,archive);
     }
-    const hash = createHash('sha256');
-    for await (const bytes of createReadStream(archive)) hash.update(bytes);
-    const manifest = {version:meta.version,target,size:(await stat(archive)).size,sha256:hash.digest('hex')};
+    const manifest = {version:meta.version,target,...await fingerprint(archive)};
+    if (platform === 'win32') {
+      const direct = path.join(publishing,basename+'.exe');
+      await copyFile(installer,direct);
+      manifest.installer = await fingerprint(direct);
+      await rename(direct,path.join(out,basename+'.exe'));
+      console.log(path.join(out,basename+'.exe'));
+    }
     const metadata = path.join(publishing,basename + '.json');
     await writeFile(metadata,JSON.stringify(manifest)+'\n');
     await rename(archive,path.join(out,basename + '.zip'));

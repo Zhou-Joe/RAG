@@ -1,5 +1,9 @@
 {
   "messages": {
+    "这张表中的 PDF 均按报告拆分": "Create one record per report for every PDF in this table",
+    "合订报告": "Combined reports",
+    "登记方式已更改，请重新读取样例。": "The record format changed. Refresh the examples.",
+    "每份报告一条记录": "One record per report",
     "归档": "Archive",
     "删除这张表": "Delete this table",
     "将删除这张表的设计与生成记录，原文件会保留。": "This deletes the table design and its generated records. The original files are kept.",

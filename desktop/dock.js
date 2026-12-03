@@ -60,7 +60,10 @@ for (const [id,command] of [['choose','choose'],['confirm','confirm']]) $(id).on
   try {
     const slug = selection();
     const grouped = id === 'confirm' && !$('recordOptions').hidden && $('groupRecord').checked;
-    await invoke(command,grouped ? {slug,recordName:$('recordName').value.trim()} : slug);
+    const reportFiles = $('pdfReportOptions').hidden ? [] :
+      [...$('pdfReportFiles').querySelectorAll('input:checked')].map(box => box.value);
+    const options = grouped ? {slug,recordName:$('recordName').value.trim()} : {slug,reportFiles};
+    await invoke(command,id === 'confirm' ? options : slug);
   }
   finally { busy = false; if (current) render(current); }
 };
@@ -86,6 +89,7 @@ function syncRecordOptions() {
   const available = library?.group_records && current.choice.length > 1;
   const grouped = available && $('groupRecord').checked;
   $('recordOptions').hidden = !available;
+  $('pdfReportOptions').hidden = !library?.split_pdf_reports || grouped || !$('pdfReportFiles').childElementCount;
   const hint = library?.purpose === 'records' && current.choice.length > 1 && !available;
   $('groupHint').hidden = !hint;
   if (hint) $('groupHint').textContent = t(Object.hasOwn(library,'group_records')
@@ -272,6 +276,15 @@ function showLibraries(s, previous) {
       $('libraries').replaceChildren(); $('libraryTypes').replaceChildren();
     }
     const remembered = rememberedLibrary?.signature === signature ? rememberedLibrary : null;
+    const checked = signature === librarySignature ? new Set([...$('pdfReportFiles').querySelectorAll('input:checked')].map(box => box.value)) : new Set();
+    const selected = new Set(s.choice);
+    const pdfs = s.jobs.filter(job => selected.has(job.id) && /\.pdf$/i.test(job.name));
+    $('pdfReportFiles').replaceChildren(...pdfs.map(job => {
+      const label = element('label','record-toggle'), box = element('input');
+      box.type = 'checkbox'; box.value = job.id; box.checked = checked.has(job.id);
+      label.append(box,element('span',null,job.name));
+      return label;
+    }));
     $('groupRecord').checked = Boolean(remembered?.grouped);
     $('recordName').value = remembered?.recordName || '';
     librarySignature = signature;
@@ -285,7 +298,9 @@ function showUpdate(s) {
   const statuses = {checking:'正在检查更新…',current:'已是最新版本。',ahead:'本机版本高于站点提供的版本。',
     unpublished:'此站点尚未发布适用于本机的安装包。',unsupported:'此站点尚未提供更新服务。',
     unavailable:'暂时无法检查更新，请稍后重试。',available:'发现新版本 v{version}。',
-    choosing:'请选择安装包的保存位置。',downloading:'正在下载 v{version}…',saved:'下载完成。退出 EnGenie，解压安装包并替换旧版即可。',
+    choosing:'请选择安装包的保存位置。',downloading:'正在下载 v{version}…',
+    saved:s.update.format === 'exe' ? '下载完成。退出 EnGenie 后运行安装程序。' :
+      s.update.target?.startsWith('win32-') ? '下载完成。退出 EnGenie，解压 ZIP 并运行 EnGenie-Setup.exe。' : '下载完成。退出 EnGenie，解压安装包并替换旧版即可。',
     failed:'安装包下载或校验失败，请重试。'};
   $('installedVersion').textContent = 'v'+s.version;
   $('checkUpdate').disabled = !s.base || ['checking','choosing','downloading'].includes(stage);

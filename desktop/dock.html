@@ -6,6 +6,7 @@
   <title>EnGenie</title>
   <link rel="stylesheet" href="dock.css">
   <script src="i18n.js" defer></script>
+  <!-- Windows host scripts -->
   <script src="dock.js" defer></script>
 </head>
 <body>
@@ -74,6 +75,10 @@
           <label class="record-toggle"><input type="checkbox" id="groupRecord"><span data-i18n>将所选文件合为一条记录</span></label>
           <label id="recordNameField" for="recordName" hidden><span data-i18n>记录名称</span><input type="text" id="recordName" maxlength="200" autocomplete="off"></label>
         </div>
+        <fieldset id="pdfReportOptions" hidden>
+          <legend data-i18n>合订 PDF，每份报告一条记录</legend>
+          <div id="pdfReportFiles"></div>
+        </fieldset>
       </div>
       <footer><button id="back" data-i18n>返回</button><button id="login" data-i18n>登录</button><button class="primary" id="confirm"><span data-i18n>确认上传</span> <span aria-hidden="true">↑</span></button></footer>
     </section>

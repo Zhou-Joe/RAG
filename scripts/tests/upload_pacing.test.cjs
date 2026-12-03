@@ -9,13 +9,14 @@ const start = html.indexOf('const UPLOAD_RETRY_GAP_MS');
 const end = html.indexOf('\n}\n', html.indexOf('schedulePoll(1200);', start));
 const source = html.slice(start, end).replace(/\{%[^%]*%\}/g, '');
 
-async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = []) {
+async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNames = []) {
   let handler;
   const files = names.map(name => ({name}));
-  const uploaded = [], waits = [], messages = [], submittedModes = [];
+  const uploaded = [], waits = [], messages = [], submittedModes = [], reportFlags = [];
   const form = {elements:{}, closest: () => ({toggleAttribute() {}}), addEventListener: (_, fn) => { handler = fn; }};
   const context = {
     uploadQueue: {querySelectorAll: () => []}, spreadsheetModes: new WeakMap(files.map((file, i) => [file, modes[i] || ''])),
+    splitReportFiles: new WeakSet(files.filter(file => reportNames.includes(file.name))),
     FormData: class extends Map { append(k, v) { this.set(k, v); } },
     document: {getElementById: id => id === 'uploadForm' ? form : id === 'recordUploadSlot' ? {} : null},
     location: {href: '/upload'}, pendingFiles: files, uploadBtn: {style:{}},
@@ -27,6 +28,7 @@ async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = []) {
       const result = replies.shift();
       uploaded.push(body.get('file').name);
       submittedModes.push(body.get('spreadsheet_mode'));
+      reportFlags.push(body.get('split_pdf_reports'));
       assert.equal(body.get('csrfmiddlewaretoken'), 'token');
       assert.equal(body.get('page_embed'), 'on');
       return {headers:{get: () => 'application/json'}, status: result.status || 200,
@@ -35,7 +37,7 @@ async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = []) {
   };
   vm.runInNewContext(source, context);
   await handler({preventDefault() {}});
-  return {uploaded, waits, messages, submittedModes, pending: Array.from(context.pendingFiles, file => file.name)};
+  return {uploaded, waits, messages, submittedModes, reportFlags, pending: Array.from(context.pendingFiles, file => file.name)};
 }
 
 test('acknowledged files are submitted in order without sleeping', async () => {
@@ -61,4 +63,10 @@ test('a retried workbook keeps its own mode across a mixed upload', async () => 
   const {submittedModes} = await submit([{ok:false, retryable:true, status:503}, {ok:true}, {ok:true}],
                                         ['rides.xlsx', 'manual.csv'], ['rows', 'vector']);
   assert.deepEqual(submittedModes, ['rows', 'rows', 'vector']);
+});
+
+test('retry preserves the report option only on the selected PDF', async () => {
+  const {reportFlags} = await submit([{ok:false,retryable:true,status:503}, {ok:true}, {ok:true}],
+                                     ['pack.pdf','single.pdf'], [], ['pack.pdf']);
+  assert.deepEqual(reportFlags, ['1','1',undefined]);
 });
