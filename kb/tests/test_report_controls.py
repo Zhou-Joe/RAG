@@ -73,6 +73,34 @@ class ManualReportControlTests(TestCase):
         self.assertEqual(self.plan.spec,{**original,'schedule':schedule})
         self.assertEqual((self.plan.cron,self.plan.timezone),('30 16 * * fri','America/New_York'))
 
+    def test_delete_only_the_selected_feed_report_and_keep_workflow_and_collection(self):
+        from kb.models import FeedReportPlan
+        revision = self.plan.updated_at.isoformat()
+        data = {'action':'delete','plan_revision':revision}
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.post(self.url,data,content_type='application/json').status_code,403)
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.post(self.url,{**data,'plan_revision':'stale'},content_type='application/json').status_code,400)
+        self.assertTrue(FeedReportPlan.objects.filter(pk=self.plan.pk,enabled=True).exists())
+        preview = ConnectorDraft.objects.create(user=self.user,kb=self.feed.kb,parent=self.job,
+                                                status='ready',spec=self.job.spec,preview={'valid':True})
+        result = self.client.post(self.url,data,content_type='application/json')
+        self.assertEqual(result.status_code,200,result.content)
+        self.assertFalse(result.json()['report']['has_report'])
+        self.assertFalse(FeedReportPlan.objects.filter(pk=self.plan.pk).exists())
+        settings = FeedReportPlan.objects.get(feed=self.feed)
+        self.assertFalse(settings.enabled)
+        self.assertEqual(settings.destination,self.ciphertext)
+        self.assertEqual(KnowledgeFeed.objects.filter(pk=self.feed.pk).values().get(),self.original_collection)
+        self.job.refresh_from_db()
+        self.assertEqual((self.job.status,self.job.spec),('enabled',{}))
+        preview.refresh_from_db()
+        self.assertEqual((preview.status,preview.spec),('answered',{}))
+        self.assertEqual(preview.parent_id,self.job.pk)
+        self.assertEqual(self.client.post(reverse('kb:report_test',args=[preview.pk]),
+                                          {'request_key':'old-preview'},content_type='application/json').status_code,400)
+        self.assertEqual(self.client.post(self.url,data,content_type='application/json').status_code,400)
+
     def test_paused_report_stays_paused_after_frequency_change(self):
         self.action('pause')
         response=self.action('update_schedule',schedule={'mode':'cron','cron':'15 */3 * * *','timezone':'Asia/Shanghai'})

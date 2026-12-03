@@ -25,6 +25,7 @@ class DescriptionTests(TransactionTestCase):
         self.upload_url = reverse("kb:manage_detail", args=[self.library.slug])
         self.kb_draft = reverse("kb:kb_description_draft", args=[self.library.slug])
         self.rename = reverse("kb:kb_rename", args=[self.library.slug])
+        self.enterContext(patch("kb.ingestion.start"))
         self.enterContext(patch("kb.pipeline.process_document_async"))
         self.enterContext(patch("kb.pipeline.run_indexing", return_value=1))
         self.enterContext(patch("kb.tracker.run_extraction_async"))
@@ -184,6 +185,62 @@ class DescriptionTests(TransactionTestCase):
             self.assertEqual(self.client.post(url, {"action": "generate"}).status_code, 404)
             self.assertEqual(self.client.post(self.kb_draft).status_code, 404)
             self.assertEqual(model.call_count, 2)
+
+    def test_batch_fills_missing_tracker_descriptions_and_resumes_without_overwriting(self):
+        KbTracker.objects.create(kb=self.library, enabled=True)
+        first, second = self.upload("泵站.txt"), self.upload("阀门.txt")
+        for doc in (first, second):
+            process_document(doc.pk)
+        sibling = first.kb
+        def add(name, **kwargs):
+            return Document.objects.create(kb=sibling, original_name=name, **kwargs)
+
+        saved = add("已有描述", status="completed", description="人工说明。", description_state=State.MANUAL)
+        pending = add("尚未入库", status="pending")
+        old = add("旧版本", status="superseded")
+        foreign = KnowledgeBase.objects.create(name="其他库", slug="outside-batch")
+        outside = Document.objects.create(kb=foreign, original_name="外部文档", status="completed")
+        url = reverse("kb:doc_descriptions_batch", args=[self.library.slug])
+        self.assertContains(self.client.get(self.upload_url), url)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        Document.objects.filter(pk=first.pk).update(description_state=State.FAILED)
+        with patch("kb.descriptions._invoke", return_value="设备记录。") as model:
+            self.assertRedirects(self.client.post(url), self.upload_url + "?view=documents#documents")
+            self.assertEqual(set(Document.objects.filter(description_requested_at__isnull=False).values_list("pk", flat=True)),
+                             {first.pk, second.pk})
+            self.client.post(url)
+            model.assert_not_called()
+            Document.objects.filter(pk=first.pk).update(description_state=State.RUNNING)
+            descriptions.recover_descriptions()
+            descriptions.drain_descriptions()
+            self.assertEqual(sum(call.args[0] == "文件" for call in model.call_args_list), 2)
+            self.client.post(url)
+            descriptions.drain_descriptions()
+            self.assertEqual(sum(call.args[0] == "文件" for call in model.call_args_list), 2)
+        for doc in (first, second):
+            doc.refresh_from_db()
+            self.assertEqual((doc.description, doc.description_state, doc.description_requested_at),
+                             ("设备记录。", State.DONE, None))
+        for doc in (saved, pending, old, outside):
+            expected = doc.description
+            doc.refresh_from_db()
+            self.assertEqual(doc.description, expected)
+        self.client.force_login(get_user_model().objects.create_user("other-reader"))
+        self.assertEqual(self.client.post(url).status_code, 404)
+
+    def test_manual_edit_wins_during_batch_generation(self):
+        doc = self.upload()
+        Document.objects.filter(pk=doc.pk).update(status="completed")
+        self.client.post(reverse("kb:doc_descriptions_batch", args=[self.library.slug]))
+        def edit(kind, evidence):
+            self.client.post(reverse("kb:doc_desc_update", args=[self.library.slug, doc.pk]),
+                             {"description": "编辑后的说明。"})
+            return "自动说明。"
+        with patch("kb.descriptions._invoke", side_effect=edit):
+            descriptions.drain_descriptions()
+        doc.refresh_from_db()
+        self.assertEqual((doc.description, doc.description_state, doc.description_requested_at),
+                         ("编辑后的说明。", State.MANUAL, None))
 
     def test_vector_sheet_legacy_manual_and_gallery_policies(self):
         doc = self.upload("附件.txt")

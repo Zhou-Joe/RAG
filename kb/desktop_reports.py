@@ -47,7 +47,7 @@ def visible(notice, user):
     if not access.can_edit_feed(user, source):
         return False
     if plan.tracker_id:
-        return plan.tracker.enabled and scope_accessible(source, notice.delivery.tracker_scope, public_viewer=user, download=True)
+        return plan.source_enabled and scope_accessible(source, notice.delivery.tracker_scope, public_viewer=user, download=True)
     fields = report_visible_fields(source)
     return fields is None or (notice.field_scope is not None and set(notice.field_scope) <= fields)
 

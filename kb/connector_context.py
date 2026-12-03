@@ -39,7 +39,7 @@ def normalize_arguments(arguments):
     """兼容本地模型将对象参数二次JSON编码的常见格式，不执行任何代码。"""
     if not isinstance(arguments,dict):return arguments
     result=dict(arguments)
-    for key in ('spec','report','digest','query','json_body','form_body','authentication','fields','computed','record'):
+    for key in ('spec','report','digest','query','json_body','form_body','authentication','fields','computed','record','window'):
         value=result.get(key)
         if isinstance(value,str) and (value.lstrip().startswith('{') or key=='json_body' and value.lstrip().startswith('[')):
             try:parsed=json.loads(value)
@@ -65,6 +65,22 @@ class WorkingMemory:
 
     def observe(self,name,args,result):
         if not isinstance(result,dict):return
+        # Catalogue pages, document passages and report samples do not have a
+        # browser revision. Count new evidence once, without retaining raw text.
+        report_evidence = None
+        if name == 'list_delivery_documents' and result.get('documents'):
+            report_evidence = result['documents']
+        elif name == 'read_delivery_document' and result.get('text'):
+            report_evidence = [args.get('document_id'), result['text']]
+        elif name == 'inspect_report_data' and 'dataset' in result:
+            report_evidence = [result['dataset'], result.get('fields'), result.get('sample')]
+        elif name == 'preview_report_calculation' and result.get('examples'):
+            report_evidence = result['examples']
+        if report_evidence is not None and not result.get('error'):
+            key = name + ':' + fingerprint(report_evidence)
+            if key not in self.seen:
+                self.seen.add(key)
+                self.advanced = True
         if result.get('url') and result.get('revision'):
             page={key:result.get(key) for key in ('url','title','revision','root_selector')}
             page['structures']=result.get('structures',[])[:8]

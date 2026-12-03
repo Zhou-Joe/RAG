@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import uuid
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Case, F, IntegerField, Q, Value, When
+from django.db.models.functions import Coalesce
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -16,7 +18,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from . import access, collector_api, feed_reports, report_controls
 from .connector_views import _json, _response_language
-from .models import FeedReportPlan, KbTracker, KnowledgeFeed
+from .models import Document, FeedReportPlan, KbTracker, KnowledgeBase, KnowledgeFeed
 from .report_sources import TrackerReportSource, scope_accessible
 
 
@@ -24,7 +26,7 @@ def _tracker(user, slug, *, lock=False):
     trackers = KbTracker.objects.select_related("kb")
     if lock:
         trackers = trackers.select_for_update()
-    tracker = get_object_or_404(trackers, kb__slug=slug, enabled=True)
+    tracker = get_object_or_404(trackers, kb__slug=slug)
     if not access.can_manage_kb(user, tracker.kb):
         raise Http404()
     return tracker
@@ -44,6 +46,13 @@ def digest_start(request):
     sources = [{"name": name, "kb": slug, "kind": "追踪表",
                 "url": reverse("kb:tracker_delivery", args=[slug], query={"edit": "digest"})}
                for name, slug in trackers.values_list("name", "slug")]
+    from .report_documents import text_documents
+    doc_roots = (text_documents(Document.objects.filter(access.visible_q(request.user, "kb__")))
+                 .order_by().annotate(root=Coalesce("kb__parent_id", "kb_id")).values("root"))
+    document_libraries = managed.filter(pk__in=doc_roots).exclude(tracker__enabled=True)
+    sources.extend({"name": name, "kb": slug, "kind": "知识库文档",
+                    "url": reverse("kb:tracker_delivery", args=[slug], query={"new": "1", "edit": "digest"})}
+                   for name, slug in document_libraries.order_by("name", "pk").values_list("name", "slug"))
     sources.extend({"name": name, "library": library, "kb": slug, "kind": "自动任务",
                     "url": reverse("kb:connector_builder", query={"feed": pk, "edit": "digest"})}
                    for pk, name, library, slug in feeds.values_list("pk", "name", "kb__name", "kb__slug"))
@@ -57,9 +66,10 @@ def digest_start(request):
 
 def _overview(source, state):
     plan = source.plan
-    draft = plan.tracker_drafts.filter(user_id=plan.created_by_id, status="ready", spec__kind="report",
-                                      preview__valid=True).order_by("-created_at", "-pk").values(
-        "spec", scope=F("preview__tracker_scope")).first()
+    latest = plan.tracker_drafts.filter(user_id=plan.created_by_id).order_by("-created_at", "-pk").values(
+        "status", "spec", valid=F("preview__valid"), scope=F("preview__tracker_scope")).first()
+    draft = latest if (latest and latest["status"] == "ready" and latest["valid"]
+                       and latest["spec"].get("kind") == "report") else None
     approved = state["has_report"]
     spec = plan.spec if approved else (draft["spec"] if draft else {})
     phase = "approved" if approved else "preview" if draft else "draft"
@@ -69,7 +79,7 @@ def _overview(source, state):
     destination = report_controls.selection(plan) if approved else (shown.get("delivery") or {})
     return {
         "phase": phase, "pending_changes": bool(approved and draft), "restricted": bool(spec and not shown),
-        "conditional": bool(spec.get("trigger")),
+        "conditional": bool(spec.get("trigger")), "uses_documents": bool(spec.get("documents")),
         "title": shown.get("title", ""), "schedule": state["schedule"] if approved else shown.get("schedule", {}),
         "range": shown.get("range", {}), "fields": feed_reports.output_headers(shown),
         "digest_enabled": bool(shown.get("digest", {}).get("enabled")),
@@ -103,7 +113,7 @@ def _run_page(source, before=None):
             "scheduled_for": row["scheduled_for"].isoformat() if row["scheduled_for"] else None,
             "origin": "scheduled" if row["scheduled_for"] else "test" if row["request_key"].startswith("test:") else "manual",
             "status": row["status"], "error": row["error"] if visible else "",
-            "inbox_url": reverse("kb:desktop_report", args=[row["inbox_id"]]) if visible and row["inbox_id"] and
+            "inbox_url": reverse("kb:desktop_report", args=[row["inbox_id"]]) if (source.tracker.enabled or "documents" in scope) and visible and row["inbox_id"] and
                 row["expires_at"] and row["expires_at"] > timezone.now() else "",
             "reason": row["decision_reason"] if visible and isinstance(row["decision_reason"], str) else "",
             "restricted": bool(scope and not visible),
@@ -119,7 +129,7 @@ def activity(request, slug, plan_id):
     plan = get_object_or_404(tracker.report_plans.select_related("tracker__kb", "created_by"),
                              pk=plan_id, created_by=request.user)
     source = TrackerReportSource(plan)
-    result = {"ok": True, "runs": _run_page(source, request.GET.get("before"))}
+    result = {"ok": True, "tracker_enabled": tracker.enabled, "plan_editable": plan.source_enabled, "runs": _run_page(source, request.GET.get("before"))}
     if not request.GET.get("before"):
         state = report_controls.state(source, request.user)
         result.update(report=state, overview=_overview(source, state))
@@ -129,8 +139,11 @@ def activity(request, slug, plan_id):
 @login_required
 @require_GET
 def page(request, slug):
-    tracker = _tracker(request.user, slug)
-    plans = tracker.report_plans.filter(created_by=request.user).annotate(priority=Case(
+    kb = get_object_or_404(KnowledgeBase.objects.select_related("tracker"), slug=slug)
+    if not access.can_manage_kb(request.user, kb):
+        raise Http404()
+    tracker = getattr(kb, "tracker", None)
+    plans = FeedReportPlan.objects.filter(tracker__kb=kb, created_by=request.user).annotate(priority=Case(
         When(enabled=True, then=Value(0)), When(spec__kind="report", then=Value(1)),
         default=Value(2), output_field=IntegerField())).order_by("priority", "-updated_at", "pk")
     selected = request.GET.get("plan")
@@ -142,11 +155,13 @@ def page(request, slug):
         current = get_object_or_404(plans, pk=plan_id)
     else:
         current = None if request.GET.get("new") == "1" else plans.first()
-    latest = current.tracker_drafts.only("pk").order_by("-created_at", "-pk").first() if current else None
+    readonly = bool(current and not current.source_enabled)
+    documents_first = not (tracker and tracker.enabled)
+    latest = current.tracker_drafts.only("pk").order_by("-created_at", "-pk").first() if current and not readonly else None
     source = TrackerReportSource(current) if current else None
     state = report_controls.state(source, request.user) if current else {}
     response = render(request, "kb/connector.html", {
-        "editing_tracker": tracker, "tracker_plans": plans, "tracker_plan": current, "can_choose_digest": True,
+        "delivery_kb": kb, "delivery_readonly": readonly, "documents_first": documents_first, "tracker_plans": plans, "tracker_plan": current, "can_choose_digest": True,
         "tracker_plan_id": current.pk if current else uuid.uuid4(),
         "tracker_thread": latest,
         "tracker_state": state, "tracker_overview": _overview(source, state) if current else {},
@@ -156,20 +171,39 @@ def page(request, slug):
     return response
 
 
+@login_required
+@require_POST
+def delete(request, slug, plan_id):
+    result = _change(request, slug, plan_id, {"action":"delete"})
+    messages.success(request, result["message"])
+    return redirect("kb:tracker_delivery", slug=slug)
+
+
 @transaction.atomic
 def _change(request, slug, plan_id, data):
-    tracker = _tracker(request.user, slug, lock=True)
+    kb = get_object_or_404(KnowledgeBase.objects.select_for_update(), slug=slug)
+    if not access.can_manage_kb(request.user, kb):
+        raise Http404()
     action = data.get("action", "start")
+    if action == "delete":
+        plan = get_object_or_404(FeedReportPlan.objects.select_for_update(), pk=plan_id,
+                                 tracker__kb=kb, created_by=request.user)
+        report_controls.delete_plan(plan)
+        return {"ok":True, "message":"投递计划已删除。"}
     if action not in ("settings", "start", "pause", "resume"):
         raise ValueError("不支持的投递操作。")
+    tracker, _ = KbTracker.objects.select_for_update().get_or_create(kb=kb)
     plan = FeedReportPlan.objects.select_for_update().filter(pk=plan_id).first()
     if plan is None:
-        if action not in ("settings", "start"):
+        if data.get("existing_plan") or action not in ("settings", "start"):
             raise Http404()
-        plan = FeedReportPlan.objects.create(pk=plan_id, tracker=tracker, created_by=request.user)
+        plan = FeedReportPlan.objects.create(pk=plan_id, tracker=tracker, created_by=request.user,
+                                             document_based=not tracker.enabled)
     elif plan.tracker_id != tracker.pk or plan.created_by_id != request.user.pk:
         raise Http404()
     source = TrackerReportSource(plan)
+    if not plan.source_enabled:
+        raise ValueError("追踪表已关闭，启用后才能修改投递计划。")
     if action in ("pause", "resume"):
         return report_controls.change(request.user, source, data)
     feed_reports.remember_request_site(request.user, source, request)

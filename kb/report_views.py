@@ -3,11 +3,12 @@ import json
 import secrets
 from django.contrib.auth.decorators import login_required
 from django.core import signing
+from django.db import transaction
 from django.http import Http404,HttpResponse,JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.http import require_GET,require_POST
-from .models import ConnectorDraft,FeedReportDelivery,KnowledgeFeed
+from .models import ConnectorDraft,FeedReportDelivery,FeedReportPlan,KnowledgeFeed
 from . import access
 from . import feed_reports as reports
 from .report_sources import plan_source, report_plan, scope_accessible
@@ -43,13 +44,16 @@ def configuration(request,feed_id):
 @require_POST
 def test_send(request,job_id):
     try:
-        job=get_object_or_404(ConnectorDraft,pk=job_id,user=request.user)
-        if job.status not in ('ready','enabled','revised') or job.spec.get('kind')!='report' or not job.preview.get('valid'):raise ValueError('请先生成并查看报告预览。')
-        feed=reports.source_feed(job);access.require_feed_builder(request.user,feed);reports.remember_request_site(request.user,feed,request);data=json.loads(request.body or '{}')
-        key=data.get('request_key')
-        if not isinstance(key,str) or not 8<=len(key)<=100:raise ValueError('请使用有效的发送请求编号。')
-        plan=report_plan(feed,create_for=request.user)
+        with transaction.atomic():
+            job=get_object_or_404(ConnectorDraft,pk=job_id,user=request.user)
+            if job.status not in ('ready','enabled','revised') or job.spec.get('kind')!='report' or not job.preview.get('valid'):raise ValueError('请先生成并查看报告预览。')
+            feed=reports.source_feed(job);access.require_feed_builder(request.user,feed);reports.remember_request_site(request.user,feed,request);data=json.loads(request.body or '{}')
+            key=data.get('request_key')
+            if not isinstance(key,str) or not 8<=len(key)<=100:raise ValueError('请使用有效的发送请求编号。')
+            plan=report_plan(feed,create_for=request.user)
         delivery=reports.send(plan,spec=job.spec,selection=reports.delivery_selection(job),request_key='test:'+str(job.pk)+':'+key)
+        if delivery is None:
+            return JsonResponse({'ok':False,'error':'投递计划已变更，请刷新后再操作。'},status=409)
         skipped = delivery.status == 'skipped'
         desktop_ready = hasattr(delivery, 'desktop_notice')
         selected = reports.select_destination(reports.destination(plan), reports.delivery_selection(job)).get('kind')
@@ -60,7 +64,9 @@ def test_send(request,job_id):
         return JsonResponse({'ok':delivery.status in ('accepted', 'skipped'),'status':delivery.status,'error':message if desktop_ready and delivery.error else delivery.error,
             'desktop_delivered':desktop_ready,'message':message},
             status=200 if delivery.status in ('accepted', 'skipped') else 400)
-    except (ValueError,TypeError,AttributeError,KnowledgeFeed.report_plan.RelatedObjectDoesNotExist) as exc:
+    except FeedReportPlan.DoesNotExist:
+        return JsonResponse({'ok':False,'error':'投递计划已变更，请刷新后再操作。'},status=409)
+    except (ValueError,TypeError,AttributeError) as exc:
         return JsonResponse({'ok':False,'error':str(exc)},status=400)
 
 @login_required
@@ -70,6 +76,8 @@ def preview_download(request,job_id):
     try:
         feed=reports.source_feed(job)
         if job.spec.get('kind')!='report':raise ValueError('此任务没有报告。')
+        if job.preview.get('tracker_scope') and not scope_accessible(feed, job.preview['tracker_scope']):
+            raise ValueError('原报告的数据可见范围已变更，请重新预览。')
         spec=reports.normalize(job.spec,feed,legacy=True);audit={};headers,rows=reports.table(feed,spec,as_of=reports.preview_time(spec),allow_empty=True,diagnostics=audit)
         if request.GET.get('format')=='html':
             from .report_presentation import render_html_report

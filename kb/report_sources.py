@@ -25,6 +25,8 @@ class TrackerReportSource:
     def tracker_rows(self):
         from .views import _scope_docs
         docs = _scope_docs(self.kb, self.plan.created_by)
+        if not self.tracker.enabled:
+            return self.tracker.rows.none()
         manual = (Q(document__in=docs, item__isnull=True) | visible_items(docs)
                   | Q(document__isnull=True, item__isnull=True))
         return self.tracker.rows.filter(Q(feed__kb=self.kb, document__isnull=True, item__isnull=True)
@@ -50,7 +52,7 @@ def report_plan(source, *, lock=False, create_for=None):
 
 def require_tracker_owner(user, plan: FeedReportPlan) -> None:
     if not (plan.tracker_id and plan.created_by_id == getattr(user, "pk", None)
-            and plan.tracker.enabled and access.can_manage_kb(user, plan.tracker.kb)):
+            and plan.source_enabled and access.can_manage_kb(user, plan.tracker.kb)):
         raise ValueError("当前账号无法管理此追踪表投递计划。")
 
 
@@ -61,6 +63,7 @@ class TrackerReportScope:
         self.source = source
         self.library_ids = {source.kb_id}
         self.item_ids = set()
+        self.document_ids = set()
 
     def record(self, row):
         if row.document_id:
@@ -69,6 +72,9 @@ class TrackerReportScope:
             self.item_ids.add(row.item_id)
 
     def snapshot(self, spec):
+        if 'documents' in spec:
+            return {"libraries": sorted(map(str, self.library_ids)), "fields": [],
+                    "documents": sorted(self.document_ids)}
         if self.item_ids:
             self.library_ids.update(Document.objects.filter(tracker_item_id__in=self.item_ids)
                                     .order_by().values_list("kb_id", flat=True).distinct())
@@ -96,11 +102,18 @@ def scope_accessible(source, scope, *, public_viewer=None, download=False) -> bo
     from django.core.exceptions import ValidationError
     try:
         libraries = KnowledgeBase.objects.filter(pk__in=library_ids)
+        if "documents" in scope:
+            from .report_documents import readable
+            ids = scope["documents"]
+            if not isinstance(ids, list) or readable(source).filter(pk__in=ids, kb__in=libraries).count() != len(ids):
+                return False
     except (ValidationError, TypeError, ValueError):
         return False
     if libraries.filter(access.visible_q(source.plan.created_by)).count() != len(library_ids):
         return False
     if download:
+        if not source.tracker.enabled and "documents" not in scope:
+            return False
         private = libraries.filter(Q(visibility="individual") | Q(parent__visibility="individual"))
         if private.exclude(access.kb_q(public_viewer)).exists():
             return False

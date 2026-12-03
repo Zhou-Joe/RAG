@@ -237,6 +237,7 @@ class Document(models.Model):
         "描述", blank=True, default="",
         help_text="可选；会展示给 AI 帮其判断该文档与问题的相关性")
     description_state = models.CharField(max_length=8, choices=DescriptionState, default=DescriptionState.WAITING, db_index=True)
+    description_requested_at = models.DateTimeField(null=True, blank=True)
     file = models.FileField("文件", upload_to="documents/")
     file_type = models.CharField("类型", max_length=10, default="pdf")
     md_content = models.TextField("OCR/提取的 Markdown", blank=True, default="")
@@ -489,7 +490,7 @@ class KbTracker(models.Model):
             transaction.on_commit(lambda: backfill_async(self, reports_only=True), robust=True)
         if not enabled:
             from django.utils import timezone
-            self.report_plans.filter(enabled=True).update(enabled=False, next_run_at=None, updated_at=timezone.now())
+            self.report_plans.filter(enabled=True, document_based=False).update(enabled=False, next_run_at=None, updated_at=timezone.now())
 
 
 class TrackerLayoutPreference(models.Model):
@@ -1259,6 +1260,13 @@ class ConnectorEvent(models.Model):
 
 
 class FeedReportPlan(models.Model):
+    # Document deliveries can use an inactive tracker as their KB association.
+    document_based = models.BooleanField(default=False, db_default=False)
+
+    @property
+    def source_enabled(self):
+        return self.document_based or self.tracker.enabled
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     feed = models.OneToOneField(KnowledgeFeed, null=True, blank=True, on_delete=models.CASCADE, related_name='report_plan')
     tracker = models.ForeignKey(KbTracker, null=True, blank=True, on_delete=models.CASCADE, related_name='report_plans')

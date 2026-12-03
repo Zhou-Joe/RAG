@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import unicodedata
@@ -805,6 +806,30 @@ def kb_description_draft(request, slug):
 
 @login_required
 @require_POST
+def doc_descriptions_batch(request, slug):
+    from django.urls import reverse
+    from . import access
+    from .descriptions import enqueue_missing_descriptions
+
+    kb = get_object_or_404(KnowledgeBase, slug=slug)
+    if not access.can_manage_kb(request.user, kb):
+        raise Http404("知识库不存在")
+    documents = (_scope_docs(kb, request.user)
+                 .filter(access.managed_q(request.user, "kb__"), kb__feed_record__isnull=True)
+                 .exclude(kb__slug__startswith="syncitem-"))
+    count = enqueue_missing_descriptions(documents)
+    if count:
+        if os.environ.get("FOS_INGESTION_WORKER", "1") == "1":
+            from .ingestion import start
+            transaction.on_commit(start, robust=True)
+        messages.success(request, f"已安排为 {count} 份文档生成描述。")
+    else:
+        messages.info(request, "没有需要新加入队列的文档。")
+    return redirect(reverse("kb:manage_detail", args=[kb.slug]) + "?view=documents#documents")
+
+
+@login_required
+@require_POST
 def doc_desc_update(request, slug, doc_id):
     """更新文档描述（AJAX；描述会展示给 AI 帮其判断文档相关性）。
 
@@ -825,7 +850,7 @@ def doc_desc_update(request, slug, doc_id):
     doc.description = (request.POST.get("description") or "").strip()[:200]
     from django.utils import timezone
     saved = Document.objects.filter(pk=doc.pk).update(description=doc.description,
-                        description_state=DescriptionState.MANUAL, updated_at=timezone.now())
+                        description_state=DescriptionState.MANUAL, description_requested_at=None, updated_at=timezone.now())
     if not saved:
         return JsonResponse({"ok": False, "message": "文档版本已更新，请刷新后重试。"}, status=409)
     return JsonResponse({"ok": True, "description": doc.description})

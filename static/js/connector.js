@@ -7,6 +7,16 @@
   // 内网/本机地址默认开放（规则在 collector_api），页面上不再有开关。static 代码不能当安全边界。
   const newTask = document.getElementById('connectorNew');
   const trackerPlan = page.dataset.trackerPlan;
+  const reviewPreview = document.getElementById('reviewDeliveryPreview');
+  reviewPreview?.addEventListener('click', () => {
+    const job = thread.at(-1);
+    if (job?.status !== 'ready') return;
+    const confirm = messages.querySelector('[data-cx-enable="' + job.id + '"]');
+    if (confirm) {
+      confirm.scrollIntoView({block:'center'});
+      confirm.focus({preventScroll:true});
+    }
+  });
   const editingTimestamp = new URLSearchParams(location.search).get('edit') === 'timestamp';
   const reportMode = document.getElementById('reportMode'), digestSourceLink = document.getElementById('digestSourceLink');
   const digestOption = reportMode.querySelector('[value="digest"]'), autoOption = reportMode.querySelector('[value="auto"]');
@@ -136,7 +146,7 @@
       const reportSchedule=job.spec.schedule||{mode:'after_collection'};
       card.append(el('p','cx-meta',(job.spec.trigger?'条件检查计划：':'发送计划：')+(reportSchedule.mode==='cron'?schedule(reportSchedule):reportSchedule.mode==='manual'?'仅按需发送':'每次采集成功后发送（原有设置）')));
       const scope=job.spec.range||{mode:'latest'},ranges={all:'全部已保存历史',latest:'最新一次',today:'当天',yesterday:'昨天',last_week:'上一个完整自然周',last_month:'上一个完整自然月'};
-      const windowText=scope.mode==='latest'&&trackerPlan?'最近一次登记':ranges[scope.mode]||(scope.mode==='days'?'最近'+scope.days+'天'+(scope.include_today===false?'（不含当天）':''):scope.start+' 至 '+scope.end);
+      const windowText=scope.mode==='latest'&&job.spec.documents?'按入库时间取最新匹配文档':scope.mode==='latest'&&trackerPlan?'最近一次登记':ranges[scope.mode]||(scope.mode==='days'?'最近'+scope.days+'天'+(scope.include_today===false?'（不含当天）':''):scope.start+' 至 '+scope.end);
       card.append(el('p','cx-meta','数据范围：'+windowText+(scope.field&&scope.field!=='_collected_at'?' · '+scope.field:'')+' · '+(job.spec.aggregates?.length?'汇总计算':'原始明细/所选字段')));
       const actions=el('div','cx-actions'),download=el('a','btn outline','下载 Excel 预览');download.href=job.report_download_url;download.setAttribute('download','');actions.append(download);
       if(job.status==='enabled'&&delivery&&!delivery.configured){const configure=el('button','btn primary','补充发送设置');configure.type='button';configure.dataset.cxContinue='report';actions.append(configure);}
@@ -255,7 +265,9 @@
     } else if (job.status === 'failed' || job.status === 'cancelled') {
       const error=el('div', 'cx-error', job.error || '任务已停止。可以继续对话重试。');error.dataset.nodeKey='error';bot.append(error);
     } else if (job.status==='enabled' || job.preview?.valid || job.first_run) {
-      bot.append(previewCard(job));
+      const card = previewCard(job);
+      if (job.spec?.kind === 'report' && index < thread.length - 1) card.querySelector('[data-cx-enable]')?.remove();
+      bot.append(card);
     } else {
       const text = (job.events || []).filter(ev => ev.kind === 'token').map(ev => ev.text).join('').trim();
       if (text) { const answer = el('div', 'cx-answer');answer.dataset.nodeKey='answer'; answer.innerHTML = md(text); bot.append(answer); }
@@ -301,7 +313,7 @@
     if(page.dataset.feedId&&named){const title=page.querySelector('.cx-heading h1');if(title){title.dataset.i18nIgnore='';title.textContent='EnGenie · '+named.kb_name;}}
     for(const detail of messages.querySelectorAll('details[data-detail-key]'))detailStates.set(detail.dataset.detailKey,detail.open);
     if (!thread.length) { messages.replaceChildren(welcome); welcome.querySelectorAll('.cx-prompt').forEach(b => { b.hidden = false; }); return; }
-    const nodes=thread.map((job,index)=>{const signature=JSON.stringify([job.status,job.event_cursor,job.first_run,job.error,job.metrics,job.report_delivery,job.kb_name,job.spec?.name,job.spec?.title,job.spec?.digest,job.preview?.source_feed,job.preview?.digest_preview,window.FOSI18n?.language,ingestMode(job),[...selectedFields(job)]]);const previous=[...messages.children].find(node=>node.dataset.jobId===job.id);if(previous?.dataset.signature===signature)return previous;const node=turn(job,index);node.dataset.signature=signature;return node;});
+    const nodes=thread.map((job,index)=>{const signature=JSON.stringify([index===thread.length-1,job.status,job.event_cursor,job.first_run,job.error,job.metrics,job.report_delivery,job.kb_name,job.spec?.name,job.spec?.title,job.spec?.digest,job.preview?.source_feed,job.preview?.digest_preview,window.FOSI18n?.language,ingestMode(job),[...selectedFields(job)]]);const previous=[...messages.children].find(node=>node.dataset.jobId===job.id);if(previous?.dataset.signature===signature)return previous;const node=turn(job,index);node.dataset.signature=signature;return node;});
     const old=[...messages.children];
     nodes.forEach((node,index)=>{const previous=old.find(item=>item.dataset.jobId===node.dataset.jobId);if(previous&&previous!==node)patchNode(previous,node);const current=previous||node;if(messages.children[index]!==current)messages.insertBefore(current,messages.children[index]||null);});
     for(const node of old)if(!thread.some(job=>job.id===node.dataset.jobId))node.remove();
@@ -318,6 +330,10 @@
     prompt.focus();
   });
   function syncComposer(job) {
+    if (reviewPreview) {
+      reviewPreview.hidden = !(job?.status === 'ready' && job.spec?.kind === 'report' && job.preview?.valid && job.spec.schedule);
+      reviewPreview.disabled = submitting || confirming;
+    }
     const running = job?.status === 'running';
     send.disabled=submitting||stopping||confirming||clearing;prompt.disabled=running||submitting||confirming||clearing;newTask.disabled=running||submitting||stopping||confirming||clearing;
     const feedId = page.dataset.feedId || thread.find(turn => turn.feed_id)?.feed_id;
@@ -376,6 +392,7 @@
       const last = thread.at(-1);
       if (last && !['answered','ready', 'needs_info', 'failed', 'cancelled','enabled'].includes(last.status)) throw new Error('当前任务尚未结束，请稍候或先停止。');
       const data = last ? { feedback: text } : { prompt: text };
+      if (trackerPlan && !last) data.existing_plan = Boolean(document.getElementById('trackerPlanSelect').value);
       if (!reportMode.hidden) data.digest_requested = digestOption.checked;
       if(last&&composer.questionAnswers?.job===last.id)data.question_answers=composer.questionAnswers.answers;
       const response = await request(last ? last.refine_url : page.dataset.createUrl, data);

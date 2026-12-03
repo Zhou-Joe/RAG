@@ -79,6 +79,16 @@ def enqueue_import(doc):
             description_state=State.QUEUED, updated_at=timezone.now())
 
 
+@retry_on_db_lock(base_delay=0.05)
+def enqueue_missing_descriptions(documents):
+    eligible = documents.filter(status=Document.Status.COMPLETED, description="").exclude(
+        description_requested_at__isnull=False, description_state__in=ACTIVE)
+    now = timezone.now()
+    return eligible.update(description_requested_at=now, description_state=Case(
+        When(description_state=State.RUNNING, then=Value(State.RUNNING)), default=Value(State.QUEUED)),
+        updated_at=now)
+
+
 def _library_sources(library, *, audience=None):
     docs = Document.objects.filter(status=Document.Status.COMPLETED)
     if not library.is_folder:
@@ -283,17 +293,25 @@ def generate(library, document=None, *, automatic=False):
 
 @retry_on_db_lock(base_delay=0.05)
 def _set_state(queryset, state):
-    return queryset.update(description_state=state, updated_at=timezone.now())
+    updates = {"description_requested_at": None} if queryset.model is Document and state not in ACTIVE else {}
+    return queryset.update(description_state=state, updated_at=timezone.now(), **updates)
+
+
+def _release_ineligible(running, doc, library):
+    if doc.description_requested_at or _file_needs_description(doc, library):
+        return False
+    # A batch request may arrive after the worker reads the document.
+    return _set_state(running.filter(description_requested_at__isnull=True), State.WAITING)
 
 
 @retry_on_db_lock(base_delay=0.05)
 @transaction.atomic
 def _save_generated(running, doc, library, result):
-    if doc and not _file_needs_description(doc, library):
-        _set_state(running, State.WAITING)
+    if doc and _release_ineligible(running, doc, library):
         return
     ready = running.filter(status=Document.Status.COMPLETED) if doc else running
-    if not ready.update(description=result, description_state=State.DONE, updated_at=timezone.now()) and doc:
+    updates = {"description_requested_at": None} if doc else {}
+    if not ready.update(description=result, description_state=State.DONE, updated_at=timezone.now(), **updates) and doc:
         _set_state(running, State.WAITING)
 
 
@@ -307,8 +325,7 @@ def _generate_queued(model, pk):
         if model is Document:
             doc = running.select_related("kb__parent").defer("md_content", "html_content").get()
             library = doc.kb.parent if doc.kb.parent_id else doc.kb
-            if not _file_needs_description(doc, library):
-                _set_state(running, State.WAITING)
+            if _release_ineligible(running, doc, library):
                 return
             route_user = doc.uploaded_by_id
         else:

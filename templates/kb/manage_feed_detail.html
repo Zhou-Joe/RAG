@@ -16,7 +16,7 @@
     <a class="btn outline" href="{% url 'kb:graph' %}?focus={{ kb.slug|urlencode }}">查看库间关联</a>
     {% if can_manage_contributors and kb.contributors.exists %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
     {% if can_manage %}<a class="btn outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">管理采集任务</a><button type="button" class="btn outline" id="feedKbEdit">编辑知识库</button>{% endif %}
-    {% if can_manage and tracker_enabled %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
+    {% if can_manage %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
     {% if tracker_enabled or can_manage %}<a class="btn outline" href="{% url 'kb:tracker' kb.slug %}">{% if is_document_feed and can_manage %}配置 AI 提炼字段{% else %}追踪表{% endif %}</a>{% endif %}
   </div>
 </header>

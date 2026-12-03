@@ -359,6 +359,11 @@ def validate_report_calculation(computed, feed, *, selected=None):
 
 def validate_report_visibility(feed, spec):
     selected = report_visible_fields(feed)
+    if 'documents' in spec:
+        from .report_documents import definition
+        if not isinstance(feed, TrackerReportSource):
+            raise ValueError('请选择知识库文档投递计划。')
+        selected = set(definition(spec['documents'])['fields'])
     if selected is None:
         return
     allowed = selected | {'_record', '_source_id', '_collected_at', '_record_time'}
@@ -460,6 +465,16 @@ def normalize(spec,feed,*,legacy=False):
     columns=spec.get('columns')
     fields = (report_visible_fields(feed) | {'_collected_at', '_record_time', '_source_id', '_record'}
               if isinstance(feed, TrackerReportSource) else set(available(feed)['fields']))
+    documents = None
+    if 'documents' in spec:
+        from . import report_documents
+        if not isinstance(feed, TrackerReportSource):
+            raise ValueError('文档来源只适用于知识库投递。')
+        documents = report_documents.definition(spec['documents'])
+        fields = set(documents['fields']) | report_documents.META_FIELDS
+        spec = {**spec, 'range': report_documents.period(spec.get('range'))}
+    elif isinstance(feed, TrackerReportSource) and not feed.tracker.enabled:
+        raise ValueError('当前追踪表已关闭，请在报告中提供 documents 提取规则。')
     if not isinstance(columns,list) or not 1<=len(columns)<=30:raise ValueError('请选择1至30个报告字段。')
     clean=[];labels=set()
     for column in columns:
@@ -467,7 +482,7 @@ def normalize(spec,feed,*,legacy=False):
         label=column.get('label','').strip()
         if not label or len(label)>80 or label in labels:raise ValueError('报告列名需有效且不重复。')
         labels.add(label)
-        if 'computed' in column:clean.append({'label':label,'computed':validate_report_calculation(column['computed'],feed)})
+        if 'computed' in column:clean.append({'label':label,'computed':validate_report_calculation(column['computed'],feed,selected=fields if documents else None)})
         else:
             field=column.get('field')
             if field not in fields:raise ValueError('报告引用了未知字段：'+str(field))
@@ -476,7 +491,7 @@ def normalize(spec,feed,*,legacy=False):
     if not isinstance(scope,dict) or scope.get('mode') not in ('latest','today','yesterday','days','dates','last_week','last_month','all'):
         raise ValueError('请确认报告数据范围：全部历史、指定日期、最近若干天、上周、上月或最新一次。')
     default_time = '_collected_at'
-    if not legacy and not scope.get('field'):
+    if not legacy and not documents and not scope.get('field'):
         from .feed_timestamps import mapped_time
         if isinstance(feed, TrackerReportSource):
             has_time = feed.tracker_rows.filter(mapped_time(report_visible_fields(feed))).exists()
@@ -509,6 +524,8 @@ def normalize(spec,feed,*,legacy=False):
     if len({a['label'] for a in aggregates})!=len(aggregates) or group and not aggregates:raise ValueError('分组需设置汇总计算，汇总列名不能重复。')
     schedule=report_schedule(spec.get('schedule',{'mode':'after_collection'} if legacy else None),feed)
     result={'kind':'report','title':title,'columns':clean,'range':scope,'filters':filters,'group_by':group,'aggregates':aggregates,'schedule':schedule}
+    if documents:
+        result['documents'] = documents
     if 'teams_card' in spec:
         result['teams_card']=normalize_teams_card(spec['teams_card'],output_headers(result))
     if 'digest' in spec:
@@ -548,15 +565,10 @@ def date_window(scope,at,zone):
     return end-timedelta(days=scope.get('days',1)-1),end
 
 
-def table(feed,spec,*,run=None,as_of=None,allow_empty=False,diagnostics=None,tracker_scope=None):
-    import math
-    from datetime import datetime,date,time
-    from .connector_calculations import evaluate_computed,calculation_inputs,_number
-    validate_report_visibility(feed, spec)
+def _tracker_report_records(feed, scope, zone, window, run):
+    from datetime import datetime, time
     selected = report_visible_fields(feed)
     qs=feed.tracker_rows.filter(status='done').select_related('document','item').order_by('updated_at','pk')
-    scope=spec['range'];zone=ZoneInfo(spec.get('schedule',{}).get('timezone') or feed.timezone)
-    window=date_window(scope,as_of or timezone.now(),zone)
     if scope['mode']=='latest' and isinstance(feed, TrackerReportSource):
         qs=latest_tracker_rows(qs)
     elif scope['mode']=='latest' and feed.write_mode=='append':
@@ -569,7 +581,6 @@ def table(feed,spec,*,run=None,as_of=None,allow_empty=False,diagnostics=None,tra
         first, last = datetime.combine(start, time.min, zone), datetime.combine(end + timedelta(days=1), time.min, zone)
         qs = (qs.filter(time_range(mapped_time(selected), first=first, last=last)) if scope['field'] == '_record_time'
               else qs.filter(updated_at__gte=first, updated_at__lt=last))
-    result=[];buckets={};matched=0
     for row in qs.iterator(chunk_size=500):
         values = project_report_values(row.values, selected)
         record_name = row.record_name if selected is None else next((str(value) for value in values.values() if value not in (None, '', [], {})), 'Record ' + str(row.pk))
@@ -578,6 +589,23 @@ def table(feed,spec,*,run=None,as_of=None,allow_empty=False,diagnostics=None,tra
         record={**values,'_record':record_name,'_source_id':row.external_id or (str(row.pk) if isinstance(feed, TrackerReportSource) else ''),'_collected_at':timezone.localtime(row.updated_at,zone).isoformat()}
         uses_mapping = row.event_time_text is not None and (selected is None or row.event_time_rule.get('field') in selected)
         record['_record_time'] = row.event_time_text if uses_mapping else record['_collected_at']
+        yield record, row
+
+
+def table(feed,spec,*,run=None,as_of=None,allow_empty=False,diagnostics=None,tracker_scope=None,on_progress=None):
+    import math
+    from datetime import datetime,date
+    from .connector_calculations import evaluate_computed,calculation_inputs,_number
+    validate_report_visibility(feed, spec)
+    scope=spec['range'];zone=ZoneInfo(spec.get('schedule',{}).get('timezone') or feed.timezone)
+    window=date_window(scope,as_of or timezone.now(),zone)
+    if 'documents' in spec:
+        from .report_documents import records
+        inputs = ((record, None) for record in records(feed, spec, as_of, zone, tracker_scope, on_progress))
+    else:
+        inputs = _tracker_report_records(feed, scope, zone, window, run)
+    result=[];buckets={};matched=0
+    for record, row in inputs:
         if window and scope['field'] not in ('_collected_at', '_record_time'):
             value=record.get(scope['field'])
             if value in (None,''):continue
@@ -602,7 +630,7 @@ def table(feed,spec,*,run=None,as_of=None,allow_empty=False,diagnostics=None,tra
                 value=output[column['label']];state['missing' if value is None else 'converted']+=1
                 if len(state['examples'])<5:state['examples'].append({'input':calculation_inputs(record,column['computed']),'output':value})
         matched+=1
-        if tracker_scope is not None:
+        if tracker_scope is not None and row is not None:
             tracker_scope.record(row)
         if spec['aggregates']:
             keys=tuple(str(output.get(key,'')) for key in spec['group_by'])
@@ -793,6 +821,7 @@ def approve(job,user):
         if 'html_attachment_mapping' in missing:raise ValueError(html_attachment_hint())
         if missing:raise ValueError('请先补充发送设置：'+'、'.join({'workflow_url':'工作流链接','kind':'邮件或Teams','public_base':'本站公开地址','recipient':'收件邮箱'}[key] for key in missing))
         plan.spec=normalize(current.spec,feed)
+        plan.document_based = 'documents' in plan.spec
         plan.trigger_state={}
         if selection:plan.spec['delivery']=selection
         schedule=plan.spec['schedule']
@@ -807,7 +836,9 @@ def approve(job,user):
 
 def download_link(delivery,base):
     token=signing.dumps({'id':str(delivery.pk),'nonce':secrets.token_hex(16)},salt='feed-report')
-    delivery.token_digest=hashlib.sha256(token.encode()).hexdigest();delivery.save(update_fields=['token_digest'])
+    delivery.token_digest=hashlib.sha256(token.encode()).hexdigest()
+    if not FeedReportDelivery.objects.filter(pk=delivery.pk).update(token_digest=delivery.token_digest):
+        raise ValueError('投递计划已变更，请刷新后再操作。')
     path=reverse('kb:report_public_download',args=[token]);parsed=urlsplit(base);prefix=parsed.path.rstrip('/')
     if prefix and path.startswith(prefix+'/'):return parsed.scheme+'://'+parsed.netloc+path
     return base.rstrip('/')+path
@@ -882,29 +913,58 @@ def post_workflow(config,body):
     return reply['status']
 
 def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,selection=None):
-    source=plan_source(plan)
-    try:require_feed(plan.created_by,source)
-    except ValueError as exc:
-        if delivery is None:raise
-        FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(status='failed', error=str(exc))
-        delivery.refresh_from_db(fields=['status', 'error'])
-        return delivery
-    if run is not None and (not plan.enabled or run.status!='completed' or run.feed_id!=plan.feed_id):return None
     scheduled=delivery is not None
-    if delivery is None:
-        key=request_key or ('run:'+str(run.pk) if run else 'test:'+secrets.token_hex(16))
-        delivery,created=FeedReportDelivery.objects.get_or_create(plan=plan,request_key=key,defaults={'run':run})
-        if not created:return delivery
-    if not FeedReportDelivery.objects.filter(pk=delivery.pk,status='pending').update(status='preparing',processing_started_at=timezone.now()):return FeedReportDelivery.objects.get(pk=delivery.pk)
+    with transaction.atomic():
+        # A queued run or test request can outlive the plan selected by the caller.
+        if not FeedReportPlan.objects.select_for_update().filter(pk=plan.pk).exists():
+            return None
+        source=plan_source(plan)
+        try:require_feed(plan.created_by,source)
+        except ValueError as exc:
+            if delivery is None:raise
+            FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(status='failed', error=str(exc))
+            return FeedReportDelivery.objects.filter(pk=delivery.pk).first()
+        if run is not None and (not plan.enabled or run.status!='completed' or run.feed_id!=plan.feed_id):return None
+        if delivery is None:
+            key=request_key or ('run:'+str(run.pk) if run else 'test:'+secrets.token_hex(16))
+            delivery,created=FeedReportDelivery.objects.get_or_create(plan=plan,request_key=key,defaults={'run':run})
+            if not created:return delivery
+        if not FeedReportDelivery.objects.filter(pk=delivery.pk,status='pending').update(status='preparing',processing_started_at=timezone.now()):
+            return FeedReportDelivery.objects.filter(pk=delivery.pk).first()
+    entry = FeedReportDelivery.objects.filter(pk=delivery.pk)
     delivery.status='preparing';trigger=None;desktop_delivered=False
     try:
         spec=normalize(spec or plan.spec,source,legacy=plan.schedule_mode=='after_collection')
         if as_of is None and run is None and not scheduled:as_of=preview_time(spec)
         trigger=spec.get('trigger')
         scope = TrackerReportScope(source) if plan.tracker_id else None
-        audit={};headers,rows=table(source,spec,run=run,as_of=as_of,allow_empty=bool(trigger),diagnostics=audit,tracker_scope=scope)
+        # Document extraction can span many model calls. Keep an active send
+        # distinguishable from a dead scheduler while it processes the window.
+        last_progress = timezone.now()
+        def heartbeat():
+            nonlocal last_progress
+            now = timezone.now()
+            if now - last_progress < timedelta(seconds=60):
+                return
+            active = FeedReportDelivery.objects.filter(pk=delivery.pk, status='preparing')
+            if scheduled:
+                active = active.filter(plan__enabled=True, plan__updated_at=plan.updated_at)
+            if not active.update(processing_started_at=now):
+                raise ValueError('投递计划已变更或停止。')
+            current = FeedReportPlan.objects.select_related('tracker__kb', 'created_by').get(pk=plan.pk)
+            require_feed(current.created_by, plan_source(current))
+            last_progress = now
+        audit={}
+        headers,rows=table(source,spec,run=run,as_of=as_of,allow_empty=bool(trigger) or 'documents' in spec,
+                           diagnostics=audit,tracker_scope=scope,on_progress=heartbeat)
         if scope:
             delivery.tracker_scope = scope.snapshot(spec)
+        if 'documents' in spec and not rows and not trigger:
+            delivery.status = 'skipped'
+            delivery.error = '本期没有符合条件的文档记录。'
+            saved = entry.filter(status='preparing').update(
+                status=delivery.status,error=delivery.error,tracker_scope=delivery.tracker_scope)
+            return delivery if saved else entry.first()
         evaluation, judged_digest = report_evaluation(spec, headers, rows, as_of, audit, plan.created_by_id)
         if trigger:
             from .report_conditions import claim_trigger
@@ -913,7 +973,9 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
             reason=claim_trigger(plan,delivery,trigger,evaluation,as_of or timezone.now()) if scheduled else '' if evaluation['matched'] else 'condition_not_met'
             if reason:
                 delivery.status='skipped';delivery.error=reason
-                delivery.save(update_fields=['status','error','digest','tracker_scope']);return delivery
+                saved = entry.filter(status='preparing').update(
+                    status=delivery.status,error=reason,digest=delivery.digest,tracker_scope=delivery.tracker_scope)
+                return delivery if saved else entry.first()
         digest={}
         if spec.get('digest',{}).get('enabled'):
             from .report_digest import generate_digest
@@ -938,7 +1000,14 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
         delivery.html_content=report_html.encode('utf-8') if report_html else b''
         delivery.content=(workbook(spec['title'],headers,rows,audit,digest=digest) if digest
                           else workbook(spec['title'],headers,rows,audit));delivery.filename='EnGenie-report.xlsx'
-        delivery.expires_at=timezone.now()+timedelta(days=7);delivery.save(update_fields=['content','html_content','digest','filename','expires_at','tracker_scope'])
+        delivery.expires_at=timezone.now()+timedelta(days=7)
+        if not entry.filter(status='preparing').update(
+                content=delivery.content,html_content=delivery.html_content,digest=delivery.digest,
+                filename=delivery.filename,expires_at=delivery.expires_at,tracker_scope=delivery.tracker_scope):
+            if scheduled and trigger:
+                from .report_conditions import release_trigger
+                release_trigger(plan,delivery)
+            return entry.first()
         chosen = selection or spec.get('delivery')
         external = (chosen or select_destination(destination(plan))).get('kind') != 'desktop'
         from .desktop_reports import publish
@@ -987,8 +1056,8 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
     fields = ['status', 'error']
     if plan.tracker_id and delivery.tracker_scope:
         fields.extend(['tracker_scope', 'digest'])
-    delivery.save(update_fields=fields)
-    return delivery
+    updated = entry.update(**{field:getattr(delivery,field) for field in fields})
+    return delivery if updated else None
 
 def after_run(run):
     plan=FeedReportPlan.objects.filter(feed=run.feed,enabled=True,schedule_mode='after_collection').first()
@@ -1014,12 +1083,13 @@ def run_due(now=None):
         changed = (plan.updated_at != delivery.plan_revision if delivery.plan_revision is not None
                    else plan.updated_at > delivery.created_at)
         if changed or not plan.enabled or plan.schedule_mode != 'cron':
-            if FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(
-                    status='failed', error='报告配置已变更或停用，本次发送已取消。'):
-                delivery.refresh_from_db(fields=['status', 'error'])
+            delivery.status, delivery.error = 'failed', '报告配置已变更或停用，本次发送已取消。'
+            if FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(status=delivery.status,error=delivery.error):
                 results.append(delivery)
             continue
-        results.append(send(plan, delivery=delivery, as_of=delivery.scheduled_for))
+        result = send(plan, delivery=delivery, as_of=delivery.scheduled_for)
+        if result is not None:
+            results.append(result)
     outstanding = FeedReportDelivery.objects.filter(plan_id=OuterRef('pk'), status='pending', scheduled_for__isnull=False)
     ids = list(FeedReportPlan.objects.filter(~Exists(outstanding), enabled=True, schedule_mode='cron', next_run_at__lte=now)
                .order_by('next_run_at', 'pk').values_list('pk', flat=True)[:100])
@@ -1039,9 +1109,12 @@ def run_due(now=None):
             delivery,created=FeedReportDelivery.objects.get_or_create(plan=plan,request_key='schedule:'+due.isoformat(),defaults={'scheduled_for':due, 'plan_revision':plan.updated_at})
         if not created:continue
         if error:
-            delivery.status='failed';delivery.error=error;delivery.save(update_fields=['status','error'])
+            delivery.status='failed';delivery.error=error
+            if not FeedReportDelivery.objects.filter(pk=delivery.pk).update(status='failed',error=error):
+                continue
         else:delivery=send(plan,delivery=delivery,as_of=due)
-        results.append(delivery)
+        if delivery is not None:
+            results.append(delivery)
     return results
 
 

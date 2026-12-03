@@ -31,7 +31,7 @@
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
     <a class="btn outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>
     {% if kb.is_folder %}<a class="btn outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">自动更新数据源</a>{% endif %}
-    {% if can_manage %}<a class="btn outline" id="trackerDeliveryEntry" href="{% url 'kb:tracker_delivery' kb.slug %}"{% if not tracker.enabled %} hidden{% endif %}>投递计划</a>{% endif %}
+    {% if can_manage %}<a class="btn outline" id="trackerDeliveryEntry" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
     {% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">配置 AI 提炼字段</a>{% elif tracker.enabled or kb.table_query and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}
     {% if can_manage_contributors %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
     {% if can_manage %}<button type="button" id="descEditBtn" class="btn outline">编辑知识库</button>{% endif %}
@@ -146,12 +146,20 @@
 {% endif %}
 
 
-<div class="section-bar">
+<div class="section-bar" id="documents">
   <div><h2>文档列表</h2></div>
-  <span class="fos-segmented doc-view-toggle" role="group" aria-label="视图模式">
-    <button type="button" class="dvt-btn on" id="dvtList" aria-pressed="true" title="列表视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-list"></use></svg>列表</button>
-    <button type="button" class="dvt-btn" id="dvtGrid" aria-pressed="false" title="网格视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-grid"></use></svg>网格</button>
-  </span>
+  <div class="page-actions">
+    {% if can_manage %}
+    <form method="post" action="{% url 'kb:doc_descriptions_batch' kb.slug %}">
+      {% csrf_token %}
+      <button type="submit" class="btn sm outline"><svg class="kb-ui-icon" aria-hidden="true"><use href="#kb-i-sparkles"></use></svg>补全缺失描述</button>
+    </form>
+    {% endif %}
+    <span class="fos-segmented doc-view-toggle" role="group" aria-label="视图模式">
+      <button type="button" class="dvt-btn on" id="dvtList" aria-pressed="true" title="列表视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-list"></use></svg>列表</button>
+      <button type="button" class="dvt-btn" id="dvtGrid" aria-pressed="false" title="网格视图"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-grid"></use></svg>网格</button>
+    </span>
+  </div>
 </div>
 <div class="doc-list" id="docList" {% if kb.purpose == "gallery" %}data-gallery="true"{% endif %}>
   {% include "kb/_document_rows.html" %}
@@ -237,7 +245,6 @@
       document.dispatchEvent(new CustomEvent('fos:activefieldschange'));
       if (typeof data.tracker_enabled === 'boolean') {
         const enabled = data.tracker_enabled;
-        document.getElementById('trackerDeliveryEntry').hidden = !enabled;
         form.elements.tracker_enabled.defaultChecked = enabled;
         form.elements.tracker_enabled.checked = enabled;
         if (typeof data.record_options_html === 'string') setRecordUploadOptions(data.record_options_html);

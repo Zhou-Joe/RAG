@@ -244,6 +244,11 @@ def _html_table_to_text(table_html: str) -> str:
     return '\n'.join(' | '.join(c['text'] for c in cells if c['text']) for cells in rows)
 
 
+def render_ocr_tables(md: str) -> str:
+    """Render the visible cells in each OCR table as text, keeping row boundaries."""
+    return _TABLE_RE.sub(lambda match: _html_table_to_text(match.group(0)), md)
+
+
 def _md_for_embedding(md: str) -> str:
     """生成「用于嵌入」的纯文本版 markdown（不改原始 md_content）。
 
@@ -254,7 +259,7 @@ def _md_for_embedding(md: str) -> str:
     if not md:
         return ""
     # 1. 表格 → 结构化文本
-    out = _TABLE_RE.sub(lambda m: _html_table_to_text(m.group(0)), md)
+    out = render_ocr_tables(md)
     # 2. <details> 只留内部正文
     out = _DETAILS_RE.sub(lambda m: html.unescape(m.group(1).strip()), out)
     # 3. 去图片标签（HTML <img> 与 markdown ![](...)）

@@ -99,7 +99,9 @@
    if(report.enabled)actions.append(button('暂停报告发送','pause'));
    else if(report.schedule?.mode!=='manual')actions.append(button('启用报告发送','resume'));
    actions.append(button(report.trigger?'调整检查频率':'调整发送频率','edit'));
-   actions.append(button(report.digest?.enabled?'编辑 EnGenie Digest':'添加 EnGenie Digest','digest'));section.append(actions);
+   actions.append(button(report.digest?.enabled?'编辑 EnGenie Digest':'添加 EnGenie Digest','digest'));
+   const remove=button(t('删除计划'),'delete');remove.className='btn sm danger';actions.append(remove);
+   section.append(actions);
   }else section.append(el('p','仅创建者可编辑','feed-meta'));
   return section;
  }
@@ -167,8 +169,16 @@
    const feed=options.getFeed(button.dataset.feedId);if(!feed||pending.has(feed.id))return;
    if(!feed.can_edit||!feed.report?.can_edit){options.message.textContent='仅此自动任务的创建者可编辑配置。';return;}
    if(['edit','digest'].includes(button.dataset.reportAction)){edit(feed,button.dataset.reportAction==='digest');return;}
+   const action=button.dataset.reportAction;
+   const data={};
+   if(action==='delete'){
+    data.plan_revision=feed.report.plan_revision;
+    const accepted=await global.fosConfirm({title:t('删除投递计划'),confirmText:t('删除计划'),danger:true,
+      message:[feed.report.title,t('运行历史和桌面报告将永久删除，报告下载链接也会失效。')].filter(Boolean).join('\n\n')});
+    if(!accepted)return;
+   }
    button.disabled=true;
-   try{await post(feed,button.dataset.reportAction);await options.refresh();}
+   try{await post(feed,action,data);await options.refresh();}
    catch(exc){options.message.textContent=exc.message;}finally{button.disabled=false;}
   });
   form.addEventListener('submit',async event=>{

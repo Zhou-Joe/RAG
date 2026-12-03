@@ -1,12 +1,13 @@
 """Creator-only web controls for report schedules; collection settings are untouched."""
 from django.db import transaction
+from django.db.models import Case, Value, When
 from django.urls import reverse
 from django.utils import timezone
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from . import access,feed_reports as reports
 from .feed_cron import CronSchedule
-from .models import ConnectorDraft
+from .models import ConnectorDraft, ConnectorEvent, FeedReportPlan
 from .report_sources import TrackerReportSource, report_plan
 
 
@@ -48,14 +49,54 @@ def require_ready(plan,chosen,digest=None):
         except (ValidationError,TypeError):raise ValueError('请先在对话中补充报告的收件邮箱。') from None
 
 
+def delete_plan(plan):
+    """Remove a locked plan and its reports; a feed also owns reusable delivery settings."""
+    from .connector_sessions import discard
+    owner_id = plan.created_by_id if plan.tracker_id else plan.feed.created_by_id
+    if plan.tracker_id:
+        draft_ids = list(plan.tracker_drafts.values_list('pk', flat=True))
+        plan.delete()  # Drafts, runs, desktop notices and their attachments cascade together.
+    else:
+        feed, destination = plan.feed, plan.destination
+        # Feed conversations interleave collection and delivery turns. Keep the
+        # parent chain intact and retire just the report previews for this feed.
+        drafts = ConnectorDraft.objects.filter(user_id=owner_id, tracker_plan__isnull=True)
+        linked = set(drafts.filter(feed=feed).values_list('pk', flat=True))
+        parents = linked
+        while parents:
+            parents = set(drafts.filter(feed__isnull=True, parent_id__in=parents)
+                          .values_list('pk', flat=True)) - linked
+            linked.update(parents)
+        report_turns = drafts.filter(pk__in=linked, spec__kind='report')
+        draft_ids = list(report_turns.values_list('pk', flat=True))
+        ConnectorEvent.objects.filter(job_id__in=draft_ids).delete()
+        # A feed-bound turn must remain a valid entry point for editing its collection.
+        status = Case(When(feed__isnull=False, then=Value('enabled')), default=Value('answered'))
+        report_turns.update(status=status, spec={}, preview={'answer':'这条投递计划已删除。'},
+                            events=[], questions=[], context_snapshot='', metrics={}, sources=[], error='')
+        plan.delete()
+        if destination:
+            FeedReportPlan.objects.create(feed=feed, created_by_id=owner_id, destination=destination)
+    if draft_ids:
+        transaction.on_commit(lambda: discard(draft_ids, owner_id))
+
+
 @transaction.atomic
 def change(user,feed,data):
     reports.require_feed(user,feed);access.require_feed_builder(user,feed)
     if not isinstance(data,dict):raise ValueError('报告计划格式无效。')
     action=data.get('action')
-    if action not in ('pause','resume','update_schedule','update_digest'):raise ValueError('不支持的报告计划操作。')
+    if action not in ('pause','resume','update_schedule','update_digest','delete'):raise ValueError('不支持的报告计划操作。')
     plan=report_plan(feed,lock=True)
     if not plan:raise ValueError('请先通过 EnGenie 创建并确认报告。')
+    if action == 'delete':
+        if plan.created_by_id not in (None, user.pk) or plan.spec.get('kind') != 'report' or data.get('plan_revision') != plan.updated_at.isoformat():
+            raise ValueError('投递计划已变更，请刷新后再操作。')
+        delete_plan(plan)
+        result = {'ok':True, 'message':'投递计划已删除。'}
+        if not isinstance(feed, TrackerReportSource):
+            result['report'] = state(feed,user)
+        return result
     before=(plan.spec,plan.schedule_mode,plan.cron,plan.timezone,plan.enabled,plan.next_run_at)
     digest_supplied='digest' in data
     digest=None

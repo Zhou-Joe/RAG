@@ -12,6 +12,7 @@ from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from langchain_core.messages import AIMessageChunk
 
 from kb import connector_agent, feed_reports as reports
 from kb.models import (ConnectorDraft, Document, FeedReportDelivery, FeedReportPlan, KbTracker,
@@ -110,6 +111,47 @@ class TrackerDeliveryTests(TestCase):
                 plan.refresh_from_db()
                 self.assertFalse(plan.enabled)
 
+    def test_request_to_confirm_requires_a_real_preview_in_the_same_turn(self):
+        text = '日报已准备。请在页面确认启用该定时任务。'
+        for answer in (text, json.dumps({'answer':text}, ensure_ascii=False)):
+            with self.subTest(answer=answer):
+                plan = self.plan()
+                created = self.post(plan.pk, prompt="每天九点投递合同清单")
+                model = FakeModel([AIMessageChunk(content=answer),
+                                   call("preview_scheduled_report", {"report":daily_spec()})])
+                with patch("kb.agent._get_llm", return_value=model):
+                    job = connector_agent.run(created.json()['job']['id'])
+                self.assertEqual(job.status, 'ready', job.error)
+                self.assertTrue(job.preview['valid'])
+                self.assertEqual((job.metrics['calls'],job.metrics['tools']), (2,1))
+                self.assertNotIn('list_delivery_documents', model.tools)
+                plan.refresh_from_db()
+                self.assertFalse(plan.enabled)
+                self.assertFalse(plan.deliveries.exists())
+
+    def test_discovery_batch_leaves_a_tool_call_for_the_preview(self):
+        plan = self.plan()
+        created = self.post(plan.pk, prompt="每天汇总合同")
+        discovery = AIMessageChunk(content='', tool_calls=[
+            {'name':'inspect_report_data', 'id':f'read-{i}', 'args':{}} for i in range(5)])
+        model = FakeModel([discovery, call('preview_scheduled_report', {'report':daily_spec()}, 'finish')])
+        with patch("kb.connector_agent.MAX_TOOLS",4), patch("kb.agent._get_llm",return_value=model):
+            job = connector_agent.run(created.json()['job']['id'])
+        self.assertEqual(job.status,'ready',job.error)
+        self.assertEqual(job.metrics['tools'],4)
+        self.assertEqual({m.tool_call_id for m in model.messages[1] if m.type=='tool'}, {f'read-{i}' for i in range(5)})
+        self.assertFalse(plan.deliveries.exists())
+
+    def test_overview_only_offers_review_for_the_current_draft(self):
+        plan = self.plan()
+        first = self.prepare(plan, daily_spec())
+        self.assertEqual(self.client.get(self.page, {'plan':plan.pk}).context['tracker_overview']['phase'], 'preview')
+        ConnectorDraft.objects.create(user=self.owner,tracker_plan=plan,parent=first,prompt='Change the time',
+                                      feedback='Change the time',status='needs_info')
+        self.assertEqual(self.client.get(self.page, {'plan':plan.pk}).context['tracker_overview']['phase'], 'draft')
+        with self.assertRaisesMessage(ValueError,'最新一轮'):
+            reports.approve(first,self.owner)
+
     def test_digest_mode_survives_clarification_and_respects_an_explicit_switch(self):
         plan = self.plan()
         response = self.post(plan.pk, prompt="帮我解读异常", digest_requested=True)
@@ -186,10 +228,177 @@ class TrackerDeliveryTests(TestCase):
             self.assertEqual(reports.run_due(plan.next_run_at + timedelta(days=2)), [])
             self.assertEqual(mail.call_count, 1)
         self.assertFalse(self.tracker.report_plans.filter(enabled=True).exists())
-        self.assertEqual(self.client.get(self.page).status_code, 404)
+        closed = self.client.get(self.page, {"plan": plan.pk})
+        self.assertContains(closed, "追踪表已关闭")
+        self.assertNotContains(closed, 'id="trackerDeliveryToggle"')
+        self.assertNotContains(closed, 'id="composerForm"')
+        self.assertEqual(closed.context["tracker_plan"].pk, plan.pk)
+        self.assertEqual(closed.context["tracker_runs"]["items"][0]["status"], "accepted")
+        activity = reverse("kb:tracker_delivery_activity", args=[self.kb.slug, plan.pk])
+        self.assertFalse(self.client.get(activity).json()["tracker_enabled"])
+        self.assertEqual(self.post(plan.pk, action="resume").status_code, 400)
         self.assertEqual(self.client.get(link).status_code, 404)
         self.tracker.set_enabled(True)
         self.assertFalse(self.tracker.report_plans.filter(enabled=True).exists())
+
+    def test_delivery_page_without_a_tracker_offers_document_plan_without_creating_one(self):
+        self.tracker.delete()
+        response = self.client.get(self.page, {"new": "1"})
+        self.assertContains(response, "新增文档周报")
+        self.assertContains(response, 'id="connectorNew"')
+        self.assertFalse(KbTracker.objects.filter(kb=self.kb).exists())
+        self.assertFalse(FeedReportPlan.objects.exists())
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(self.page).status_code, 404)
+
+    def test_live_document_plan_discovers_reads_extracts_and_sends_without_tracker(self):
+        from django.utils import timezone
+        from kb import report_documents
+        from kb.desktop_reports import visible
+
+        self.tracker.delete()
+        def report(name, text):
+            return Document.objects.create(kb=self.child, original_name=name, md_content=text,
+                                           description="daily costs", status="completed")
+
+        first = report("First.txt", "Maintenance costs: 30")
+        outside = report("Old.txt", "Maintenance costs: 1000")
+        Document.objects.filter(pk=outside.pk).update(created_at=timezone.now()-timedelta(days=20))
+        window = {"mode":"days", "days":7}
+        spec = daily_spec(range=window, delivery={"kind":"desktop"},
+                          documents={"fields":["cost"], "instructions":"Extract maintenance costs.", "query":"costs"},
+                          columns=[{"label":"Cost", "field":"cost"}],
+                          aggregates=[{"label":"Total", "field":"Cost", "op":"sum"}])
+        response = self.post(uuid.uuid4(), prompt="Send a weekly total for new cost reports.")
+        self.assertEqual(response.status_code, 200, response.content)
+        model = FakeModel([call("list_delivery_documents", {"window":window}),
+                           call("read_delivery_document", {"window":window, "document_id":str(first.pk)}, "read"),
+                           call("preview_scheduled_report", {"report":spec}, "preview")])
+        def extract(prompt, data):
+            body = data["document"]
+            return {"rows":[{"values":{"cost":int(body.split(": ")[1])}, "source_line":1}]}
+        with patch("kb.agent._get_llm", return_value=model), patch("kb.report_documents.invoke", side_effect=extract):
+            job = connector_agent.run(response.json()["job"]["id"])
+            self.assertEqual(job.status, "ready", job.error or str(job.events))
+            page = json.loads(model.messages[1][-1].content)
+            self.assertEqual([row["id"] for row in page["documents"]], [str(first.pk)])
+            self.assertNotIn("Maintenance costs: 30", str(page))
+            self.assertEqual(json.loads(model.messages[2][-1].content)["text"], first.md_content)
+            self.assertEqual(job.preview["preview"], [{"Total":30}])
+            plan = self.approve(job)
+            self.assertTrue(plan.document_based)
+            self.assertFalse(plan.tracker.enabled)
+            plan.tracker.set_enabled(False)
+            plan.refresh_from_db()
+            self.assertTrue(plan.enabled)
+            second = report("Second.txt", "Maintenance costs: 12")
+            with patch("kb.feed_reports.workbook", wraps=reports.workbook) as workbook:
+                delivery = reports.run_due(plan.next_run_at)[0]
+                self.assertEqual(delivery.status, "accepted", delivery.error)
+                self.assertEqual(workbook.call_args.args[2], [{"Total":42}])
+            self.assertEqual(set(delivery.tracker_scope["documents"]), {str(first.pk), str(second.pk)})
+            self.assertTrue(visible(delivery.desktop_notice,self.owner))
+            self.child.active_fields = ["public"]
+            self.child.save(update_fields=["active_fields"])
+            self.assertFalse(visible(delivery.desktop_notice,self.owner))
+            with self.assertRaises(ValueError):
+                report_documents.read(TrackerReportSource(plan),window,str(second.pk))
+
+    def test_document_lookup_requires_a_window_and_paginates_before_reading(self):
+        from kb import report_documents
+        source = TrackerReportSource(self.plan())
+        text = "文档正文" * 1600
+        docs = [Document(kb=self.child, original_name=f"report{i}", description="summary", md_content=text,
+                         status="completed") for i in range(21)]
+        Document.objects.bulk_create(docs)
+        for bad in ({}, {"mode":"all"}, {"mode":"days", "days":0}):
+            with self.assertRaises(ValueError):
+                report_documents.catalogue(source,bad)
+        self.assertEqual(report_documents.period({"mode":"month", "month":"2024-02"}),
+                         {"mode":"dates", "start":"2024-02-01", "end":"2024-02-29"})
+        window = {"mode":"today"}
+        first = report_documents.catalogue(source,window)
+        second = report_documents.catalogue(source,window,page=first["next_page"])
+        self.assertEqual((len(first["documents"]),len(second["documents"]),second["next_page"]), (20,1,None))
+        pk=first["documents"][0]["id"]
+        read=report_documents.read(source,window,pk)
+        self.assertEqual(read["text"]+report_documents.read(source,window,pk,read["next_offset"])["text"],text)
+        with self.assertRaises(ValueError):
+            report_documents.read(source,{"mode":"last_month"},pk)
+
+    def test_latest_document_is_selected_by_ingestion_after_matching_all_terms_on_every_run(self):
+        from django.utils import timezone
+        from kb import report_documents
+
+        plan = self.plan()
+        source = TrackerReportSource(plan)
+        window = {'mode':'latest'}
+        query = ['Facility A', 'inspection']
+        def doc(name, description, age):
+            item = Document.objects.create(kb=self.child,original_name=name,description=description,
+                                           status='completed',md_content='Inspection result: '+name)
+            Document.objects.filter(pk=item.pk).update(created_at=timezone.now()-timedelta(days=age))
+            return item
+
+        older = doc('inspection A1','Facility A',620)
+        first = doc('Facility A2','inspection',500)
+        doc('inspection B','Facility B',5)
+        doc('Facility A map','drawing',2)
+        self.assertEqual([row['id'] for row in report_documents.catalogue(source,window,query)['documents']], [str(first.pk)])
+        self.assertEqual(report_documents.read(source,window,first.pk,query=query)['text'],first.md_content)
+        with self.assertRaises(ValueError):
+            report_documents.read(source,window,older.pk,query=query)
+
+        rule = daily_spec(range=window,delivery={'kind':'desktop'},columns=[{'label':'Result','field':'Result'}],
+                          documents={'fields':['Result'],'query':query,'instructions':'Extract the inspection result.'})
+        created = self.post(plan.pk,prompt='Deliver only the newest Facility A inspection each day.')
+        model = FakeModel([call('preview_scheduled_report',{'report':rule})])
+        def extract(prompt, data):
+            return {'rows':[{'values':{'Result':data['name']},'source_line':1}]}
+        with patch('kb.agent._get_llm',return_value=model),patch('kb.report_documents.invoke',side_effect=extract):
+            job = connector_agent.run(created.json()['job']['id'])
+            self.assertEqual(job.status,'ready',job.error)
+            self.assertEqual(job.preview['preview'],[{'Result':first.original_name}])
+            approved = self.approve(job)
+            newest = doc('inspection A3','Facility A',0)
+            with patch('kb.feed_reports.workbook',wraps=reports.workbook) as workbook:
+                sent = reports.run_due(approved.next_run_at)[0]
+            self.assertEqual(sent.status,'accepted',sent.error)
+            self.assertEqual(workbook.call_args.args[2],[{'Result':newest.original_name}])
+            self.assertEqual(sent.tracker_scope['documents'],[str(newest.pk)])
+
+    def test_ocr_table_rows_have_stable_references_for_document_extraction(self):
+        from django.utils import timezone
+        from kb import report_documents
+
+        source = TrackerReportSource(self.plan())
+        raw = r'<table><tr><td>Metric</td><td>Change</td></tr><tr><td>Current</td><td>\uparrow</td></tr></table>'
+        Document.objects.create(kb=self.child,original_name='Meter',status='completed',md_content=raw)
+        spec = {'range':{'mode':'latest'},'documents':{'query':'Meter','ids':[],'fields':['Flag'],'instructions':'Find changes.'}}
+        def read_rows(reply):
+            with patch('kb.report_documents.invoke',return_value={'rows':[reply]}) as model:
+                rows = list(report_documents.records(source,spec,timezone.now(),ZONE,None))
+                return rows,model.call_args.args[1]['document']
+        rows, body = read_rows({'values':{'Flag':'↑'},'source_line':2})
+        self.assertEqual(rows[0]['Flag'],'↑')
+        self.assertEqual(body.splitlines(),['[1] Metric | Change',r'[2] Current | \uparrow'])
+        for bad in (True,0,3):
+            with self.subTest(line=bad),self.assertRaisesMessage(ValueError,'原文依据'):
+                read_rows({'values':{'Flag':'↑'},'source_line':bad})
+        with self.assertRaisesMessage(ValueError,'原文依据'):
+            read_rows({'values':{'Flag':'↑'},'quote':'not in this document'})
+
+    def test_long_document_evidence_keeps_late_passages_and_deduplicates_overlap(self):
+        from kb import report_documents
+        rule = {"fields":["amount"], "instructions":"Extract the total."}
+        body = "x"*15998 + "TOTAL 12" + "y"*65000 + "TOTAL 34"
+        def excerpts(prompt, data):
+            return {"passages":[v for v in ("TOTAL 12","TOTAL 34") if v in data["document"]]}
+        with patch("kb.report_documents.invoke", side_effect=excerpts):
+            self.assertEqual(report_documents.evidence(body,rule), "TOTAL 12\n\nTOTAL 34")
+        with patch("kb.report_documents.invoke",return_value={"passages":["unsupported"]}):
+            with self.assertRaises(ValueError):
+                report_documents.evidence(body,rule)
 
     def test_document_feed_extractions_keep_tracker_schema_when_empty(self):
         from kb.feeds import claim, execute
@@ -325,6 +534,8 @@ class TrackerDeliveryTests(TestCase):
         self.client.force_login(manager)
         self.assertEqual(self.client.get(self.page + "?plan=" + str(plan.pk)).status_code, 404)
         self.assertEqual(self.post(plan.pk, action="settings", teams_workflow_url=WORKFLOW).status_code, 404)
+        self.assertEqual(self.client.post(reverse("kb:tracker_delivery_delete", args=[self.kb.slug,plan.pk])).status_code,404)
+        self.assertEqual(self.post(plan.pk, action="delete").status_code,404)
         self.assertEqual(self.post(plan.pk, prompt="Reuse the other user's workflow").status_code, 404)
         self.assertContains(self.client.get(self.page), "新建投递计划")
 
@@ -357,6 +568,68 @@ class TrackerDeliveryTests(TestCase):
             delivery = reports.send(plan, spec=daily_spec(), request_key="rights-changed")
             self.assertEqual(delivery.status, "failed")
             mail.assert_not_called()
+
+    def test_deleting_an_active_plan_removes_only_its_schedule_drafts_runs_and_downloads(self):
+        from urllib.parse import urlsplit
+        from kb.models import ConnectorEvent, DesktopReportNotice
+
+        row = self.row("Lease", "2028-01-01")
+        job = self.prepare(self.plan(), daily_spec(delivery={'kind':'desktop'}))
+        plan = self.approve(job)
+        other = self.plan()
+        run = reports.run_due(plan.next_run_at)[0]
+        self.assertEqual(run.status,'accepted',run.error)
+        notice = run.desktop_notice
+        link = urlsplit(reports.download_link(run,'https://reports.example.test')).path
+        self.assertEqual(self.client.get(link).status_code,200)
+        url = reverse("kb:tracker_delivery_delete", args=[self.kb.slug,plan.pk])
+        self.assertEqual(self.client.get(url).status_code,405)
+        self.assertRedirects(self.client.post(url),self.page)
+        self.assertFalse(FeedReportPlan.objects.filter(pk=plan.pk).exists())
+        self.assertFalse(ConnectorDraft.objects.filter(pk=job.pk).exists())
+        self.assertFalse(ConnectorEvent.objects.filter(job_id=job.pk).exists())
+        self.assertFalse(FeedReportDelivery.objects.filter(pk=run.pk).exists())
+        self.assertFalse(DesktopReportNotice.objects.filter(pk=notice.pk).exists())
+        self.assertEqual(self.client.get(link).status_code,404)
+        self.assertEqual(self.client.get(self.page,{'plan':plan.pk}).status_code,404)
+        self.assertEqual(self.client.get(self.page).context['tracker_plan'].pk,other.pk)
+        self.assertEqual(self.post(plan.pk,action='settings',existing_plan=True).status_code,404)
+        self.assertEqual(self.post(plan.pk,prompt='Continue',existing_plan=True).status_code,404)
+        self.assertEqual(reports.run_due(plan.next_run_at+timedelta(days=1)),[])
+        row.refresh_from_db()
+        self.assertTrue(Document.objects.filter(pk=row.document_id).exists())
+
+    def test_deleting_during_preparation_cancels_the_run_and_allows_the_scheduler_to_continue(self):
+        from kb.models import DesktopReportNotice
+
+        self.row("Lease", "2028-01-01")
+        job = self.prepare(self.plan(),daily_spec(delivery={'kind':'desktop'}))
+        plan = self.approve(job)
+        second_job = self.prepare(self.plan(),daily_spec(delivery={'kind':'desktop'}))
+        second = self.approve(second_job)
+        due = plan.next_run_at
+        FeedReportPlan.objects.filter(pk=second.pk).update(next_run_at=due+timedelta(minutes=1))
+        table = reports.table
+        def delete_then_read(source,*args,**kwargs):
+            if source.plan.pk == plan.pk:
+                self.assertEqual(self.post(plan.pk,action='delete').status_code,200)
+            return table(source,*args,**kwargs)
+        with patch('kb.feed_reports.table',side_effect=delete_then_read),patch('kb.feed_reports.post_workflow') as external:
+            sent = reports.run_due(due+timedelta(minutes=1))
+            self.assertIsNone(reports.send(plan,spec=job.spec,request_key='deleted-plan-test'))
+        self.assertEqual([(item.plan_id,item.status) for item in sent],[(second.pk,'accepted')])
+        self.assertEqual(DesktopReportNotice.objects.count(),1)
+        external.assert_not_called()
+
+    def test_owner_can_delete_drafts_and_plans_with_tracker_off(self):
+        plan = self.plan()
+        self.tracker.set_enabled(False)
+        foreign_url = reverse('kb:tracker_delivery_delete',args=[self.child.slug,plan.pk])
+        self.assertEqual(self.client.post(foreign_url).status_code,404)
+        self.assertEqual(self.post(plan.pk,action='delete').status_code,200)
+        self.assertEqual(self.post(plan.pk,action='delete').status_code,404)
+        self.assertIsNone(self.client.get(self.page).context['tracker_plan'])
+        self.assertTrue(KbTracker.objects.filter(pk=self.tracker.pk).exists())
 
     def test_settings_first_or_chat_first_do_not_duplicate_plans_or_leak_workflow_secrets(self):
         plan_id = uuid.uuid4()

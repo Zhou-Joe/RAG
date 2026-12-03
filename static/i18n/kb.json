@@ -1,5 +1,29 @@
 {
   "messages": {
+    "删除计划": "Delete plan",
+    "删除投递计划": "Delete delivery plan",
+    "投递计划已删除。": "Delivery plan deleted.",
+    "这条投递计划已删除。": "This delivery plan was deleted.",
+    "投递计划已变更，请刷新后再操作。": "The delivery plan has changed. Refresh to see its current status.",
+    "计划对话、运行历史和桌面报告将永久删除，报告下载链接也会失效。": "The plan conversation, run history and desktop reports will be permanently deleted. Report download links will expire.",
+    "运行历史和桌面报告将永久删除，报告下载链接也会失效。": "The run history and desktop reports will be permanently deleted. Report download links will expire.",
+    "查看预览并确认": "Review and confirm",
+    "按入库时间取最新匹配文档": "Latest matching document by upload time",
+    "知识库文档": "Knowledge base documents",
+    "数据来源": "Data source",
+    "选择要分析的追踪表、知识库文档或自动任务。": "Choose a tracker, knowledge base documents, or a collection task.",
+    "当前知识库没有可配置的投递来源。请选择其他知识库或自动任务。": "Choose another library or collection task with an available delivery source.",
+    "先在你管理的知识库启用追踪表、导入文档或创建自动任务。": "Enable a tracker, import documents, or create a collection task in a library you manage.",
+    "本期没有符合条件的文档记录。": "No matching document records for this period.",
+    "追踪表已关闭。启用后可恢复此计划，也可以新建文档投递。": "The tracker is off. Turn it on to resume this plan, or create a document delivery.",
+    "从知识库文档新建计划": "Create a document delivery",
+    "你想从新入库的文档中了解什么？": "What would you like to learn from newly added documents?",
+    "新增文档周报": "Weekly document digest",
+    "总结上周入库的文档": "Summarize documents added last week",
+    "每周一上午九点，总结上周新入库文档的重点，发送到桌面。": "Every Monday at 9 am, send my desktop a summary of the documents added last week.",
+    "按行导入表格后，可新建或手动恢复投递计划。": "Import spreadsheet rows to create or resume delivery plans.",
+    "追踪表已关闭。启用追踪表后，可新建或手动恢复投递计划。": "The tracker is off. Turn it on to create or resume delivery plans.",
+    "追踪表已关闭，启用后才能修改投递计划。": "Turn on the tracker to edit delivery plans.",
     "合订 PDF，每份报告一条记录": "Combined PDF, one record per report",
     "按 OCR 识别出的报告数登记": "Record count determined from the reports found by OCR",
     "下载 EnGenie 桌面端": "Download EnGenie Desktop",
@@ -729,6 +753,9 @@
     "开启视觉模式": "Enable visual mode",
     "删除此文档及其向量": "Delete this document and its vectors",
     "还没有文档，上传第一份吧。": "No documents yet. Upload your first file.",
+    "描述生成失败": "Description generation failed",
+    "补全缺失描述": "Fill missing descriptions",
+    "没有需要新加入队列的文档。": "No documents need to be added to the queue.",
     "编辑文档描述": "Edit document description",
     "会展示给 AI 帮其判断文档相关性；留空即清除": "Helps AI assess the document's relevance. Leave blank to clear.",
     "描述已保存": "Description saved",
@@ -1523,6 +1550,10 @@
     "PDF 图册": "PDF album"
   },
   "patterns": [
+    {
+      "source": "已安排为 {count} 份文档生成描述。",
+      "target": "Queued descriptions for {count} documents."
+    },
     {
       "source": "{count} 个文件",
       "target": "{count} files"

@@ -37,18 +37,27 @@ function setup(){
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../static/js/feed_report_controls.js'),'utf8'),scope);
  scope.FeedReportControls.init({list,message,getFeed:id=>id==='feed'?feed:null,csrf:()=> 'csrf',refresh:async()=>refreshes++});
  const click=action=>list.events.click({target:{closest:()=>({dataset:{reportAction:action,feedId:'feed'},disabled:false})}});
- return {feed,form,dialog,error,calls,click,labels,digestFields,emailFields,attachmentWarning,attachmentOption,linkOption,render:()=>scope.FeedReportControls.render(feed),refreshes:()=>refreshes};
+ return {scope,feed,form,dialog,error,calls,click,labels,digestFields,emailFields,attachmentWarning,attachmentOption,linkOption,render:()=>scope.FeedReportControls.render(feed),refreshes:()=>refreshes};
 }
 function buttons(node){return [node,...node.children.flatMap(buttons)].filter(node=>node.dataset.reportAction);}
 
 test('feed cards show report pause/resume and frequency controls only for the creator',()=>{
- const h=setup();assert.deepEqual(buttons(h.render()).map(node=>node.dataset.reportAction),['pause','edit','digest']);
- h.feed.report.enabled=false;assert.deepEqual(buttons(h.render()).map(node=>node.dataset.reportAction),['resume','edit','digest']);
+ const h=setup();assert.deepEqual(buttons(h.render()).map(node=>node.dataset.reportAction),['pause','edit','digest','delete']);
+ h.feed.report.enabled=false;assert.deepEqual(buttons(h.render()).map(node=>node.dataset.reportAction),['resume','edit','digest','delete']);
  h.feed.can_edit=false;assert.equal(buttons(h.render()).length,0);
 });
 test('pause button calls only the report endpoint and refreshes the feed state',async()=>{
  const h=setup();await h.click('pause');assert.equal(h.calls.length,1);assert.equal(h.calls[0].url,h.feed.report.control_url);
  assert.deepEqual(JSON.parse(h.calls[0].options.body),{action:'pause'});assert.equal(h.calls[0].options.headers['X-CSRFToken'],'csrf');assert.equal(h.refreshes(),1);
+});
+test('delete asks about the selected report and submits only its displayed revision',async()=>{
+ const h=setup();h.feed.report.plan_revision='first';
+ h.scope.fosConfirm=async options=>{assert.ok(options.message.includes(h.feed.report.title));return false;};
+ await h.click('delete');assert.equal(h.calls.length,0);
+ h.scope.fosConfirm=async()=>{h.feed.report.plan_revision='newer';return true;};
+ await h.click('delete');
+ assert.equal(h.calls.length,1);
+ assert.deepEqual(JSON.parse(h.calls[0].options.body),{action:'delete',plan_revision:'first'});
 });
 test('frequency editor submits an independent weekly schedule without collection fields',async()=>{
  const h=setup();await h.click('edit');assert.equal(h.dialog.open,true);

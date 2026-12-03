@@ -4,6 +4,7 @@
   if (!page) return;
   const get = id => document.getElementById(id);
   const selector = get('trackerPlanSelect'), toggle = get('trackerDeliveryToggle');
+  const deleteForm = get('trackerPlanDelete');
   const form = get('trackerDeliveryForm'), feedback = get('trackerDeliveryMessage'), settings = get('deliverySettings');
   const refreshButton = get('trackerRunsRefresh'), more = get('trackerRunsMore');
   const planId = page.dataset.trackerPlan;
@@ -33,6 +34,7 @@
   }
   function rangeText(scope) {
     const labels = {all:'全部历史', latest:'最近一次登记', today:'今天', yesterday:'昨天', last_week:'上周', last_month:'上月'};
+    if (scope.mode === 'latest' && overview.uses_documents) return t('按入库时间取最新匹配文档');
     if (scope.mode === 'dates') return scope.start + ' – ' + scope.end;
     if (scope.mode === 'days') return t('最近天数') + ' · ' + scope.days + ' · ' + t(scope.include_today === false ? '不含今天' : '含今天');
     return t(labels[scope.mode] || scope.mode);
@@ -45,9 +47,14 @@
       preview ? '待确认' : saved ? '草稿' : '';
     const mode = overview.conditional ? '条件投递' : overview.schedule?.mode === 'manual' ? '按需投递' : '定时投递';
     badge.textContent = t(approved ? mode : label); badge.dataset.tone = approved && state.enabled ? 'active' : '';
-    toggle.hidden = !state.has_report || state.schedule?.mode === 'manual';
-    toggle.dataset.action = state.enabled ? 'pause' : 'resume';
-    toggle.textContent = t(state.enabled ? '暂停投递' : '恢复投递');
+    if (toggle) {
+      toggle.hidden = !state.has_report || state.schedule?.mode === 'manual';
+      toggle.dataset.action = state.enabled ? 'pause' : 'resume';
+      toggle.textContent = t(state.enabled ? '暂停投递' : '恢复投递');
+    }
+    deleteForm.hidden = !saved;
+    deleteForm.dataset.confirm = [overview.title || selector.selectedOptions[0]?.textContent,
+      t('计划对话、运行历史和桌面报告将永久删除，报告下载链接也会失效。')].filter(Boolean).join('\n\n');
     status.hidden = !approved;
     const parts = [t(label)];
     if (state.next_run_at && approved) {
@@ -62,6 +69,7 @@
       if (schedule?.mode) fact(overview.conditional ? '检查频率' : '投递频率',
         window.FeedReportControls.scheduleText(schedule) + ' · ' + schedule.timezone);
       if (overview.kind) fact('投递方式', [t('桌面 EnGenie'), overview.kind === 'email' ? [t('邮件'), overview.recipient].filter(Boolean).join(' · ') : overview.kind === 'teams' ? 'Teams' : ''].filter(Boolean).join(' + '));
+      if (overview.uses_documents) fact('数据来源', t('知识库文档'));
       if (overview.range?.mode) {
         const field = overview.range.field;
         fact('数据范围', rangeText(overview.range) + (field && !field.startsWith('_') ? ' · ' + field : ''));
@@ -75,7 +83,7 @@
     } else {
       panel.append(element('p', saved ? '此草稿尚未生成可确认的投递计划。' : '尚未创建投递计划。'));
     }
-    for (const node of form.querySelectorAll('[data-workflow-state]')) {
+    for (const node of form?.querySelectorAll('[data-workflow-state]') || []) {
       node.textContent = state.saved_workflow_types?.includes(node.dataset.workflowState) ? t('已保存') : '';
     }
   }
@@ -126,6 +134,9 @@
       if (!response.ok) throw Error(t('无法读取投递记录，请重试。'));
       const data = await response.json();
       if (ticket !== sequence) return;
+      if (typeof data.plan_editable === 'boolean' && data.plan_editable === (page.dataset.readonly === 'true')) {
+        location.reload(); return;
+      }
       if (data.report) { state = data.report; overview = data.overview; setOption(); drawPlan(); }
       runs = {items: before ? runs.items.concat(data.runs.items) : data.runs.items, next: data.runs.next};
       olderLoaded = Boolean(before);
@@ -148,7 +159,7 @@
   function openPlan(id) {
     const url = new URL(location.pathname, location.origin);
     url.searchParams.set(id ? 'plan' : 'new', id || '1');
-    if (document.querySelector('#reportMode [value="digest"]').checked) url.searchParams.set('edit', 'digest');
+    if (document.querySelector('#reportMode [value="digest"]')?.checked) url.searchParams.set('edit', 'digest');
     location.assign(url);
   }
   window.TrackerDelivery = {sync, refresh, openPlan};
@@ -167,7 +178,7 @@
     try {
       const response = await fetch(page.dataset.createUrl, {
         method:'POST', headers:{'Content-Type':'application/json', Accept:'application/json',
-          'X-CSRFToken':form.elements.csrfmiddlewaretoken.value, 'X-Requested-With':'XMLHttpRequest'}, body:JSON.stringify(payload),
+          'X-CSRFToken':form.elements.csrfmiddlewaretoken.value, 'X-Requested-With':'XMLHttpRequest'}, body:JSON.stringify({...payload, existing_plan:saved}),
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw Error(data.error || t('保存失败'));
@@ -179,17 +190,17 @@
     } catch (error) { feedback.textContent = error.message; }
     finally { button.disabled = false; }
   }
-  toggle.addEventListener('click', () => change({action:toggle.dataset.action}, toggle));
-  form.addEventListener('submit', event => {
+  toggle?.addEventListener('click', () => change({action:toggle.dataset.action}, toggle));
+  form?.addEventListener('submit', event => {
     event.preventDefault();
     change({action:'settings', email_workflow_url:form.elements.email_workflow_url.value,
       teams_workflow_url:form.elements.teams_workflow_url.value,
       html_attachments_supported:form.elements.html_attachments_supported.checked}, form.querySelector('[type=submit]'));
   });
   document.addEventListener('click', event => {
-    if (event.target.closest('a[href="#deliverySettings"]')) { settings.open = true; form.elements.email_workflow_url.focus(); }
+    if (settings && event.target.closest('a[href="#deliverySettings"]')) { settings.open = true; form.elements.email_workflow_url.focus(); }
   });
-  if (location.hash === '#deliverySettings') settings.open = true;
+  if (settings && location.hash === '#deliverySettings') settings.open = true;
   document.addEventListener('fos:languagechange', () => { drawPlan(); drawRuns(); });
   drawPlan(); drawRuns();
 })();

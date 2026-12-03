@@ -95,6 +95,8 @@ def delivery_condition_schema():
 def model_tools(tools):
     from langchain_core.utils.function_calling import convert_to_openai_tool
     from .browser_runtime import MAX_RECORDS, MAX_PAGES
+    tools = list(tools)
+    documents_available = any(tool.name == "list_delivery_documents" for tool in tools)
     result=[]
     for tool in tools:
         schema=convert_to_openai_tool(tool)
@@ -179,6 +181,17 @@ def model_tools(tools):
             report_props['teams_card']={'type':'object','additionalProperties':False,'required':['fields'],
                 'properties':{'fields':{'type':'array','minItems':1,'maxItems':3,'uniqueItems':True,
                     'items':{'type':'string'},'description':'Select up to three final output columns. The system comma-joins every matching item in row order. Use report aggregates first for statistical requests.'}}}
+            if documents_available:
+                ranges = report_props['range']['properties']
+                ranges['mode']['enum'].append('month')
+                ranges['month'] = {'type':'string','description':'YYYY-MM, for document ingestion month.'}
+                report_props['documents'] = {'type':'object', 'required':['fields','instructions'],
+                    'description':'Replayable document extraction. Match the report range against file ingestion time.',
+                    'properties':{'fields':{'type':'array','items':{'type':'string'}},
+                                  'instructions':{'type':'string'},
+                                  'query':{'description':'Match all terms in filenames or descriptions before selecting by date.',
+                                           'anyOf':[{'type':'string'}, {'type':'array','maxItems':8,'items':{'type':'string'}}]},
+                                  'ids':{'type':'array','items':{'type':'string','format':'uuid'}}}}
             report_props['digest']=digest_schema()
             if tool.name == 'preview_triggered_report':
                 # Expose one unambiguous calling convention. Runtime also reads saved nested calls.

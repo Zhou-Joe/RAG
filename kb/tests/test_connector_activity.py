@@ -46,6 +46,26 @@ class ContextTests(SimpleTestCase):
     def test_double_encoded_local_model_object_arguments_are_normalized(self):
         self.assertEqual(normalize_arguments({'spec':'{"url":"https://example.test"}'}),{'spec':{'url':'https://example.test'}})
         self.assertEqual(normalize_arguments({'spec':'{bad json'}),{'spec':'{bad json'})
+        self.assertEqual(normalize_arguments({'window':'{"mode":"latest"}'}), {'window':{'mode':'latest'}})
+
+    def test_report_discovery_recognizes_new_passages_without_retaining_their_contents(self):
+        memory = WorkingMemory()
+        def observe(name, args, result):
+            memory.begin_turn()
+            memory.observe(name, args, result)
+            memory.end_turn()
+            return memory.stalled_turns
+
+        self.assertEqual(observe('inspect_report_data', {}, {'dataset':'tracker', 'fields':[], 'sample':[]}), 0)
+        self.assertEqual(observe('list_delivery_documents', {}, {'documents':[{'id':'one'}]}), 0)
+        for offset in (0, 6000, 12000, 18000):
+            args = {'document_id':'one', 'offset':offset}
+            part = {'text':f'private passage at {offset}'}
+            self.assertEqual(observe('read_delivery_document', args, part), 0)
+        self.assertNotIn('private passage', str(memory.summary()))
+        self.assertEqual(observe('read_delivery_document', args, part), 1)
+        self.assertEqual(observe('read_delivery_document', args, {'text':''}), 2)
+        self.assertEqual(observe('read_delivery_document', args, {'error':'unavailable'}), 3)
 
 
 class ActivityTests(TestCase):
