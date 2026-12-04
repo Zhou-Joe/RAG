@@ -524,7 +524,8 @@ class TrackerQuery:
             result['notice'] = '本页字段过长，未返回记录；请选择更少 columns，或使用 metrics 在数据库统计。'
         return present(result)
 
-    def summary(self, expression, get_rows, total, metrics, group_by, limit, offset, cap, applied, *, exporting=False, sheet=None):
+    @staticmethod
+    def summary(expression, get_rows, total, metrics, group_by, limit, offset, cap, applied, *, exporting=False, sheet=None):
         """所有过滤后记录参与数据库汇总，分页仅限制返回的分组，不影响统计。"""
         metrics = metrics or [{'op':'count','as':'count'}]
         applied = {**applied,'metrics':metrics}

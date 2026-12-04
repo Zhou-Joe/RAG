@@ -29,53 +29,66 @@ from .tracker_query import NUMERIC, TrackerQuery, TrackerText, cell
 
 
 def _analysis_library(request, slug):
-    from .tracker_sheets import readable_sheets
     kb = get_object_or_404(KnowledgeBase.objects.select_related("parent"), slug=slug)
     if not access.kb_accessible(request.user, kb):
         raise Http404("知识库不存在")
-    tracker = getattr(kb, "tracker", None)
-    if tracker and not tracker.enabled and not access.can_manage_kb(request.user, kb):
-        tracker = None
-    sheet = next(readable_sheets(tracker.sheets.all()), None) if tracker and tracker.enabled else None
-    return kb, tracker, sheet
+    return kb
 
 
 @login_required
 @require_GET
 def analysis_page(request, slug):
-    kb, tracker, sheet = _analysis_library(request, slug)
-    engine = kb.engine_mode
-    fields = [f["label"] for f in sheet.definition["fields"]] if sheet else visible_fields(kb, tracker)
-    has_data = bool(tracker and (sheet or tracker.has_fields_or_items))
+    from .analysis_sources import analysis_sources
+    from .document_analysis import FIELDS, FILE_TYPE
+
+    kb = _analysis_library(request, slug)
+    source, sources = analysis_sources(kb, request.user, request.GET.get("source", ""), menu=True)
+    library = source.kb if source else kb
+    tracker, sheet = (source.tracker, source.sheet) if source else (None, None)
+    documents = bool(source and tracker is None)
+    engine = library.engine_mode if tracker else None
+    fields = ([f["label"] for f in sheet.definition["fields"]] if sheet else
+              list(FIELDS) if documents else visible_fields(library, tracker))
     object_fields = (sheet.definition["view"].get("rows") or fields) if sheet else ()
     return render(request, "kb/analysis.html", {
-        "kb": kb, "tracker": tracker, "current_sheet": sheet, "has_data": has_data,
-        "can_manage": access.can_manage_kb(request.user, kb), "tracker_fields": fields,
-        "feeds": kb.feeds.order_by("created_at") if engine == "records" else (),
-        "record_feed": engine == "records", "active_fields_all": shows_all_fields(kb),
-        "default_object_field": object_fields[0] if object_fields else "",
+        "kb": kb, "source": source, "sources": sources, "tracker": tracker, "current_sheet": sheet,
+        "has_data": source is not None, "document_mode": documents, "tracker_fields": fields,
+        "feeds": library.feeds.order_by("created_at") if engine == "records" else (),
+        "record_feed": engine == "records", "active_fields_all": bool(tracker and shows_all_fields(library)),
+        "default_object_field": FILE_TYPE if documents else next(iter(object_fields), ""),
+        "default_group": FILE_TYPE if documents else "",
         "show_parameters": bool(tracker and (not engine or request.GET.get("item")) and
-                                tracker.rows.filter(feed__kb=kb, status="done").exists()),
+                                tracker.rows.filter(feed__kb=library, status="done").exists()),
     })
 
 
 @login_required
 @require_GET
 def analysis_data(request, slug):
-    kb, tracker, sheet = _analysis_library(request, slug)
-    if tracker is None:
-        raise Http404("追踪表不存在")
+    from .analysis_sources import analysis_sources
+
+    kb = _analysis_library(request, slug)
     kind, export = request.GET.get("kind"), request.GET.get("export", "")
     if kind not in ("options", "summary", "trend") or (export and (kind == "options" or export not in ("xlsx", "svg"))):
         return JsonResponse({"ok": False, "message": "视图或导出格式无效。"}, status=400)
-    if request.GET.get("object_field") in ("$source_id", "$document_name") and not shows_all_fields(kb):
+    source, _ = analysis_sources(kb, request.user, request.GET.get("source", ""))
+    if source is None or source.tracker is None:
+        if not shows_all_fields(kb):
+            raise Http404
+        from .document_analysis import analyze_documents
+        try:
+            return analyze_documents(request, kb)
+        except (TypeError, ValueError, OverflowError) as exc:
+            return JsonResponse({"ok": False, "message": str(exc)[:400]}, status=400)
+    library, sheet = source.kb, source.sheet
+    if request.GET.get("object_field") in ("$source_id", "$document_name") and not shows_all_fields(library):
         return JsonResponse({"ok": False, "message": "请选择有效的对象字段。"}, status=400)
     if not sheet:
-        if kb.engine_mode == "records":
-            return feed_data(request, slug, history=True)
+        if library.engine_mode == "records":
+            return feed_data(request, library.slug, history=True)
         if request.GET.get("feed"):
             return JsonResponse({"ok": False, "message": "文档追踪表请按知识库分析。"}, status=400)
-        return tracker_data(request, slug, include_feed_rows=True)
+        return tracker_data(request, library.slug, include_feed_rows=True)
     from .tracker_sheet_analysis import analyze_sheet
     service = TrackerQuery(lambda lib: access.kb_accessible(request.user, lib),
                            source_libraries=KnowledgeBase.objects.filter(access.kb_q(request.user)))
@@ -83,7 +96,7 @@ def analysis_data(request, slug):
         data = analyze_sheet(request, sheet, service, full=bool(export))
     except (TypeError, ValueError, OverflowError) as exc:
         return JsonResponse({"ok": False, "message": str(exc)[:400]}, status=400)
-    return _analysis_response(request, kb, {"ok": True, **data})
+    return _analysis_response(request, library, {"ok": True, **data})
 
 
 def _run_info(run, *, show_error=False):
@@ -265,7 +278,12 @@ def _in_period(rows, first, last, mapped=None):
     return rows
 
 
-def _analysis_options(request, rows, fields, first, last, zone, *, mapped=None):
+def _analysis_value(field, columns):
+    """The document catalogue uses typed SQL columns; tracksheets store their fields in JSON."""
+    return F(columns[field]) if columns is not None else TrackerText(field, "values")
+
+
+def _analysis_options(request, rows, fields, first, last, zone, *, mapped=None, numeric_fields=None, columns=None):
     object_field = request.GET.get("object_field", "")
     query = request.GET.get("object_query", "").strip()
     try:
@@ -278,12 +296,13 @@ def _analysis_options(request, rows, fields, first, last, zone, *, mapped=None):
         return JsonResponse({"ok": False, "message": "请选择有效的对象字段。"}, status=400)
     bounds = rows.aggregate(data_from=Min('record_at'), data_to=Max('record_at'))
     rows = _in_period(rows, first, last, mapped)
-    numeric_fields = _numeric_fields(rows, fields)
+    if numeric_fields is None:
+        numeric_fields = _numeric_fields(rows, fields)
     values = []
     if object_field:
         expression = (Cast(F("external_id"), TextField()) if object_field == "$source_id" else
                       F("record_title") if object_field == "$document_name" else
-                      Cast(TrackerText(object_field, "values"), TextField()))
+                      Cast(_analysis_value(object_field, columns), TextField()))
         choices = rows.order_by().annotate(option_value=expression).annotate(
             option_length=Length("option_value"),
         ).filter(option_length__lte=200, option_value__regex=r'\S')
@@ -593,7 +612,7 @@ def _finite(value):
     return round(value, 8) if math.isfinite(value) else None
 
 
-def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=None):
+def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=None, notice=None, columns=None):
     """把若干个对象按自定义周期（每 N 个单位）对比，每个对象返回一条曲线。"""
     parsed = _trend_period(request)
     if parsed is None:
@@ -642,7 +661,7 @@ def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=Non
     elif object_field == "$document_name":
         rows = rows.annotate(trend_object=F("record_title")).filter(trend_object__in=objects)
     else:
-        rows = rows.annotate(trend_object=Cast(TrackerText(object_field, "values"), TextField()))
+        rows = rows.annotate(trend_object=Cast(_analysis_value(object_field, columns), TextField()))
         rows = rows.filter(trend_object__in=objects)
 
     truncate = _TREND_UNITS[unit][0]
@@ -650,7 +669,7 @@ def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=Non
     if operation == "count":
         grouped = rows.values("trend_object", "trend_bucket").annotate(records=Count("pk"))
     else:
-        rows = rows.annotate(trend_raw=Cast(TrackerText(measure, "values"), TextField()))
+        rows = rows.annotate(trend_raw=Cast(_analysis_value(measure, columns), TextField()))
         rows = rows.annotate(trend_number=Case(
             When(trend_raw__regex=NUMERIC, then=Cast(F("trend_raw"), FloatField())),
             default=Value(None), output_field=FloatField(),
@@ -726,7 +745,7 @@ def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=Non
         "measure": measure, "timezone": str(zone),
         "range_from": start.isoformat(), "range_to": end.isoformat(),
         "span_max": _TREND_SPAN_MAX[unit], "series_max": _TREND_SERIES_MAX,
-        "notice": "按记录更新时间比较已完成记录；缺失周期不补零。覆盖更新的数据源只保留当前快照。",
+        "notice": notice or "按记录更新时间比较已完成记录；缺失周期不补零。覆盖更新的数据源只保留当前快照。",
     })
     response["Cache-Control"] = "private, no-store"
     return response

@@ -35,7 +35,7 @@ function harness(){
   const counts={dirty:0,requests:0,draws:0};
   const state={objects:['Ride A','Ride,B'],timezone:'Asia/Shanghai',dataFrom:'2026-01-01T00:00:00Z',dataTo:'2026-11-01T00:00:00Z'};
   const translations={'分组字段':'Group field','统计方式':'Metric','对比周期':'Interval','图表口径':'Chart metric','最小值':'Minimum','最大值':'Maximum'};
-  const scope={$,state,URLSearchParams,Date,Intl,Event,
+  const scope={$,state,panel:$('feedKbAggregate'),URLSearchParams,Date,Intl,Event,
     document:{querySelectorAll:selector=>groups[selector]||[],createTextNode:textContent=>({textContent})},
     window:{FOSI18n:{originalText:node=>node.textContent}},
     element:(tag,className,textContent)=>Object.assign(make(),{tag,className,textContent}),
@@ -58,6 +58,12 @@ function harness(){
   const change=(id,value)=>{$(id).value=value;$(id).dispatchEvent(new Event('change'))};
   return {$,state,counts,button,click,change,params:kind=>scope.params(kind,0)};
 }
+
+test('all analysis requests follow the selected data source',()=>{
+  const h=harness();
+  h.$('feedKbAggregate').dataset.source='documents';
+  for(const kind of ['summary','trend','options']) assert.equal(h.params(kind).get('source'),'documents');
+});
 
 test('metric chips drive backing selects and advanced metrics remain active when collapsed',()=>{
   const h=harness();

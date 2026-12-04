@@ -1,26 +1,38 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ kb.name }} · 数据分析{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261203">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261204">{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
     <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
     <h1>数据分析</h1>
-    {% if current_sheet %}<p class="page-desc">当前追踪表 · <strong translate="no">{{ current_sheet.definition.name }}</strong></p>{% endif %}
+    {% if sources|length > 1 %}
+    <form class="fkd-analysis-source" method="get">
+      <label for="kbAnalysisSource">分析来源</label>
+      <select id="kbAnalysisSource" name="source">
+        {% for choice in sources %}
+        <option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}{% if choice.kb.pk != kb.pk or choice.sheet %} translate="no"{% endif %}>{% if not choice.tracker %}知识库文档{% elif choice.kb.pk != kb.pk %}{{ choice.kb.name }}{% if choice.sheet %} · {{ choice.sheet.definition.name }}{% endif %}{% elif choice.sheet %}{{ choice.sheet.definition.name }}{% elif choice.tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</option>
+        {% endfor %}
+      </select>
+      <noscript><button class="btn sm" type="submit">切换</button></noscript>
+    </form>
+    {% elif current_sheet %}<p class="page-desc"><span>当前追踪表</span> · <strong translate="no">{{ current_sheet.definition.name }}</strong></p>
+    {% elif document_mode %}<p class="page-desc">知识库文档</p>
+    {% elif tracker %}<p class="page-desc">{% if source.kb.pk != kb.pk %}<span translate="no">{{ source.kb.name }}</span>{% elif tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</p>{% endif %}
   </div>
   <div class="page-actions"><a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
-    {% if has_data or tracker and not can_manage %}<a class="btn outline" href="{% url 'kb:tracker' kb.slug %}">追踪表</a>{% endif %}</div>
+    {% if tracker %}<a class="btn outline" href="{% url 'kb:tracker' source.kb.slug %}">追踪表</a>{% endif %}</div>
 </header>
 {% if has_data %}
   {% include "kb/_tracker_analysis_controls.html" %}
 {% else %}
-  <div class="empty"><p>此库暂无可分析的追踪数据。</p>
-    {% if can_manage %}<a class="btn outline" href="{% url 'kb:tracker' kb.slug %}">打开追踪表</a>{% endif %}</div>
+  <div class="empty"><p>此库暂无可分析的文档或追踪记录。</p>
+    <a class="btn outline" href="{% url 'kb:manage_detail' kb.slug %}">返回知识库</a></div>
 {% endif %}
-{% if show_parameters %}{% include "kb/_tracker_analysis.html" %}{% endif %}
+{% if show_parameters %}{% include "kb/_tracker_analysis.html" with kb=source.kb %}{% endif %}
 {% endblock %}
 {% block scripts %}
 {% if has_data or show_parameters %}<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script>{% endif %}
-{% if has_data %}<script src="{% static 'js/kb_analysis.js' %}?v=1" defer></script>{% endif %}
+{% if has_data %}<script src="{% static 'js/kb_analysis.js' %}?v=20261204" defer></script>{% endif %}
 {% if show_parameters %}<script type="module" src="{% static 'js/tracker_analysis.js' %}?v=20261203"></script>{% endif %}
 {% endblock %}

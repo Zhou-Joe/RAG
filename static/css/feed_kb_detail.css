@@ -100,6 +100,9 @@
 .fkd-trend-zero{stroke:var(--dim);stroke-width:1;stroke-dasharray:4 4;opacity:.6}
 
 /* One analysis workspace with a separate, explicit time range. */
+.fkd-analysis-source{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px}
+.fkd-analysis-source label{color:var(--dim);font-size:13px}
+.fkd-analysis-source select{max-width:100%;min-width:9rem}
 .fkd-analysis-heading{align-items:center;gap:12px;flex-wrap:wrap}
 .fkd-analysis-heading .fkd-view-switch{flex:none}
 .fkd-analysis-heading>div:first-child{flex:1 1 240px;min-width:0}

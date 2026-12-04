@@ -4,6 +4,9 @@
   if (!panel) return;
   const endpoint = panel.dataset.url;
   const trackerMode = panel.dataset.mode === 'tracker';
+  const documentMode = panel.dataset.mode === 'documents';
+  const sourceSelect = $('kbAnalysisSource');
+  sourceSelect?.addEventListener('change', () => sourceSelect.form.requestSubmit());
   const state = {summaryOffset: 0, summaryToken: 0, fields: [], objects: [], trendSeries: [], trendMeta: {},
     hiddenObjects: new Set(), numericFields: [], temporalFields: [], objectChoices: [], objectOffset: 0,
     optionsToken: 0, optionsLoading: false, analysisLoading: false, optionsError: false};
@@ -13,7 +16,7 @@
   const periodMode = () => $('feedKbAnalysisMode').value === 'trend';
   const periodUnit = () => $('feedKbGroup').value.slice('$period:'.length);
   const periodSpan = () => Math.max(1, parseInt($('feedKbPeriodSpan').value, 10) || 1);
-  const periodScopeNote = '按分析时间范围比较已保存历史；对象精确匹配，空周期不补零。覆盖更新仅保留当前快照。';
+  const periodScopeNote = documentMode ? '按文档入库时间比较。' : '按分析时间范围比较已保存历史；对象精确匹配，空周期不补零。覆盖更新仅保留当前快照。';
   const valueText = value => {
     if (value === null || value === undefined || value === '') return '—';
     if (typeof value === 'object' && value.truncated) return `${value.text}…（原文 ${value.original_chars} 字）`;
@@ -63,7 +66,7 @@
     const selected = select.value;
     clear(select);
     if (blankLabel !== null) select.append(new Option(blankLabel, ''));
-    fields.forEach(field => { const option = new Option(field, field); option.setAttribute('translate', 'no'); select.append(option); });
+    fields.forEach(field => { const option = new Option(field, field); if (!documentMode) option.setAttribute('translate', 'no'); select.append(option); });
     if (fields.includes(selected)) select.value = selected;
   };
 
@@ -98,7 +101,7 @@
     const sourceField = trackerMode ? '$document_name' : '$source_id';
     const allowSourceField = panel.dataset.sourceField !== 'false';
     if (allowSourceField) trendField.append(new Option(trackerMode ? '文档名' : '来源 ID', sourceField));
-    fields.forEach(field => { const option = new Option(field, field); option.setAttribute('translate', 'no'); trendField.append(option); });
+    fields.forEach(field => { const option = new Option(field, field); if (!documentMode) option.setAttribute('translate', 'no'); trendField.append(option); });
     trendField.value = [...(allowSourceField ? [sourceField] : []), ...fields].includes(selectedTrendField)
       ? selectedTrendField : (['景点', '设备', '标题'].find(field => fields.includes(field)) || trendField.options[0]?.value || '');
     if (trendField.value !== selectedTrendField) {
@@ -112,6 +115,7 @@
   function params(kind, offset) {
     const q = new URLSearchParams({kind, offset: String(offset), scope: 'history', feed: $('feedKbFeed').value,
       from: $('feedKbAnalysisFrom').value, to: $('feedKbAnalysisTo').value});
+    if (panel.dataset.source) q.set('source', panel.dataset.source);
     if (kind !== 'trend' && $('feedKbAnalysisPreset').value === 'all') { q.delete('from'); q.delete('to'); }
     const field = $('feedKbFilterField').value, value = $('feedKbSearch').value.trim();
     if (value && field) q.set('analysis_filters', JSON.stringify([{field, op:'contains', value}]));
@@ -119,7 +123,7 @@
     if (kind === 'summary') {
       q.set('group', $('feedKbSummaryGroup').value);
       q.set('op', $('feedKbOperation').value);
-      q.set('measure', $('feedKbMeasure').value);
+      if ($('feedKbOperation').value !== 'count') q.set('measure', $('feedKbMeasure').value);
     } else if (kind === 'options') {
       q.set('object_field', periodMode() ? $('feedKbTrendField').value : '');
       q.set('object_query', $('feedKbTrendValue').value.trim());
@@ -131,13 +135,16 @@
       q.set('period', periodUnit());
       q.set('span', String(periodSpan()));
       q.set('op', $('feedKbOperation').value);
-      q.set('measure', $('feedKbMeasure').value);
+      if ($('feedKbOperation').value !== 'count') q.set('measure', $('feedKbMeasure').value);
     }
     return q;
   }
 
   async function request(kind, offset) {
     const response = await fetch(`${endpoint}?${params(kind, offset)}`, {headers: {'Accept': 'application/json'}});
+    if (!response.headers.get('Content-Type')?.includes('application/json')) {
+      throw new Error(uiText('未能加载分析数据，请重试。'));
+    }
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.message || `HTTP ${response.status}`);
     return data;
@@ -216,6 +223,7 @@
 
   async function loadOptions(append = false) {
     const token = ++state.optionsToken;
+    $('feedKbOptionsRetry').hidden = true;
     const first = $('feedKbAnalysisFrom').value, last = $('feedKbAnalysisTo').value;
     state.optionsError = false;
     if (!append) state.objectChoices = [];
@@ -237,7 +245,7 @@
       if (syncMeasures() && $('feedKbOperation').value !== 'count') markAnalysisChanged();
       $('feedKbNumericNote').hidden = $('feedKbOperation').value === 'count';
       $('feedKbRangeNote').replaceChildren(element('span', 'notranslate', data.timezone),
-        document.createTextNode(' · '), element('span', '', data.date_field ? uiText('日期字段') + ' · ' + data.date_field : uiText('按记录时间筛选，结束时间不包含在内。')));
+        document.createTextNode(' · '), element('span', '', data.date_field ? uiText('日期字段') + ' · ' + data.date_field : uiText(documentMode ? '按文档入库时间统计。' : '按记录时间筛选，结束时间不包含在内。')));
       const scopeNote = $('feedKbAnalysisScope');
       scopeNote.hidden = data.all_files_ready !== false;
       scopeNote.textContent = scopeNote.hidden ? '' : uiText('部分文件仍在整理，本次仅统计已完成的记录。');
@@ -248,6 +256,7 @@
     } catch (error) {
       if (token === state.optionsToken) {
         state.optionsError = true; $('feedKbAggregateNote').textContent = error.message;
+        $('feedKbOptionsRetry').hidden = false;
         clear($('feedKbObjectOptions')); $('feedKbObjectOptions').append(element('p', 'fkd-object-empty', error.message));
       }
       return false;
@@ -339,7 +348,8 @@
     $('feedKbSummaryInfo').textContent = `匹配 ${data.total_matched} 条 · 已显示 ${groups.length} / ${data.total_groups || 0} 组`;
     const note = numeric ? '数值统计排除空值和无法解析的内容；表格列出实际参与计算的条数。'
       : snapshot.temporal ? '按有效的日期或时刻比较。'
-      : snapshot.operation === 'distinct_count' ? '统计字段中不同的非空值。' : '记录数基于全部匹配记录。';
+      : snapshot.operation === 'distinct_count' ? '统计字段中不同的非空值。'
+      : documentMode ? '按文档入库时间统计。' : '记录数基于全部匹配记录。';
     $('feedKbAggregateNote').textContent = uiText(note);
     $('feedKbSummaryMore').hidden = !data.has_more || data.next_offset === null;
     state.summaryOffset = data.next_offset;
@@ -728,6 +738,11 @@
   initCompactAnalysis();
   $('feedKbSummaryMore').addEventListener('click', () => void loadAnalysis(true));
   $('feedKbExport').addEventListener('click', () => void exportAnalysis());
+  $('feedKbOptionsRetry').addEventListener('click', async () => {
+    if (!await loadOptions()) return;
+    if ($('feedKbAnalysisPreset').value === 'all') setRangePreset('all');
+    await loadAnalysis();
+  });
   document.querySelectorAll('[data-fkd-mode]').forEach(button => button.addEventListener('click', () => {
     $('feedKbAnalysisMode').value = button.dataset.fkdMode;
     if (periodMode() && $('feedKbOperation').value === 'distinct_count') $('feedKbOperation').value = 'count';
@@ -820,12 +835,12 @@
   $('feedKbSearch').addEventListener('input', filterChanged);
   $('feedKbFilterField').addEventListener('change', filterChanged);
   async function initialize() {
-    syncPeriodControls();
+    // The first count needs only the fields already rendered by the server.
+    state.fields = Array.from($('feedKbFilterField').options, option => option.value).filter(Boolean);
+    setRangePreset($('feedKbAnalysisPreset').value);
     renderChips();
-    if (!await loadOptions()) return;
-    const preset = $('feedKbAnalysisPreset').value;
-    setRangePreset(preset);
-    if (preset === 'all' || await loadOptions()) await loadAnalysis();
+    await loadAnalysis();
+    if (await loadOptions() && $('feedKbAnalysisPreset').value === 'all') setRangePreset('all');
   }
   void initialize();
 })();

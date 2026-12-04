@@ -1,5 +1,5 @@
 <section class="fkd-panel fkd-analysis" id="feedKbAggregate" data-url="{% url 'kb:kb_analysis_data' kb.slug %}"
-         data-mode="{% if record_feed %}feed{% else %}tracker{% endif %}" data-source-field="{{ active_fields_all|yesno:'true,false' }}" aria-labelledby="feedKbAggregateHeading">
+         data-source="{{ source.key }}" data-mode="{% if document_mode %}documents{% elif record_feed %}feed{% else %}tracker{% endif %}" data-source-field="{{ active_fields_all|yesno:'true,false' }}" aria-labelledby="feedKbAggregateHeading">
   <div class="section-bar fkd-analysis-heading"><div><h2 id="feedKbAggregateHeading">汇总与周期对比</h2></div>
     <div class="fos-segmented fkd-view-switch" role="group" aria-label="汇总视图"><button type="button" data-fkd-view="table" aria-pressed="true">表格</button><button type="button" data-fkd-view="chart" aria-pressed="false">图表</button></div>
   </div>
@@ -7,7 +7,7 @@
     <div class="fos-segmented fkd-mode-switch" role="group" aria-label="分析方式"><button type="button" data-fkd-mode="summary" aria-pressed="true">统计汇总</button><button type="button" data-fkd-mode="trend" aria-pressed="false">周期对比</button></div>
     <input id="feedKbAnalysisMode" type="hidden" value="summary">
     <div class="fkd-analysis-primary">
-      <label id="feedKbSummaryGroupWrap">分组字段<select id="feedKbSummaryGroup"><option value="">不分组（总体）</option>{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
+      <label id="feedKbSummaryGroupWrap">分组字段<select id="feedKbSummaryGroup"><option value="">不分组（总体）</option>{% for field in tracker_fields %}<option value="{{ field }}"{% if not document_mode %} translate="no"{% endif %}{% if field == default_group %} selected{% endif %}>{{ field }}</option>{% endfor %}</select></label>
       <fieldset class="fkd-choice-group"><legend>统计指标</legend>
         <div class="fkd-choice-row" role="group" aria-label="统计指标"><button type="button" data-fkd-operation="count" aria-pressed="true">记录数</button><button type="button" data-fkd-operation="avg" aria-pressed="false">平均值</button><button type="button" data-fkd-operation="sum" aria-pressed="false">合计</button></div>
         <select id="feedKbOperation" hidden aria-label="统计方式"><option value="count">记录数</option><option value="sum">合计</option><option value="avg">平均值</option><option value="min">最小值</option><option value="max">最大值</option><option value="distinct_count">去重计数</option></select>
@@ -16,7 +16,7 @@
     </div>
     <div class="fkd-analysis-query">
       {% if record_feed %}<label>数据源<select id="feedKbFeed"><option value="">全部数据源</option>{% for feed in feeds %}<option value="{{ feed.pk }}" translate="no">{{ feed.name }}</option>{% endfor %}</select></label>{% else %}<input type="hidden" id="feedKbFeed" value="">{% endif %}
-      <label>搜索字段<select id="feedKbFilterField"><option value="">不限字段</option>{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
+      <label>搜索字段<select id="feedKbFilterField"><option value="">不限字段</option>{% for field in tracker_fields %}<option value="{{ field }}"{% if not document_mode %} translate="no"{% endif %}>{{ field }}</option>{% endfor %}</select></label>
       <label>关键词<input type="search" id="feedKbSearch" maxlength="300" autocomplete="off"></label>
     </div>
     <fieldset class="fkd-choice-group fkd-analysis-range"><legend>时间范围</legend>
@@ -35,7 +35,7 @@
         <span id="feedKbObjectLabel" class="fkd-control-label">对比对象</span>
         <button type="button" id="feedKbObjectToggle" class="fkd-object-toggle" aria-expanded="false" aria-controls="feedKbObjectPopover" aria-labelledby="feedKbObjectLabel feedKbObjectCount"><span id="feedKbObjectCount">选择对象</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7 5 5 5-5"/></svg></button>
         <div id="feedKbObjectPopover" class="fkd-object-popover" hidden>
-          <label id="feedKbTrendFieldWrap" class="fkd-object-field">对象字段<select id="feedKbTrendField">{% if active_fields_all %}<option value="{% if record_feed %}$source_id{% else %}$document_name{% endif %}">{% if record_feed %}来源 ID{% else %}文档名{% endif %}</option>{% endif %}{% for field in tracker_fields %}<option value="{{ field }}" translate="no"{% if field == default_object_field %} selected{% endif %}>{{ field }}</option>{% endfor %}</select></label>
+          <label id="feedKbTrendFieldWrap" class="fkd-object-field">对象字段<select id="feedKbTrendField">{% if active_fields_all %}<option value="{% if record_feed %}$source_id{% else %}$document_name{% endif %}">{% if record_feed %}来源 ID{% else %}文档名{% endif %}</option>{% endif %}{% for field in tracker_fields %}<option value="{{ field }}"{% if not document_mode %} translate="no"{% endif %}{% if field == default_object_field %} selected{% endif %}>{{ field }}</option>{% endfor %}</select></label>
           <div class="fkd-object-search"><input id="feedKbTrendValue" type="search" maxlength="200" placeholder="搜索全部历史中的对象" aria-label="搜索对比对象" autocomplete="off"></div>
           <div class="fkd-object-toolbar"><span id="feedKbObjectLimit">最多选择 8 个对象</span><button type="button" id="feedKbObjectClear">清空选择</button></div>
           <div id="feedKbObjectOptions" class="fkd-object-options" role="group" aria-label="可选对象" aria-busy="false"></div>
@@ -58,7 +58,8 @@
     <div class="fkd-analysis-footer"><span class="fkd-analysis-hint">调整后点击“应用分析”更新结果。</span><div class="fkd-analysis-actions"><button class="btn outline" type="button" id="feedKbExport" disabled title="导出全部匹配分组，不受表格分页影响">导出 Excel</button><button class="btn primary" type="submit" id="feedKbApply">应用分析</button></div></div>
   </form>
   <p id="feedKbAnalysisScope" class="fkd-subnote" role="status" hidden></p>
-  <p class="fkd-subnote" id="feedKbAggregateNote" role="status" aria-live="polite"></p>
+  <p class="fkd-subnote" id="feedKbAggregateNote" role="status" aria-live="polite">正在计算汇总…</p>
+  <button class="btn sm outline" type="button" id="feedKbOptionsRetry" hidden>重新加载筛选项</button>
   <div class="fkd-table-scroll" id="feedKbSummaryTableWrap" tabindex="0" aria-label="分析表，可横向滚动"><table class="fkd-table"><thead id="feedKbSummaryHead"></thead><tbody id="feedKbSummaryBody"></tbody></table></div>
   <div class="fkd-legend" id="feedKbLegend" hidden></div>
   <div class="fkd-chart" id="feedKbChart" role="img" aria-label="汇总与周期趋势图" hidden></div>
