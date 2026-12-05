@@ -7,22 +7,24 @@ import re
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponse, JsonResponse
-from django.shortcuts import render
+from django.core.exceptions import PermissionDenied
+from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from fos_rag.isolated_model import AnalysisError
-from . import ai, sources
+from kb.access import is_global_admin
 
-ACCESS_GROUP = "运维数据工作台"
+from . import ai, runtime, sources
+from .access import can_query
+from .forms import OracleConnectionForm, SplunkConnectionForm
+
 logger = logging.getLogger(__name__)
-
-
-def can_query(user):
-    return user.is_staff or user.is_superuser or user.groups.filter(name=ACCESS_GROUP).exists()
 
 
 def api(view):
@@ -72,6 +74,44 @@ def index(request):
             digest.update(asset.read_bytes())
     return render(request, "operations_workbench/index.html", {"operations_workspace": True,
                   "asset_version": digest.hexdigest()[:12]})
+
+
+@require_http_methods(["GET", "POST"])
+@login_required
+@never_cache
+@sensitive_post_parameters("DOWNTIME_DB_PASSWORD", "SPLUNK_PASSWORD")
+@sensitive_variables()
+def connection_settings(request):
+    if not request.user.is_active or not is_global_admin(request.user):
+        raise PermissionDenied
+    sections = {
+        "oracle": ("Maximo / Downtime", OracleConnectionForm),
+        "splunk": ("Splunk Apex", SplunkConnectionForm),
+    }
+    selected = request.POST.get("source") if request.method == "POST" else None
+    if request.method == "POST" and selected not in sections:
+        return HttpResponseBadRequest("请选择有效的数据源。")
+    forms = {
+        source: (label, form_class(request.POST if source == selected else None))
+        for source, (label, form_class) in sections.items()
+    }
+    status = 200
+    if selected:
+        form = forms[selected][1]
+        if form.is_valid():
+            try:
+                runtime.save_connection_options(form.updates())
+            except (OSError, ValueError):
+                form.add_error(None, "无法保存本机配置，请检查部署目录和文件权限。")
+                status = 503
+            else:
+                messages.success(request, "连接配置已保存。")
+                return redirect("operations_workbench:connection_settings")
+        else:
+            status = 400
+    return render(request, "operations_workbench/settings.html", {
+        "operations_workspace": True, "connection_forms": forms,
+    }, status=status)
 
 
 @require_GET

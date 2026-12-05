@@ -6,6 +6,7 @@ const [{clearSessions, deleteSession, listSessions, saveSession},
   ['./ai-history.mjs', './presentation.mjs', './workorder-view.mjs'].map(path => import(path + version)));
 
 const root = document.getElementById('ops-workbench');
+const apiBase = root.dataset.apiBase;
 const $ = id => document.getElementById('ops-' + id);
 const sourceCopy = {
   maximo: '工单与作业计划',
@@ -67,7 +68,7 @@ async function api(path, body, controller) {
   }
   let reply;
   try {
-    reply = await fetch('/tools/operations/api/' + path + '/', options);
+    reply = await fetch(apiBase + path + '/', options);
   } catch (error) {
     if (error.name === 'AbortError') throw error;
     throw new Error('连接失败，请检查网络和登录状态后重试。');
@@ -148,6 +149,7 @@ function chooseSource(id) {
   probeController?.abort();
   probeController = null;
   sourceId = id;
+  $('criteria').open = true;
   for (const node of $('sources').children) node.setAttribute('aria-pressed', String(node.dataset.source === id));
   const actions = catalog.actions.filter(item => item.source === id && !item.hidden && !item.id.endsWith('.probe'));
   const select = $('action');
@@ -406,7 +408,10 @@ function renderResults() {
     return;
   }
   const head = el('div', null, 'ops-list-head');
-  const count = el('strong', countText(action.id, resultParams, response));
+  const count = el('strong');
+  const matched = el('span');
+  count.setAttribute('role', 'status');
+  count.append(el('span', '本批匹配'), ' ', matched);
   const filter = el('input');
   filter.type = 'search';
   filter.setAttribute('aria-label', '在本次结果中过滤');
@@ -419,6 +424,7 @@ function renderResults() {
     const word = filter.value.trim().toLowerCase();
     filtered = word ? rows.filter(row => Object.values(row).some(value =>
       value != null && typeof value !== 'object' && String(value).toLowerCase().includes(word))) : rows;
+    matched.textContent = filtered.length + ' / ' + rows.length;
     page = 0;
     $('export').disabled = !filtered.length;
     paint();
@@ -431,14 +437,19 @@ function renderResults() {
     }
     const start = page * pageSize;
     const slice = filtered.slice(start, start + pageSize);
-    list.append(makeTable(slice, columns, (row, cell) => {
+    const recordTable = makeTable(slice, columns, (row, cell) => {
       const actions = el('div', null, 'ops-row-actions');
       actions.append(button('详情', () => {detailTarget = modalTarget; showRow(row);}));
       if (sourceId === 'downtime' && row.location && (row.downtime_start_local || row.report_local) && searchCatalog('downtime.splunk')) {
         actions.append(button('同段日志', () => showCorrelation(row)));
       }
       cell.append(actions);
-    }));
+    });
+    recordTable.classList.add('ops-results-table');
+    recordTable.tabIndex = 0;
+    recordTable.setAttribute('role', 'region');
+    recordTable.setAttribute('aria-labelledby', 'ops-results-title');
+    list.append(recordTable);
     const pager = el('div', null, 'ops-pager');
     pager.append(el('span', (start + 1) + '–' + (start + slice.length) + ' / ' + filtered.length + ' 条'));
     if (filtered.length > pageSize) {
@@ -807,7 +818,7 @@ async function showPdf(kind, code, lang, back) {
   const note = el('p', '正在生成 PDF…', 'ops-inline-status');
   note.setAttribute('role', 'status');
   body.append(button('返回记录详情', back, 'ops-link'), note);
-  const path = '/tools/operations/api/pdf/' + kind + '/' + encodeURIComponent(code) + '/?lang=' + lang;
+  const path = apiBase + 'pdf/' + kind + '/' + encodeURIComponent(code) + '/?lang=' + lang;
   let fallback;
   const offerOriginal = message => {
     if (fallback || detailController !== controller) return;
