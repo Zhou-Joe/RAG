@@ -358,6 +358,10 @@ class SharePointSource(models.Model):
     lease = models.UUIDField(null=True, blank=True)
     lease_until = models.DateTimeField(null=True, blank=True)
 
+    @property
+    def uses_library_entra(self):
+        return self.auth_mode == "application" and self.entra_owner_id is None
+
 
 class SharePointFile(models.Model):
     source = models.ForeignKey(SharePointSource, on_delete=models.CASCADE, related_name="files")

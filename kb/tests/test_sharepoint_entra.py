@@ -28,7 +28,7 @@ class PersonalEntraTests(TestCase):
         self.tenant, self.app = str(uuid4()), str(uuid4())
         self.identity = {"sp_tenant_id": self.tenant, "sp_client_id": self.app, "sp_secret": "first-secret"}
         self.form = {"action": "create_kb", "purpose": "sharepoint", "access_level": "individual",
-                     "sp_entra_scope": "personal", "sp_list_url": LIST, "sp_start": "on"}
+                     "sp_list_url": LIST, "sp_start": "on"}
 
     def save(self, **overrides):
         return self.client.post(self.profile, {"action": "save", **self.identity, **overrides})
@@ -79,21 +79,44 @@ class PersonalEntraTests(TestCase):
         self.assertEqual(runtime_config(other_source)["client_id"], other_app)
         self.assertEqual(runtime_config(sources[0])["client_id"], self.app)
 
-    def test_first_wizard_preview_failure_and_success_have_distinct_write_effects(self):
-        options = {**self.form, **self.identity}
+    def test_new_folder_requires_profile_for_preview_and_sync(self):
+        preview = reverse("kb:sharepoint_preview")
+        with patch("kb.sharepoint_client.read_url") as http:
+            for extra in ({}, self.identity, {"sp_entra_scope": "library", **self.identity}):
+                with self.subTest(fields=tuple(extra)):
+                    response = self.client.post(preview, {**self.form, **extra})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("个人信息", response.json()["message"])
+                    result = self.create("Unconfigured", **extra)
+                    self.assertEqual(result.status_code, 400)
+                    self.assertIn("个人信息", result.json()["message"])
+        http.assert_not_called()
+        self.assertFalse(KnowledgeBase.objects.filter(name="Unconfigured").exists())
+        self.assertFalse(PersonalEntraConnection.objects.exists())
+
+        self.assertEqual(self.create("Draft", sp_start="").status_code, 200)
+        draft = SharePointSource.objects.get(kb__name="Draft")
+        self.assertEqual(draft.entra_owner_id, self.owner.pk)
+        self.assertFalse(draft.enabled)
+        self.save()
+        result = self.client.post(reverse("kb:sharepoint_settings", args=[draft.kb.slug]), {"action": "resume"},
+                                  HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(result.status_code, 200)
+        draft.refresh_from_db()
+        self.assertTrue(draft.enabled)
+
+    def test_new_folder_reads_credentials_only_from_the_signed_in_profile(self):
+        self.save()
         with patch("kb.sharepoint_client.read_url", side_effect=[reply({"access_token": "preview-token"}),
-                                                               reply([ROW]), reply(b"hello")]):
-            response = self.client.post(reverse("kb:sharepoint_preview"), options)
+                                                               reply([ROW]), reply(b"hello")]) as http:
+            response = self.client.post(reverse("kb:sharepoint_preview"), self.form)
         self.assertEqual((response.status_code, response.json()["sample"]), (200, ROW["Name"]))
-        self.assertFalse(PersonalEntraConnection.objects.exists())
-        self.assertEqual(self.create("Broken", **self.identity, sp_layout="separate").status_code, 400)
+        self.assertEqual(http.call_args_list[0].kwargs["form_body"]["client_id"], self.app)
+        self.assertEqual(self.create("Broken", sp_layout="separate").status_code, 400)
         self.assertFalse(KnowledgeBase.objects.filter(name="Broken").exists())
-        self.assertFalse(PersonalEntraConnection.objects.exists())
-        self.assertEqual(self.create("First", **self.identity).status_code, 200)
-        self.assertEqual(self.create("Next").status_code, 200)
-        self.assertEqual(self.create("Matching retry", **self.identity).status_code, 200)
-        # A stale wizard cannot overwrite the saved profile.
-        self.assertEqual(self.create("Stale", **{**self.identity, "sp_secret": "unexpected"}).status_code, 400)
+        self.assertEqual(self.create("First").status_code, 200)
+        self.assertEqual(self.create("Stale", sp_secret="unexpected").status_code, 400)
+        self.assertEqual(self.create("Local override", sp_entra_scope="library").status_code, 400)
         first = SharePointSource.objects.get(kb__name="First")
         self.assertEqual(runtime_config(first)["secret"], "first-secret")
         self.assertNotIn("secret", unpack(first))

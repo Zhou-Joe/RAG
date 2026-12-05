@@ -490,15 +490,14 @@ def manage_list(request):
         else:
             kbs.append(kb)
     pinned_kbs.sort(key=lambda kb: _pinned_rank[kb.pk])
-    from .models import StructuredDataset
+    from .models import PersonalEntraConnection, StructuredDataset
     datasets = StructuredDataset.objects.filter(active=True).order_by("kind", "-created_at")
     datasets = datasets.filter(Q(kb__in=_visible_pks) | (Q(kb__isnull=True) if kb_access.is_manager(request.user) else Q(pk__in=[])))
     # 部门池（用户 ∪ 知识库；新部门唯一入口 = 用户管理页），表单只能从中选
     departments = kb_access.all_departments()
     from .library_setup import PURPOSE_HINTS
-    from .sharepoint_entra import profile_summary
     return render(request, "kb/manage_list.html", {
-        "personal_entra": profile_summary(request.user), "entra_scope": "personal",
+        "personal_entra": PersonalEntraConnection.objects.filter(user=request.user).exists(),
         "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
         "kb_shared": [],
         "pinned_kbs": pinned_kbs,

@@ -33,7 +33,7 @@ def save_profile(user, tenant, client, secret, *, create_only=False):
     if not all(ids.values()):
         raise FolderError("请填写租户 ID 和应用 ID。")
     secret = credential_value(secret)
-    # Serialize first-use saves from different wizards as well as edits to an existing profile.
+    # Serialize profile edits and imports, including when no profile row exists yet.
     get_user_model().objects.select_for_update().only("pk").get(pk=user.pk)
     row = PersonalEntraConnection.objects.filter(user=user).first()
     if row and create_only:
@@ -74,20 +74,21 @@ def runtime_config(source):
     return {**config, **_credentials(row)}
 
 
-@sensitive_variables("inline", "effective")
+@sensitive_variables("effective")
 def connection_from_form(post, user, source=None, *, saving=False):
     """Return source fields, storable workflow settings, and the effective client configuration."""
     mode = post.get("sp_auth", source.auth_mode if source else "application")
-    scope = post.get("sp_entra_scope")
-    if mode == "application" and scope is None:
-        if source and source.auth_mode == mode:
-            scope = "personal" if source.entra_owner_id else "library"
-        else:
-            # Pre-profile clients send their own credentials without a scope selector.
-            scope = "library" if any(post.get(k) for k in ("sp_tenant_id", "sp_client_id", "sp_secret")) else "personal"
-    if mode == "application" and scope not in ("personal", "library"):
-        raise FolderError("请选择有效的 Entra 凭据来源。")
-    personal = mode == "application" and scope == "personal"
+    personal = False
+    if mode == "application":
+        legacy = source is not None and source.uses_library_entra
+        scope = post.get("sp_entra_scope", "library" if legacy else "personal")
+        if scope not in ("personal", "library"):
+            raise FolderError("请选择有效的 Entra 凭据来源。")
+        personal = scope == "personal"
+        if (not personal and not legacy) or (personal and any(
+            post.get(key) for key in ("sp_tenant_id", "sp_client_id", "sp_secret")
+        )):
+            raise FolderError("请在个人信息中管理 Entra 凭据。")
     fields, stored = form_config(post, source, personal_entra=personal)
     fields["entra_owner_id"] = user.pk if personal else None
     if not personal:
@@ -97,20 +98,11 @@ def connection_from_form(post, user, source=None, *, saving=False):
         if post.get("sp_entra_scope") != "personal" or not post.get("sp_list_url") or (
                 stored["layout"] == "separate" and not post.get("sp_content_url")):
             raise FolderError("知识库所有者已变更，请重新填写工作流地址并授权个人 Entra 连接。")
-    inline = application_ids(post.get("sp_tenant_id", ""), post.get("sp_client_id", ""))
-    inline["secret"] = credential_value(post.get("sp_secret", ""))
     row = PersonalEntraConnection.objects.filter(user=user).first()
     if row:
         effective = _credentials(row)
-        if not _matches_supplied(effective, inline):
-            raise FolderError("个人 Entra 连接已保存，请在个人信息中修改。")
+    elif saving and post.get("sp_start") != "on":
+        effective = {}  # A paused monitor can be saved before the owner sets up their profile.
     else:
-        if any(inline.values()):
-            if not all(inline.values()):
-                raise FolderError("请填写租户 ID、应用 ID 和客户端密钥值。")
-            if saving:
-                save_profile(user, inline["tenant_id"], inline["client_id"], inline["secret"], create_only=True)
-        elif not saving or post.get("sp_start") == "on":
-            raise FolderError(MISSING_PROFILE)
-        effective = inline
+        raise FolderError(MISSING_PROFILE)
     return fields, stored, {**stored, **effective}

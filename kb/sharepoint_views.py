@@ -9,9 +9,9 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from . import access, sharepoint_sync
-from .models import SharePointSource
+from .models import PersonalEntraConnection, SharePointSource
 from .sharepoint_client import FolderClient, FolderError, check_config, pack, unpack
-from .sharepoint_entra import connection_from_form, profile_summary, runtime_config
+from .sharepoint_entra import connection_from_form, runtime_config
 
 
 def _source(user, slug):
@@ -125,8 +125,7 @@ def settings(request, slug):
             return JsonResponse({"ok": True})
         return redirect("kb:sharepoint_settings", slug=slug)
     context = _context(source)
-    context["personal_entra"] = profile_summary(request.user)
-    context["entra_scope"] = "library" if source.auth_mode == "application" and not source.entra_owner_id else "personal"
+    context["personal_entra"] = PersonalEntraConnection.objects.filter(user=request.user).exists()
     context["excluded_files"] = source.files.exclude(excluded_name="").order_by("excluded_name", "pk").values("remote_id", "excluded_name")
     try:
         config = unpack(source)

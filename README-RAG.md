@@ -177,7 +177,7 @@ Excel、CSV 和 TSV 可以按原始行导入追踪表，也可以建立向量索
 
 写入方式与接入方式独立。**追加历史**（`append`，默认）保留每次成功采集的观察值，适合趋势对比。**更新当前记录**（`upsert`）按同一数据源的稳定 ID 更新，适合当前设备清单。单次漏采的条目会保留，已完成批次用相同 ID 重送不会再追加一遍。
 
-新建知识库时选择“SharePoint 文件夹”，再选择 SharePoint 文档库或企业 OneDrive。填入现有 Power Automate 工作流的 HTTP 触发器 URL，以及 Entra 应用的租户 ID、应用 ID 和客户端密钥值。EnGenie 会自动获取令牌。一个工作流可以同时提供目录和原件，也可以分别填写目录流和文件内容流的 URL。
+在“个人信息 → Microsoft Entra 连接”中保存租户 ID、应用 ID 和客户端密钥值。新建知识库时选择“SharePoint 文件夹”，再选择 SharePoint 文档库或企业 OneDrive，填写 Power Automate 工作流的 HTTP 触发器 URL。新库会使用你的个人连接自动获取令牌。一个工作流可以同时提供目录和原件，也可以分别填写目录流和文件内容流的 URL。
 
 点击“测试目录和文件读取”，确认能读取目录中的示例文件后保存。同步会把支持格式的原件存入 EnGenie，并进入知识库入库流程。在知识库详情的“文件夹同步”中可以查看运行历史、暂停或恢复。部署时执行数据库迁移，并运行下述调度器、`run_report_scheduler` 或现有的 `sync_feeds --due` 定时任务。备份连接配置时，同时保存数据库和服务器的 `data/secrets/feed-credentials.key`。
 

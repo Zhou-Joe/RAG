@@ -555,9 +555,11 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
                 form.locator("#kbCreateName").fill(name)
                 form.locator('[name=sp_provider]').select_option(provider)
                 form.locator('[name=sp_list_url]').fill(flow)
+                credentials = form.locator('[name=sp_tenant_id], [name=sp_client_id], [name=sp_secret], [name=sp_entra_scope]')
+                expect(credentials).to_have_count(0)
                 if index == 0:
                     with page.context.expect_page() as opened:
-                        form.get_by_role("link", name="管理个人连接").click()
+                        form.get_by_role("link", name="在个人信息中设置 Entra 连接").click()
                     profile = opened.value
                     profile.set_viewport_size({"width": 390, "height": 844})
                     expect(profile.get_by_role("heading", name="Microsoft Entra 连接")).to_be_visible()
@@ -574,8 +576,10 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
                     # A headless browser has no OS focus transition when a tab closes.
                     page.evaluate("window.dispatchEvent(new Event('focus'))")
                 expect(form.locator('[data-sp-saved]')).to_be_visible()
-                expect(form.get_by_label("客户端密钥值")).to_be_hidden()
+                expect(form.locator('[data-sp-profile]')).to_be_hidden()
+                expect(credentials).to_have_count(0)
                 expect(form.locator("#kbCreateName")).to_have_value(name)
+                expect(form.locator('[name=sp_list_url]')).to_have_value(flow)
                 with patch("kb.sharepoint_client.read_url", side_effect=[reply({"access_token": "app-token"}), reply([])]):
                     form.locator("[data-sp-test]").click()
                     expect(form.locator("[data-sp-result]")).to_contain_text("目录可读")
@@ -593,6 +597,8 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         url = self.live_server_url + reverse("kb:manage_list")
         tenant = "00000000-0000-4000-8000-000000000001"
         app_id = "00000000-0000-4000-8000-000000000002"
+        self.client.post(reverse("accounts:entra_connection"), {"action": "save", "sp_tenant_id": tenant,
+                         "sp_client_id": app_id, "sp_secret": "browser-fixture"})
         with self.browser_page(language="en", url=url) as page:
             page.set_viewport_size({"width": 390, "height": 844})
             page.locator("#openKbCreate").click()
@@ -602,13 +608,13 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             identity = form.locator('[name=sp_auth]')
             expect(identity).to_have_value("application")
             expect(identity.locator("option")).to_have_count(2)
-            expect(form.locator('[name=sp_tenant_id]')).to_be_visible()
+            expect(form.locator('[data-sp-saved]')).to_contain_text("Using your personal Entra connection.")
             expect(form.locator('[name=sp_token]')).to_be_disabled()
             switch_identity = form.locator('[data-sp-identity] summary')
             switch_identity.click()
             identity.select_option("bearer")
             expect(form.locator('[name=sp_token]')).to_be_visible()
-            expect(form.locator('[name=sp_secret]')).to_be_disabled()
+            expect(form.locator('[data-sp-saved]')).to_be_hidden()
             identity.select_option("application")
             switch_identity.click()
             form.locator('[name=sp_provider]').select_option("onedrive")
@@ -616,9 +622,6 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             expect(form.get_by_role("link", name=re.compile("solution|ZIP", re.I))).to_have_count(0)
             form.locator('#kbCreateName').fill("Folder browser test")
             form.locator('[name=sp_list_url]').fill(LIST)
-            form.locator('[name=sp_tenant_id]').fill(tenant)
-            form.locator('[name=sp_client_id]').fill(app_id)
-            form.locator('[name=sp_secret]').fill("browser-fixture")
             responses = [reply({"access_token": "test-token"}), reply([ROW]), reply(b"hello")]
             with patch("kb.sharepoint_client.read_url", side_effect=responses):
                 form.locator('[data-sp-test]').click()
@@ -633,8 +636,7 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             expect(page.locator('[name=sp_provider]')).to_have_value("onedrive")
             expect(page.locator('[name=sp_auth]')).to_have_value("application")
             expect(page.locator('[data-sp-saved]')).to_be_visible()
-            expect(page.locator('[name=sp_tenant_id]')).to_be_disabled()
-            expect(page.locator('[name=sp_secret]')).to_have_value("")
+            expect(page.locator('[name=sp_tenant_id], [name=sp_client_id], [name=sp_secret]')).to_have_count(0)
             expect(page.get_by_role("link", name=re.compile("solution|ZIP", re.I))).to_have_count(0)
             page.locator('[name=sp_start]').check()
             page.locator('[data-sp-settings] [type=submit]').click()

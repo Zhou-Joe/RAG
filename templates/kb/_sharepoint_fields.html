@@ -11,31 +11,36 @@
       <option value="bearer"{% if source.auth_mode == 'bearer' %} selected{% endif %}>公司工作账号</option>
       {% if source.auth_mode == 'signed' %}<option value="signed" selected>已签发的工作流 URL</option>{% endif %}
     </select></label>
-    <fieldset data-sp-when="application"{% if source and source.auth_mode != 'application' %} hidden disabled{% endif %}>
+    {% if source.uses_library_entra %}
+    <fieldset data-sp-when="application">
       <label>Entra 凭据来源<select name="sp_entra_scope">
-        <option value="personal"{% if entra_scope != 'library' %} selected{% endif %}>个人 Entra 连接</option>
-        <option value="library"{% if entra_scope == 'library' %} selected{% endif %}>仅此知识库</option>
+        <option value="personal">个人 Entra 连接</option>
+        <option value="library" selected>仅此知识库</option>
       </select></label>
     </fieldset>
+    {% elif source and source.entra_owner_id and source.entra_owner_id != request.user.pk %}
+    <input type="hidden" name="sp_entra_scope" value="personal">
+    {% endif %}
   </details>
   <fieldset data-sp-when="bearer"{% if source.auth_mode != 'bearer' %} hidden disabled{% endif %}>
     <label>公司工作账号访问令牌<input type="password" name="sp_token" autocomplete="new-password" {% if has_secret and source.auth_mode == 'bearer' %}placeholder="已保存，留空保留"{% endif %}></label>
     <small>填写用于调用 Power Automate 的令牌，到期后需更换。</small>
   </fieldset>
   <fieldset data-sp-when="application"{% if source and source.auth_mode != 'application' %} hidden disabled{% endif %}>
-    <legend>Entra 应用</legend>
-    <div data-sp-personal{% if entra_scope == 'library' %} hidden{% endif %}>
+    <small data-sp-personal{% if source.uses_library_entra %} hidden{% endif %}>
       <span data-sp-saved{% if not personal_entra %} hidden{% endif %}>已使用个人 Entra 连接。</span>
-      <span data-sp-first{% if personal_entra %} hidden{% endif %}>首次保存后，其他知识库可以复用这组凭据。</span>
-      <a data-sp-profile href="{% url 'accounts:profile' %}#entra-connection" target="_blank" rel="noopener">管理个人连接</a>
-    </div>
-    <fieldset data-sp-app-inputs{% if entra_scope != 'library' and personal_entra %} hidden disabled{% endif %}>
+      <a data-sp-profile href="{% url 'accounts:profile' %}#entra-connection" target="_blank" rel="noopener"{% if personal_entra %} hidden{% endif %}>在个人信息中设置 Entra 连接</a>
+    </small>
+    {% if source.uses_library_entra %}
+    <fieldset data-sp-app-inputs>
+      <legend>Entra 应用</legend>
       <div class="sp-field-row">
         <label>租户 ID<input name="sp_tenant_id" value="{{ tenant }}" autocomplete="off" spellcheck="false"></label>
         <label>应用 ID<input name="sp_client_id" value="{{ app_id }}" autocomplete="off" spellcheck="false"></label>
       </div>
-      <label>客户端密钥值<input type="password" name="sp_secret" autocomplete="new-password" data-has-local-secret="{% if has_secret and source.auth_mode == 'application' and not source.entra_owner_id %}true{% else %}false{% endif %}" {% if has_secret and source.auth_mode == 'application' and entra_scope == 'library' %}placeholder="已保存，留空保留"{% endif %}></label>
+      <label>客户端密钥值<input type="password" name="sp_secret" autocomplete="new-password" {% if has_secret %}placeholder="已保存，留空保留"{% endif %}></label>
     </fieldset>
+    {% endif %}
   </fieldset>
   {% if source.auth_mode == 'signed' %}<fieldset data-sp-when="signed"><legend>已签发的工作流 URL</legend></fieldset>{% endif %}
   <div class="sp-test"><button class="btn outline" type="button" data-sp-test>测试目录和文件读取</button><output data-sp-result aria-live="polite"></output></div>
