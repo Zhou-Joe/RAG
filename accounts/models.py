@@ -36,6 +36,19 @@ class Role(models.TextChoices):
     DEPT_ADMIN = "dept_admin", "部门管理员"
 
 
+class PersonalTeamsWorkflow(models.Model):
+    class Target(models.TextChoices):
+        CHAT = "chat", "个人聊天"
+        CHANNEL = "channel", "团队频道"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    target = models.CharField(max_length=12, choices=Target.choices)
+    encrypted_url = models.TextField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "target"], name="unique_personal_teams_target")]
+
+
 class UserProfile(models.Model):
     """用户的扩展属性。OneToOne 挂在 auth User 上，避免替换自定义 User 模型。"""
 

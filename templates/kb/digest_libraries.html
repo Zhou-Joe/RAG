@@ -1,0 +1,27 @@
+{% extends "kb/_base.html" %}{% load static tz %}
+{% block title %}跨库分析追踪表 · EnGenie Digest{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}">{% endblock %}
+{% block content %}
+<section class="dg-page">
+  <header class="page-head" data-tone="indigo"><div class="page-head-main">
+    <a class="page-back" href="{% url 'kb:digest_start' %}">EnGenie Digest</a>
+    <h1>跨库分析追踪表</h1>
+    <p class="page-desc">选择多个知识库，定时把分析结果写入同一张个人追踪表。</p>
+  </div></header>
+  {% if plans %}<section class="dg-panel"><h2>我的跨库分析计划</h2><ul class="dg-list">
+    {% for plan in plans %}<li><a href="{% url 'kb:digest_library_plan' plan.pk %}" translate="no">{{ plan.tracker.kb.name }}</a>
+      <small>{% if plan.enabled %}已启用{% else %}已暂停{% endif %}</small></li>{% endfor %}
+  </ul></section>{% endif %}
+  <form method="post" class="dg-panel dg-form">{% csrf_token %}{{ form.token }}{{ form.token.errors }}{{ form.non_field_errors }}
+    <h2>新建跨库分析</h2>
+    <fieldset><legend>{{ form.libraries.label }}</legend>
+      <p class="dg-note">至少选择两个库。已启用追踪表的库使用当前表，其余库读取所选期间入库的文档。</p>
+      <div class="dg-sources" translate="no">{{ form.libraries }}</div>{{ form.libraries.errors }}
+    </fieldset>
+    <div class="field">{{ form.name.label_tag }}{{ form.name }}{{ form.name.errors }}</div>
+    <div class="field">{{ form.fields.label_tag }}{{ form.fields }}{{ form.fields.errors }}</div>
+    {% include "kb/_digest_schedule.html" %}
+    <div><button type="submit" class="btn primary">创建结果库并启用计划</button></div>
+  </form>
+</section>
+{% endblock %}

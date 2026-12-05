@@ -18,7 +18,8 @@ from . import access
 from .db_retry import retry_on_db_lock
 from .models import DescriptionState
 from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, KbTracker, TrackerRow
-from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable, unpack
+from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable
+from .sharepoint_entra import runtime_config
 
 logger = logging.getLogger(__name__)
 LEASE_TIME = timedelta(minutes=5)
@@ -279,7 +280,7 @@ def execute(source_id):
         source = run.source
         if not can_configure(source.kb.created_by, source.kb):
             raise FolderError("知识库所有者已失去管理权限，请检查账号状态。")
-        client = FolderClient(unpack(source), source.auth_mode)
+        client = FolderClient(runtime_config(source), source.auth_mode)
         renew_at = source.lease_until - 2 * LEASE_TIME / 3
 
         def checkpoint():
@@ -333,7 +334,8 @@ def execute(source_id):
 
 
 def run_due():
-    due = SharePointSource.objects.filter(available(timezone.now()), next_run_at__lte=timezone.now())
+    due = (SharePointSource.objects.filter(available(timezone.now()), next_run_at__lte=timezone.now())
+           .exclude(entra_owner__isnull=False, entra_owner__personal_entra_connection__isnull=True))
     return [run for pk in list(due.order_by("next_run_at").values_list("pk", flat=True))
             if (run := execute(pk)) is not None]
 

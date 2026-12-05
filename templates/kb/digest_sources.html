@@ -6,8 +6,9 @@
   <header class="page-head" data-tone="indigo"><div class="page-head-main">
     <a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>
     <h1>EnGenie Digest</h1>
-    <p class="page-desc">{% if other_sources %}当前知识库没有可配置的投递来源。请选择其他知识库或自动任务。{% elif sources %}选择要分析的追踪表、知识库文档或自动任务。{% else %}先在你管理的知识库启用追踪表、导入文档或创建自动任务。{% endif %}</p>
+    <p class="page-desc">{% if other_sources %}当前知识库没有可配置的投递来源。请选择其他知识库或自动任务。{% elif sources %}选择要分析的追踪表、知识库文档或自动任务。{% elif cross_library %}选择多个可读知识库，创建定时分析计划。{% else %}先在你管理的知识库启用追踪表、导入文档或创建自动任务。{% endif %}</p>
   </div></header>
+  <p><a class="btn primary" href="{% url 'kb:digest_libraries' %}{% if request.GET.kb %}?kb={{ request.GET.kb|urlencode }}{% endif %}">跨库分析追踪表</a></p>
   {% if sources %}
   <ul class="digest-source-list">{% for source in sources %}
     <li><a href="{{ source.url }}">

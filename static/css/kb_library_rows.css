@@ -1,0 +1,187 @@
+.kb-catalog-views.fos-segmented { display: flex; width: fit-content; margin-inline-start: auto; }
+.kb-catalog-views label { position: relative; }
+.kb-catalog-views label > span { gap: 6px; }
+
+.kb-list-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+.kb-list-grid:has(> .kb-list-card), .public-list {
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.kb-list-card {
+  position: relative;
+  display: grid;
+  grid-template: "cover identity count actions" auto / 34px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 5px 14px;
+  min-width: 0;
+  padding: 11px 12px 11px 16px;
+}
+.kb-list-card + .kb-list-card, .public-list li + li { border-top: 1px solid var(--rule-soft); }
+.kb-list-card.is-pinned { box-shadow: inset 3px 0 color-mix(in srgb, var(--warn-text) 60%, var(--surface)); }
+.kb-list-card:has(.kb-name-link:is(:hover, :focus-visible)) { background: var(--surface-2); }
+
+:is(.kb-list-card, .public-list) .kb-list-glyph {
+  --cover: #4d70a8;
+  grid-area: cover;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 36px;
+  padding: 0 0 2px 3px;
+  border: 1px solid #00000014;
+  border-radius: 3px 6px 5px 3px;
+  color: #fff;
+  background: linear-gradient(90deg, #0002 0 3px, #fff4 3px 4px, transparent 4px), var(--cover);
+  box-shadow: inset 0 -2px #f2ebda, inset 0 -3px #0002;
+}
+.kb-list-glyph[data-cover="records"] { --cover: #946b47; }
+.kb-list-glyph[data-cover="table"], .kb-list-glyph[data-cover="database-zap"] { --cover: #34796a; }
+.kb-list-glyph[data-cover="gallery"] { --cover: #9b5f78; }
+.kb-list-glyph[data-cover="automation"] { --cover: #7862a1; }
+.kb-list-glyph[data-cover="sharepoint"] { --cover: #08776e; }
+.kb-list-glyph[data-cover="onedrive"] { --cover: #2667ae; }
+:is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"], [data-cover="automation"]) {
+  --source-tile: var(--cover);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  background: var(--source-tile);
+  box-shadow: none;
+}
+.kb-list-glyph .ic { width: 16px; height: 16px; }
+.kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) .ic,
+:is(.kb-list-card, .public-list) .kb-list-glyph.kb-auto-glyph::before { width: 22px; height: 22px; }
+
+.kb-list-identity { grid-area: identity; min-width: 0; }
+.kb-list-identity strong, .public-list a[translate="no"] {
+  display: block;
+  min-width: 0;
+  font-size: var(--fs-md);
+  font-weight: 650;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kb-name-link { color: inherit; }
+.kb-name-link::after { position: absolute; inset: 0; content: ""; }
+.kb-name-link:focus-visible { outline: none; }
+.kb-name-link:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -3px; border-radius: var(--radius-sm); }
+.kb-name-link:is(:hover, :focus-visible), .public-list a:is(:hover, :focus-visible) { color: var(--brand); text-decoration: underline; text-underline-offset: 3px; }
+.kb-list-identity small, .kb-list-desc, .public-list .pl-meta { font-size: var(--fs-xs); line-height: 1.5; overflow-wrap: anywhere; }
+.kb-list-identity small { display: block; margin-top: 2px; color: var(--mute); }
+.kb-list-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 2px 0;
+  color: var(--dim);
+}
+.kb-list-meta { grid-area: count; color: var(--dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.kb-list-actions { grid-area: actions; position: relative; display: flex; align-items: center; gap: 8px; }
+.kb-pin-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--mute);
+  background: transparent;
+  cursor: pointer;
+}
+.kb-pin-toggle svg { width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.kb-pin-toggle:is(:hover, :focus-visible) { color: var(--brand); background: var(--brand-soft); }
+.kb-pin-toggle.is-active { color: var(--warn-text); }
+.kb-pin-toggle.is-active svg path:first-child { fill: currentColor; }
+.kb-pin-toggle:disabled { opacity: .5; cursor: wait; }
+.kb-import-card { grid-template: "cover identity count" auto / 34px minmax(0, 1fr) auto; }
+
+.public-list { list-style: none; margin: 0; padding: 0; }
+.public-list li {
+  display: grid;
+  grid-template: "pin cover name open" auto "pin cover info open" auto / 36px 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  padding: 10px 16px 10px 10px;
+}
+.public-list li:has(> .kb-auto-badge) { grid-template-areas: "pin cover name open" "pin cover badge open" "pin cover info open"; }
+.public-list .kb-auto-badge { grid-area: badge; justify-self: start; }
+.public-list .kb-pin-toggle { grid-area: pin; }
+.public-list a[translate="no"] { grid-area: name; }
+.public-list .pl-meta { grid-area: info; color: var(--mute); }
+.public-list .pl-num { font-variant-numeric: tabular-nums; }
+.public-list .pl-open { grid-area: open; color: var(--brand); font-size: var(--fs-xs); }
+
+@media (max-width: 620px) {
+  .kb-list-card {
+    grid-template: "identity identity identity" auto "cover count actions" auto / 22px minmax(0, 1fr) auto;
+    gap: 5px 8px;
+    padding: 10px 12px;
+  }
+  .kb-import-card { grid-template: "identity identity" auto "cover count" auto / 22px minmax(0, 1fr); }
+  :is(.kb-list-card, .public-list) .kb-list-glyph { width: 20px; height: 25px; border-radius: 2px 4px 3px 2px; }
+  .kb-list-glyph .ic { width: 12px; height: 12px; }
+  :is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"], [data-cover="automation"]) {
+    width: 22px; height: 22px; border-radius: 5px;
+  }
+  .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) .ic,
+  :is(.kb-list-card, .public-list) .kb-list-glyph.kb-auto-glyph::before { width: 16px; height: 16px; }
+  .kb-list-meta { min-width: 0; overflow-wrap: anywhere; }
+  .kb-list-actions { gap: 4px; }
+  .kb-list-actions .btn { min-height: 36px; padding-inline: 8px; }
+  .kb-pin-toggle { width: 40px; height: 40px; }
+  .public-list li { grid-template-columns: 40px 22px minmax(0, 1fr) auto; gap: 2px 7px; padding-inline: 7px 12px; }
+}
+
+#pageContent:has(#kbCatalogGrid:checked) :is(.kb-list-grid:has(> .kb-list-card), .public-list) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(9.5rem, 40vw, 15rem)), 1fr));
+  gap: 12px;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+#pageContent:has(#kbCatalogGrid:checked) :is(.kb-list-card, .public-list > li) {
+  min-width: 0;
+  gap: 10px;
+  padding: clamp(10px, 2vw, 16px);
+  align-items: start;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+#pageContent:has(#kbCatalogGrid:checked) .kb-list-card {
+  grid-template: "cover count" auto "identity identity" 1fr "actions actions" auto / auto minmax(0, 1fr);
+}
+#pageContent:has(#kbCatalogGrid:checked) .kb-import-card {
+  grid-template: "cover count" auto "identity identity" 1fr / auto minmax(0, 1fr);
+}
+#pageContent:has(#kbCatalogGrid:checked) .kb-list-card:has(.kb-name-link:is(:hover, :focus-visible)) {
+  background: var(--surface-2);
+}
+#pageContent:has(#kbCatalogGrid:checked) .kb-list-meta {
+  min-width: 0;
+  align-self: center;
+  justify-self: end;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+#pageContent:has(#kbCatalogGrid:checked) .kb-list-actions { min-width: 0; justify-content: space-between; gap: 4px; }
+#pageContent:has(#kbCatalogGrid:checked) .kb-list-actions .btn { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#pageContent:has(#kbCatalogGrid:checked) .public-list li {
+  grid-template: "cover pin" auto "name name" auto "info info" 1fr "open open" auto / minmax(0, 1fr) auto;
+}
+#pageContent:has(#kbCatalogGrid:checked) .public-list li:has(> .kb-auto-badge) {
+  grid-template: "cover pin" auto "name name" auto "badge badge" auto "info info" 1fr "open open" auto / minmax(0, 1fr) auto;
+}
+@media (forced-colors: active) {
+  :is(.kb-list-card, .public-list) .kb-list-glyph { border-color: CanvasText; }
+}

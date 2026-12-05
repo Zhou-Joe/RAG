@@ -978,8 +978,11 @@ def run(job_id) -> ConnectorDraft:
         if timestamp_context:
             system_instruction += '\n记录时间字段、格式或历史回填的修改使用 preview_feed_timestamp。字段见 record_timestamp，使用留存值，不重跑采集。未要求更新历史时默认仅应用于今后。用户说新老数据一起改时传 update_history=true。报告中 _record_time 是业务记录时间，_collected_at 是实际采集时间。'
         if job.tracker_plan_id or job.digest_requested:
+            from django.urls import reverse
             report_instruction = TRACKER_REPORT_INSTRUCTION if job.tracker_plan_id else FEED_REPORT_INSTRUCTION
             system_instruction = report_instruction + RESPONSE_STYLE_INSTRUCTION + '\n' + language_instruction
+            setup_url = reverse('kb:digest_libraries', query={'kb': context_feed.kb.slug} if context_feed else None)
+            system_instruction += f'\n用户要定时跨库分析并写入新追踪表时，提供创建入口 [跨库分析追踪表]({setup_url})。'
         if job.digest_requested:
             system_instruction += '\n用户在本轮选择了 EnGenie Digest。生成报告预览时启用摘要，按用户关注点填写 digest.instructions。仅调整已有报告的解读时使用 preview_engenie_digest。明确要求关闭摘要时使用该工具并传 enabled=false。用户仅在提问时直接回答。'
         if messages:

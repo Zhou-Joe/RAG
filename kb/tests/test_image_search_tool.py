@@ -97,11 +97,15 @@ class JudgeCandidateTests(TestCase):
         self.assertEqual(j.invoke.call_count, 1)  # JSON 合规不重试
 
     def test_prose_triggers_retry_then_keyword_match(self):
+        from langgraph.constants import TAG_NOSTREAM
         j = self._judge("匹配。理由：这是一张标准的探头布置示意图，图中展示了 A 到 G 多个探头位置。")
         v = _judge_candidate(j, "示意图", "data:image/png;base64,eHg=")
         self.assertIs(v["match"], True)
         self.assertEqual(v["reason"], "按关键词判定")
         self.assertEqual(j.invoke.call_count, 2)  # 散文 → 带提醒重试一次
+        for attempt in j.invoke.call_args_list:
+            self.assertIs(attempt.kwargs.get('stream'), False)
+            self.assertIn(TAG_NOSTREAM, attempt.kwargs['config']['tags'])
 
     def test_keyword_nomatch_checked_first(self):
         j = self._judge("判断结果：不匹配。理由：类型不符，候选是一张实物照片而非示意图。")

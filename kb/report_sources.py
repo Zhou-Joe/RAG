@@ -23,18 +23,22 @@ class TrackerReportSource:
 
     @property
     def tracker_rows(self):
-        from .views import _scope_docs
-        docs = _scope_docs(self.kb, self.plan.created_by)
-        if not self.tracker.enabled:
-            return self.tracker.rows.none()
-        manual = (Q(document__in=docs, item__isnull=True) | visible_items(docs)
-                  | Q(document__isnull=True, item__isnull=True))
-        return self.tracker.rows.filter(Q(feed__kb=self.kb, document__isnull=True, item__isnull=True)
-                                        | (Q(feed__isnull=True) & manual))
+        return readable_tracker_rows(self.tracker, self.plan.created_by)
 
     @property
     def settings_url(self) -> str:
         return reverse("kb:tracker_delivery", args=[self.kb.slug]) + "?plan=" + str(self.plan.pk) + "#deliverySettings"
+
+
+def readable_tracker_rows(tracker, user):
+    from .views import _scope_docs
+    if not tracker.enabled:
+        return tracker.rows.none()
+    docs = _scope_docs(tracker.kb, user)
+    manual = (Q(document__in=docs, item__isnull=True) | visible_items(docs)
+              | Q(document__isnull=True, item__isnull=True))
+    return tracker.rows.filter(Q(feed__kb=tracker.kb, document__isnull=True, item__isnull=True)
+                               | (Q(feed__isnull=True) & manual))
 
 
 def plan_source(plan: FeedReportPlan) -> KnowledgeFeed | TrackerReportSource:

@@ -323,6 +323,22 @@ def _apply_shared_departments(request, kb):
     return None
 
 
+def _catalog_kind(kb):
+    if kb.folder_provider == "onedrive":
+        return "onedrive", "OneDrive 文件夹"
+    if kb.folder_provider == "sharepoint" or kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        return "sharepoint", "SharePoint 文件夹"
+    if kb.category == "business":
+        icon, label = "database-zap", "业务数据"
+    elif kb.table_query:
+        icon, label = "table", "表格查询"
+    else:
+        icon = {KnowledgeBase.Purpose.RECORDS: "records", KnowledgeBase.Purpose.SHEETS: "table",
+                KnowledgeBase.Purpose.GALLERY: "gallery"}.get(kb.purpose, "book-open-text")
+        label = kb.get_purpose_display() or "手册库"
+    return ("automation" if kb.auto_collected else icon), label
+
+
 @_is_manager
 @login_required
 @sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url")
@@ -362,7 +378,7 @@ def manage_list(request):
                         raise ValueError(shared_error)
                     if kb_new.purpose == KnowledgeBase.Purpose.SHAREPOINT:
                         from .sharepoint_views import configure
-                        configure(kb_new, request.POST)
+                        configure(kb_new, request.POST, request.user)
                     if fields or kb_new.table_query or kb_new.purpose == KnowledgeBase.Purpose.RECORDS:
                         new_tracker = KbTracker.objects.create(kb=kb_new, enabled=True, fields=fields, schema_version=1 if fields else 0)
                 slug = kb_new.slug
@@ -463,6 +479,7 @@ def manage_list(request):
         kb.business_row_count = _business_rows.get(kb.pk, 0)
         kb.list_doc_count = child_counts.get(kb.pk, 0) if kb.is_folder else kb.doc_count
         kb.auto_collected = kb.pk in _auto_kbs
+        kb.catalog_icon, kb.catalog_kind = _catalog_kind(kb)
         kb.is_pinned = kb.pk in _pinned_rank
         if kb.is_pinned:
             pinned_kbs.append(kb)
@@ -479,7 +496,9 @@ def manage_list(request):
     # 部门池（用户 ∪ 知识库；新部门唯一入口 = 用户管理页），表单只能从中选
     departments = kb_access.all_departments()
     from .library_setup import PURPOSE_HINTS
+    from .sharepoint_entra import profile_summary
     return render(request, "kb/manage_list.html", {
+        "personal_entra": profile_summary(request.user), "entra_scope": "personal",
         "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
         "kb_shared": [],
         "pinned_kbs": pinned_kbs,
@@ -586,6 +605,9 @@ def manage_detail(request, slug):
         return response
 
     # ---------- GET：渲染 ----------
+    if (request.method == "GET" and request.GET.get("view") != "documents" and kb.category == "business"
+            and tracker and tracker.report_plans.filter(writes_tracker=True).exists()):
+        return redirect("kb:tracker", slug=kb.slug)
     engine = kb.engine_mode
     document_feed = engine == "documents"
     can_manage_contributors = kb_access.can_manage_contributors(request.user, kb)
@@ -1420,10 +1442,10 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
         # 新值高亮（与确认弹窗的 diff 语义一致）
         pairs = []
         for k, v, pv in zip(field_labels, cells, proposed):
-            changed = (r.status == TrackerRow.Status.PROPOSED
-                       and pv and pv != v)
-            pair = {"label": k, "value": v or pv, "changed": changed}
-            links = old_links.get(k) if v else new_links.get(k)
+            has_value = v is not None and v != ""
+            changed = r.status == TrackerRow.Status.PROPOSED and pv is not None and pv != "" and pv != v
+            pair = {"label": k, "value": v if has_value else pv, "changed": changed}
+            links = old_links.get(k) if has_value else new_links.get(k)
             if links:
                 pair["links"] = links
             pairs.append(pair)
@@ -1437,6 +1459,7 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
             "can_append": bool(can_add_sources and not r.feed_id and not r.source_row
                                and (r.item_id or (r.document_id and not r.document.tracker_item_id and not r.document.split_pdf_reports))),
             "is_feed": bool(r.feed_id),
+            "is_digest_result": r.is_digest_result,
             "status": r.status,
             "error": r.error,
             "updated_at": r.updated_at,
@@ -1556,6 +1579,8 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     from .tracker_sheets import sheet_catalog
     context.update(tracker_cursor=cursor, processing=processing, tracker_designs=sheet_catalog(tracker, can_manage),
                    fields_text="\n".join(f["label"] for f in tracker.fields if not f.get("spreadsheet")))
+    if kb.category == 'business':
+        context['digest_plan_id'] = tracker.report_plans.filter(writes_tracker=True, created_by=request.user).values_list('pk', flat=True).first()
     return render(request, "kb/tracker.html", context)
 
 

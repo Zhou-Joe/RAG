@@ -15,6 +15,7 @@
     </div>
     {% else %}<div class="page-head-main cx-heading"><a class="page-back" href="{% url 'kb:feeds' %}">自主数据引擎</a><h1>EnGenie · {% if editing_feed %}{{ editing_feed.kb.name }}{% else %}自动任务{% endif %}</h1><p class="page-desc">{% if editing_feed %}对话随此任务保存。告诉 EnGenie 想调整什么，查看新样例并确认后更新任务。{% else %}告诉我数据在哪，剩下的我们一起完成。{% endif %}</p></div>{% endif %}
     <div class="page-actions cx-header-actions">
+      {% if delivery_kb or editing_feed %}<a class="btn outline" href="{% url 'kb:digest_libraries' %}?kb={% if delivery_kb %}{{ delivery_kb.slug|urlencode }}{% else %}{{ editing_feed.kb.slug|urlencode }}{% endif %}">跨库分析追踪表</a>{% endif %}
       <a href="{% url 'kb:ask' %}" class="btn ghost cx-assistant-open" data-rag-chat-open><svg class="ic" aria-hidden="true"><use href="#i-message-square-text"/></svg>知识问答</a>
       {% if delivery_kb %}
       {% if delivery_readonly %}

@@ -1,0 +1,28 @@
+.dg-page {max-width: 800px; margin-inline: auto; overflow-wrap: anywhere}
+.dg-panel {background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius-lg, 14px); padding: clamp(16px, 3vw, 28px); margin-bottom: 16px}
+.dg-panel h2, .dg-panel summary {margin: 0; font-size: 1.12rem; font-weight: 650}
+.dg-panel summary {cursor: pointer}
+.dg-form {display: grid; gap: 18px}
+details .dg-form {margin-top: 18px}
+.dg-form fieldset {margin: 0; padding: 0; border: 0; min-width: 0}
+.dg-form legend, .dg-form .field label {font-weight: 600}
+.dg-note, .dg-list small {color: var(--mute); font-size: .875rem}
+.dg-note {margin: 6px 0 12px}
+.dg-form .field {display: grid; gap: 6px; min-width: 0}
+.dg-form :is(input:not([type=checkbox]), textarea, select) {box-sizing: border-box; width: 100%; min-width: 0; font: inherit; color: var(--text); background: var(--surface); padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px}
+.dg-form :is(input, textarea, select):focus-visible {outline: 2px solid var(--brand); outline-offset: 1px}
+.dg-form textarea {resize: vertical}
+.dg-timing {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px}
+.dg-check, .dg-sources label {display: flex; gap: 8px; align-items: center; cursor: pointer}
+.dg-sources > div {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 18rem; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; padding: 5px}
+.dg-sources label {padding: 8px; border-radius: 6px}
+.dg-sources label:has(:checked) {background: var(--brand-soft)}
+.dg-form input[type=checkbox] {width: 1rem; height: 1rem; flex-shrink: 0; accent-color: var(--brand)}
+.dg-list {padding: 0; margin: 10px 0 0; list-style: none}
+.dg-list li {display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 10px 0; border-bottom: 1px solid var(--rule)}
+.dg-list li:last-child {border: 0}
+.dg-list li > :first-child {flex: 1}
+.dg-history small {flex-basis: 100%}
+.dg-actions {display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px}
+.dg-form .errorlist {margin: 3px 0; color: var(--danger)}
+@media (max-width: 560px) {.dg-sources > div, .dg-timing {grid-template-columns: minmax(0, 1fr)}}

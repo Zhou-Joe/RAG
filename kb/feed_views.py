@@ -51,7 +51,9 @@ def _feed_json(feed,user):
            if ingest_mode=='documents' else feed.tracker_rows.filter(status='done').count())
     return {'id':str(feed.pk),'name':feed.kb.name,'kb':feed.kb.slug,'kb_name':feed.kb.name,'mode':feed.mode,'write_mode':feed.write_mode,
             'ingest_mode':ingest_mode,'kb_url':reverse('kb:manage_detail',args=[feed.kb.slug]),
-            'can_edit':access.can_edit_feed(user,feed),'workflow_settings':{'saved_workflow_types':report['saved_workflow_types'],'html_attachments_supported':report['html_attachments_supported']},'report':report,'url':feed.url,'header_env':feed.header_env,'allow_private':feed.allow_private,
+            'can_edit':access.can_edit_feed(user,feed),'workflow_settings':{key: report[key] for key in
+                ('saved_workflow_types','html_attachments_supported','teams_workflow_source','task_teams_workflow_saved')},
+            'report':report,'url':feed.url,'header_env':feed.header_env,'allow_private':feed.allow_private,
             'cron':feed.cron,'timezone':feed.timezone,'enabled':feed.enabled,'token_configured':bool(feed.token_digest),
             'next_run_at':feed.next_run_at.isoformat() if feed.next_run_at else None,
             'items':items,
@@ -65,8 +67,10 @@ def _feed_json(feed,user):
 
 @login_required
 def index(request):
+    from accounts.models import PersonalTeamsWorkflow
     libraries=_managed(request.user)
     return render(request,'kb/feeds.html',{'libraries':libraries,'selected_kb':request.GET.get('kb',''),
+        'teams_workflows':PersonalTeamsWorkflow.Target.choices,
         'departments':access.all_departments(),'is_global_admin':access.is_global_admin(request.user)})
 
 

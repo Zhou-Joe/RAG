@@ -1,7 +1,7 @@
 {% extends "kb/_base.html" %}
 {% load static %}
 {% block title %}个人信息 · EnGenie{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/account_profile.css' %}?v=1">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/account_profile.css' %}?v=20261205-workflows">{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
@@ -40,6 +40,51 @@
     <a class="btn outline" href="{% url 'accounts:services' %}">个人 AI 服务</a>
     <a class="btn outline" href="{% url 'accounts:memory' %}">我的记忆</a>
     <a class="btn outline" href="{% url 'kb:manage_list' %}">管理我的知识库</a>
+  </section>
+  <section class="card profile-entra" id="entra-connection" aria-labelledby="profileEntraTitle">
+    <h2 class="card-title" id="profileEntraTitle">Microsoft Entra 连接</h2>
+    <p class="profile-hint">SharePoint 和 OneDrive 知识库可以共用这组应用凭据。更新密钥后，关联的知识库会在下次同步时使用新密钥。</p>
+    {% if entra_sources %}
+    <form class="entra-import" method="post" action="{% url 'accounts:entra_connection' %}">{% csrf_token %}
+      <div class="field"><label for="entraSource">从已有知识库导入连接</label>
+        <select id="entraSource" name="source" required>{% for item in entra_sources %}<option value="{{ item.kb__slug }}" translate="no">{{ item.kb__name }}</option>{% endfor %}</select></div>
+      <button class="btn outline" name="action" value="import">导入并关联此库</button>
+    </form>
+    {% endif %}
+    <form method="post" action="{% url 'accounts:entra_connection' %}">{% csrf_token %}
+      <div class="profile-name-fields">
+        <div class="field"><label for="entraTenant">租户 ID</label><input id="entraTenant" name="sp_tenant_id" maxlength="36" required value="{{ personal_entra.tenant_id|default:'' }}" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="entraClient">应用 ID</label><input id="entraClient" name="sp_client_id" maxlength="36" required value="{{ personal_entra.client_id|default:'' }}" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="field"><label for="entraSecret">客户端密钥值</label><input type="password" id="entraSecret" name="sp_secret" autocomplete="new-password" {% if personal_entra %}placeholder="已保存，留空保留"{% else %}required{% endif %}></div>
+      <div class="profile-form-actions"><button class="btn primary" name="action" value="save">保存 Entra 连接</button></div>
+    </form>
+    {% if personal_entra %}
+    <details class="entra-remove"><summary>移除个人连接</summary>
+      <p class="profile-hint">关联的知识库将等待重新配置后再同步。</p>
+      <form method="post" action="{% url 'accounts:entra_connection' %}">{% csrf_token %}
+        <button class="btn outline" name="action" value="remove">确认移除连接</button></form>
+    </details>
+    {% endif %}
+  </section>
+  <section class="card profile-workflows" id="teams-workflows" aria-labelledby="profileTeamsTitle">
+    <h2 class="card-title" id="profileTeamsTitle">Teams 工作流</h2>
+    <p class="profile-hint">粘贴对应工作流的 HTTPS 触发链接。可在自主数据引擎的「编辑配置」中按任务选用，接收聊天或频道由工作流指定。</p>
+    <form method="post" action="{% url 'accounts:teams_workflows' %}">
+      {% csrf_token %}
+      <div class="profile-name-fields">
+        {% for workflow in teams_workflows %}
+          <div class="field">
+            <label for="profile-teams-{{ workflow.target }}">{{ workflow.label }}</label>
+            <input id="profile-teams-{{ workflow.target }}" name="{{ workflow.target }}_workflow_url" type="password"
+                   autocomplete="new-password" maxlength="8000" spellcheck="false" aria-describedby="profile-teams-status-{{ workflow.target }}">
+            <small id="profile-teams-status-{{ workflow.target }}">{% if workflow.saved %}已保存，留空保留。{% else %}尚未配置{% endif %}</small>
+            {% if workflow.saved %}<label class="workflow-remove"><input type="checkbox" name="remove_{{ workflow.target }}">移除此链接</label>{% endif %}
+          </div>
+        {% endfor %}
+      </div>
+      <div class="profile-form-actions"><button class="btn primary" type="submit">保存 Teams 工作流</button></div>
+    </form>
   </section>
 </div>
 {% endblock %}

@@ -73,7 +73,10 @@
       if (data.url) { location.assign(data.url); return; }
       dialog.close();
       await refreshLibrarySections();
-      document.querySelector('.kb-list-card[data-slug="' + CSS.escape(data.slug) + '"] .kb-list-actions a')?.focus();
+      const entry = document.querySelector('.kb-list-card[data-slug="' + CSS.escape(data.slug) + '"] .kb-name-link');
+      const section = entry?.closest('details');
+      if (section) section.open = true;
+      entry?.focus();
       window.fosToast?.(t(data.message), 'ok');
     } catch (ex) {
       if (created) location.reload();

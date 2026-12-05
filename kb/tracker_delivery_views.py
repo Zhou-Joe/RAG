@@ -59,9 +59,11 @@ def digest_start(request):
     scope = request.GET.get("kb")
     scoped = [source for source in sources if source["kb"] == scope]
     choices = scoped or sources
-    if len(choices) == 1 and (scoped or not scope):
+    cross_library = access.accessible_kbs(request.user).order_by().values('pk')[1:2].exists()
+    if len(choices) == 1 and (scoped or not scope and not cross_library):
         return redirect(choices[0]["url"])
-    return render(request, "kb/digest_sources.html", {"sources": choices, "other_sources": bool(scope and not scoped and choices)})
+    return render(request, "kb/digest_sources.html", {"sources": choices, "cross_library": cross_library,
+                  "other_sources": bool(scope and not scoped and choices)})
 
 
 def _overview(source, state):
@@ -126,7 +128,7 @@ def _run_page(source, before=None):
 @require_GET
 def activity(request, slug, plan_id):
     tracker = _tracker(request.user, slug)
-    plan = get_object_or_404(tracker.report_plans.select_related("tracker__kb", "created_by"),
+    plan = get_object_or_404(tracker.report_plans.filter(writes_tracker=False).select_related("tracker__kb", "created_by"),
                              pk=plan_id, created_by=request.user)
     source = TrackerReportSource(plan)
     result = {"ok": True, "tracker_enabled": tracker.enabled, "plan_editable": plan.source_enabled, "runs": _run_page(source, request.GET.get("before"))}
@@ -143,7 +145,7 @@ def page(request, slug):
     if not access.can_manage_kb(request.user, kb):
         raise Http404()
     tracker = getattr(kb, "tracker", None)
-    plans = FeedReportPlan.objects.filter(tracker__kb=kb, created_by=request.user).annotate(priority=Case(
+    plans = FeedReportPlan.objects.filter(tracker__kb=kb, created_by=request.user, writes_tracker=False).annotate(priority=Case(
         When(enabled=True, then=Value(0)), When(spec__kind="report", then=Value(1)),
         default=Value(2), output_field=IntegerField())).order_by("priority", "-updated_at", "pk")
     selected = request.GET.get("plan")
@@ -186,7 +188,7 @@ def _change(request, slug, plan_id, data):
         raise Http404()
     action = data.get("action", "start")
     if action == "delete":
-        plan = get_object_or_404(FeedReportPlan.objects.select_for_update(), pk=plan_id,
+        plan = get_object_or_404(FeedReportPlan.objects.select_for_update(), pk=plan_id, writes_tracker=False,
                                  tracker__kb=kb, created_by=request.user)
         report_controls.delete_plan(plan)
         return {"ok":True, "message":"投递计划已删除。"}
@@ -199,7 +201,7 @@ def _change(request, slug, plan_id, data):
             raise Http404()
         plan = FeedReportPlan.objects.create(pk=plan_id, tracker=tracker, created_by=request.user,
                                              document_based=not tracker.enabled)
-    elif plan.tracker_id != tracker.pk or plan.created_by_id != request.user.pk:
+    elif plan.writes_tracker or plan.tracker_id != tracker.pk or plan.created_by_id != request.user.pk:
         raise Http404()
     source = TrackerReportSource(plan)
     if not plan.source_enabled:

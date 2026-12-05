@@ -42,13 +42,13 @@ class HiddenFieldAgentToolTests(TestCase):
             ('kb_search', {'query': 'Visible Ride', 'kb_slug': slug}),
             ('kb_fetch_doc', {'source': self.doc.original_name, 'kb_slug': slug}),
             ('kb_image_search', {'query': 'source table image', 'kb_slug': slug}),
-            ('kb_graph_search', {'query': 'source data', 'kb_slug': slug}),
             ('kb_neighbor_chunk', {'source': self.doc.original_name,
                 'anchor': 'Visible Ride has Count', 'kb_slug': slug}),
         ]
 
     def test_restricted_library_and_actual_document_children_redirect_all_raw_tools_to_selected_queries(self):
         tools = self.tools()
+        self.assertNotIn('kb_graph_search', tools)
         backends = ['kb.retriever.search', 'kb.retriever.search_folder', 'kb.agent._image_search_core',
                     'kb.knowledge_graph.lookup_facts', 'kb.keyword_index.get_chunks']
         with ExitStack() as stack:

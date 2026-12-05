@@ -85,6 +85,4 @@ cache hits and prefill savings depend on the model server. The old three-pair/8,
 removed; the model server's context window still bounds the conversation. Source content and access are
 checked before reusing saved tool material; changed or inaccessible material invalidates that cached context.
 
-`kb_graph_search` is an optional shortcut to confirmed facts, not a validator. Using it does not enable
-enhanced verification, change streaming behavior, or restrict ordinary analysis/export tools. The model can
-answer directly from a useful graph result, reuse previous context, or consult source documents when needed.
+The knowledge graph describes connections between libraries. Once the conversation has an origin, `kb_relationships` can list its visible, direct neighbors and the direction of each link. For a cross-library answer, read the relevant documents or query the trackers on both sides. Only the source material used in the answer receives citations. [Library connections](kb-connections.md)

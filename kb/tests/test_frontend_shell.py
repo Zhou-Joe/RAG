@@ -12,7 +12,7 @@ from django.urls import reverse
 from playwright.sync_api import expect, sync_playwright
 
 from kb.browser_runtime import launch_options
-from kb.models import Conversation, KnowledgeBase, KnowledgeBasePin
+from kb.models import Conversation, KnowledgeBase, KnowledgeBasePin, KnowledgeFeed, SharePointSource
 
 
 class PaletteTests(TestCase):
@@ -55,8 +55,9 @@ class PaletteTests(TestCase):
 
 class ShellBrowserTests(StaticLiveServerTestCase):
     @contextmanager
-    def workspace(self, width, *, threads=()):
-        user = get_user_model().objects.create_user("workspace-browser")
+    def workspace(self, width, *, threads=(), user=None):
+        if user is None:
+            user = get_user_model().objects.create_user("workspace-browser")
         for thread in threads:
             Conversation.objects.create(user=user, thread_id=thread, title=thread.upper())
         self.client.force_login(user)
@@ -90,6 +91,134 @@ class ShellBrowserTests(StaticLiveServerTestCase):
             expect(menu).to_be_focused()
             self.assertFalse(page.locator("main").evaluate("(el) => el.inert"))
             self.assertEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+
+    def test_library_rows_wrap_names_and_keep_page_actions_across_screen_sizes(self):
+        owner = get_user_model().objects.create_user("catalog-reader")
+        prefix = "上海度假区主题乐园运营管理部景点设施年度维护与安全巡检记录及各区域设备整改复核工作汇总与历史归档资料"
+        first, second = [
+            KnowledgeBase.objects.create(name=prefix + suffix, slug=slug, created_by=owner,
+                                         visibility="individual", is_folder=True)
+            for suffix, slug in [("（第一版）", "catalog-first"), ("（第二版）", "catalog-second")]
+        ]
+        shared = KnowledgeBase.objects.create(name="OperationsReference" * 4 + "FY2026",
+                                              slug="catalog-shared", is_folder=True)
+
+        def assert_name_fits(title, name, width):
+            expect(title).to_have_text(name)
+            lines, fits = title.evaluate("""element => {
+                const box = element.getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(element.querySelector("a") || element);
+                const lines = [...range.getClientRects()];
+                return [lines.length, lines.every(line => line.left >= box.left - 1 &&
+                    line.right <= box.right + 1 && line.top >= box.top - 1 && line.bottom <= box.bottom + 1)];
+            }""")
+            self.assertTrue(fits, f"Clipped library name at {width}px: {name}")
+            if width <= 390:
+                self.assertGreater(lines, 1)
+
+        with self.workspace(1280, user=owner) as (page, _):
+            page.goto(self.live_server_url + reverse("kb:manage_list"))
+            actions = page.locator(".page-head .page-actions")
+            expect(actions.locator("a, button")).to_have_text(["个人 AI 服务", "自主数据引擎", "＋ 新建知识库"])
+            for width in (1280, 768, 390, 320):
+                with self.subTest(width=width):
+                    page.set_viewport_size({"width": width, "height": 850})
+                    for kb in (first, second):
+                        card = page.locator(f'#kbManualGrid [data-slug="{kb.slug}"]')
+                        assert_name_fits(card.locator(".kb-list-identity strong"), kb.name, width)
+                    public_name = page.locator(".public-list").get_by_role("link", name=shared.name, exact=True)
+                    assert_name_fits(public_name, shared.name, width)
+                    rows = page.locator("#kbManualGrid .kb-list-card")
+                    upper, lower = [row.bounding_box() for row in rows.all()]
+                    self.assertAlmostEqual(upper["x"], lower["x"], delta=1)
+                    self.assertAlmostEqual(upper["width"], lower["width"], delta=1)
+                    self.assertGreaterEqual(lower["y"], upper["y"] + upper["height"] - 1)
+                    self.assertEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+
+            row = page.locator(f'[data-slug="{first.slug}"]')
+            row.get_by_role("button").press("Enter")
+            pinned = page.locator("#kbFavoriteGrid").get_by_role("button")
+            expect(pinned).to_have_attribute("aria-pressed", "true")
+            expect(pinned).to_be_focused()
+            expect(page.locator("#kbManualGrid").get_by_role("link", name=first.name)).to_have_count(0)
+
+            page.locator("#openKbCreate").click()
+            page.locator('#kbPurposeStep input[value="documents"]').check()
+            page.locator("#kbCreateNext").click()
+            page.locator("#kbCreateName").fill("设备维护手册")
+            page.locator("#kbCreateSubmit").click()
+            expect(page.get_by_role("link", name="设备维护手册", exact=True)).to_be_focused()
+
+            page.goto(self.live_server_url)
+            for width in (320, 1280):
+                page.set_viewport_size({"width": width, "height": 850})
+                assert_name_fits(page.locator(".home-pinned-list b"), first.name, width)
+            page.locator(".home-pinned-list a").press("Enter")
+            expect(page).to_have_url(self.live_server_url + reverse("kb:manage_detail", args=[first.slug]))
+
+    def test_catalog_grid_remembers_view_and_source_icons_across_sections(self):
+        owner = get_user_model().objects.create_user("catalog-views")
+        personal = {"visibility": "individual", "is_folder": True, "created_by": owner}
+        manual = KnowledgeBase.objects.create(name="设备操作与维护手册" * 9, slug="manual", **personal)
+        drive = KnowledgeBase.objects.create(name="OperationsReference" * 5, slug="drive", purpose="sharepoint", **personal)
+        site = KnowledgeBase.objects.create(name="公共项目文档", slug="site", is_folder=True)
+        for kb, provider in [(site, "sharepoint"), (drive, "onedrive")]:
+            SharePointSource.objects.create(kb=kb, provider=provider)
+        engine = KnowledgeBase.objects.create(name="每日采集", slug="engine", category="business", **personal)
+        KnowledgeFeed.objects.create(kb=engine, name=engine.name, created_by=owner)
+
+        with self.workspace(1280, user=owner) as (page, _):
+            page.goto(self.live_server_url + reverse("kb:manage_list"))
+            picker = page.get_by_role("radiogroup", name="知识库视图")
+            row_option = picker.get_by_role("radio", name="列表", exact=True)
+            grid_option = picker.get_by_role("radio", name="网格", exact=True)
+            expect(row_option).to_be_checked()
+            rows = page.locator("#kbManualGrid article")
+            shared = page.locator(".public-list li").filter(has_text=site.name)
+            header_actions = page.locator(".page-head .page-actions").bounding_box()
+            for mode in ("list", "grid"):
+                with self.subTest(mode=mode):
+                    if mode == "grid":
+                        row_option.focus()
+                        row_option.press("ArrowRight")
+                        expect(grid_option).to_be_checked()
+                    expect(rows.filter(has_text=manual.name).locator(".kb-list-glyph use")).to_have_attribute("href", "#i-book-open-text")
+                    expect(rows.filter(has_text=drive.name).locator(".kb-list-glyph use")).to_have_attribute("href", "#i-onedrive")
+                    expect(rows.filter(has_text=drive.name)).to_contain_text("OneDrive 文件夹")
+                    expect(shared.locator(".kb-list-glyph use")).to_have_attribute("href", "#i-sharepoint")
+                    expect(shared).to_contain_text("SharePoint 文件夹")
+                    expect(page.locator("#kbBusinessGrid .kb-auto-glyph")).to_be_visible()
+                    first, second = [row.bounding_box() for row in rows.all()]
+                    if mode == "grid":
+                        self.assertEqual(first["y"], second["y"])
+                        self.assertGreater(second["x"], first["x"])
+                    else:
+                        self.assertGreater(second["y"], first["y"])
+                    self.assertEqual(page.locator(".page-head .page-actions").bounding_box(), header_actions)
+
+            page.reload()
+            expect(grid_option).to_be_checked()
+            for width in (768, 390, 320):
+                page.set_viewport_size({"width": width, "height": 848})
+                self.assertEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+                titles_fit = rows.locator("strong").evaluate_all("""titles => titles.every(title => {
+                    const range = document.createRange(), box = title.getBoundingClientRect();
+                    range.selectNodeContents(title.querySelector("a"));
+                    const lines = [...range.getClientRects()];
+                    return lines.length > 1 && lines.every(line => line.left >= box.left - 1 &&
+                        line.right <= box.right + 1 && line.bottom <= box.bottom + 1);
+                })""")
+                self.assertTrue(titles_fit, f"Grid clipped a library name at {width}px")
+
+            rows.filter(has_text=drive.name).get_by_role("button").click()
+            pinned = page.locator("#kbFavoriteGrid article").filter(has_text=drive.name)
+            expect(pinned.locator(".kb-list-glyph use")).to_have_attribute("href", "#i-onedrive")
+            expect(pinned.get_by_role("button")).to_have_attribute("aria-pressed", "true")
+            expect(grid_option).to_be_checked()
+            picker.get_by_text("列表", exact=True).click()
+            page.reload()
+            expect(row_option).to_be_checked()
 
     def test_desktop_preferences_and_docked_navigation(self):
         with self.workspace(1440) as (page, _):

@@ -166,7 +166,9 @@ def visible_kbs(user,prefix=''):
 
     管理页用它列表：「通用」库对所有部门可见（只读），写入口由 can_manage 控制。
     """
-    rows=list(KnowledgeBase.objects.filter(parent__isnull=True).filter(visible_q(user,prefix)).prefetch_related('shared_departments').order_by('name'))
+    rows = list(KnowledgeBase.objects.filter(parent__isnull=True).filter(visible_q(user, prefix))
+                .annotate(folder_provider=F("sharepoint_source__provider"))
+                .prefetch_related("shared_departments").order_by("name"))
     writable=set(KnowledgeBase.objects.filter(managed_q(user,prefix)).filter(
         pk__in=[r.pk for r in rows]).values_list('pk',flat=True))
     for row in rows:
@@ -224,6 +226,9 @@ def set_access(kb,user,level,department=None):
     if not can_manage_kb(user,kb):raise ValueError('没有管理该知识库的权限。')
     if level=='individual' and kb.created_by_id!=user.pk:raise ValueError('仅创建者可将知识库设为个人。')
     fields=creation_fields(user,level,department)
+    if fields['visibility'] != 'individual' and KnowledgeBase.objects.filter(
+            pk=kb.pk, tracker__report_plans__writes_tracker=True).exists():
+        raise ValueError('跨库分析结果保存在创建者的个人知识库。')
     kb.visibility=fields['visibility'];kb.department=fields['department']
     kb.save(update_fields=['visibility','department','updated_at'])
 

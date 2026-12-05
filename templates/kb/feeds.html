@@ -42,7 +42,16 @@
     <p class="fos-sub">仅任务创建者可编辑。链接加密保存，EnGenie 自动使用；报告内容在对话中设置，发送频率也可在任务卡片中调整。</p>
     <div class="field"><label for="feedEmailWorkflow">邮件工作流 URL</label><input id="feedEmailWorkflow" name="email_workflow_url" type="password" maxlength="8000" autocomplete="new-password" spellcheck="false" placeholder="粘贴邮件工作流的 HTTPS 触发地址"><small id="feedEmailWorkflowStatus"></small></div>
     <div class="field feed-workflow-attachment-setting"><label class="feed-digest-toggle" for="feedHtmlAttachmentsSupported"><input id="feedHtmlAttachmentsSupported" name="html_attachments_supported" type="checkbox"><span>此邮件工作流已映射附件</span></label><small>仅在已将请求中的 attachments 数组映射到邮件操作的附件后勾选；每项 Name 对应附件名称，ContentBytes 对应 Base64 文件内容。格式：attachments: [{Name, ContentBytes}]。原有 Excel 字段仍可保留。</small></div>
-    <div class="field"><label for="feedTeamsWorkflow">Teams 工作流 URL</label><input id="feedTeamsWorkflow" name="teams_workflow_url" type="password" maxlength="8000" autocomplete="new-password" spellcheck="false" placeholder="粘贴 Teams 工作流的 HTTPS 触发地址"><small id="feedTeamsWorkflowStatus"></small></div>
+    <div class="field">
+      <label for="feedTeamsSource">Teams 工作流来源</label>
+      <select id="feedTeamsSource" name="teams_workflow_source" aria-describedby="feedTeamsSourceStatus">
+        <option value="task">任务专用链接</option>
+        {% for target, label in teams_workflows %}<option value="{{ target }}">{{ label }}</option>{% endfor %}
+      </select>
+      <small id="feedTeamsSourceStatus" aria-live="polite"></small>
+      <a href="{% url 'accounts:profile' %}#teams-workflows" target="_blank" rel="noopener">在个人信息中管理 Teams 工作流</a>
+    </div>
+    <div class="field" id="feedTaskTeamsField"><label for="feedTeamsWorkflow">Teams 工作流 URL</label><input id="feedTeamsWorkflow" name="teams_workflow_url" type="password" maxlength="8000" autocomplete="new-password" spellcheck="false" placeholder="粘贴 Teams 工作流的 HTTPS 触发地址"><small id="feedTeamsWorkflowStatus"></small></div>
     <small>留空保留已保存的链接；两种链接分别保存，不能混用。保存链接不会改变采集或报告的计划及启用状态。</small>
   </section>
   <p class="feed-push-hint dialog-hint" hidden>脚本可用任意语言，按接入标准生成 JSON 后推送。保存数据源后生成专属令牌；脚本由你自己的 cron 或任务计划运行。</p>
@@ -84,4 +93,4 @@
 <dialog class="fos-dialog feed-dialog" id="feedToken"><h2>脚本推送接入</h2><p>此令牌只显示一次；生成后旧令牌立即失效。</p><label>推送地址<input id="feedIngestUrl" readonly></label><label>Bearer 令牌<textarea id="feedTokenValue" readonly rows="2"></textarea></label><p>将令牌放入脚本运行环境，按接入包示例调用。暂停数据源或轮换令牌可停用旧接入。</p><button type="button" class="btn outline" data-close="feedToken">已保存，关闭</button></dialog>
 <link rel="stylesheet" href="{% static 'css/feeds.css' %}?v=6-credential-profiles">
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/feed_auth.js' %}?v=2-credential-profiles" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script><script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script src="{% static 'js/feeds.js' %}?v=kb-analysis-1" defer></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/feed_auth.js' %}?v=2-credential-profiles" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script><script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script src="{% static 'js/feeds.js' %}?v=profile-workflows-1" defer></script>{% endblock %}

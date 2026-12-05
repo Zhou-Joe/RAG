@@ -4,7 +4,10 @@
     const form = fields.closest('form');
     const result = fields.querySelector('[data-sp-result]');
     const test = fields.querySelector('[data-sp-test]');
+    const profile = fields.querySelector('[data-sp-profile]');
+    const appInputs = fields.querySelector('[data-sp-app-inputs]');
     let revision = 0;
+    let checkingProfile = false;
     function update() {
       revision++;
       result.textContent = '';
@@ -12,8 +15,32 @@
       for (const group of fields.querySelectorAll('[data-sp-when]')) {
         group.hidden = group.disabled = !choices.includes(group.dataset.spWhen);
       }
+      const personal = form.elements.sp_entra_scope.value === 'personal';
+      const saved = fields.dataset.hasEntra === 'true';
+      fields.querySelector('[data-sp-personal]').hidden = !personal;
+      fields.querySelector('[data-sp-saved]').hidden = !saved;
+      fields.querySelector('[data-sp-first]').hidden = saved;
+      appInputs.hidden = appInputs.disabled = personal && saved;
+      const secret = form.elements.sp_secret;
+      secret.placeholder = !personal && secret.dataset.hasLocalSecret === 'true' ? t('已保存，留空保留') : '';
     }
     fields.addEventListener('input', update);
+    profile.addEventListener('click', () => { checkingProfile = true; });
+    async function refreshProfile() {
+      if (!checkingProfile || document.hidden) return;
+      checkingProfile = false;
+      try {
+        const response = await fetch(fields.dataset.entraStatusUrl, {headers: {'Accept': 'application/json'}});
+        if (!response.ok) return;
+        const {configured} = await response.json();
+        if (typeof configured === 'boolean' && String(configured) !== fields.dataset.hasEntra) {
+          fields.dataset.hasEntra = String(configured);
+          update();
+        }
+      } catch { /* Saving also verifies the current profile on the server. */ }
+    }
+    window.addEventListener('focus', refreshProfile);
+    document.addEventListener('visibilitychange', refreshProfile);
     form.addEventListener('reset', () => {
       const identity = fields.querySelector('[data-sp-identity]');
       if (identity) identity.open = false;

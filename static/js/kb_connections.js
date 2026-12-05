@@ -146,7 +146,7 @@ async function init(root) {
     row.dataset.kind = link.kind;
     const from = reverse ? link.right : link.left, to = reverse ? link.left : link.right;
     body.append(relation(from, to, reverse ? type.inverse : type.label));
-    if (link.summary) body.append(literal(link.summary));
+    if (link.summary) body.append(link.basis === 'digest' ? element('span', '', link.summary) : literal(link.summary));
     if (link.basis === 'confirmed') body.append(evidence(link.reasons));
     if (link.basis === 'changed') body.append(element('small', 'kl-stale', '当前无法复核确认时的依据'));
     const actions = element('div', 'kl-row-actions');
@@ -213,9 +213,9 @@ async function init(root) {
     }, 'kl-inspector-back');
     panel.replaceChildren(back, heading, endpoints);
     if (link.summary) {
-      const note = element('p', 'kl-edge-note', link.summary); note.translate = false; panel.append(note);
+      const note = element('p', 'kl-edge-note', link.summary); note.translate = link.basis === 'digest'; panel.append(note);
     }
-    const basis = link.basis === 'confirmed' ? '依据已复核' : link.basis === 'changed' ? '依据有变化' : '手动建立';
+    const basis = {digest: 'EnGenie Digest 自动建立', confirmed: '依据已复核', changed: '依据有变化'}[link.basis] || '手动建立';
     panel.append(element('p', 'kl-edge-basis', basis));
     if (link.basis === 'confirmed') panel.append(evidence(link.reasons));
     if (link.can_edit) {

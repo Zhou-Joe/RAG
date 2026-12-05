@@ -538,6 +538,54 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             button.click()
             expect(page.locator("dialog[open] .dialog-msg")).to_contain_text("Text PDFs use OCR by default")
 
+    def test_personal_entra_setup_is_reused_in_two_folder_wizards(self):
+        from kb.models import PersonalEntraConnection, SharePointSource
+        from kb.tests.test_sharepoint_sync import LIST, READ, reply
+
+        url = self.live_server_url + reverse("kb:manage_list")
+        with self.browser_page(url=url) as page:
+            page.set_viewport_size({"width": 390, "height": 844})
+            for index, (provider, flow) in enumerate([("sharepoint", LIST), ("onedrive", READ)]):
+                page.goto(url)
+                page.locator("#openKbCreate").click()
+                page.locator('[name=purpose][value=sharepoint]').check()
+                page.locator("#kbCreateNext").click()
+                form = page.locator("#kbCreateForm")
+                name = f"Connected folder {index}"
+                form.locator("#kbCreateName").fill(name)
+                form.locator('[name=sp_provider]').select_option(provider)
+                form.locator('[name=sp_list_url]').fill(flow)
+                if index == 0:
+                    with page.context.expect_page() as opened:
+                        form.get_by_role("link", name="管理个人连接").click()
+                    profile = opened.value
+                    profile.set_viewport_size({"width": 390, "height": 844})
+                    expect(profile.get_by_role("heading", name="Microsoft Entra 连接")).to_be_visible()
+                    profile.get_by_label("租户 ID").fill("00000000-0000-4000-8000-000000000001")
+                    profile.get_by_label("应用 ID").fill("00000000-0000-4000-8000-000000000002")
+                    profile.get_by_label("客户端密钥值").fill("sample-browser-secret")
+                    profile.get_by_role("button", name="保存 Entra 连接").click()
+                    expect(profile.get_by_label("客户端密钥值")).to_have_attribute("placeholder", "已保存，留空保留")
+                    expect(profile.get_by_label("客户端密钥值")).to_have_value("")
+                    self.assertNotIn("sample-browser-secret", profile.content())
+                    self.assertLessEqual(profile.evaluate("document.documentElement.scrollWidth"), 390)
+                    profile.close()
+                    page.bring_to_front()
+                    # A headless browser has no OS focus transition when a tab closes.
+                    page.evaluate("window.dispatchEvent(new Event('focus'))")
+                expect(form.locator('[data-sp-saved]')).to_be_visible()
+                expect(form.get_by_label("客户端密钥值")).to_be_hidden()
+                expect(form.locator("#kbCreateName")).to_have_value(name)
+                with patch("kb.sharepoint_client.read_url", side_effect=[reply({"access_token": "app-token"}), reply([])]):
+                    form.locator("[data-sp-test]").click()
+                    expect(form.locator("[data-sp-result]")).to_contain_text("目录可读")
+                form.locator('[name=sp_start]').uncheck()
+                form.locator("#kbCreateSubmit").click()
+                expect(page.get_by_role("heading", name="文件夹同步", exact=True)).to_be_visible()
+                expect(page.locator("[data-sp-saved]")).to_be_visible()
+        self.assertEqual(PersonalEntraConnection.objects.count(), 1)
+        self.assertEqual(SharePointSource.objects.filter(entra_owner=self.kb.created_by).count(), 2)
+
     def test_sharepoint_wizard_uses_entra_and_verifies_onedrive_file_on_mobile(self):
         from kb.models import SharePointSource
         from kb.tests.test_sharepoint_sync import LIST, ROW, reply
@@ -584,7 +632,8 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
             expect(page.locator('[name=sp_provider]')).to_have_value("onedrive")
             expect(page.locator('[name=sp_auth]')).to_have_value("application")
-            expect(page.locator('[name=sp_tenant_id]')).to_have_value(tenant)
+            expect(page.locator('[data-sp-saved]')).to_be_visible()
+            expect(page.locator('[name=sp_tenant_id]')).to_be_disabled()
             expect(page.locator('[name=sp_secret]')).to_have_value("")
             expect(page.get_by_role("link", name=re.compile("solution|ZIP", re.I))).to_have_count(0)
             page.locator('[name=sp_start]').check()

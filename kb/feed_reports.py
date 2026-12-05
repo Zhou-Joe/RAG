@@ -73,7 +73,6 @@ def site_address(config=None):
 def remember_request_site(user,feed,request):
     """Capture Django's validated external origin, never arbitrary forwarded headers."""
     from django.core.exceptions import DisallowedHost
-    from .feed_credentials import _cipher
     require_feed(user,feed)
     if not access.can_edit_feed(user,feed) or getattr(settings,'FEED_REPORT_PUBLIC_BASE',''):return
     try:
@@ -81,11 +80,11 @@ def remember_request_site(user,feed,request):
     except (ValueError,DisallowedHost):return
     with transaction.atomic():
         plan=report_plan(feed,lock=True,create_for=user)
-        config=destination(plan)
+        config=_stored_destination(plan)
         if config.get('public_base') and config.get('public_base_source','manual')=='manual':return
         if config.get('public_base')==base and config.get('public_base_source')=='request':return
         config.update(public_base=base,public_base_source='request')
-        plan.destination=_cipher(create=True).encrypt(json.dumps(config).encode()).decode()
+        plan.destination=_pack_destination(config)
         plan.save(update_fields=['destination','updated_at'])
 
 
@@ -117,10 +116,50 @@ def source_feed(job,*,required=True):
     if required:raise ValueError('请先启用采集任务，再在同一对话中配置报告。')
     return None
 
-def destination(plan):
+def _stored_destination(plan):
     from .feed_credentials import _cipher
-    try:return json.loads(_cipher().decrypt(plan.destination.encode())) if plan.destination else {}
+    try:config = json.loads(_cipher().decrypt(plan.destination.encode())) if plan.destination else {}
     except Exception:raise ValueError('报告发送设置无法解密，请重新保存工作流地址。') from None
+    task_url = config.pop('task_teams_url', '')
+    if task_url and config.get('teams_profile'):
+        config.setdefault('workflows', {})['teams'] = task_url
+        if config.get('kind') == 'teams':
+            config.update(url=task_url, url_kind='teams')
+    return config
+
+
+def _pack_destination(config):
+    from .feed_credentials import _cipher
+    if config.get('teams_profile'):
+        # Older schedulers only understand task URLs. Keep the inactive URL out
+        # of their send path while a task is linked to an account destination.
+        bindings = workflow_bindings(config)
+        task_url = bindings.pop('teams', '')
+        config = {**config, 'workflows': bindings, 'task_teams_url': task_url}
+        if config.get('kind') == 'teams':
+            config.update(url='', url_kind='')
+    return _cipher(create=True).encrypt(json.dumps(config).encode()).decode()
+
+
+def destination(plan):
+    """Resolve an explicitly linked account workflow only when reading the destination."""
+    config = _stored_destination(plan)
+    reference = config.get('teams_profile')
+    if not reference:
+        return config
+    from accounts.teams_workflows import linked_url
+
+    bindings = workflow_bindings(config)
+    config['task_teams_workflow_saved'] = bool(bindings.pop('teams', ''))
+    owner = plan.created_by_id
+    url = linked_url(reference, owner) if plan.tracker_id or plan.feed.created_by_id == owner else ''
+    if url:
+        bindings['teams'] = url
+    config['workflows'] = bindings
+    if config.get('kind') == 'teams':
+        config.update(url=url, url_kind='teams')
+    return config
+
 
 def workflow_bindings(config):
     """Capability URLs stay encrypted and are bound to an explicit delivery type."""
@@ -132,19 +171,21 @@ def workflow_bindings(config):
 
 def selected_workflow(config):
     kind=config.get('kind');url=workflow_bindings(config).get(kind)
+    if not url and kind == 'teams' and config.get('teams_profile'):
+        raise ValueError('请先在个人信息中保存所选的 Teams 工作流。')
     if not url:raise ValueError('请先由任务创建者在「自主数据引擎 → 编辑配置」保存'+('Teams频道' if kind=='teams' else '邮件')+'工作流 URL，再返回对话继续。')
     return workflow_url(url)
 
 
 @transaction.atomic
 def configure(user,feed,data):
-    from .feed_credentials import _cipher
     require_feed(user,feed);access.require_feed_builder(user,feed)
     plan=report_plan(feed,lock=True,create_for=user)
-    old=destination(plan);kind=data.get('kind',old.get('kind','desktop'))
+    old=_stored_destination(plan);kind=data.get('kind',old.get('kind','desktop'))
     if kind not in ('desktop','email','teams'):raise ValueError('请选择桌面、邮件或 Teams。')
     bindings=workflow_bindings(old)
-    supplied=data.get('url') or (old.get('pending_url') if kind not in bindings else None)
+    has_binding = kind in bindings or (kind == 'teams' and old.get('teams_profile'))
+    supplied=data.get('url') or (old.get('pending_url') if not has_binding else None)
     if supplied and kind != 'desktop':bindings[kind]=workflow_url(supplied)
     url=bindings.get(kind,'')
     if kind == 'desktop' and not data.get('public_base'):
@@ -163,7 +204,9 @@ def configure(user,feed,data):
     config={'kind':kind,'url':url,'url_kind':kind if url else '', 'workflows':bindings,
         'public_base':address['public_base'],'public_base_source':address['source'],'recipient':recipient,
         'html_attachments_supported':bool(attachment_support)}
-    plan.destination=_cipher(create=True).encrypt(json.dumps(config).encode()).decode()
+    if old.get('teams_profile') and not (kind == 'teams' and supplied):
+        config['teams_profile'] = old['teams_profile']
+    plan.destination=_pack_destination(config)
     if not isinstance(feed, TrackerReportSource):
         plan.enabled=False
     plan.created_by=user;plan.save()
@@ -179,24 +222,35 @@ def save_workflow_settings(user,feed,data):
         value=data.get(kind+'_workflow_url','')
         if not isinstance(value,str):raise ValueError('工作流 URL 格式无效。')
         if value.strip():replacements[kind]=workflow_url(value.strip())
+    source = data.get('teams_workflow_source', 'task' if 'teams' in replacements else None)
+    if source not in (None, 'task') and 'teams' in replacements:
+        raise ValueError('请选择个人信息中的工作流，或填写任务专用链接。')
     flag_supplied='html_attachments_supported' in data
     if flag_supplied and type(data['html_attachments_supported']) is not bool:
         raise ValueError('HTML 附件支持设置必须为布尔值。')
-    if not replacements and not flag_supplied:return False
-    if not replacements and not data.get('html_attachments_supported') and report_plan(feed) is None:return False
-    from .feed_credentials import _cipher
+    if not replacements and not flag_supplied and source is None:return False
+    if not replacements and not data.get('html_attachments_supported') and source in (None, 'task') and report_plan(feed) is None:return False
     plan=report_plan(feed,lock=True,create_for=user)
-    config=destination(plan);bindings=workflow_bindings(config)
+    config=_stored_destination(plan);bindings=workflow_bindings(config)
+    previous = config.get('teams_profile')
+    reference = previous
+    if source is not None:
+        from accounts.teams_workflows import task_reference
+        reference = task_reference(user, source, previous)
     changed={kind for kind,value in replacements.items() if bindings.get(kind)!=value}
     support=(data['html_attachments_supported'] if flag_supplied else
              False if 'email' in changed else bool(config.get('html_attachments_supported')))
-    if not changed and not config.get('pending_url') and support==bool(config.get('html_attachments_supported')):return False
+    if not changed and reference == previous and not config.get('pending_url') and support==bool(config.get('html_attachments_supported')):return False
+    if reference:
+        config['teams_profile'] = reference
+    else:
+        config.pop('teams_profile', None)
     bindings.update(replacements);config['workflows']=bindings
     config['html_attachments_supported']=support
     config.pop('pending_url',None)
     kind=config.get('kind')
     if kind in changed:config.update(url=bindings[kind],url_kind=kind)
-    plan.destination=_cipher(create=True).encrypt(json.dumps(config).encode()).decode()
+    plan.destination=_pack_destination(config)
     plan.save(update_fields=['destination','updated_at'])
     return True
 
@@ -247,10 +301,12 @@ def require_html_attachment_mapping(config,digest):
 
 
 def workflow_setup_hint(delivery,kind=None):
+    kind=kind or delivery.get('kind')
+    if kind == 'teams' and (delivery.get('teams_profile') or delivery.get('teams_workflow_source', 'task') != 'task'):
+        return '请先在个人信息中保存所选的 Teams 工作流。'
     if delivery.get('source_kind') == 'tracker' and 'html_attachment_mapping' not in delivery.get('missing', []):
         return '请在本页「投递设置」保存对应的邮件或 Teams 工作流 URL，再继续配置报告。'
     if 'html_attachment_mapping' in delivery.get('missing',[]):return html_attachment_hint()
-    kind=kind or delivery.get('kind')
     label='Teams' if kind=='teams' else '邮件' if kind=='email' else '对应发送方式的'
     return '请先由任务创建者在「自主数据引擎 → 编辑配置」填写'+label+'工作流 URL 并保存，再返回此对话继续。无需在聊天中粘贴链接。'
 
@@ -284,11 +340,16 @@ def summary(feed,selection=None,*,digest=None):
     digest=(plan.spec.get('digest',{}) if plan else {}) if digest is None else digest
     if digest.get('enabled') and digest.get('email_format')=='html_attachment' and data.get('kind')=='email' and not data.get('html_attachments_supported'):
         missing.append('html_attachment_mapping')
+    settings_url = feed.settings_url if tracker_source else reverse('kb:feeds')+'?kb='+feed.kb.slug+'&edit='+str(feed.pk)
+    if data.get('kind') == 'teams' and data.get('teams_profile') and 'workflow_url' in missing:
+        settings_url = reverse('accounts:profile') + '#teams-workflows'
     return {'configured':not missing,'has_report':bool(plan and plan.spec.get('kind')=='report' and plan.spec.get('columns')),'enabled':bool(plan and plan.enabled),'workflow_saved':bool(selected),'workflow_type':data.get('kind') if selected else '',
         'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed',
-        'settings_url':feed.settings_url if isinstance(feed, TrackerReportSource) else reverse('kb:feeds')+'?kb='+feed.kb.slug+'&edit='+str(feed.pk),
+        'settings_url':settings_url,
         'workflow_setup_hint':'' if desktop else workflow_setup_hint({**data,'missing':missing,'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed'}),
         'html_attachments_supported':bool(data.get('html_attachments_supported')),
+        'teams_workflow_source':(data.get('teams_profile') or {}).get('target', 'task'),
+        'task_teams_workflow_saved':data.get('task_teams_workflow_saved', 'teams' in bindings),
         'saved_workflow_types':sorted(bindings),'untyped_workflow_saved':bool(data.get('pending_url')),'missing':missing,'kind':data.get('kind'),
         'recipient':data.get('recipient','') if data.get('kind')=='email' else '','public_base':address['public_base'],'public_base_source':address['source'],
         'site_address_available':address['available'],'site_address_note':address['reason'],
@@ -934,10 +995,6 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
     entry = FeedReportDelivery.objects.filter(pk=delivery.pk)
     delivery.status='preparing';trigger=None;desktop_delivered=False
     try:
-        spec=normalize(spec or plan.spec,source,legacy=plan.schedule_mode=='after_collection')
-        if as_of is None and run is None and not scheduled:as_of=preview_time(spec)
-        trigger=spec.get('trigger')
-        scope = TrackerReportScope(source) if plan.tracker_id else None
         # Document extraction can span many model calls. Keep an active send
         # distinguishable from a dead scheduler while it processes the window.
         last_progress = timezone.now()
@@ -954,6 +1011,13 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
             current = FeedReportPlan.objects.select_related('tracker__kb', 'created_by').get(pk=plan.pk)
             require_feed(current.created_by, plan_source(current))
             last_progress = now
+        if plan.writes_tracker:
+            from .digest_libraries import materialize
+            return materialize(plan, delivery, as_of or timezone.now(), heartbeat)
+        spec=normalize(spec or plan.spec,source,legacy=plan.schedule_mode=='after_collection')
+        if as_of is None and run is None and not scheduled:as_of=preview_time(spec)
+        trigger=spec.get('trigger')
+        scope = TrackerReportScope(source) if plan.tracker_id else None
         audit={}
         headers,rows=table(source,spec,run=run,as_of=as_of,allow_empty=bool(trigger) or 'documents' in spec,
                            diagnostics=audit,tracker_scope=scope,on_progress=heartbeat)
@@ -1048,6 +1112,10 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
         delivery.status='sending'
         post_workflow(config,body);delivery.status='accepted'
     except Exception as exc:
+        if plan.writes_tracker:
+            error = str(exc)[:400] if isinstance(exc, ValueError) else f'跨库分析未完成（{type(exc).__name__}）。'
+            entry.filter(status='preparing').update(status='failed', error=error)
+            return entry.first()
         if scheduled and trigger and not desktop_delivered:
             from .report_conditions import release_trigger
             release_trigger(plan,delivery)
@@ -1071,7 +1139,9 @@ def run_due(now=None):
     stale=now-timedelta(minutes=10)
     expired = Q(processing_started_at__lte=stale) | Q(processing_started_at__isnull=True, created_at__lte=stale)
     FeedReportDelivery.objects.filter(expired, status='sending').update(status='unknown',error='发送进程中断，结果未知；请检查工作流记录，不自动重试。')
-    FeedReportDelivery.objects.filter(expired, status='preparing').update(status='failed',error='报告生成进程中断；本次未发送。')
+    stale_runs = FeedReportDelivery.objects.filter(expired, status='preparing')
+    stale_runs.filter(plan__writes_tracker=True).update(status='failed', error='分析进程中断，本次没有写入。')
+    stale_runs.filter(plan__writes_tracker=False).update(status='failed', error='报告生成进程中断；本次未发送。')
     # Registration and dispatch are separated by a commit. Only pending
     # occurrences are known to have made no outbound attempt.
     pending = (FeedReportDelivery.objects.filter(status='pending', scheduled_for__isnull=False)
@@ -1083,7 +1153,8 @@ def run_due(now=None):
         changed = (plan.updated_at != delivery.plan_revision if delivery.plan_revision is not None
                    else plan.updated_at > delivery.created_at)
         if changed or not plan.enabled or plan.schedule_mode != 'cron':
-            delivery.status, delivery.error = 'failed', '报告配置已变更或停用，本次发送已取消。'
+            delivery.status = 'failed'
+            delivery.error = '跨库分析计划已变更或暂停，本次没有写入。' if plan.writes_tracker else '报告配置已变更或停用，本次发送已取消。'
             if FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(status=delivery.status,error=delivery.error):
                 results.append(delivery)
             continue
@@ -1185,12 +1256,11 @@ def redundant_workflow_question(field,delivery):
 def capture_feedback(user,feed,text,*,kind_hint=None):
     """Extract capability URLs before storing chat text or sending it to a model."""
     import re
-    from .feed_credentials import _cipher
     matches=re.findall(r'https://[^\s<>\]）)]+',text)
     urls=[url for url in matches if any(host in urlsplit(url).netloc for host in ('.environment.api.powerplatform.com','.logic.azure.com','.logic.azure.cn'))]
     if not urls:return text
     require_feed(user,feed);access.require_feed_builder(user,feed);plan=report_plan(feed,lock=True,create_for=user)
-    config=destination(plan)
+    config=_stored_destination(plan)
     bindings=workflow_bindings(config);url=workflow_url(urls[-1])
     hint_text=text
     for supplied_url in urls:hint_text=hint_text.replace(supplied_url,'')
@@ -1199,11 +1269,13 @@ def capture_feedback(user,feed,text,*,kind_hint=None):
     if kind:config['kind']=kind
     if kind in ('email','teams'):
         bindings[kind]=url;config.update(url=url,url_kind=kind);config.pop('pending_url',None)
+        if kind == 'teams':
+            config.pop('teams_profile', None)
     else:config.update(pending_url=url)
     config['workflows']=bindings
     email=re.search(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}',hint_text)
     if email:config['recipient']=email.group()
-    plan.destination=_cipher(create=True).encrypt(json.dumps(config).encode()).decode()
+    plan.destination=_pack_destination(config)
     if not isinstance(feed, TrackerReportSource):
         plan.enabled=False
     plan.save()

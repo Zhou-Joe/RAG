@@ -1,7 +1,7 @@
 {% extends "kb/_base.html" %}
 {% load static %}
 {% block title %}EnGenie{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/home.css' %}?v=20261203-desktop">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/home.css' %}?v=20261205-kb-names">{% endblock %}
 {% block content %}
 <section class="home-hero" aria-labelledby="homeTitle">
   <div class="home-hero-copy">
@@ -94,7 +94,7 @@
       <a href="{{ APP_BASE_PATH }}/kb/manage/">全部知识库<svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
     </div>
     {% if pinned_libraries %}
-    <ul class="home-list" aria-label="我的收藏">
+    <ul class="home-list home-pinned-list" aria-label="我的收藏">
       {% for library in pinned_libraries %}<li><a href="{% url 'kb:manage_detail' library.slug %}">
         <span class="hl-ico is-kb" aria-hidden="true"><svg class="ic"><use href="#i-library-big"/></svg></span>
         <span class="hl-main"><b translate="no">{{ library.name }}</b>{% if library.description %}<small translate="no">{{ library.description }}</small>{% endif %}</span>

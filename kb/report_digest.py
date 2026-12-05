@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Context, Decimal, InvalidOperation
 import json
 import math
 import re
@@ -121,27 +121,43 @@ def _decimal_text(value):
     return text.rstrip('0').rstrip('.') if '.' in text else text
 
 
-def _numeric(values):
-    numbers = []
-    missing = non_numeric = 0
-    for value in values:
+class NumericStats:
+    """Accumulate Digest column facts without retaining the input values."""
+    def __init__(self):
+        self.count = self.missing = self.non_numeric = 0
+        self.total = Decimal(0)
+        self.minimum = self.maximum = None
+        self.context = Context(prec=512)
+
+    def add(self, value):
         if _missing(value):
-            missing += 1
-        else:
-            number = _number(value)
-            if number is None:
-                non_numeric += 1
-            else:
-                numbers.append(number)
-    with localcontext() as context:
-        context.prec = 512
-        total = sum(numbers, Decimal(0))
-        average = (total / len(numbers)).quantize(Decimal('0.000000000001')) if numbers else None
-    return {'count': len(numbers), 'missing': missing, 'non_numeric': non_numeric,
-            'sum': _decimal_text(total) if numbers else None,
-            'avg': _decimal_text(average),
-            'min': _decimal_text(min(numbers)) if numbers else None,
-            'max': _decimal_text(max(numbers)) if numbers else None}
+            self.missing += 1
+            return
+        number = _number(value)
+        if number is None:
+            self.non_numeric += 1
+            return
+        self.count += 1
+        self.total = self.context.add(self.total, number)
+        if self.minimum is None or number < self.minimum:
+            self.minimum = number
+        if self.maximum is None or number > self.maximum:
+            self.maximum = number
+
+    def facts(self):
+        average = self.context.divide(self.total, self.count) if self.count else None
+        if average is not None:
+            average = self.context.quantize(average, Decimal('0.000000000001'))
+        return {'count': self.count, 'missing': self.missing, 'non_numeric': self.non_numeric,
+                'sum': _decimal_text(self.total) if self.count else None, 'avg': _decimal_text(average),
+                'min': _decimal_text(self.minimum), 'max': _decimal_text(self.maximum)}
+
+
+def _numeric(values):
+    stats = NumericStats()
+    for value in values:
+        stats.add(value)
+    return stats.facts()
 
 
 def _identity(value):
@@ -292,7 +308,7 @@ def main():
     value=json.loads(sys.stdin.read(192*1024));config=value['config']
     excluded={'model','messages','tools','tool_choice','functions','function_call','stream','max_tokens','response_format'}
     payload={k:v for k,v in config.get('extra',{}).items() if k not in excluded}
-    payload.update(model=config['model'],messages=value['messages'],temperature=0.1,max_tokens=2048,stream=False)
+    payload.update(model=config['model'],messages=value['messages'],temperature=0.1,max_tokens=4096 if config.get('structured_rows') else 2048,stream=False)
     with httpx.Client(timeout=httpx.Timeout(40,connect=5),trust_env=False,follow_redirects=False) as client:
         headers={'Authorization':'Bearer '+config['api_key']} if config.get('api_key') else {}
         extensions={}
@@ -333,12 +349,12 @@ def _call_digest_model(config, messages):
         result = subprocess.run([sys.executable, '-X', 'utf8', '-s', '-P', '-c', _WORKER],
             input=encoded, text=True, encoding='utf-8', stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=child_environment(), timeout=45, check=False)
-        if result.returncode or len(result.stdout) > 20000:
+        if result.returncode or len(result.stdout) > (120000 if config.get('structured_rows') else 20000):
             raise ValueError
         reply = json.loads(result.stdout)
         text = reply.get('content')
         if (not reply.get('ok') or reply.get('finish_reason') not in ('stop', None)
-                or not isinstance(text, str) or not text.strip() or len(text.strip()) > MAX_TEXT):
+                or not isinstance(text, str) or not text.strip() or len(text.strip()) > (16000 if config.get('structured_rows') else MAX_TEXT)):
             raise ValueError
     except (subprocess.TimeoutExpired, OSError, ValueError, TypeError, AttributeError) as exc:
         raise ValueError('EnGenie Digest 生成失败或超时，本次未发送；请检查模型或调整摘要要求。') from exc
@@ -361,6 +377,35 @@ def _decision_result(text):
     return {'send': result['send'], 'reason': result['reason'].strip()}, result['summary'].strip()
 
 
+def infer_digest(messages, *, structured_rows=False):
+    from fos_rag.isolated_model import AnalysisError, read_model_config
+    try:
+        model_config = read_model_config()
+    except (AnalysisError, ValueError) as exc:
+        raise ValueError('EnGenie Digest 无法使用当前回答模型，请检查站点模型设置。') from exc
+    # Do not inherit a scheduler thread's ambient UI language.
+    model_config = {**model_config, 'language_instruction': ''}
+    if structured_rows:
+        model_config['structured_rows'] = True
+    from .personal_services import current, failed, pinned_target
+    route = current("llm")
+    if route:
+        import httpx
+        try:
+            endpoint = httpx.URL(route.base)
+            pinned, host, _ = pinned_target(route, endpoint)
+            personal = {**model_config, "base_url": str(pinned), "model": route.model, "api_key": route.key,
+                        "extra": {}, "tls_name": host, "host_header": endpoint.netloc.decode("ascii")}
+            text = _call_digest_model(personal, messages)
+            model_config = personal
+        except (ValueError, OSError):
+            failed(route)
+            text = _call_digest_model(model_config, messages)
+    else:
+        text = _call_digest_model(model_config, messages)
+    return text, str(model_config['model'])
+
+
 def generate_digest(spec, headers, rows, *, as_of=None, audit=None):
     """Summarize the approved report; a failure must prevent workflow sending."""
     config = normalize_digest(spec.get('digest'), headers)
@@ -373,11 +418,6 @@ def generate_digest(spec, headers, rows, *, as_of=None, audit=None):
     if not rows and not rule:
         raise ValueError('EnGenie Digest 没有可汇总的数据，本次未生成摘要。')
     facts = build_facts(headers, rows, config)
-    from fos_rag.isolated_model import AnalysisError, read_model_config
-    try:
-        model_config = read_model_config()
-    except (AnalysisError, ValueError) as exc:
-        raise ValueError('EnGenie Digest 无法使用当前回答模型，请检查站点模型设置。') from exc
     language = 'English' if config['language'] == 'en' else 'Simplified Chinese'
     system = (
         'You write an EnGenie Digest for an already selected report. You have no tools. '
@@ -416,27 +456,10 @@ def generate_digest(spec, headers, rows, *, as_of=None, audit=None):
                       check_time=evaluated_at.isoformat(), timezone=zone_name, columns=list(headers),
                       report_rows=[[row.get(key) for key in headers] for row in rows])
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': json.dumps(source, ensure_ascii=False, allow_nan=False)}]
-    # Do not inherit a scheduler thread's ambient UI language.
-    model_config = {**model_config, 'language_instruction': ''}
-    from .personal_services import current, failed, pinned_target
-    route = current("llm")
-    if route:
-        import httpx
-        try:
-            endpoint = httpx.URL(route.base)
-            pinned, host, _ = pinned_target(route, endpoint)
-            personal = {**model_config, "base_url": str(pinned), "model": route.model, "api_key": route.key,
-                        "extra": {}, "tls_name": host, "host_header": endpoint.netloc.decode("ascii")}
-            text = _call_digest_model(personal, messages)
-            model_config = personal
-        except (ValueError, OSError):
-            failed(route)
-            text = _call_digest_model(model_config, messages)
-    else:
-        text = _call_digest_model(model_config, messages)
+    text, model_name = infer_digest(messages)
     decision = {}
     if rule:
         judgment, text = _decision_result(text)
         decision = {'decision': judgment}
-    return {**decision, 'text': text, 'facts': facts, 'model': str(model_config['model']),
+    return {**decision, 'text': text, 'facts': facts, 'model': model_name,
             'generated_at': timezone.now().isoformat(), 'language': config['language']}

@@ -1,4 +1,5 @@
 """Durable conversation messages, including tool calls and their results."""
+import json
 
 
 def field_visibility_scope(user):
@@ -156,14 +157,44 @@ def conversation_history(conversation, user, *, enhanced=False):
     return context, published
 
 
+def _only_image_verdicts(prefix):
+    """Recognize complete, optionally fenced verdicts at the start of an old saved answer."""
+    remaining = prefix.strip()
+    if not remaining or '"confidence"' not in remaining:
+        return False
+    decoder = json.JSONDecoder()
+    while remaining:
+        fenced = remaining.startswith('```')
+        if fenced:
+            opening, _, remaining = remaining.partition('\n')
+            if opening.strip().lower() not in ('```', '```json'):
+                return False
+            remaining = remaining.lstrip()
+        try:
+            verdict, end = decoder.raw_decode(remaining)
+        except (ValueError, RecursionError):
+            return False
+        if (not isinstance(verdict, dict) or set(verdict) != {'match', 'confidence', 'caption', 'reason'}
+                or type(verdict['match']) is not bool or type(verdict['confidence']) not in (int, float)
+                or not isinstance(verdict['caption'], str) or not isinstance(verdict['reason'], str)):
+            return False
+        remaining = remaining[end:].lstrip()
+        if fenced:
+            if not remaining.startswith('```'):
+                return False
+            remaining = remaining[3:].lstrip()
+    return True
+
+
 def mark_legacy_visuals(messages, context):
-    """Repair display only when a matching saved tool transcript proves a visual was inherited."""
+    """Reconcile older image replies and citations with the saved answer-model transcript."""
     from .publication import citation_key
 
     def visual(c):
         return (c.get('images'), c.get('value_cards'), (c.get('tracker_snapshot') or {}).get('chart'))
 
-    if not any('show_visuals' not in c and any(visual(c)) for m in messages for c in m['citations']):
+    if not any(m['role'] == 'ai' and ('"confidence"' in m['content'] or
+               any('show_visuals' not in c and any(visual(c)) for c in m['citations'])) for m in messages):
         return
     pairs = []
     question = None
@@ -183,16 +214,26 @@ def mark_legacy_visuals(messages, context):
             return
         data = item['data']
         if item.get('type') == 'human':
-            turns.append([data.get('content'), None, set()])
+            turns.append([data.get('content'), None, set(), False])
         elif turns and item.get('type') == 'ai':
             turns[-1][1] = data.get('content')
             turns[-1][2].update(call.get('name') for call in data.get('tool_calls') or [] if isinstance(call, dict))
+            if data.get('tool_calls') and data.get('content'):
+                turns[-1][3] = True  # Preserve text the answer model emitted alongside a tool call.
     if not turns or len(turns) > len(pairs):
         return
     previous = {}
-    for (question, message), (prompt, answer, tools) in zip(pairs[-len(turns):], turns, strict=True):
+    for (question, message), (prompt, answer, tools, has_preface) in zip(pairs[-len(turns):], turns, strict=True):
         if not (isinstance(prompt, str) and (prompt == question or prompt.startswith(question + '\n\n'))
-                and isinstance(answer, str) and answer.strip() == message['content'].strip()):
+                and isinstance(answer, str)):
+            previous = {}
+            continue
+        answer = answer.strip()
+        displayed = message['content'].strip()
+        if ('kb_image_search' in tools and not has_preface and answer and displayed != answer
+                and displayed.endswith(answer) and _only_image_verdicts(displayed[:-len(answer)])):
+            message['content'] = displayed = answer
+        if answer != displayed:
             previous = {}
             continue
         for citation in message['citations']:
@@ -221,14 +262,15 @@ def remove_legacy_kb_defaults(messages):
     return cleaned
 
 
-def remove_retired_catalog_tool(messages):
-    """续聊时移除旧目录工具的调用与回执，保留同批其他工具及用户文字。"""
+def remove_retired_chat_tools(messages):
+    """续聊不重放已退役的选库和事实查询工具，保留同批其它工具及已发表的对话。"""
     from langchain_core.messages import AIMessage, FunctionMessage, ToolMessage
 
-    retired = "list_knowledge_bases"
+    catalog = "list_knowledge_bases"
+    retired = (catalog, "kb_graph_search")
     old_guides = (
-        f"需要选库时调用 {retired}。", f"请用 {retired} 查看可选项。", f"请用{retired}查看可选项。",
-        f"请先用 {retired} 找到其下的文档库 slug，再用该 slug 调用本工具。",
+        f"需要选库时调用 {catalog}。", f"请用 {catalog} 查看可选项。", f"请用{catalog}查看可选项。",
+        f"请先用 {catalog} 找到其下的文档库 slug，再用该 slug 调用本工具。",
     )
     cleaned = []
     retired_ids = set()
@@ -238,7 +280,7 @@ def remove_retired_catalog_tool(messages):
             return True
         function = call.get("function")
         nested_name = function.get("name") if isinstance(function, dict) else None
-        if retired not in (call.get("name"), nested_name):
+        if call.get("name") not in retired and nested_name not in retired:
             return True
         for key in ("id", "call_id"):
             if call.get(key):
@@ -269,11 +311,11 @@ def remove_retired_catalog_tool(messages):
                 message = message.model_copy(update={"tool_calls": calls, "invalid_tool_calls": invalid,
                                                      "additional_kwargs": extra, "content": content})
         elif isinstance(message, (ToolMessage, FunctionMessage)):
-            if message.name == retired or getattr(message, "tool_call_id", None) in retired_ids:
+            if message.name in retired or getattr(message, "tool_call_id", None) in retired_ids:
                 continue
             # 旧检索工具的参数错误中也可能带有当时的选库指引。
             text = message.content
-            if isinstance(text, str) and retired in text and text.startswith(("请明确提供", "知识库", "「")):
+            if isinstance(text, str) and catalog in text and text.startswith(("请明确提供", "知识库", "「")):
                 for guide in old_guides:
                     if text.endswith(guide):
                         message = message.model_copy(update={"content": text.removesuffix(guide) + "请从当前知识库清单选择来源。"})

@@ -78,6 +78,8 @@ def connections(request, *, managed_only: bool = True) -> JsonResponse:
         if not access.can_manage_kb(request.user, link.left) or not access.can_manage_kb(request.user, link.right):
             raise Http404('关联不存在')
         query = KnowledgeBaseLink.objects.filter(pk=link.pk)
+        if link.digest_plan_id:
+            return _conflict("此依赖由跨库分析计划维护。")
         if "version" in body:
             if body["version"] != link.updated_at.isoformat():
                 return _conflict()
@@ -97,6 +99,8 @@ def connections(request, *, managed_only: bool = True) -> JsonResponse:
         if pair[0].pk == pair[1].pk:
             return JsonResponse({'ok': False, 'message': '请选择两个不同的知识库。'}, status=400)
         left, right = sorted(pair, key=lambda kb: kb.pk)
+        if KnowledgeBaseLink.objects.filter(left=left, right=right, digest_plan__isnull=False).exists():
+            return _conflict("此依赖由跨库分析计划维护。")
         changes = {"summary": summary.strip()}
         if "kind" in body:
             kind = body["kind"]

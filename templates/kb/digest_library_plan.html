@@ -1,0 +1,25 @@
+{% extends "kb/_base.html" %}{% load static tz %}
+{% block title %}{{ plan.tracker.kb.name }} · EnGenie Digest{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}">{% endblock %}
+{% block content %}{% timezone plan.timezone %}
+<section class="dg-page">
+  <header class="page-head" data-tone="indigo"><div class="page-head-main">
+    <a class="page-back" href="{% url 'kb:digest_libraries' %}">跨库分析追踪表</a>
+    <h1 translate="no">{{ plan.tracker.kb.name }}</h1>
+    <p class="page-desc">{% if plan.enabled %}<span>下次运行</span> <time>{{ plan.next_run_at|date:"Y-m-d H:i T" }}</time>{% else %}已暂停{% endif %}</p>
+  </div><div class="page-actions"><a class="btn primary" href="{% url 'kb:tracker' plan.tracker.kb.slug %}">打开结果追踪表</a>
+    <a class="btn outline" href="{% url 'kb:graph' %}?focus={{ plan.tracker.kb.slug|urlencode }}">查看来源关系</a></div></header>
+  <section class="dg-panel">
+    <h2>来源知识库</h2><ul class="dg-list">{% for kb in libraries %}<li>{% if kb %}<a href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>{% else %}<span>来源已删除或无法访问</span>{% endif %}</li>{% endfor %}</ul>
+    <div class="dg-actions">
+      {% if plan.enabled %}<form method="post">{% csrf_token %}<input type="hidden" name="token" value="{{ run_token }}"><button class="btn outline" name="action" value="run">立即运行一次</button></form>{% endif %}
+      <form method="post">{% csrf_token %}{% if plan.enabled %}<button class="btn ghost" name="action" value="pause">暂停计划</button>{% else %}<button class="btn outline" name="action" value="resume">恢复计划</button>{% endif %}</form>
+    </div>
+  </section>
+  <details class="dg-panel"{% if form.errors %} open{% endif %}><summary>分析要求与时间</summary>
+    <form method="post" class="dg-form">{% csrf_token %}{{ form.non_field_errors }}{% include "kb/_digest_schedule.html" %}
+      <div><button class="btn outline" name="action" value="settings">保存修改</button></div></form>
+  </details>
+  {% include "kb/_digest_library_history.html" %}
+</section>{% endtimezone %}{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/digest_library_history.js' %}"></script>{% endblock %}

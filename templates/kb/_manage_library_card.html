@@ -1,26 +1,24 @@
-{% load static %}
 <article class="kb-list-card{% if kb.is_pinned %} is-pinned{% endif %}{% if kb.auto_collected %} is-auto-collected{% endif %}" data-slug="{{ kb.slug }}">
-  <div class="kb-list-card-head">
-    <span class="kb-list-glyph{% if kb.auto_collected %} kb-auto-glyph{% endif %}" aria-hidden="true" translate="no">{% if not kb.auto_collected %}{{ kb.name|first|upper }}{% endif %}</span>
-    <div class="kb-list-identity">
-      <small>{% if kb.auto_collected %}{% include "kb/_auto_collection_badge.html" %}{% else %}<span>{% if kb.category == 'business' %}业务数据{% elif kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}手册库{% endif %}</span>{% endif %} · <span>{{ kb.access_label }}</span>{% if kb.can_upload and not kb.can_manage %} · <span>贡献者</span>{% elif not kb.can_manage %} · <span>只读</span>{% endif %}</small>
-      <strong title="{{ kb.name }}" translate="no">{{ kb.name }}</strong>
-    </div>
-    <button type="button" class="kb-pin-toggle{% if kb.is_pinned %} is-active{% endif %}"
-            data-pin-url="{% url 'kb:kb_pin' kb.slug %}"
-            data-pin-state="{% if kb.is_pinned %}1{% else %}0{% endif %}"
-            aria-pressed="{% if kb.is_pinned %}true{% else %}false{% endif %}"
-            aria-label="{% if kb.is_pinned %}取消置顶{% else %}置顶{% endif %}"
-            title="{% if kb.is_pinned %}取消置顶{% else %}置顶{% endif %}">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M9 3h6l-.9 5.4 2.9 2.9v1.8H7v-1.8l2.9-2.9L9 3Z"/><path d="M12 13.1V21"/></svg>
-    </button>
+  {% include "kb/_catalog_cover.html" with icon=kb.catalog_icon only %}
+  <div class="kb-list-identity">
+    <strong id="kb-name-{{ kb.pk }}" translate="no"><a class="kb-name-link" href="{% url 'kb:manage_detail' kb.slug %}">{{ kb.name }}</a></strong>
+    {% if kb.is_pinned and kb.description %}<p class="kb-list-desc" title="{{ kb.description }}" translate="no">{{ kb.description }}</p>{% endif %}
+    <small>{% if kb.auto_collected %}{% include "kb/_auto_collection_badge.html" %}{% endif %}{% if kb.catalog_icon != 'automation' %}<span>{{ kb.catalog_kind }}</span>{% endif %} · <span>{{ kb.access_label }}</span>{% if kb.can_upload and not kb.can_manage %} · <span>贡献者</span>{% elif not kb.can_manage %} · <span>只读</span>{% endif %}</small>
   </div>
-  {% if kb.is_pinned and kb.description %}<p class="kb-list-desc" title="{{ kb.description }}" translate="no">{{ kb.description }}</p>{% endif %}
   <div class="kb-list-meta">
     {% if kb.category == 'business' %}<span>{{ kb.business_row_count }} 条记录</span>
     {% else %}<span>{{ kb.list_doc_count }} 份文档</span>{% endif %}
   </div>
   <div class="kb-list-actions">
-    <a class="btn sm primary" href="{% url 'kb:manage_detail' kb.slug %}">知识库主页</a>
+    <a class="btn sm primary" aria-describedby="kb-name-{{ kb.pk }}" href="{% url 'kb:manage_detail' kb.slug %}">知识库主页</a>
+    <button type="button" class="kb-pin-toggle{% if kb.is_pinned %} is-active{% endif %}"
+            data-pin-url="{% url 'kb:kb_pin' kb.slug %}"
+            data-pin-state="{% if kb.is_pinned %}1{% else %}0{% endif %}"
+            aria-describedby="kb-name-{{ kb.pk }}"
+            aria-pressed="{% if kb.is_pinned %}true{% else %}false{% endif %}"
+            aria-label="{% if kb.is_pinned %}取消置顶{% else %}置顶{% endif %}"
+            title="{% if kb.is_pinned %}取消置顶{% else %}置顶{% endif %}">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M9 3h6l-.9 5.4 2.9 2.9v1.8H7v-1.8l2.9-2.9L9 3Z"/><path d="M12 13.1V21"/></svg>
+    </button>
   </div>
 </article>

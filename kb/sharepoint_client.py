@@ -67,7 +67,22 @@ def folder_path(value):
     return "/".join(p for p in value.split("/") if p)
 
 
-def form_config(post, source=None):
+def application_ids(tenant, client):
+    try:
+        return {key: str(uuid.UUID(value.strip())) if value.strip() else ""
+                for key, value in (("tenant_id", tenant), ("client_id", client))}
+    except (AttributeError, ValueError):
+        raise FolderError("租户 ID 和应用 ID 必须为有效的 UUID。") from None
+
+
+def credential_value(value):
+    value = value.strip()
+    if len(value) > 16384 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise FolderError("凭据格式无效。")
+    return value
+
+
+def form_config(post, source=None, *, personal_entra=False):
     old = unpack(source)
     provider = post.get("sp_provider", source.provider if source else "sharepoint")
     mode = post.get("sp_auth", source.auth_mode if source else "application")
@@ -87,22 +102,16 @@ def form_config(post, source=None):
         if key == "content_url" and layout == "single":
             value = ""
         config[key] = flow_url(value) if value else ""
-    if mode == "application":
-        for key in ("tenant_id", "client_id"):
-            previous = old.get(key, "") if source and source.auth_mode == mode else ""
-            value = (post.get("sp_" + key, previous) or "").strip()
-            try:
-                config[key] = str(uuid.UUID(value)) if value else ""
-            except ValueError:
-                raise FolderError("租户 ID 和应用 ID 必须为有效的 UUID。") from None
-    if mode != "signed":
-        supplied = post.get("sp_secret" if mode == "application" else "sp_token", "").strip()
+    if mode == "application" and not personal_entra:
+        previous = old if source and source.auth_mode == mode else {}
+        config.update(application_ids(post.get("sp_tenant_id", previous.get("tenant_id", "")),
+                                      post.get("sp_client_id", previous.get("client_id", ""))))
+    if mode == "bearer" or (mode == "application" and not personal_entra):
+        supplied = credential_value(post.get("sp_secret" if mode == "application" else "sp_token", ""))
         if mode == "bearer" and supplied:
             supplied = re.sub(r"^Bearer\s+", "", supplied, flags=re.I)
             if not supplied.isascii() or any(c.isspace() for c in supplied):
                 raise FolderError("请粘贴完整的访问令牌。")
-        if len(supplied) > 16384 or any(ord(c) < 32 for c in supplied):
-            raise FolderError("凭据格式无效。")
         # A hidden stored secret must never be forwarded to a newly supplied flow.
         bound = source and source.auth_mode == mode and all(
             config.get(k, "") == old.get(k, "") for k in ("tenant_id", "client_id", "list_url", "content_url"))

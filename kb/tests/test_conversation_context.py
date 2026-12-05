@@ -142,6 +142,32 @@ class ContextSourceTests(TestCase):
             'evidence':[],'citations':[]}
         self.conv = Conversation.objects.create(user=self.user,kb=self.kb,thread_id='source-memory',agent_context=self.context)
 
+    def test_history_hides_only_proven_review_prefixes_and_preserves_requested_json(self):
+        verdict = '{"match":true,"confidence":93,"caption":"test image","reason":"visual match"}'
+        prefix = f'```json\n{verdict}\n```\n{verdict}\n'
+        answer = 'The matching diagram is on page 2.'
+        transcript = []
+        cases = [
+            ('Find the image', 'kb_image_search', '', prefix + answer, answer, answer),
+            ('Return JSON', 'kb_image_search', '', prefix + verdict, verdict, verdict),
+            ('Explain this JSON', 'kb_search', '', prefix + answer, answer, prefix + answer),
+            ('Show the intermediate JSON too', 'kb_image_search', verdict, prefix + answer, answer, prefix + answer),
+            ('Show the source', 'kb_image_search', '', 'A note\n' + prefix + answer, answer, 'A note\n' + prefix + answer),
+        ]
+        for i, (question, tool, preface, stored, final, expected) in enumerate(cases):
+            self.conv.messages.create(role='user', content=question)
+            self.conv.messages.create(role='ai', content=stored, completion_status='complete')
+            tool_request = call(tool, {}, str(i)).model_copy(update={'content': preface})
+            transcript.extend([HumanMessage(content=question), tool_request, AIMessage(content=final)])
+        self.conv.agent_context = {'version': 1, 'messages': messages_to_dict(transcript)}
+        self.conv.save(update_fields=['agent_context'])
+        self.client.force_login(self.user)
+        response = self.client.get(reverse('kb:conv_messages', args=[self.conv.thread_id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([m['content'] for m in response.json()['messages'] if m['role'] == 'ai'],
+                         [case[-1] for case in cases])
+        self.assertEqual(self.conv.messages.filter(role='ai').order_by('pk').first().content, prefix + answer)
+
     def test_unchanged_source_keeps_the_exact_transcript(self):
         self.assertEqual(load_context(self.conv,self.user),self.context)
 

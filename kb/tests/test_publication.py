@@ -13,10 +13,9 @@ from kb.models import Document, FeedRecord, KnowledgeBase, KnowledgeFeed
 
 
 class PublicationStreamTests(SimpleTestCase):
-    def test_graph_lookup_respects_the_selected_verification_mode(self):
+    def test_historical_graph_evidence_respects_the_selected_verification_mode(self):
         class FakeAgent:
             async def astream_events(self, *args, **kwargs):
-                yield {'event': 'on_tool_start', 'name': 'kb_graph_search', 'data': {}}
                 yield {'event': 'on_chat_model_start', 'data': {}}
                 yield {'event': 'on_chat_model_stream', 'data': {'chunk': SimpleNamespace(content='CONFIRMED GRAPH FACT')}}
                 yield {'event': 'on_chat_model_end', 'data': {'output': SimpleNamespace(

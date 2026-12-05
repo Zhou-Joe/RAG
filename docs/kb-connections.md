@@ -1,5 +1,7 @@
 # Knowledge-base connections
 
+Cross-library Digest plans automatically add a directed **依赖** edge from the result tracker’s library to each source library. Select the edge to see its origin. The plan maintains these connections, and each viewer sees only libraries they can read.
+
 Open **知识图谱** in the sidebar or **查看库间关联** on a library homepage. Each node represents a visible top-level library. Select a node to see incoming and outgoing relationships, open the library, or inspect a neighbor. Group chips bring connected libraries into view. The path finder shows a shortest chain of confirmed links between two visible libraries. Select **仅沿箭头方向** to follow directed edges only in their forward direction. Symmetric connections work either way.
 
 The map arranges connected libraries around their most connected neighbors. Arrows show the direction of references, dependencies and supplements. Color and line patterns distinguish relationship types. Select a legend entry to highlight that type, a library to highlight its direct neighbors, or a line to read its note and available evidence. Zoom or pinch to inspect a crowded group. The minimap lets you jump to another part of the graph.

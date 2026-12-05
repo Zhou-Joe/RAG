@@ -78,6 +78,10 @@ class ImageEvidenceFlowTests(TransactionTestCase):
         self.assertTrue(config['next_context']['evidence'][0]['visual_confirmed'])
         tokens=''.join(data['text'] for kind,data in events if kind=='token')
         self.assertEqual(tokens,'The matched bearing diagram is attached.')
+        self.assertEqual(config['next_context']['messages'][-1]['data']['content'], tokens)
+        search = next(data for kind, data in events if kind == 'tool_end' and data['tool'] == 'kb_image_search')
+        self.assertEqual(search['output_preview'], '')
+        self.assertIn(f'/kb/doc/{self.doc.pk}/img/{self.image}', config['next_context']['citations'][0]['images'])
 
     def test_picture_is_shown_again_only_after_reselection_in_a_later_turn(self):
         select = call('kb_select_evidence', {'candidate_ids': ['C1']}, 'select-image')

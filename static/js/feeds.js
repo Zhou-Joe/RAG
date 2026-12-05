@@ -70,7 +70,12 @@
    document.getElementById('feedTimestampLink').href=feed.ai_edit_url+'&edit=timestamp';
    document.getElementById('feedTimestampField').textContent=feed.timestamp_field||'采集时间';
   }
-  for(const kind of ['email','teams']){const saved=feed?.workflow_settings?.saved_workflow_types?.includes(kind);document.getElementById(kind==='email'?'feedEmailWorkflowStatus':'feedTeamsWorkflowStatus').textContent=saved?'已保存，留空保留；填写新链接可替换。':'尚未配置；需要此发送方式时填写。';}
+  const workflows=feed?.workflow_settings;
+  const linkStatus=saved=>saved?'已保存，留空保留；填写新链接可替换。':'尚未配置；需要此发送方式时填写。';
+  document.getElementById('feedEmailWorkflowStatus').textContent=linkStatus(workflows?.saved_workflow_types?.includes('email'));
+  document.getElementById('feedTeamsWorkflowStatus').textContent=linkStatus(workflows?.task_teams_workflow_saved ?? workflows?.saved_workflow_types?.includes('teams'));
+  form.elements.teams_workflow_source.value=workflows?.teams_workflow_source || 'task';
+  showTeamsSource();
   form.elements.html_attachments_supported.checked=feed?.workflow_settings?.html_attachments_supported===true;
   document.getElementById('feedUrlLabel').textContent=feed?.source_type==='browser'?'网页来源地址':'标准数据 API 地址';
   document.getElementById('feedSourceHint').textContent=(feed?.source_type==='browser'?'此来源使用 EnGenie 已试采的网页操作步骤。要调整采集内容，请与 EnGenie 对话并查看新样例。':'API 返回 fos-rag-feed/v1 JSON。网页或其他接口格式可通过 EnGenie 创建自动采集任务。')+(feed?.ingest_mode==='documents'?' 每条采集记录作为文档；入库方式已固定，其他设置仍可修改。':'');
@@ -80,7 +85,15 @@
   else {form.elements.kb.value=filter.value;form.elements.kb_name.value=filter.selectedOptions[0]?.value?filter.selectedOptions[0].textContent:'';}
   fields();editor.showModal();form.elements.kb_name.focus();
  }
+ function showTeamsSource(){
+  const select=form.elements.teams_workflow_source;
+  const task=select.value==='task';
+  document.getElementById('feedTaskTeamsField').hidden=!task;
+  form.elements.teams_workflow_url.disabled=!task;
+  document.getElementById('feedTeamsSourceStatus').textContent=task?'':'发送时使用个人信息中保存的最新链接。';
+ }
  form.elements.kb.addEventListener('change',()=>{const option=form.elements.kb.selectedOptions[0];if(option?.value)form.elements.kb_name.value=option.textContent;fields();});form.elements.mode.addEventListener('change',fields);
+ form.elements.teams_workflow_source.addEventListener('change',showTeamsSource);
  form.elements.email_workflow_url.addEventListener('input',()=>{form.elements.html_attachments_supported.checked=false;});
  filter.addEventListener('change',refresh);
  document.addEventListener('fos:languagechange',()=>{fingerprint='';render();});

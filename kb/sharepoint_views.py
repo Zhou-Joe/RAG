@@ -10,7 +10,8 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from . import access, sharepoint_sync
 from .models import SharePointSource
-from .sharepoint_client import FolderClient, FolderError, check_config, form_config, pack, unpack
+from .sharepoint_client import FolderClient, FolderError, check_config, pack, unpack
+from .sharepoint_entra import connection_from_form, profile_summary, runtime_config
 
 
 def _source(user, slug):
@@ -20,15 +21,16 @@ def _source(user, slug):
     return source
 
 
-def configure(kb, post, source=None):
-    fields, config = form_config(post, source)
+@transaction.atomic
+def configure(kb, post, user, source=None):
+    fields, stored, config = connection_from_form(post, user, source, saving=True)
     enabled = post.get("sp_start") == "on"
     if enabled:
         check_config(config, fields["auth_mode"])
     source = source or SharePointSource(kb=kb)
     for key, value in fields.items():
         setattr(source, key, value)
-    source.connection = pack(config)
+    source.connection = pack(stored)
     source.enabled = enabled
     source.next_run_at = timezone.now() if enabled else None
     source.requested = ("manual" if source.pk else "initial") if enabled else ""
@@ -47,7 +49,7 @@ def preview(request, slug=None):
         raise Http404
     source = _source(request.user, slug) if slug is not None else None
     try:
-        fields, config = form_config(request.POST, source)
+        fields, _, config = connection_from_form(request.POST, request.user, source)
         client = FolderClient(config, fields["auth_mode"])
         files = client.listing(fields["provider"], fields["folder"])
         sample = next((file for file in files.values() if file.supported), None)
@@ -95,12 +97,12 @@ def settings(request, slug):
                     source.runs.filter(status="running").update(status="failed", finished_at=now,
                                                                error="上次同步中断。")
                 if action == "save":
-                    configure(source.kb, request.POST, source)
+                    configure(source.kb, request.POST, request.user, source)
                 elif action == "pause":
                     source.enabled, source.next_run_at, source.requested = False, None, ""
                     source.save(update_fields=["enabled", "next_run_at", "requested"])
                 elif action in ("sync", "resume"):
-                    check_config(unpack(source), source.auth_mode)
+                    check_config(runtime_config(source), source.auth_mode)
                     if action == "resume":
                         source.enabled = True
                     source.next_run_at, source.requested = now, "manual"
@@ -123,6 +125,8 @@ def settings(request, slug):
             return JsonResponse({"ok": True})
         return redirect("kb:sharepoint_settings", slug=slug)
     context = _context(source)
+    context["personal_entra"] = profile_summary(request.user)
+    context["entra_scope"] = "library" if source.auth_mode == "application" and not source.entra_owner_id else "personal"
     context["excluded_files"] = source.files.exclude(excluded_name="").order_by("excluded_name", "pk").values("remote_id", "excluded_name")
     try:
         config = unpack(source)

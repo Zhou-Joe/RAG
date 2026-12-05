@@ -38,7 +38,8 @@ class ExplicitRetrievalTargetTests(TestCase):
         with patch('kb.retriever.search') as search,patch('kb.retriever.search_folder') as folder, \
              patch('kb.retriever.fetch_doc') as fetch,patch('kb.knowledge_graph.lookup_facts') as graph, \
              patch('kb.tracker_query.TrackerQuery.call') as tracker:
-            outputs=[tools['kb_search']('query'),tools['kb_graph_search']('query'),
+            self.assertNotIn('kb_graph_search', tools)
+            outputs=[tools['kb_search']('query'),
                      tools['kb_image_search']('query'),tools['kb_fetch_doc'](),
                      tools['tracker_preview'](),tools['tracker_lookup'](),
                      tools['kb_neighbor_chunk'](source='manual.pdf',anchor='anchor')]
@@ -85,7 +86,7 @@ class UnscopedConversationTests(TransactionTestCase):
         self.assertEqual(self.client.post(reverse('kb:conv_delete',args=[conv.thread_id]),HTTP_X_REQUESTED_WITH='XMLHttpRequest').status_code,200)
         self.assertFalse(Conversation.objects.filter(pk=conv.pk).exists())
 
-    def test_followup_drops_old_catalog_calls_and_results_but_keeps_parallel_tools(self):
+    def test_followup_drops_retired_calls_and_results_but_keeps_parallel_tools(self):
         retired = "list_knowledge_bases"
         prior = [
             HumanMessage(content="Which sources are available?"),
@@ -93,12 +94,15 @@ class UnscopedConversationTests(TransactionTestCase):
             ToolMessage(content="OUTDATED_LIBRARY", tool_call_id="old-only"),
             AIMessage(content="Checking the manual.", tool_calls=[
                 {"name": retired, "args": {}, "id": "old"},
+                {"name": "kb_graph_search", "args": {"query": "pump"}, "id": "old-graph"},
                 {"name": "kb_search", "args": {"kb_slug": "manual", "query": "pump"}, "id": "search"},
             ], additional_kwargs={"tool_calls": [
                 {"id": "old", "type": "function", "function": {"name": retired, "arguments": "{}"}},
+                {"id": "old-graph", "type": "function", "function": {"name": "kb_graph_search", "arguments": "{}"}},
                 {"id": "search", "type": "function", "function": {"name": "kb_search", "arguments": "{}"}},
             ]}),
             ToolMessage(content="OUTDATED_LIBRARY", name=retired, tool_call_id="old"),
+            ToolMessage(content="ARCHIVED_GRAPH_LOOKUP", tool_call_id="old-graph"),
             ToolMessage(content="Retained search results.", name="kb_search", tool_call_id="search"),
             AIMessage(content="", tool_calls=[
                 {"name": "kb_fetch_doc", "args": {"kb_slug": "missing"}, "id": "old-only"},
@@ -116,6 +120,8 @@ class UnscopedConversationTests(TransactionTestCase):
         for transcript in (messages_to_dict(model.seen[0]), conv.agent_context["messages"]):
             text = str(transcript)
             self.assertNotIn(retired, text)
+            self.assertNotIn('kb_graph_search', text)
+            self.assertNotIn('ARCHIVED_GRAPH_LOOKUP', text)
             self.assertNotIn("OUTDATED_LIBRARY", text)
             self.assertIn("Retained search results.", text)
             self.assertIn("知识库「missing」不存在", text)

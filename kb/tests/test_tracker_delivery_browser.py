@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -9,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.db import connections
 from django.test import override_settings
 from django.urls import reverse
 from playwright.sync_api import expect, sync_playwright
@@ -24,6 +26,50 @@ from kb.tests.test_tracker_delivery import WORKFLOW, daily_spec
 
 @override_settings(FEED_REPORT_PUBLIC_BASE="https://reports.example.test")
 class TrackerDeliveryBrowserTests(StaticLiveServerTestCase):
+    def test_cross_library_plan_from_digest_to_result_tracker_on_mobile(self):
+        owner = get_user_model().objects.create_user("digest-analyst")
+        for index, name in enumerate(("每日收入", "每日支出")):
+            kb = KnowledgeBase.objects.create(name=name, slug=f"ledger-{index}", created_by=owner, visibility="individual")
+            tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{"label": "金额"}])
+            tracker.rows.create(status="done", values={"金额": 20 - index * 3})
+        self.client.force_login(owner)
+        cookie = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(**launch_options())
+            try:
+                context = browser.new_context(viewport={"width": 390, "height": 844})
+                context.add_cookies([{"name": settings.SESSION_COOKIE_NAME, "value": cookie, "url": self.live_server_url}])
+                page = context.new_page()
+                page.goto(self.live_server_url + reverse("kb:digest_start"))
+                page.get_by_role("link", name="跨库分析追踪表").click()
+                page.get_by_label("每日收入").check()
+                page.get_by_label("每日支出").check()
+                page.get_by_label("结果知识库名称").fill("经营日报")
+                page.get_by_label("结果列（用逗号分隔）").fill("净收入")
+                page.get_by_label("分析要求", exact=True).fill("计算总收入与总支出的差额。")
+                page.get_by_role("button", name="创建结果库并启用计划").click()
+                expect(page.get_by_role("heading", name="经营日报")).to_be_visible()
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                page.get_by_role("button", name="立即运行一次").click()
+                expect(page.get_by_text("已排队", exact=True)).to_be_visible()
+                def run_scheduler():
+                    from kb.feed_reports import run_due
+                    try:
+                        return [r.status for r in run_due()]
+                    finally:
+                        connections.close_all()
+                with (patch("kb.digest_libraries.infer_digest", return_value=('{"rows":[{"净收入":3}]}', "fixture")),
+                      ThreadPoolExecutor(max_workers=1) as worker):
+                    self.assertEqual(worker.submit(run_scheduler).result(timeout=20), ["accepted"])
+                expect(page.get_by_text("已写入", exact=True)).to_be_visible(timeout=12000)
+                page.get_by_role("link", name="打开结果追踪表").click()
+                expect(page.locator('td[title="净收入：3"]')).to_be_visible()
+                page.get_by_role("link", name="跨库分析计划").click()
+                page.get_by_role("link", name="查看来源关系").click()
+                self.assertIn("/graph/?focus=digest-", page.url)
+            finally:
+                browser.close()
+
     def test_open_existing_task_digest_from_an_unbound_chat(self):
         owner = get_user_model().objects.create_user("feed-editor")
         kb = KnowledgeBase.objects.create(name="设备记录", slug="digest-feed", created_by=owner,

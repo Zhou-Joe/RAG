@@ -54,7 +54,7 @@ class KnowledgeGraphTests(TestCase):
         self.assertFalse(visible_citations(citations, self.reader))
         self.assertEqual(self.client.get(url).status_code, 410)
 
-    def test_direct_fact_tool_records_evidence_without_vector_search(self):
+    def test_chat_does_not_publish_legacy_facts_as_library_connections(self):
         import json
         from kb.agent import _build_agent
         self.upload()
@@ -64,16 +64,15 @@ class KnowledgeGraphTests(TestCase):
             _build_agent(self.kb.slug, 'graph-test', {}, 5, None,
                          evidence=evidence, citations=citations, allowed_kb_slugs=[self.kb.slug])
         tools = {tool.__name__: tool for tool in create.call_args.kwargs['tools']}
-        with patch('kb.retriever.search') as search:
-            result = json.loads(tools['kb_graph_search']('E-1',kb_slug=self.kb.slug))
-            search.assert_not_called()
-        self.assertEqual(len(result['facts']), 2)
-        self.assertEqual(len(evidence), 2)
-        self.assertEqual(len(citations), 2)
-        self.assertIn('不存在', tools['kb_graph_search']('E-1', kb_slug=self.child.slug))
-        with patch('kb.analysis_runs.register') as register:
-            self.assertIn('check_analysis', tools['write_analysis']('print(1)'))
-        register.assert_called_once()
+        self.assertNotIn('kb_graph_search', tools)
+        with patch('kb.knowledge_graph.lookup_facts') as old_lookup:
+            result = json.loads(tools['kb_relationships'](kb_slug=self.kb.slug))
+            old_lookup.assert_not_called()
+        self.assertEqual(result['links'], [])
+        self.assertNotIn('facts', result)
+        self.assertEqual(evidence, [])
+        self.assertEqual(citations, [])
+        self.assertIn('不存在', tools['kb_relationships'](kb_slug=self.child.slug))
 
     def test_fact_snapshot_rejects_changed_source_scope_and_tampered_text(self):
         from kb.knowledge_graph import lookup_facts

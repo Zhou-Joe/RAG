@@ -7,6 +7,7 @@ from . import team, restore, graph_views, hierarchy_views, feed_views, connector
 
 from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
 from . import desktop_reports
+from . import digest_library_views
 from . import tracker_layout, tracker_sheet_views
 
 class LibrarySlugConverter(SlugConverter):
@@ -40,6 +41,8 @@ urlpatterns = [
     path('reports/download/<str:token>/',report_views.public_download,name='report_public_download'),
     path('feeds/builder/',connector_views.index,name='connector_builder'),
     path('reports/digest/', tracker_delivery_views.digest_start, name='digest_start'),
+    path('reports/digest/libraries/', digest_library_views.index, name='digest_libraries'),
+    path('reports/digest/libraries/<uuid:plan_id>/', digest_library_views.detail, name='digest_library_plan'),
     path('feeds/builder/create/',connector_views.create,name='connector_create'),
     path('feeds/builder/resume/',connector_views.resume,name='connector_resume'),
     path('feeds/builder/clear-context/',connector_views.clear_context,name='connector_clear_context'),

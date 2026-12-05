@@ -8,6 +8,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models, transaction
+from django.utils import timezone
 
 # 「通用」部门 = 所有部门可见。部门为自由文本，其余部门名由用户自定。
 DEPARTMENT_GENERAL = "通用"
@@ -331,7 +332,18 @@ class DocumentSearchLine(models.Model):
         ]
 
 
+class PersonalEntraConnection(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, primary_key=True, on_delete=models.CASCADE,
+                                related_name="personal_entra_connection")
+    tenant_id = models.UUIDField()
+    client_id = models.UUIDField()
+    encrypted_secret = models.TextField()
+
+
 class SharePointSource(models.Model):
+    # Pin the identity to the user who authorized it, including while their profile is cleared.
+    entra_owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.SET_NULL, related_name="+")
     kb = models.OneToOneField(KnowledgeBase, on_delete=models.CASCADE, related_name="sharepoint_source")
     provider = models.CharField(max_length=12, default="sharepoint")
     folder = models.CharField(max_length=500, blank=True)
@@ -428,6 +440,8 @@ class KnowledgeBaseLink(models.Model):
     right = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name='links_as_right')
     kind = models.CharField("关系类型", max_length=16, choices=Kind, default=Kind.RELATED)
     source_is_left = models.BooleanField("左端为关系起点", default=True)
+    digest_plan = models.ForeignKey('FeedReportPlan', null=True, blank=True, on_delete=models.CASCADE,
+                                    related_name='source_links')
     evidence_stamp = models.CharField("确认建议时的依据指纹", max_length=64, blank=True, default="")
     summary = models.CharField('关系说明', max_length=1000, blank=True, default='')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
@@ -608,7 +622,13 @@ class TrackerRow(models.Model):
             return f"{self.document.original_name} · 报告 {self.report_number}"
         if self.document_id and self.source_row is not None:
             return f'{self.document.original_name} · {self.source_sheet}!{self.source_row}'
+        if self.is_digest_result and self.event_at:
+            return f'Digest · {timezone.localtime(self.event_at):%Y-%m-%d %H:%M} · {self.external_id.rsplit(":", 1)[-1]}'
         return self.document.original_name if self.document_id else str(self.values.get('标题') or self.external_id or '数据记录')
+
+    @property
+    def is_digest_result(self):
+        return not self.feed_id and not self.document_id and not self.item_id and self.external_id.startswith('digest:')
 
 
 class PersonalService(models.Model):
@@ -1262,6 +1282,7 @@ class ConnectorEvent(models.Model):
 class FeedReportPlan(models.Model):
     # Document deliveries can use an inactive tracker as their KB association.
     document_based = models.BooleanField(default=False, db_default=False)
+    writes_tracker = models.BooleanField(default=False, db_default=False)
 
     @property
     def source_enabled(self):

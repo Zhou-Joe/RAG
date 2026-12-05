@@ -63,23 +63,19 @@ class RetrievalBudget(AgentMiddleware):
         if tools:
             instructions = []
             if retrieval_finished:
-                instructions.append(f'本轮还可调用{remaining}轮工具，已预留给图表、值卡片、分析及导出，不再搜索或逐页取数；'
-                    '按当前问题所需继续调用可用的呈现工具，完成后再回答。tracker_analyze需生成图表或文件，不再请求options/preview。'
-                    '不要因检索额度耗尽而声称不能画图或让用户下一轮再要求呈现。')
+                instructions.append(f'还余{remaining}轮。用可用的呈现工具完成本次所需卡片、图表或文件，再回答。')
             if presentation_finished:
                 instructions.append('呈现请求连续重复且无进展；只继续必要的检索和证据确认，基于实际已生成的图表与原文回答。')
             if self.selection is not None and self.selection.pending:
-                instructions.append('已读证据尚未完成最终选择。可以继续使用可用工具检索、分页查询或读取其他有权访问的知识库；'
-                    '读取一个知识库不会锁定本轮范围。最终回答前用kb_select_evidence统一选择实际采用的已读编号。')
+                instructions.append('可在本轮授权及用户限定的范围内继续取数。回答前用 kb_select_evidence '
+                                    '一次选择实际采用的已读编号。')
             if not instructions:
                 return request
             return request.override(tools=tools, tool_choice=None,
                 system_message=SystemMessage(content=str(original)+'\n'+'\n'.join(instructions)))
         reason = '本轮工具调用预算已用完。' if remaining <= 0 else '连续重复请求已停止。'
-        instruction = ('\n'+reason+'根据会话中已有的原文证据、追踪表查询/统计结果或已核对的图谱事实回答当前问题；'
-                       '禁止继续调用工具、补写不存在的数据或把旧答案当事实。'
-                       '若当前对象不明确，直接请求用户确认；若资料不足，明确列出缺失项。'
-                       '不要声称已完成完整比较，除非各方资料都支持；按当前界面语言给出最终回答。')
+        instruction = ('\n'+reason+'用已有原文、附件或追踪表结果回答。跨库比较须有各方依据。'
+                       '对象不明确时请用户确认，资料不足时列出缺失项。')
         return request.override(tools=[], tool_choice=None,
                                 system_message=SystemMessage(content=str(original) + instruction))
 

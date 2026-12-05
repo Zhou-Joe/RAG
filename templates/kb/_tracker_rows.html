@@ -30,7 +30,7 @@
     {% if tracker.enabled %}
     {% if r.is_feed %}
     <a class="btn sm outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug }}">更新数据源</a>
-    {% elif r.status != 'running' and r.status != 'pending' and r.status != 'failed' %}
+    {% elif not r.is_digest_result and r.status != 'running' and r.status != 'pending' and r.status != 'failed' %}
     <button type="button" class="btn sm outline trk-retry" data-row="{{ r.id }}">{% if r.needs_sources %}补齐出处{% else %}重试{% endif %}</button>
     {% endif %}
     {% endif %}

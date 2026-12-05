@@ -21,3 +21,14 @@
 .service-list output{display:block;overflow-wrap:anywhere;padding:9px 0}
 .service-actions{justify-content:flex-start;margin-top:16px}
 .service-result:not(:empty){margin-top:10px}
+
+.profile-entra,.profile-workflows{grid-column:1/-1;min-width:0;scroll-margin-top:1rem}
+.profile-entra form,.profile-workflows form{max-width:46rem}
+.profile-workflows .workflow-remove{display:flex;align-items:center;gap:6px;margin-top:8px}
+.profile-workflows .workflow-remove input{width:auto}
+.profile-entra .entra-import{display:flex;gap:12px;align-items:end;flex-wrap:wrap;padding-bottom:16px;margin-bottom:20px;border-bottom:1px solid var(--rule-soft)}
+.entra-import .field{flex:1 1 15rem;min-width:0;margin:0}
+.entra-import select{max-width:100%}
+.entra-remove{margin-top:16px;border-top:1px solid var(--rule-soft);padding-top:14px}
+.entra-remove summary{cursor:pointer;color:var(--dim);font-size:13px}
+.entra-remove .profile-hint{margin-bottom:10px}

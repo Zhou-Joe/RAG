@@ -33,14 +33,31 @@ class PromptCatalogTests(TestCase):
     def prompt(self, **kwargs) -> str:
         return agent_options(self.owner, **kwargs)["system_prompt"]
 
-    def test_model_receives_no_catalog_tool_or_instructions_in_any_chat_mode(self):
+    def test_prompt_names_available_tools_for_each_scope_and_mode(self):
         for scope in (None, {"kb": self.private.slug}, {"kb": self.private.slug, "row": 1}):
             for enhanced in (False, True):
                 with self.subTest(scope=scope, enhanced=enhanced):
                     options = agent_options(self.owner, enhanced=enhanced, search_scope=scope)
-                    tools = [convert_to_openai_tool(tool) for tool in options["tools"]]
-                    self.assertNotIn("list_knowledge_bases", json.dumps(tools))
-                    self.assertNotIn("list_knowledge_bases", options["system_prompt"])
+                    schemas = [convert_to_openai_tool(tool) for tool in options["tools"]]
+                    names = {tool["function"]["name"] for tool in schemas}
+                    prompt = options["system_prompt"]
+                    for retired in ("list_knowledge_bases", "kb_graph_search"):
+                        self.assertNotIn(retired, json.dumps(schemas))
+                        self.assertNotIn(retired, prompt)
+                    library_chat = not (scope and scope.get("row"))
+                    self.assertEqual("kb_relationships" in names, library_chat)
+                    self.assertEqual("kb_relationships" in prompt, library_chat)
+                    for tool in ("write_analysis", "check_analysis"):
+                        self.assertEqual(tool in names, library_chat and not enhanced)
+                        self.assertEqual(tool in prompt, tool in names)
+
+    def test_read_only_memory_does_not_instruct_writes(self):
+        from kb.memory_tools import make_memory_tools
+        from kb.prompt_context import memory_prompt
+        read, _ = make_memory_tools(self.owner.pk, None, None, "", [], catalog_complete=True)
+        prompt = self.prompt(memory_tools=(read,), personal_context=memory_prompt([], True, 0))
+        self.assertIn("search_personal_memory", prompt)
+        self.assertNotIn("save_personal_memory", prompt)
 
     def test_first_prompt_lists_public_and_own_libraries_without_body_or_other_accounts(self):
         Document.objects.create(kb=self.shared, original_name="manual.pdf", status="completed", md_content="DOCUMENT_BODY_NOT_PRELOADED")

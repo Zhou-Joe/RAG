@@ -6,11 +6,14 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase,override_settings
 from django.urls import reverse
 from django.utils import timezone
+from accounts.models import PersonalTeamsWorkflow
 from kb import feed_reports as reports
 from kb.models import KnowledgeBase,KnowledgeFeed,ConnectorDraft,FeedReportPlan
 
 EMAIL='https://tenant.environment.api.powerplatform.com/workflows/email/triggers/manual/paths/invoke?sig=email-fixture'
 TEAMS=EMAIL.replace('/email/','/teams/').replace('sig=email','sig=teams')
+CHAT=TEAMS.replace('teams-fixture','chat-fixture')
+CHANNEL=TEAMS.replace('teams-fixture','channel-fixture')
 
 @override_settings(FEED_REPORT_PUBLIC_BASE='https://reports.example.test')
 class FeedWorkflowSettingsTests(TestCase):
@@ -25,6 +28,93 @@ class FeedWorkflowSettingsTests(TestCase):
 
     def action(self,**data):
         return self.client.post(reverse('kb:feed_action'),json.dumps({'action':'update','id':str(self.feed.pk),'name':self.feed.name,'mode':'pull','url':self.feed.url,'cron':self.feed.cron,**data}),content_type='application/json',HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+
+    def profile_workflows(self, **data):
+        return self.client.post(reverse('accounts:teams_workflows'), data, follow=True)
+
+    def test_account_workflows_are_private_atomic_and_independent_of_task_settings(self):
+        self.action(teams_workflow_url=TEAMS)
+        with patch('kb.feed_reports.post_workflow') as post:
+            page = self.profile_workflows(chat_workflow_url=CHAT, channel_workflow_url=CHANNEL)
+            post.assert_not_called()
+        self.assertContains(page, 'name="remove_chat"')
+        self.assertContains(page, 'name="remove_channel"')
+        self.assertNotContains(page, 'sig=')
+        for encrypted in PersonalTeamsWorkflow.objects.values_list('encrypted_url', flat=True):
+            self.assertNotIn('sig=', encrypted)
+        plan = reports.configure(self.owner, self.feed, {'kind':'teams'})
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), TEAMS)
+        self.assertEqual(self.action(teams_workflow_source='chat').status_code, 200)
+        invalid = self.profile_workflows(chat_workflow_url=TEAMS, channel_workflow_url='https://example.test/invalid')
+        self.assertContains(invalid, '请粘贴 Microsoft')
+        self.assertNotContains(invalid, 'sig=')
+        self.profile_workflows(chat_workflow_url='', channel_workflow_url='')
+        plan.refresh_from_db()
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), CHAT)
+        state = self.client.get(reverse('kb:feed_state'))
+        self.assertNotContains(state, 'sig=')
+        self.assertEqual(state.json()['feeds'][0]['workflow_settings']['teams_workflow_source'], 'chat')
+        self.client.force_login(self.other)
+        self.assertNotContains(self.client.get(reverse('accounts:profile')), 'name="remove_chat"')
+        self.profile_workflows(chat_workflow_url=CHANNEL, remove_channel='on', owner=self.owner.pk)
+        self.assertEqual(self.action(teams_workflow_source='channel').status_code, 403)
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), CHAT)
+        self.client.logout()
+        self.assertEqual(self.client.post(reverse('accounts:teams_workflows'), {'remove_chat':'on'}).status_code, 302)
+        self.assertTrue(PersonalTeamsWorkflow.objects.filter(user=self.owner, target='channel').exists())
+
+    def test_only_the_tasks_owner_can_link_their_configured_destination(self):
+        self.client.force_login(self.other)
+        self.profile_workflows(channel_workflow_url=CHANNEL)
+        self.client.force_login(self.owner)
+        self.assertEqual(self.action(teams_workflow_source='channel', owner=self.other.pk).status_code, 400)
+        self.assertEqual(self.action(teams_workflow_source='unknown').status_code, 400)
+        self.assertFalse(FeedReportPlan.objects.filter(feed=self.feed).exists())
+        self.profile_workflows(channel_workflow_url=TEAMS)
+        self.assertEqual(self.action(teams_workflow_source='channel').status_code, 200)
+        plan = reports.configure(self.owner, self.feed, {'kind':'teams'})
+        KnowledgeFeed.objects.filter(pk=self.feed.pk).update(created_by=self.other)
+        plan.refresh_from_db()
+        with self.assertRaisesMessage(ValueError, '个人信息'):
+            reports.selected_workflow(reports.destination(plan))
+
+    def test_removing_and_replacing_a_link_never_redirects_to_another_destination(self):
+        self.profile_workflows(chat_workflow_url=CHAT, channel_workflow_url=CHANNEL)
+        self.action(email_workflow_url=EMAIL, teams_workflow_url=TEAMS)
+        self.assertEqual(self.action(teams_workflow_source='channel').status_code, 200)
+        plan = reports.configure(self.owner, self.feed, {'kind':'teams'})
+        from kb.feed_credentials import _cipher
+        old_worker_config = json.loads(_cipher().decrypt(plan.destination.encode()))
+        self.assertNotIn('teams', reports.workflow_bindings(old_worker_config))
+        self.profile_workflows(remove_channel='on')
+        state = reports.summary(self.feed)
+        self.assertIn('workflow_url', state['missing'])
+        self.assertEqual(state['settings_url'], reverse('accounts:profile')+'#teams-workflows')
+        with self.assertRaisesMessage(ValueError, '个人信息'):
+            reports.selected_workflow(reports.destination(plan))
+        self.assertEqual(self.action(teams_workflow_source='channel').status_code, 200)
+        self.profile_workflows(channel_workflow_url=CHANNEL)
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), CHANNEL)
+        self.assertEqual(self.action(teams_workflow_source='task').status_code, 200)
+        plan.refresh_from_db()
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), TEAMS)
+        self.assertEqual(reports.workflow_bindings(reports.destination(plan))['email'], EMAIL)
+
+    def test_chat_and_existing_api_clients_preserve_or_replace_the_profile_binding(self):
+        self.profile_workflows(chat_workflow_url=CHAT)
+        self.action(teams_workflow_source='chat')
+        reports.capture_feedback(self.owner, self.feed, '工作流：'+EMAIL)
+        plan = reports.configure(self.owner, self.feed, {'kind':'teams'})
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), CHAT)
+        reports.configure(self.owner, self.feed, {'kind':'email', 'url':EMAIL, 'recipient':'reader@example.test'})
+        self.assertEqual(self.action(email_workflow_url=EMAIL).status_code, 200)
+        plan = reports.configure(self.owner, self.feed, {'kind':'teams'})
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), CHAT)
+        self.assertNotIn(CHAT, json.dumps(reports._stored_destination(plan)))
+        self.assertEqual(self.action(teams_workflow_url=TEAMS).status_code, 200)
+        self.assertEqual(reports.summary(self.feed)['teams_workflow_source'], 'task')
+        plan.refresh_from_db()
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), TEAMS)
 
     def test_owner_saves_two_typed_links_encrypted_without_changing_collector(self):
         next_run_at=self.feed.next_run_at
@@ -123,15 +213,39 @@ class FeedWorkflowSettingsTests(TestCase):
         self.feed.refresh_from_db()
         self.assertEqual(reports.workflow_bindings(reports.destination(self.feed.report_plan)),{'teams':TEAMS})
 
-    def test_saved_teams_binding_drives_real_report_payload_not_email(self):
-        # A real saved tracker row is projected into a workbook, with only the final HTTP boundary mocked.
+    def report_with_saved_row(self):
         from kb.feeds import claim,execute
-        self.feed.mode='push';self.feed.save()
+        self.feed.mode='push';self.feed.save(update_fields=['mode'])
         payload={'schema':'fos-rag-feed/v1','items':[{'id':'ride','title':'Ride','content':'Hours','fields':{'Open':'09:00','Close':'21:00'}}]}
         run,_=claim(self.feed.pk,trigger='push',payload=payload);execute(run.pk)
+        return {'title':'Hours','range':{'mode':'all'},'columns':[{'label':'Attraction','field':'标题'},{'label':'Open','field':'Open'}],'schedule':{'mode':'manual'}}
+
+    def test_account_chat_and_channel_use_current_urls_for_report_delivery(self):
+        self.profile_workflows(chat_workflow_url=CHAT, channel_workflow_url=CHANNEL)
+        spec = self.report_with_saved_row()
+        self.action(mode='push', teams_workflow_source='chat')
+        plan = reports.configure(self.owner, self.feed, {'kind':'teams'})
+        rotated = CHAT.replace('chat-fixture', 'rotated-fixture')
+        self.profile_workflows(chat_workflow_url=rotated)
+        for target, expected in [('chat', rotated), ('channel', CHANNEL)]:
+            self.assertEqual(self.action(mode='push', teams_workflow_source=target).status_code, 200)
+            with patch('kb.feed_reports.post_workflow') as post:
+                delivery = reports.send(plan, spec=spec, request_key='profile-delivery-'+target)
+            self.assertEqual(delivery.status, 'accepted', delivery.error)
+            config, body = post.call_args.args
+            self.assertEqual(config['url'], expected)
+            self.assertEqual(body['attachments'][0]['content']['type'], 'AdaptiveCard')
+        self.profile_workflows(remove_channel='on')
+        with patch('kb.feed_reports.post_workflow') as post:
+            failed = reports.send(plan, spec=spec, request_key='removed-profile')
+            self.assertEqual(failed.status, 'failed', failed.error)
+            post.assert_not_called()
+
+    def test_saved_teams_binding_drives_real_report_payload_not_email(self):
+        # A real saved tracker row is projected into a workbook, with only the final HTTP boundary mocked.
+        spec=self.report_with_saved_row()
         reports.save_workflow_settings(self.owner,self.feed,{'email_workflow_url':EMAIL,'teams_workflow_url':TEAMS})
         plan=reports.configure(self.owner,self.feed,{'kind':'teams'})
-        spec={'title':'Hours','range':{'mode':'all'},'columns':[{'label':'Attraction','field':'标题'},{'label':'Open','field':'Open'}],'schedule':{'mode':'manual'}}
         with patch('kb.feed_reports.post_workflow',return_value=202) as post:
             delivery=reports.send(plan,spec=spec,request_key='settings-send-test')
         self.assertEqual(delivery.status,'accepted',delivery.error)

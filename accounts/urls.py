@@ -1,7 +1,7 @@
 """accounts app: 登录/注册/登出/用户部门管理 URL"""
 from django.urls import path
 
-from . import memory, services, views
+from . import entra, memory, services, teams_workflows, views
 
 app_name = "accounts"
 
@@ -13,6 +13,8 @@ urlpatterns = [
     path("register/", views.register_view, name="register"),
     path("services/", services.services, name="services"),
     path("profile/", views.profile, name="profile"),
+    path("profile/entra/", entra.connection, name="entra_connection"),
+    path("profile/teams-workflows/", teams_workflows.update, name="teams_workflows"),
     path("memory/", memory.manage, name="memory"),
     path("memory/agent.md", memory.download, name="agent_md"),
     path("password/change/", views.password_change, name="password_change"),
