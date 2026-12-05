@@ -61,6 +61,7 @@
     </div>
     <div class="nav-group" data-group="运营">
       <div class="nav-label">运营</div>
+      {% if user_can_query_operations %}{% include "operations_workbench/_nav.html" %}{% endif %}
       <a class="nav-item" href="{{ APP_BASE_PATH }}/dashboard/" data-tone="green"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></svg><span>运行日志</span></a>
       {% if user_is_staff or user_is_manager %}<a class="nav-item" href="{{ APP_BASE_PATH }}/accounts/users/" data-tone="amber"><svg class="ni" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3.5 3.5 0 0 1 0 7M21 20c0-2.5-1.5-4.6-3.7-5.5"/></svg><span>用户管理</span></a>{% endif %}
     </div>

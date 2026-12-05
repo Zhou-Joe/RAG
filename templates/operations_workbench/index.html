@@ -12,8 +12,14 @@
     <h1 id="ops-title">运维数据工作台</h1>
     <p class="page-desc">查阅维护工单、设备日志与停机履历。</p>
   </div>
+  {% if user_is_staff %}
+    <div class="page-actions">
+      <a class="btn outline" href="{% url 'operations_workbench:connection_settings' %}">连接配置</a>
+    </div>
+  {% endif %}
 </header>
-<section class="ops-workbench" id="ops-workbench" aria-labelledby="ops-title" data-account="{{ request.user.pk }}">
+<section class="ops-workbench" id="ops-workbench" aria-labelledby="ops-title" data-account="{{ request.user.pk }}"
+  data-api-base="{% url 'operations_workbench:index' %}api/">
   <svg class="ops-icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>
       <symbol id="ops-i-maximo" viewBox="0 0 24 24"><rect x="5" y="5.5" width="14" height="15" rx="2.5"/><rect x="9" y="3" width="6" height="4.5" rx="1.3"/><path d="M9 12h6m-6 4h4"/></symbol>
@@ -36,12 +42,14 @@
   <button type="button" class="btn" id="ops-reload" hidden>重新载入数据源</button>
 
   <div id="ops-content" class="ops-content" hidden>
-    <section class="ops-panel ops-query" aria-labelledby="ops-query-title">
-      <header class="ops-panel-head">
-        <div>
-          <span class="ops-section-label" id="ops-query-source"></span>
-          <h2 id="ops-query-title">查询条件</h2>
-        </div>
+    <div class="ops-panels">
+      <details id="ops-criteria" class="ops-panel ops-query" open>
+        <summary class="ops-query-heading">
+          <h2>
+            <span class="ops-section-label" id="ops-query-source"></span>
+            <span id="ops-query-title">查询条件</span>
+          </h2>
+        </summary>
         <div class="ops-head-tools">
           <label class="ops-action-field" id="ops-action-field">
             <span>查询视图</span><select id="ops-action"></select>
@@ -50,35 +58,37 @@
             <svg class="ops-icon" aria-hidden="true"><use href="#ops-i-probe"/></svg>检查连接
           </button>
         </div>
-      </header>
-      <p id="ops-probe-status" class="ops-inline-status" role="status" hidden></p>
-      <form id="ops-query-form">
-        {% csrf_token %}
-        <div id="ops-fields" class="ops-fields"></div>
-        <div class="ops-query-footer">
-          <details id="ops-more" class="ops-more" hidden>
-            <summary><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-filter"/></svg>更多筛选条件</summary>
-            <div id="ops-extra-fields" class="ops-fields"></div>
-          </details>
-          <div class="ops-form-actions">
-            <button id="ops-reset" class="ops-text-button" type="button">重置条件</button>
-            <button id="ops-cancel" class="ops-link" type="button" hidden>取消查询</button>
-            <button id="ops-submit" class="btn primary" type="submit"><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-search"/></svg>查询记录</button>
+        <p id="ops-probe-status" class="ops-inline-status" role="status" hidden></p>
+        <form id="ops-query-form">
+          {% csrf_token %}
+          <div id="ops-fields" class="ops-fields"></div>
+          <div class="ops-query-footer">
+            <details id="ops-more" class="ops-more" hidden>
+              <summary><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-filter"/></svg>更多筛选条件</summary>
+              <div id="ops-extra-fields" class="ops-fields"></div>
+            </details>
+            <div class="ops-form-actions">
+              <button id="ops-reset" class="ops-text-button" type="button">重置条件</button>
+              <button id="ops-cancel" class="ops-link" type="button" hidden>取消查询</button>
+              <button id="ops-submit" class="btn primary" type="submit"><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-search"/></svg>查询记录</button>
+            </div>
           </div>
-        </div>
-      </form>
-    </section>
+        </form>
+      </details>
 
-    <section class="ops-panel ops-results" aria-labelledby="ops-results-title">
-      <header class="ops-panel-head">
-        <h2 id="ops-results-title">查询结果</h2>
-        <button type="button" id="ops-export" class="ops-tool" disabled title="导出本批结果（应用当前过滤）"><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-export"/></svg>导出本批</button>
-        <button type="button" id="ops-export-all" class="ops-tool" disabled title="从服务器读取全部匹配记录，单次最多 5000 条"><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-export"/></svg>导出全部 CSV</button>
-      </header>
-      <p id="ops-query-status" class="ops-inline-status" role="status"></p>
-      <div id="ops-summary"></div>
-      <div id="ops-result-view"></div>
-    </section>
+      <section class="ops-panel ops-results" aria-labelledby="ops-results-title">
+        <header class="ops-panel-head">
+          <h2 id="ops-results-title">查询结果</h2>
+          <div class="ops-head-tools">
+            <button type="button" id="ops-export" class="ops-tool" disabled title="导出本批结果（应用当前过滤）"><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-export"/></svg>导出本批</button>
+            <button type="button" id="ops-export-all" class="ops-tool" disabled title="从服务器读取全部匹配记录，单次最多 5000 条"><svg class="ops-icon" aria-hidden="true"><use href="#ops-i-export"/></svg>导出全部 CSV</button>
+          </div>
+        </header>
+        <p id="ops-query-status" class="ops-inline-status" role="status"></p>
+        <div id="ops-summary"></div>
+        <div id="ops-result-view"></div>
+      </section>
+    </div>
   </div>
   <dialog id="ops-detail" class="ops-dialog" aria-labelledby="ops-detail-title">
     <header><div><div class="ops-kicker" id="ops-detail-source">记录详情</div><h2 id="ops-detail-title">详情</h2></div>

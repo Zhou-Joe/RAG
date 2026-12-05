@@ -143,7 +143,8 @@ def _strip_env_quotes(value: str) -> str:
 
 
 def _required_env(name: str) -> str:
-    value = _strip_env_quotes(option(name, ""))
+    raw = option(name, "")
+    value = raw if name == "DOWNTIME_DB_PASSWORD" else _strip_env_quotes(raw)
     if not value:
         raise ConnectionUnavailable(
             "Downtime 数据库尚未配置。请在运维工作台连接配置 中设置数据库账号和密码。"

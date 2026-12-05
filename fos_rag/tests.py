@@ -54,7 +54,6 @@ class SiteNavigationTests(SimpleTestCase):
         from django.urls import Resolver404, resolve
 
         for url in (
-            '/tools/operations/', '/tools/operations/api/query/',
             '/tools/equipment-models/', '/tools/equipment-models/api/catalog/',
             '/tools/equipment-models/sdmt/', '/tools/vehicle-tracker', '/tools/vehicle-tracker/',
             '/tools/vehicle-tracker/api/ai/analyze',
@@ -65,13 +64,15 @@ class SiteNavigationTests(SimpleTestCase):
     def test_sidebar_keeps_active_tools_only(self):
         from django.template.loader import render_to_string
 
-        page = render_to_string('kb/_base.html', {'user_is_staff': True, 'user': {'is_authenticated': True}})
+        page = render_to_string('kb/_base.html', {
+            'user_is_staff': True, 'user_can_query_operations': True, 'user': {'is_authenticated': True},
+        })
         self.assertIn('class="fos-sidebar"', page)
         self.assertIn('id="navToggle"', page)
         self.assertIn('data-rag-chat-open', page)
-        for entry in ('/kb/manage/', '/kb/search/', '/kb/graph/', '/kb/settings/'):
+        for entry in ('/kb/manage/', '/kb/search/', '/kb/graph/', '/kb/settings/', '/tools/operations/'):
             self.assertIn(f'href="{entry}"', page)
-        for entry in ('id="siteMenu"', '/tools/operations/', '/tools/equipment-models/', '/tools/vehicle-tracker'):
+        for entry in ('id="siteMenu"', '/tools/equipment-models/', '/tools/vehicle-tracker'):
             self.assertNotIn(entry, page)
         embedded = render_to_string('kb/_base.html', {'chat_embedded': True})
         self.assertNotIn('class="fos-sidebar"', embedded)

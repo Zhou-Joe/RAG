@@ -1,0 +1,55 @@
+{% extends "kb/_base.html" %}
+{% load static %}
+{% block title %}运维连接配置 · SHDR RAG{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'operations_workbench/settings.css' %}?v=2">{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="page-head-main">
+    <a class="page-back" href="{% url 'operations_workbench:index' %}">运维数据工作台</a>
+    <h1>运维连接配置</h1>
+    <p class="page-desc">配置 Maximo、Downtime 和 Splunk 的只读连接。保存后，后续查询会使用新设置。</p>
+  </div>
+</header>
+<nav class="ops-connection-jumps" aria-label="选择数据源">
+  {% for source, section in connection_forms.items %}
+    <a class="btn sm" href="#connection-{{ source }}" translate="no">{{ section.0 }}</a>
+  {% endfor %}
+</nav>
+<div class="ops-connection-settings">
+  {% for source, section in connection_forms.items %}
+    <section class="card ops-connection-card" id="connection-{{ source }}" aria-labelledby="{{ source }}-heading">
+      <header class="ops-connection-header">
+        <h2 class="card-title" id="{{ source }}-heading" translate="no">{{ section.0 }}</h2>
+        <p>{% if source == 'oracle' %}工单、作业计划与停机记录{% else %}设备事件与 Apex 日志{% endif %}</p>
+      </header>
+      <form method="post" action="#connection-{{ source }}" autocomplete="off" aria-labelledby="{{ source }}-heading">
+        {% csrf_token %}
+        <input type="hidden" name="source" value="{{ source }}">
+        {{ section.1.non_field_errors }}
+        {% for group in section.1.field_groups %}
+          {% if group.collapsible %}<details class="ops-connection-details"{% if group.has_errors %} open{% endif %}>
+            <summary>{{ group.label }}</summary>
+          {% endif %}
+          <fieldset class="ops-connection-group">
+            <legend{% if group.collapsible %} class="ops-connection-sr"{% endif %}>{{ group.label }}</legend>
+            <div class="ops-connection-fields">
+              {% for field in group.fields %}
+                <div class="field{% if group.collapsible %} ops-connection-wide{% endif %}">
+                  <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+                  {{ field }}
+                  {% if field.help_text %}<small id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>{% endif %}
+                  {{ field.errors }}
+                </div>
+              {% endfor %}
+            </div>
+          </fieldset>
+          {% if group.collapsible %}</details>{% endif %}
+        {% endfor %}
+        <div class="ops-connection-actions">
+          <button class="btn primary" type="submit">{% if source == 'oracle' %}保存 Oracle 配置{% else %}保存 Splunk 配置{% endif %}</button>
+        </div>
+      </form>
+    </section>
+  {% endfor %}
+</div>
+{% endblock %}

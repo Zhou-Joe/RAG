@@ -12,7 +12,8 @@ def user_department(request):
     - `user_is_manager` / `user_is_staff`
     """
     empty = {"user_department": "", "user_departments": [], "user_department_roles": [],
-             "user_department_label": "", "user_is_manager": False, "user_is_staff": False}
+             "user_department_label": "", "user_is_manager": False, "user_is_staff": False,
+             "user_can_query_operations": False}
     user = getattr(request, "user", None)
     if user is None or not getattr(user, "is_authenticated", False):
         return empty
@@ -20,6 +21,7 @@ def user_department(request):
         from .models import (Role, user_department as _ud, user_departments as _uds,
                              profile_roles)
         from kb.models import DEPARTMENT_GENERAL
+        from operations_workbench.access import can_query
         dept = _ud(user)
         depts = _uds(user)
         is_staff = bool(user.is_staff or user.is_superuser)
@@ -42,6 +44,7 @@ def user_department(request):
                 "user_department_roles": rows,
                 # 顶栏等窄位置用：除了「通用」还有部门就只列那些（「通用」人人都有，不占地方）
                 "user_department_label": "、".join(others or depts),
-                "user_is_manager": is_manager, "user_is_staff": is_staff}
+                "user_is_manager": is_manager, "user_is_staff": is_staff,
+                "user_can_query_operations": can_query(user)}
     except Exception:
         return empty
