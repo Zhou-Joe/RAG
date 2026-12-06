@@ -317,12 +317,13 @@ tokens and cached tokens when the service reports them. Missing cache counters d
 Streaming requests ask for usage explicitly. `ConnectorEvent` stores the complete append-only activity and the page reconnects
 using event cursors; the legacy last-180-event field remains for compatibility. Earlier retained events are preserved on migration.
 
-The server uses Python **Playwright 1.58.0**, with Chromium or an existing Microsoft Edge installation. Windows browsers
+The server uses Python Playwright with Chromium, Chrome or Edge. Windows browsers
 run on a dedicated Proactor event loop so Django's ASGI event-loop policy does not prevent browser subprocesses.
 Playwright's locator and network capabilities follow the [official browser documentation](https://playwright.dev/python/docs/browsers),
 [locator documentation](https://playwright.dev/python/docs/locators), and [network documentation](https://playwright.dev/python/docs/network).
-New installations should install the project requirements and run `python -m playwright install chromium` on hosts
-without Edge. `FOS_BROWSER_EXECUTABLE` optionally selects an existing browser executable; users do not configure it in normal operation.
+If Playwright's headless browser is missing, the collector tries the full Chromium build and installed browsers during the same request.
+To provision a server without a browser, run `python -m playwright install chromium` in the project's Python environment as the service account.
+Repeat this after upgrading Playwright to install its matching build. Administrators can also set `FOS_BROWSER_EXECUTABLE` to select a specific executable.
 The Docker image ships Debian's Chromium and points `FOS_BROWSER_EXECUTABLE` at it; it also sets `FOS_BROWSER_NO_SANDBOX=1`,
 because the container runs as root and Chromium refuses to start its sandbox there. The build launches the browser once and
 fails if it does not start.

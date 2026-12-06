@@ -6,6 +6,7 @@ import io
 import json
 import uuid
 import zipfile
+from importlib.metadata import version
 from pathlib import Path
 
 from django.conf import settings
@@ -433,11 +434,14 @@ def package(spec: dict, resource=None) -> bytes:
         if browser:
             archive.write(Path(settings.BASE_DIR)/'kb/browser_runtime.py','browser_runtime.py')
             archive.write(Path(settings.BASE_DIR)/'kb/browser_dom.py','browser_dom.py')
-        archive.writestr('requirements.txt','playwright==1.58.0\nhttpx==0.28.1\n' if browser else '# Python 3.10+ standard library only. No pip packages required.\n')
+            requirements = ''.join(f'{name}=={version(name)}\n' for name in ('playwright', 'httpx'))
+        else:
+            requirements = '# Python 3.10+ standard library only. No pip packages required.\n'
+        archive.writestr('requirements.txt', requirements)
         archive.writestr('.env.example',environment+'\nFOS_FEED_INGEST_URL=\nFOS_FEED_PUSH_TOKEN=\n'+('FOS_FEED_LOGIN_USERNAME=\nFOS_FEED_LOGIN_PASSWORD=\n' if browser and not profiles else ''))
         archive.writestr('README.md',f'''# {spec['name']}
 
-Python 3.10+。{'网页脚本需安装 requirements.txt 和 Chromium：python -m pip install -r requirements.txt；python -m playwright install chromium。Windows 默认复用现有 Edge。' if browser else 'API脚本无需额外依赖。'}环境变量由运行环境设置；脚本不自动读取 .env。
+Python 3.10+。{'网页脚本需执行 python -m pip install -r requirements.txt。可复用已安装的 Chrome、Edge 或 Chromium。如果机器上没有浏览器，请用运行采集任务的账号执行 python -m playwright install chromium。' if browser else 'API脚本无需额外依赖。'}环境变量由运行环境设置；脚本不自动读取 .env。
 {'多组凭据的服务地址及环境变量引用见 connector_credentials.json；各组仅用于对应服务，不包含已保存的凭据值。网页登录可用 credential="名称.username" 或 "名称.password"。' if profiles else ''}
 预览：`python connector.py --preview`
 

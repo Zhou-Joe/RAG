@@ -181,7 +181,7 @@ Excel、CSV 和 TSV 可以按原始行导入追踪表，也可以建立向量索
 
 点击“测试目录和文件读取”，确认能读取目录中的示例文件后保存。同步会把支持格式的原件存入 EnGenie，并进入知识库入库流程。在知识库详情的“文件夹同步”中可以查看运行历史、暂停或恢复。部署时执行数据库迁移，并运行下述调度器、`run_report_scheduler` 或现有的 `sync_feeds --due` 定时任务。备份连接配置时，同时保存数据库和服务器的 `data/secrets/feed-credentials.key`。
 
-定时拉取需要独立运行调度器。激活项目环境后，在另一终端运行 `python manage.py run_feed_scheduler --interval 30`，或由系统计划任务定期执行 `python manage.py sync_feeds --due`。网页采集还需要可用的 Chromium 或 Edge，可通过 `FOS_BROWSER_EXECUTABLE` 指定现有浏览器，或执行 `python -m playwright install chromium` 安装。数据源页可检查最近调度、运行结果并暂停或恢复任务。[采集配置、认证与故障排查](docs/knowledge-feeds.md) · [批次协议](docs/schemas/knowledge-feed-v1.schema.json) · [示例数据](scripts/connectors/example_feed.json)
+定时拉取需要独立运行调度器。激活项目环境后，在另一终端运行 `python manage.py run_feed_scheduler --interval 30`，或由系统计划任务定期执行 `python manage.py sync_feeds --due`。网页采集可复用已安装的 Chrome、Edge 或 Chromium。没有浏览器的服务器可用运行 EnGenie 的账号执行 `python install_deps_uv.py --with-browser`，已有项目环境也可直接运行 `python -m playwright install chromium`。管理员可用 `FOS_BROWSER_EXECUTABLE` 指定浏览器路径。数据源页可检查最近调度、运行结果并暂停或恢复任务。[采集配置、认证与故障排查](docs/knowledge-feeds.md) · [批次协议](docs/schemas/knowledge-feed-v1.schema.json) · [示例数据](scripts/connectors/example_feed.json)
 
 ## 知识图谱
 

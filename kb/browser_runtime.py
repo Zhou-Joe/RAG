@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import threading
@@ -171,7 +172,7 @@ def running_as_root()->bool:
 
 
 def launch_options()->dict:
-    """启动浏览器的参数：FOS_BROWSER_EXECUTABLE 优先，Windows 上用自带的 Edge，否则用 Playwright 自带的 Chromium。"""
+    """默认启动参数。显式路径优先，Windows 上优先使用系统 Edge。"""
     options={'headless':True,'args':['--disable-background-networking','--disable-component-update','--disable-default-apps','--force-webrtc-ip-handling-policy=disable_non_proxied_udp']}
     edge=Path(os.environ.get('PROGRAMFILES(X86)','C:/Program Files (x86)'))/'Microsoft/Edge/Application/msedge.exe'
     executable=os.environ.get('FOS_BROWSER_EXECUTABLE','')
@@ -180,6 +181,38 @@ def launch_options()->dict:
     # 容器里以 root 运行，Chromium 不肯带沙箱启动；FOS_BROWSER_NO_SANDBOX=1 也可以明确指定。
     if os.environ.get('FOS_BROWSER_NO_SANDBOX')=='1' or running_as_root():options['args'].append('--no-sandbox')
     return options
+
+
+async def _launch_chromium(chromium):
+    """Fall back inside one tool call when a browser executable is missing."""
+    from playwright.async_api import Error
+
+    options = launch_options()
+    candidates = [options]
+    if 'executable_path' not in options:
+        base = options.copy()
+        preferred = base.pop('channel', None)
+        for channel in (None, 'chromium', 'chrome', 'msedge'):
+            if channel != preferred:
+                candidates.append(dict(base, channel=channel) if channel else base)
+        for name in ('chromium', 'chromium-browser'):
+            executable = shutil.which(name)
+            if executable:
+                candidates.append(dict(base, executable_path=executable))
+
+    for candidate in candidates:
+        try:
+            return await chromium.launch(**candidate)
+        except Error as exc:
+            message = str(exc).lower()
+            if "executable doesn't exist at" not in message and not (
+                "chromium distribution" in message and "is not found at" in message
+            ):
+                raise
+            if 'executable_path' in options:
+                raise ValueError('FOS_BROWSER_EXECUTABLE 指定的浏览器文件不存在，请检查服务器上的路径。') from exc
+    raise ValueError('服务器缺少采集浏览器。请用运行 EnGenie 的账号在项目的 Python 环境中执行 '
+                     'python -m playwright install chromium，或通过 FOS_BROWSER_EXECUTABLE 指定已安装的浏览器。')
 
 
 class BrowserSession:
@@ -219,7 +252,7 @@ class BrowserSession:
             self.loop.call_soon_threadsafe(self.loop.stop);self.thread.join(timeout=2)
             if not self.loop.is_running():self.loop.close()
 
-    async def _close(self):
+    async def _release_browser(self):
         for resource in (self.context,self.browser):
             if resource:
                 try:await asyncio.wait_for(resource.close(),timeout=3)
@@ -227,22 +260,37 @@ class BrowserSession:
         if self.playwright:
             try:await asyncio.wait_for(self.playwright.stop(),timeout=3)
             except Exception:pass
+        self.page = self.context = self.browser = self.playwright = None
+
+    async def _close(self):
+        await self._release_browser()
         pending=[task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
         for task in pending:task.cancel()
         if pending:await asyncio.gather(*pending,return_exceptions=True)
         if self.transport:await asyncio.to_thread(self.transport.close)
 
     async def _open(self):
-        if self.page:return
+        if self.page:
+            return
         from playwright.async_api import async_playwright
-        self.playwright=await async_playwright().start()
-        self.browser=await self.playwright.chromium.launch(**launch_options())
-        self.context=await self.browser.new_context(viewport={'width':1440,'height':1050},locale='en-US',timezone_id=self.zone,service_workers='block',accept_downloads=False)
-        self.context.set_default_timeout(8000);self.context.set_default_navigation_timeout(25000)
-        await self.context.route('**/*',self._route)
-        await self.context.route_web_socket('**/*',lambda route:route.close())
-        self.page=await self.context.new_page();self.page.set_default_timeout(8000);self.page.set_default_navigation_timeout(25000)
-        self.page.on('dialog',lambda dialog:asyncio.create_task(dialog.dismiss()))
+        self.playwright = await async_playwright().start()
+        try:
+            self.browser = await _launch_chromium(self.playwright.chromium)
+            self.context = await self.browser.new_context(
+                viewport={'width': 1440, 'height': 1050}, locale='en-US', timezone_id=self.zone,
+                service_workers='block', accept_downloads=False,
+            )
+            self.context.set_default_timeout(8000)
+            self.context.set_default_navigation_timeout(25000)
+            await self.context.route('**/*', self._route)
+            await self.context.route_web_socket('**/*', lambda route: route.close())
+            self.page = await self.context.new_page()
+            self.page.set_default_timeout(8000)
+            self.page.set_default_navigation_timeout(25000)
+            self.page.on('dialog', lambda dialog: asyncio.create_task(dialog.dismiss()))
+        except (Exception, asyncio.CancelledError):
+            await self._release_browser()
+            raise
 
     async def _route(self,route,request):
         if self.document_only and request.resource_type!='document':

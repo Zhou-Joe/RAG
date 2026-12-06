@@ -85,9 +85,12 @@ class BrowserPlanTests(SimpleTestCase):
 
     def test_browser_spec_supports_css_fields_details_and_portable_package(self):
         import io,zipfile
+        from importlib.metadata import version
         spec=web_spec();self.assertEqual(validate_spec(spec)['source_type'],'browser')
         with zipfile.ZipFile(io.BytesIO(package(spec))) as archive:
-            self.assertIn('browser_runtime.py',archive.namelist());self.assertIn(b'playwright',archive.read('requirements.txt'))
+            self.assertIn('browser_runtime.py',archive.namelist())
+            self.assertEqual(archive.read('requirements.txt').decode().splitlines(),
+                             [f'{name}=={version(name)}' for name in ('playwright', 'httpx')])
             compile(archive.read('browser_runtime.py'),'browser_runtime.py','exec')
 
     def test_browser_plan_rejects_eval_unbounded_pages_and_secret_code(self):

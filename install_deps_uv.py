@@ -42,6 +42,7 @@ def main(argv=None) -> int:
     parser.add_argument("--python", default="3.13", help="创建虚拟环境使用的本机 Python 版本/路径，默认 3.13")
     parser.add_argument("--venv", default=".venv", help="虚拟环境路径，默认项目内 .venv")
     parser.add_argument("--timeout", type=int, default=300, help="uv 网络超时秒数，默认 300")
+    parser.add_argument("--with-browser", action="store_true", help="为网页采集安装与 Playwright 版本匹配的无头 Chromium")
     parser.add_argument("--dry-run", action="store_true", help="只打印命令，不创建环境或安装依赖")
     args = parser.parse_args(argv)
     if args.timeout < 1:
@@ -101,6 +102,8 @@ def main(argv=None) -> int:
         run([uv, "--no-config", "pip", "install", "--python", str(python),
              "--default-index", index, "--requirements", str(requirements)])
         run([uv, "--no-config", "pip", "check", "--python", str(python)])
+        if args.with_browser:
+            run([str(python), "-m", "playwright", "install", "--only-shell", "chromium"])
     except KeyboardInterrupt:
         print("\nInstallation interrupted. Run the same command again to reuse the uv cache.", file=sys.stderr)
         return 130
