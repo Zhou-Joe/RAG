@@ -148,6 +148,7 @@
         {% else %}
         · <span class="pl-num">{{ kb.list_doc_count }}</span> <span>文档</span>
         {% endif %}
+        {% if kb.auto_updates_enabled %}{% include "kb/_auto_update_icon.html" %}{% endif %}
       </span>
       <a class="pl-open" href="{% url 'kb:manage_detail' kb.slug %}">打开</a>
     </li>

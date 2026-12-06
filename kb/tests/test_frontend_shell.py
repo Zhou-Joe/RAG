@@ -164,7 +164,7 @@ class ShellBrowserTests(StaticLiveServerTestCase):
         drive = KnowledgeBase.objects.create(name="OperationsReference" * 5, slug="drive", purpose="sharepoint", **personal)
         site = KnowledgeBase.objects.create(name="公共项目文档", slug="site", is_folder=True)
         for kb, provider in [(site, "sharepoint"), (drive, "onedrive")]:
-            SharePointSource.objects.create(kb=kb, provider=provider)
+            SharePointSource.objects.create(kb=kb, provider=provider, enabled=True)
         engine = KnowledgeBase.objects.create(name="每日采集", slug="engine", category="business", **personal)
         KnowledgeFeed.objects.create(kb=engine, name=engine.name, created_by=owner)
 
@@ -189,6 +189,10 @@ class ShellBrowserTests(StaticLiveServerTestCase):
                     expect(shared.locator(".kb-list-glyph use")).to_have_attribute("href", "#i-sharepoint")
                     expect(shared).to_contain_text("SharePoint 文件夹")
                     expect(page.locator("#kbBusinessGrid .kb-auto-glyph")).to_be_visible()
+                    expect(shared.get_by_role("img", name="已启用自动更新")).to_be_visible()
+                    expect(page.locator("#kbBusinessGrid").get_by_role("img", name="已启用自动更新")).to_be_visible()
+                    expect(rows.filter(has_text=drive.name).get_by_role("img", name="已启用自动更新")).to_be_visible()
+                    expect(rows.filter(has_text=manual.name).locator(".kb-update-icon")).to_have_count(0)
                     first, second = [row.bounding_box() for row in rows.all()]
                     if mode == "grid":
                         self.assertEqual(first["y"], second["y"])
@@ -214,11 +218,14 @@ class ShellBrowserTests(StaticLiveServerTestCase):
             rows.filter(has_text=drive.name).get_by_role("button").click()
             pinned = page.locator("#kbFavoriteGrid article").filter(has_text=drive.name)
             expect(pinned.locator(".kb-list-glyph use")).to_have_attribute("href", "#i-onedrive")
+            expect(pinned.get_by_role("img", name="已启用自动更新")).to_be_visible()
             expect(pinned.get_by_role("button")).to_have_attribute("aria-pressed", "true")
             expect(grid_option).to_be_checked()
             picker.get_by_text("列表", exact=True).click()
             page.reload()
             expect(row_option).to_be_checked()
+            page.goto(self.live_server_url)
+            expect(page.locator(".home-pinned-list").get_by_role("img", name="已启用自动更新")).to_be_visible()
 
     def test_desktop_preferences_and_docked_navigation(self):
         with self.workspace(1440) as (page, _):

@@ -3239,7 +3239,7 @@ def home(request):
     pinned = visible.none()
     recent = Conversation.objects.none()
     if request.user.is_authenticated:
-        pinned = (visible.filter(parent=None, user_pins__user=request.user)
+        pinned = (access.with_auto_update_status(visible.filter(parent=None, user_pins__user=request.user))
                   .only("name", "slug", "description").order_by("-user_pins__created_at", "pk")[:6])
         recent = (Conversation.objects.filter(user=request.user).filter(access.conversation_q(request.user))
                   .select_related("kb").only("thread_id", "title", "updated_at", "kb__name")[:5])

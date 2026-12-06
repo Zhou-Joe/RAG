@@ -356,6 +356,12 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.6e
   color:var(--violet);background:var(--violet-soft);font:650 10.5px/1.35 var(--fb);white-space:nowrap;
 }
 .kb-auto-badge .kb-auto-icon{width:14px;height:14px}
+.kb-update-icon{
+  position:relative;display:inline-grid;place-items:center;vertical-align:-.3em;flex:none;
+  width:18px;height:18px;border-radius:50%;color:var(--teal);
+  background:color-mix(in srgb,var(--teal) 12%,var(--surface));
+}
+.kb-update-icon .ic{width:13px;height:13px;stroke-width:2}
 .is-auto-collected .kb-list-identity small,.kb-list-card:has(.kb-list-glyph[title]) .kb-list-identity small{
   display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;white-space:normal;overflow:visible;
 }

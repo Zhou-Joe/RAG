@@ -98,6 +98,7 @@
       {% for library in pinned_libraries %}<li><a href="{% url 'kb:manage_detail' library.slug %}">
         <span class="hl-ico is-kb" aria-hidden="true"><svg class="ic"><use href="#i-library-big"/></svg></span>
         <span class="hl-main"><b translate="no">{{ library.name }}</b>{% if library.description %}<small translate="no">{{ library.description }}</small>{% endif %}</span>
+        {% if library.auto_updates_enabled %}{% include "kb/_auto_update_icon.html" %}{% endif %}
         <svg class="ic chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
       </a></li>{% endfor %}
     </ul>

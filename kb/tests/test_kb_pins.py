@@ -4,7 +4,8 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
-from kb.models import KnowledgeBase, KnowledgeBasePin
+from kb import access
+from kb.models import FeedReportPlan, KbTracker, KnowledgeBase, KnowledgeBasePin, KnowledgeFeed, SharePointSource
 
 
 class KnowledgeBasePinTests(TestCase):
@@ -36,6 +37,29 @@ class KnowledgeBasePinTests(TestCase):
 
     def pin(self, kb, value):
         return self.client.post(reverse("kb:kb_pin", args=[kb.slug]), {"pinned": value})
+
+    def test_auto_update_status_counts_enabled_sources_and_scheduled_tracker_writers(self):
+        def enabled():
+            libraries = access.with_auto_update_status(KnowledgeBase.objects.all())
+            with self.assertNumQueries(1):
+                return set(libraries.filter(auto_updates_enabled=True).values_list("pk", flat=True))
+
+        folder = SharePointSource.objects.create(kb=self.general, enabled=True)
+        feed = KnowledgeFeed.objects.create(kb=self.business, mode="push", enabled=True)
+        KnowledgeFeed.objects.create(kb=self.business, enabled=False)
+        tracker = KbTracker.objects.create(kb=self.private, enabled=True)
+        FeedReportPlan.objects.create(tracker=tracker, enabled=True, schedule_mode="cron")
+        writer = FeedReportPlan.objects.create(tracker=tracker, writes_tracker=True, enabled=False, schedule_mode="cron")
+        self.assertEqual(enabled(), {self.general.pk, self.business.pk})
+        SharePointSource.objects.filter(pk=folder.pk).update(enabled=False)
+        KnowledgeFeed.objects.filter(pk=feed.pk).update(enabled=False)
+        FeedReportPlan.objects.filter(pk=writer.pk).update(enabled=True)
+        self.assertEqual(enabled(), {self.private.pk})
+        FeedReportPlan.objects.filter(pk=writer.pk).update(schedule_mode="manual")
+        self.assertEqual(enabled(), set())
+        FeedReportPlan.objects.filter(pk=writer.pk).update(schedule_mode="cron")
+        KbTracker.objects.filter(pk=tracker.pk).update(enabled=False)
+        self.assertEqual(enabled(), set())
 
     def test_favorites_appear_once_above_regular_categories_in_pin_order(self):
         for kb in (self.private, self.general, self.business):

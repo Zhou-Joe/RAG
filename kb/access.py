@@ -1,7 +1,7 @@
 """Knowledge-base permissions: shared by department, or individual and owner-only."""
 from __future__ import annotations
 from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Case, Exists, F, OuterRef, Q, When
 from .models import DEPARTMENT_GENERAL,Document,KnowledgeBase
 
 
@@ -161,12 +161,25 @@ def visible_q(user,prefix=''):
 def accessible_kbs(user):return KnowledgeBase.objects.filter(parent__isnull=True).filter(kb_q(user))
 
 
+def with_auto_update_status(libraries):
+    from .models import FeedReportPlan, KnowledgeFeed
+
+    feeds = KnowledgeFeed.objects.filter(kb_id=OuterRef("pk"), enabled=True)
+    digest_writers = FeedReportPlan.objects.filter(
+        tracker__kb_id=OuterRef("pk"), tracker__enabled=True, writes_tracker=True,
+        enabled=True, schedule_mode="cron",
+    )
+    updates = Q(sharepoint_source__enabled=True) | Exists(feeds) | Exists(digest_writers)
+    return libraries.annotate(auto_updates_enabled=Case(When(updates, then=True), default=False))
+
+
 def visible_kbs(user,prefix=''):
     """顶层可见库（文件夹 + 独立文档库），并标出 `can_manage`。
 
     管理页用它列表：「通用」库对所有部门可见（只读），写入口由 can_manage 控制。
     """
-    rows = list(KnowledgeBase.objects.filter(parent__isnull=True).filter(visible_q(user, prefix))
+    roots = KnowledgeBase.objects.filter(parent__isnull=True).filter(visible_q(user, prefix))
+    rows = list(with_auto_update_status(roots)
                 .annotate(folder_provider=F("sharepoint_source__provider"))
                 .prefetch_related("shared_departments").order_by("name"))
     writable=set(KnowledgeBase.objects.filter(managed_q(user,prefix)).filter(
