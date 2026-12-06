@@ -64,6 +64,10 @@
           <span><strong>{{ label }}</strong><small>{{ hint }}</small></span>
         </label>
         {% endfor %}
+        <label class="kb-purpose-card">
+          <input type="radio" name="purpose" value="digest" data-design-url="{% url 'kb:digest_design_new' %}">
+          <span><strong>跨库分析追踪表</strong><small>与 EnGenie 设计分析规则，从多个知识库定时写入结果。</small></span>
+        </label>
       </div>
     </fieldset>
     <fieldset id="kbSetupStep" disabled hidden>
@@ -234,5 +238,5 @@ document.addEventListener('click', async (event) => {
 });
 </script>
 <script defer src="{% static 'js/sharepoint.js' %}?v=20261206"></script>
-<script src="{% static 'js/kb_create.js' %}?v=20261205-card-names"></script>
+<script src="{% static 'js/kb_create.js' %}?v=20261207-digest"></script>
 {% endblock %}

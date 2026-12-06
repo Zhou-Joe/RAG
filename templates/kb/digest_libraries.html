@@ -1,13 +1,13 @@
 {% extends "kb/_base.html" %}{% load static tz %}
 {% block title %}跨库分析追踪表 · EnGenie Digest{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261207">{% endblock %}
 {% block content %}
 <section class="dg-page">
   <header class="page-head" data-tone="indigo"><div class="page-head-main">
     <a class="page-back" href="{% url 'kb:digest_start' %}">EnGenie Digest</a>
     <h1>跨库分析追踪表</h1>
     <p class="page-desc">选择多个知识库，定时把分析结果写入同一张个人追踪表。</p>
-  </div></header>
+  </div><div class="page-actions"><a class="btn primary" href="{% url 'kb:digest_design_new' %}{% if request.GET.kb %}?kb={{ request.GET.kb|urlencode }}{% endif %}">与 EnGenie 设计追踪表</a></div></header>
   {% if plans %}<section class="dg-panel"><h2>我的跨库分析计划</h2><ul class="dg-list">
     {% for plan in plans %}<li><a href="{% url 'kb:digest_library_plan' plan.pk %}" translate="no">{{ plan.tracker.kb.name }}</a>
       <small>{% if plan.enabled %}已启用{% else %}已暂停{% endif %}</small></li>{% endfor %}

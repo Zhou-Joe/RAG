@@ -49,7 +49,11 @@
     dialog.showModal();
     showSetup(false);
   });
-  next.addEventListener('click', () => { if (form.elements.purpose.value) showSetup(true); });
+  next.addEventListener('click', () => {
+    const selected = choose.querySelector('input:checked');
+    if (selected?.dataset.designUrl) { location.assign(selected.dataset.designUrl); return; }
+    if (selected) showSetup(true);
+  });
   back.addEventListener('click', () => showSetup(false));
   form.addEventListener('change', updateOptions);
   byId('kbCreateCancel').addEventListener('click', () => dialog.close());

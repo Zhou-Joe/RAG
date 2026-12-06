@@ -1,0 +1,81 @@
+(() => {
+  const t = value => window.FOSI18n?.t(value) || value;
+  function bind(page) {
+    const compose = page.querySelector('#dgCompose');
+    const checkboxes = [...compose.querySelectorAll('[name=libraries]')];
+    const message = compose.elements.message;
+    const review = [...page.querySelectorAll('#dgReviewActions button')];
+    const original = JSON.parse(page.querySelector('#dgSourceIds').textContent);
+    const hint = page.querySelector('#dgWork');
+    let busy = false;
+    function changed() {
+      const selected = checkboxes.filter(input => input.checked);
+      page.querySelector('#dgSelected').textContent = ' · ' + selected.length;
+      const dirty = message.value.trim() || selected.length !== original.length ||
+        selected.some(input => !original.includes(input.value));
+      for (const button of review) button.disabled = busy || !!dirty;
+    }
+    compose.addEventListener('input', changed);
+    page.querySelector('#dgFilter').addEventListener('input', event => {
+      const text = event.target.value.trim().toLocaleLowerCase();
+      for (const input of checkboxes) {
+        const label = input.closest('label');
+        label.parentElement.hidden = !label.textContent.toLocaleLowerCase().includes(text);
+      }
+    });
+    page.querySelector('[data-dg-example]')?.addEventListener('click', () => {
+      message.value = t('每天早上八点对比收入库和成本库，按项目各写一行，列出收入、成本和差额。');
+      message.focus(); changed();
+    });
+    page.querySelector('#dgCorrect')?.addEventListener('click', event => {
+      event.preventDefault(); message.focus();
+    });
+    message.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') compose.requestSubmit();
+    });
+    function ready() {
+      busy = false; page.removeAttribute('aria-busy');
+      for (const button of page.querySelectorAll('form button')) button.disabled = false;
+      changed();
+    }
+    for (const form of page.querySelectorAll('form')) form.addEventListener('submit', async event => {
+      if (busy) { event.preventDefault(); return; }
+      const action = form.elements.namedItem('action').value;
+      const data = new FormData(form);
+      busy = true; page.setAttribute('aria-busy','true');
+      for (const button of page.querySelectorAll('form button')) button.disabled = true;
+      hint.textContent = t({talk:'EnGenie 正在设计方案…',preview:'正在读取来源并预览，不会写入记录…',apply:'正在保存方案…'}[action]);
+      form.append(hint);
+      if (action === 'apply' || !window.fetch) return;
+      event.preventDefault();
+      // Keep the message visible while the model is working; the server owns the revision and transcript.
+      const editables = [...compose.querySelectorAll('textarea,input[type=checkbox],input[type=search]')];
+      for (const field of editables) field.disabled = true;
+      try {
+        const response = await fetch(form.getAttribute('action'), {method:'POST', body:data, credentials:'same-origin'});
+        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const fresh = doc.querySelector('.dg-designer');
+        if (!fresh) {
+          if (response.redirected) { location.assign(response.url); return; }
+          throw Error();
+        }
+        const resultForm = fresh.querySelector('#dgCompose');
+        // Also retain the canonical draft URL when a failed first turn has already allocated a draft.
+        const canonical = new URL(resultForm.getAttribute('action'),location.href);
+        if (canonical.origin === location.origin) history.replaceState(null,'',canonical.pathname+canonical.search);
+        page.replaceWith(fresh); bind(fresh); window.FOSI18n?.render(fresh);
+        const focus = fresh.querySelector('.dg-error,[aria-invalid=true]') ||
+          fresh.querySelector(action === 'preview' ? '#dgPreviewTitle' : '.dg-proposal:has(#dgReviewActions) h2') ||
+          fresh.querySelector('#id_message');
+        focus?.focus();
+      } catch {
+        for (const field of editables) field.disabled = false;
+        ready(); hint.textContent = t('未能取得最新方案，请检查网络后重试。');
+      }
+    });
+    ready();
+  }
+  const page = document.querySelector('.dg-designer');
+  if (page) bind(page);
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+})();

@@ -26,3 +26,25 @@ details .dg-form {margin-top: 18px}
 .dg-actions {display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px}
 .dg-form .errorlist {margin: 3px 0; color: var(--danger)}
 @media (max-width: 560px) {.dg-sources > div, .dg-timing {grid-template-columns: minmax(0, 1fr)}}
+.dg-timing:not(:has(option[value=custom]:checked)) .dg-custom-cron,
+.dg-timing:has(option[value=custom]:checked) .dg-clock {display:none}
+.dg-designer {max-width:880px}
+.dg-designer > *, .dg-designer :is(form,details,dd,fieldset) {min-width:0}
+.dg-turn {margin-block:16px; padding:12px 16px; border-inline-start:3px solid var(--rule); background:var(--surface-2,var(--surface)); border-radius:8px}
+.dg-user {margin-inline-start:clamp(12px,6%,48px); border-color:var(--brand); background:var(--brand-soft)}
+.dg-turn b,.dg-eyebrow {font-size:.78rem;color:var(--mute);font-weight:650}
+.dg-turn p,.dg-preserve {white-space:pre-wrap}
+.dg-turn p {margin:5px 0}
+.dg-turn details {margin-top:8px}.dg-turn summary,.dg-source-picker summary {font-size:.92rem}
+.dg-chat .dg-form {margin-top:18px}
+.dg-chips,.dg-compose-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dg-compose-actions {justify-content:flex-end}.dg-chips span {padding:3px 9px;border:1px solid var(--rule);border-radius:12px;font-size:.88rem}
+.dg-source-picker .dg-search {margin-block:10px}
+.dg-sources [hidden] {display:none!important}
+.dg-proposal {border-top:3px solid var(--brand)}
+.dg-proposal dl {display:grid;grid-template-columns:minmax(7rem,max-content) minmax(0,1fr);gap:12px 16px;margin:18px 0}
+.dg-proposal dt {font-weight:600}.dg-proposal dd {margin:0}.dg-proposal code {font-size:.82rem;color:var(--mute)}
+.dg-table-wrap {max-width:100%;overflow:auto}.dg-table-wrap table {border-collapse:collapse;width:100%}
+.dg-table-wrap :is(td,th) {padding:7px 12px;text-align:start;border-bottom:1px solid var(--rule);white-space:nowrap}
+.dg-error {color:var(--danger);margin-block:12px}#dgWork:empty {display:none}
+@media(max-width:540px){.dg-proposal dl{grid-template-columns:minmax(0,1fr);gap:4px}.dg-proposal dd{margin-bottom:10px}.dg-user{margin-inline-start:12px}}

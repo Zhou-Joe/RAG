@@ -1,0 +1,63 @@
+{% extends "kb/_base.html" %}{% load static tz %}
+{% block title %}跨库分析追踪表 · EnGenie Digest{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261207">{% endblock %}
+{% block content %}
+<section class="dg-page dg-designer">
+  {{ proposal_sources|json_script:"dgSourceIds" }}
+  <header class="page-head" data-tone="teal"><div class="page-head-main">
+    {% if plan %}<a class="page-back" href="{% url 'kb:digest_library_plan' plan.pk %}" translate="no">{{ plan.tracker.kb.name }}</a>{% else %}<a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>{% endif %}
+    <h1>跨库分析追踪表</h1><p class="page-desc">选好来源，告诉 EnGenie 如何分析、多久运行，以及每行代表什么。</p>
+  </div><div class="page-actions"><a class="btn outline" href="{% url 'kb:digest_libraries' %}">我的跨库分析计划</a></div></header>
+  {% if drafts %}<details class="dg-panel"{% if request.GET.draft_page %} open{% endif %}><summary>继续之前的草稿</summary><ul class="dg-list">
+    {% for item in drafts %}<li><a href="{% url 'kb:digest_design_draft' item.pk %}">{% if item.display_title %}<span translate="no">{{ item.display_title|truncatechars:60 }}</span>{% else %}<span>设计对话</span>{% endif %} · <time>{{ item.updated_at|date:'Y-m-d H:i:s' }}</time></a></li>{% endfor %}</ul>{% if drafts.has_other_pages %}<nav class="dg-actions">{% if drafts.has_previous %}<a href="?draft_page={{ drafts.previous_page_number }}">上一页</a>{% endif %}<span>{{ drafts.number }} / {{ drafts.paginator.num_pages }}</span>{% if drafts.has_next %}<a href="?draft_page={{ drafts.next_page_number }}">下一页</a>{% endif %}</nav>{% endif %}</details>{% endif %}
+  {% if error %}<div class="dg-error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
+  {% if source_lost %}<p class="dg-error" role="alert">部分来源已不可用，请重新选择来源并生成方案。</p>{% endif %}
+  <section class="dg-panel dg-chat" aria-labelledby="dgConversation"><h2 id="dgConversation" tabindex="-1">设计对话</h2>
+    {% for turn in turns %}<article class="dg-turn dg-user"><b>你</b><p translate="no">{{ turn.user }}</p></article>
+      <article class="dg-turn dg-assistant"><b translate="no">EnGenie Digest</b><p translate="no">{{ turn.reply }}</p>
+        {% if turn.proposal %}<details><summary>查看此轮方案</summary><p translate="no">{{ turn.proposal.row_grain }}</p>
+          <div class="dg-chips">{% for col in turn.proposal.fields %}<span translate="no">{{ col }}</span>{% endfor %}</div>
+          <p translate="no">{{ turn.proposal.instructions }}</p>
+          <small translate="no">{{ turn.proposal.cron }} · {{ turn.proposal.zone }}</small></details>{% endif %}</article>
+    {% endfor %}
+    <form class="dg-form" id="dgCompose" method="post" action="{{ draft_url }}">{% csrf_token %}
+      <input type="hidden" name="action" value="talk"><input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="revision" value="{{ draft.revision|default:0 }}">
+      <details class="dg-source-picker"{% if not turns or form.libraries.errors or source_lost %} open{% endif %}><summary>选择来源知识库 <span id="dgSelected" aria-live="polite"></span></summary>
+        <p class="dg-note">至少选择两个可读取的知识库。</p>
+        <label class="field dg-search" for="dgFilter"><span>筛选来源</span><input type="search" id="dgFilter" autocomplete="off"></label>
+        <div class="dg-sources" translate="no">{{ form.libraries }}</div>{{ form.libraries.errors }}</details>
+      <div class="field">{{ form.message.label_tag }}{{ form.message }}{{ form.message.errors }}</div>
+      <div class="dg-compose-actions">
+        {% if not turns and not plan %}<button type="button" class="btn ghost" data-dg-example>试用示例</button>{% endif %}
+        <button class="btn primary" type="submit">发送给 EnGenie</button>
+      </div>
+    </form>
+  </section>
+  {% if proposal %}<section class="dg-panel dg-proposal" id="dgProposal" aria-labelledby="dgPlanTitle">
+    <div class="dg-proposal-head"><span class="dg-eyebrow">{% if can_apply or stale %}待确认方案{% else %}已保存方案{% endif %}</span><h2 translate="no" id="dgPlanTitle" tabindex="-1">{{ proposal.name }}</h2></div>
+    <dl><dt>来源知识库</dt><dd class="dg-chips">{% for kb in source_labels %}{% if kb %}<span translate="no">{{ kb.name }}</span>{% else %}<span>来源已删除或无法访问</span>{% endif %}{% endfor %}</dd>
+      <dt>每行代表</dt><dd translate="no">{{ proposal.row_grain }}</dd>
+      <dt>结果列</dt><dd class="dg-chips">{% for col in proposal.fields %}<span translate="no">{{ col }}</span>{% endfor %}</dd>
+      <dt>分析要求</dt><dd class="dg-preserve" translate="no">{{ proposal.instructions }}</dd>
+      <dt>数据范围</dt><dd><span>回看天数</span> {{ proposal.days }} · {{ window }}{% if proposal.totals_only %} · <span>仅使用追踪表汇总统计</span>{% endif %}</dd>
+      <dt>运行周期</dt><dd><span>{{ cadence }}</span> <span translate="no">{{ clock }} · {{ proposal.zone }}</span> <code translate="no">{{ proposal.cron }}</code></dd>
+      <dt>下次匹配时间</dt><dd><time translate="no">{% timezone proposal.zone %}{{ next_example|date:"Y-m-d H:i" }}{% endtimezone %}</time></dd>
+    </dl>
+    {% if stale %}<p class="dg-error" role="alert">当前计划已变更，请再发一条消息刷新方案。</p>{% endif %}
+    {% if can_apply %}<div class="dg-actions" id="dgReviewActions">
+      <a class="btn ghost" href="#id_message" id="dgCorrect">继续调整</a>
+      <form method="post" action="{{ draft_url }}">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="preview"><button class="btn outline">用当前数据预览</button></form>
+      <form method="post" action="{{ draft_url }}">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="apply"><button class="btn primary">{% if plan %}确认更新计划{% else %}确认创建并启用{% endif %}</button></form></div>
+      <p class="dg-note">{% if plan %}确认后用于今后的运行，已写入的记录保留原值。{% else %}确认后创建个人结果库。每次运行可追加多条记录。{% endif %}</p>
+    {% endif %}
+  </section>{% endif %}
+  {% if preview != None %}<section class="dg-panel" id="dgPreview" aria-labelledby="dgPreviewTitle"><h2 id="dgPreviewTitle" tabindex="-1">试运行预览</h2>
+    <p><strong>{{ preview.count }}</strong> <span>条结果，本次未写入</span>{% if preview.count > 10 %} · <span>仅展示前 10 条</span>{% endif %}</p>
+    {% if preview.rows %}<div class="dg-table-wrap" tabindex="0"><table><thead><tr>{% for field in proposal.fields %}<th scope="col" translate="no">{{ field }}</th>{% endfor %}</tr></thead><tbody>
+      {% for row in preview.rows %}<tr>{% for cell in row %}<td translate="no">{{ cell|default_if_none:"—" }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+    {% else %}<p class="dg-note">当前来源和时间范围没有匹配结果。</p>{% endif %}
+  </section>{% endif %}
+  <p class="dg-note" role="status" id="dgWork"></p>
+</section>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/digest_design.js' %}"></script>{% endblock %}

@@ -1323,6 +1323,21 @@ class FeedReportPlan(models.Model):
         )]
 
 
+class DigestDesignDraft(models.Model):
+    """Private design conversation. Only a confirmed revision changes a scheduled plan."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    plan = models.OneToOneField(FeedReportPlan, null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="design_draft")
+    source_ids = models.JSONField(default=list)
+    turns = models.JSONField(default=list)
+    proposal = models.JSONField(default=dict)
+    revision = models.PositiveIntegerField(default=0)
+    applied_revision = models.PositiveIntegerField(default=0)
+    base_stamp = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class FeedReportDelivery(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     plan = models.ForeignKey(FeedReportPlan, on_delete=models.CASCADE, related_name='deliveries')

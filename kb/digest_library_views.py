@@ -14,7 +14,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from . import access
-from .digest_libraries import RUN_TIME, create_plan, sources
+from .digest_libraries import DEFAULT_GRAIN, create_plan, sources
+from .digest_design import validate_fields
 from .feed_cron import CronSchedule
 from .models import FeedReportDelivery, FeedReportPlan, KnowledgeBase
 
@@ -24,26 +25,33 @@ class ScheduleForm(forms.Form):
         super().__init__(*args, label_suffix='', **kwargs)
 
     frequency = forms.ChoiceField(label='频率', choices=[
-        ('* * *', '每天'), ('* * mon-fri', '每个工作日'), ('* * mon', '每周一'), ('1 * *', '每月一日')])
-    clock = forms.TimeField(label='运行时间', initial='08:00', input_formats=['%H:%M'],
+        ('* * *', '每天'), ('* * mon-fri', '每个工作日'), ('* * mon', '每周一'), ('1 * *', '每月一日'), ('custom', '自定义周期')])
+    custom_cron = forms.CharField(label='Cron 表达式', required=False, max_length=100)
+    clock = forms.TimeField(label='运行时间', required=False, initial='08:00', input_formats=['%H:%M'],
                             widget=forms.TimeInput(format='%H:%M', attrs={'type': 'time'}))
     zone = forms.CharField(label='时区', initial=settings.TIME_ZONE, max_length=64)
     days = forms.IntegerField(label='回看天数（含运行当天）', initial=7, min_value=1, max_value=366)
     tracker_window = forms.ChoiceField(label='追踪表数据范围', required=False, initial='added', choices=[
         ('added', '期间新增的记录'), ('updated', '期间更新的记录'), ('all', '截至运行时的全部记录')])
+    row_grain = forms.CharField(label='每行代表', max_length=500, initial=DEFAULT_GRAIN, required=False)
     instructions = forms.CharField(label='分析要求', max_length=2000, widget=forms.Textarea(attrs={'rows': 3}))
     totals_only = forms.BooleanField(label='追踪表仅取各数值列的汇总统计', required=False)
 
     def clean(self):
         data = super().clean()
         data['tracker_window'] = data.get('tracker_window') or 'added'
-        if all(key in data for key in ('frequency', 'clock', 'zone')):
+        if data.get('frequency') == 'custom':
+            data['cron'] = data.get('custom_cron', '')
+        elif data.get('frequency') and data.get('clock'):
             clock = data['clock']
             data['cron'] = f"{clock.minute} {clock.hour} {data['frequency']}"
+        elif 'clock' not in self.errors:
+            self.add_error('clock', '请选择运行时间。')
+        if 'cron' in data and 'zone' in data:
             try:
-                CronSchedule(data['cron'], data['zone'])
+                CronSchedule(data['cron'], data['zone']).next_after(timezone.now())
             except ValueError as exc:
-                self.add_error('zone', str(exc))
+                self.add_error(None, str(exc))
         return data
 
 
@@ -66,10 +74,10 @@ class CreateForm(ScheduleForm):
 
     def clean_fields(self):
         fields = [s.strip() for s in re.split(r'[,，、\n]', self.cleaned_data['fields'])]
-        if (not 1 <= len(fields) <= 24 or len(set(fields)) != len(fields) or RUN_TIME in fields
-                or any(not name or len(name) > 80 or name.startswith(('_', '$')) for name in fields)):
-            raise forms.ValidationError('请填写 1 至 24 个不同的列名。分析时间由系统填写。')
-        return fields
+        try:
+            return validate_fields(fields)
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc)) from exc
 
 
 def _plans(user):
@@ -89,7 +97,7 @@ def index(request):
         try:
             plan = create_plan(request.user, data['libraries'], data['name'], data['instructions'], data['fields'],
                 data['days'], data['cron'], data['zone'], data['totals_only'],
-                tracker_window=data['tracker_window'], plan_id=data['token'])
+                tracker_window=data['tracker_window'], plan_id=data['token'], row_grain=data['row_grain'] or DEFAULT_GRAIN)
         except ValueError as exc:
             form.add_error(None, str(exc))
         except IntegrityError:
@@ -104,7 +112,12 @@ def index(request):
 
 def _initial(plan):
     minute, hour, *calendar = plan.cron.split()
-    return {'frequency': ' '.join(calendar), 'clock': f'{int(hour):02}:{int(minute):02}', 'zone': plan.timezone,
+    frequency = ' '.join(calendar)
+    simple = (minute.isdecimal() and hour.isdecimal() and
+              frequency in dict(ScheduleForm.base_fields['frequency'].choices))
+    return {'row_grain': plan.spec.get('row_grain') or DEFAULT_GRAIN,
+            'frequency': frequency if simple else 'custom', 'custom_cron': '' if simple else plan.cron,
+            'clock': f'{int(hour):02}:{int(minute):02}' if simple else '08:00', 'zone': plan.timezone,
             **{key: plan.spec[key] for key in ('days', 'instructions', 'totals_only', 'tracker_window')}}
 
 
@@ -131,6 +144,8 @@ def _change(user, plan_id, action, form, token):
         if action == 'settings':
             data = form.cleaned_data
             plan.spec = {**plan.spec, **{key: data[key] for key in ('days', 'instructions', 'totals_only', 'tracker_window')}}
+            if data.get('row_grain'):
+                plan.spec['row_grain'] = data['row_grain']
             plan.cron, plan.timezone = data['cron'], data['zone']
         else:
             plan.enabled = True
