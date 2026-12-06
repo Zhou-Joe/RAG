@@ -23,37 +23,34 @@
 .kb-list-card:has(.kb-name-link:is(:hover, :focus-visible)) { background: var(--surface-2); }
 
 :is(.kb-list-card, .public-list) .kb-list-glyph {
-  --cover: #4d70a8;
+  --glyph-size: 19px;
   grid-area: cover;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 36px;
-  padding: 0 0 2px 3px;
-  border: 1px solid #00000014;
-  border-radius: 3px 6px 5px 3px;
-  color: #fff;
-  background: linear-gradient(90deg, #0002 0 3px, #fff4 3px 4px, transparent 4px), var(--cover);
-  box-shadow: inset 0 -2px #f2ebda, inset 0 -3px #0002;
-}
-.kb-list-glyph[data-cover="records"] { --cover: #946b47; }
-.kb-list-glyph[data-cover="table"], .kb-list-glyph[data-cover="database-zap"] { --cover: #34796a; }
-.kb-list-glyph[data-cover="gallery"] { --cover: #9b5f78; }
-.kb-list-glyph[data-cover="automation"] { --cover: #7862a1; }
-.kb-list-glyph[data-cover="sharepoint"] { --cover: #08776e; }
-.kb-list-glyph[data-cover="onedrive"] { --cover: #2667ae; }
-:is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"], [data-cover="automation"]) {
-  --source-tile: var(--cover);
   width: 32px;
   height: 32px;
-  padding: 0;
-  border-radius: 8px;
-  background: var(--source-tile);
-  box-shadow: none;
+  border: 1px solid color-mix(in srgb, currentColor 19%, var(--surface));
+  border-radius: var(--radius-sm);
+  color: var(--glyph-color, var(--brand));
+  background: linear-gradient(145deg,
+    color-mix(in srgb, currentColor 5%, var(--surface)),
+    color-mix(in srgb, currentColor 14%, var(--surface)));
 }
-.kb-list-glyph .ic { width: 16px; height: 16px; }
-.kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) .ic,
-:is(.kb-list-card, .public-list) .kb-list-glyph.kb-auto-glyph::before { width: 22px; height: 22px; }
+.kb-list-glyph:is([data-cover="records"], [data-cover="database-zap"]) { --glyph-color: var(--teal); }
+.kb-list-glyph[data-cover="table"] { --glyph-color: var(--ok); }
+.kb-list-glyph:is([data-cover="gallery"], [data-cover="automation"]) { --glyph-color: var(--violet); }
+.kb-list-glyph[data-cover="sharepoint"] { --source-tile: #08776e; }
+.kb-list-glyph[data-cover="onedrive"] { --source-tile: #2667ae; }
+:is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) {
+  --glyph-size: 22px;
+  color: #fff;
+  border-color: #00000014;
+  background: var(--source-tile);
+}
+.kb-list-glyph .ic, :is(.kb-list-card, .public-list) .kb-list-glyph.kb-auto-glyph::before {
+  width: var(--glyph-size);
+  height: var(--glyph-size);
+}
 
 .kb-list-identity { grid-area: identity; min-width: 0; }
 .kb-list-identity strong, .public-list a[translate="no"] {
@@ -126,13 +123,13 @@
     padding: 10px 12px;
   }
   .kb-import-card { grid-template: "identity identity" auto "cover count" auto / 22px minmax(0, 1fr); }
-  :is(.kb-list-card, .public-list) .kb-list-glyph { width: 20px; height: 25px; border-radius: 2px 4px 3px 2px; }
-  .kb-list-glyph .ic { width: 12px; height: 12px; }
-  :is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"], [data-cover="automation"]) {
+  :is(.kb-list-card, .public-list) .kb-list-glyph {
+    --glyph-size: 15px;
     width: 22px; height: 22px; border-radius: 5px;
   }
-  .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) .ic,
-  :is(.kb-list-card, .public-list) .kb-list-glyph.kb-auto-glyph::before { width: 16px; height: 16px; }
+  :is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) {
+    --glyph-size: 16px;
+  }
   .kb-list-meta { min-width: 0; overflow-wrap: anywhere; }
   .kb-list-actions { gap: 4px; }
   .kb-list-actions .btn { min-height: 36px; padding-inline: 8px; }
