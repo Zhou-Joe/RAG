@@ -31,9 +31,6 @@ LangString folderOccupied ${LANG_SIMPCHINESE} "此目录已包含其他应用，
 LangString writeFailed ${LANG_ENGLISH} "Could not install EnGenie in this folder. Check free space and write access, then try again."
 LangString writeFailed ${LANG_SIMPCHINESE} "无法将 EnGenie 安装到这个目录。请检查剩余空间和写入权限，然后重试。"
 
-LangString noRuntime ${LANG_ENGLISH} "Install the Microsoft Edge WebView2 Runtime and .NET Framework 4.8 or later from your company software center, then run setup again."
-LangString noRuntime ${LANG_SIMPCHINESE} "请先通过公司软件中心安装 Microsoft Edge WebView2 Runtime 和 .NET Framework 4.8 或更高版本，再运行安装程序。"
-
 Var staging
 Function .onInit
   System::Call 'kernel32::CreateMutexW(p0, i0, w "Local\EnGenieDesktopSetup") p.r0 ?e'
@@ -75,13 +72,6 @@ Section
   IfErrors failed
   File /r "${PAYLOAD}/*"
   IfErrors failed
-  nsExec::Exec '"$staging\EnGenie.exe" --check-runtime'
-  Pop $0
-  ${If} $0 != "0"
-    MessageBox MB_ICONEXCLAMATION|MB_OK "$(noRuntime)" /SD IDOK
-    SetErrorLevel 2
-    Abort
-  ${EndIf}
   FileOpen $0 "$staging\.engenie-desktop" w
   IfErrors failed
   FileWrite $0 "${APP_VERSION}"

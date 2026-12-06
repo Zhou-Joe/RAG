@@ -2,7 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os');
 const {createHash} = require('node:crypto');
-const {checkRelease,downloadRelease} = require('../updates.cjs');
+const {checkRelease,downloadRelease,updatePackage} = require('../updates.cjs');
 const data = Buffer.from('portable zip fixture');
 const target = 'win32-x64';
 const release = {version:'1.10.2',target,size:data.length,sha256:createHash('sha256').update(data).digest('hex')};
@@ -37,4 +37,31 @@ test('saves a verified package from the configured mount and leaves previous dow
     assert.deepEqual(await fs.readFile(file),data);
     assert.deepEqual(await fs.readdir(root),['chosen.zip']);
   }
+});
+
+test('Windows prefers the local installer route, verifies the EXE and still accepts ZIP-only releases', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'engenie-exe-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const binary = Buffer.from('MZ installer fixture');
+  const installer = {size:binary.length,sha256:createHash('sha256').update(binary).digest('hex'),url:'https://unrelated.test/'};
+  const selected = {...release,installer}, file = path.join(root,'update.exe');
+  let mime = 'application/octet-stream', bytes = binary;
+  const server = {base:'https://fixture.test/mounted/',session:{fetch:async (url,options) => {
+    assert.equal(url,'https://fixture.test/mounted/desktop/releases/1.10.2/win32-x64/installer/');
+    assert.equal(options.redirect,'error');
+    return new Response(bytes,{headers:{'Content-Type':mime}});
+  }}};
+  const save = () => downloadRelease(server,selected,file,new AbortController().signal,()=>{});
+  assert.equal(updatePackage(selected).extension,'exe');
+  assert.equal(updatePackage(release).extension,'zip');
+  assert.equal(updatePackage({...selected,target:'darwin-arm64'}).extension,'zip');
+  await save();
+  mime = 'application/zip';
+  await assert.rejects(save(),/unavailable/);
+  mime = 'application/octet-stream'; bytes = Buffer.alloc(binary.length);
+  await assert.rejects(save(),/integrity/);
+  assert.deepEqual(await fs.readFile(file),binary);
+  assert.deepEqual(await fs.readdir(root),['update.exe']);
+  for (const invalid of [{size:-1,sha256:installer.sha256},{size:1,sha256:'invalid'}])
+    await assert.rejects(checkRelease({json:async()=>({release:{...release,installer:invalid}})},target,'1.0.0'));
 });

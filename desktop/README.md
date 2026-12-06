@@ -1,6 +1,6 @@
 # EnGenie 桌面客户端
 
-从 EnGenie 主页下载对应系统的安装包。Windows 双击 EXE，选择目录后即可从开始菜单打开 EnGenie，安装使用当前用户权限。macOS 解压 ZIP 后打开 EnGenie.app。首次打开会显示「设置」，可先选择界面语言，再填入团队提供的 EnGenie 网站地址（含部署子路径），点「保存地址」后登录。以后可单击或右键头像打开「设置」。从 Windows Electron 版升级会沿用站点地址、语言、上传队列和报告进度。首次使用 WebView2 时，需要在新窗口登录一次，已确认的上传由原账号继续。双击头像即可打开聊天。
+从 EnGenie 主页下载对应系统的安装包。Windows 双击 EXE，选择目录后即可从开始菜单打开 EnGenie，安装使用当前用户权限。macOS 解压 ZIP 后打开 EnGenie.app。首次打开会显示「设置」，可先选择界面语言，再填入团队提供的 EnGenie 网站地址（含部署子路径），点「保存地址」后登录。以后可单击或右键头像打开「设置」。Windows 1.8 系列恢复使用 Electron，安装包已包含 Chromium。升级前请退出旧版，安装时沿用原目录。站点地址、语言、上传队列和报告进度会保留。升级后第一次打开站点需要重新登录，只有原账号能继续自己的上传。双击头像即可打开聊天。
 
 - 单击或右键悬浮精灵可打开主页、聊天、上传面板、投递收件箱或设置。主页复用当前站点和登录身份，双击精灵仍可直接聊天。
 - 上传选库时，左侧按类型排列，右侧展开该类型下有上传权限的知识库。方向键可以切换类型，选中具体知识库后即可确认上传。
@@ -27,9 +27,9 @@ npm start
 npm test
 ```
 
-Windows 版使用系统的 Microsoft Edge WebView2 Evergreen Runtime 和 .NET Framework 4.8 或更高版本。内网电脑可由 IT 预装对应架构的 Evergreen Standalone Installer。安装程序会先检查运行环境，缺少依赖时会保留原来的安装。[微软 WebView2 内网离线分发说明](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#offline-deployment)
+Windows x64 和 Apple 芯片 Mac 使用同一个 Electron 客户端。Windows 安装程序自带 Chromium，安装时无需下载浏览器，也无需预装 Edge、WebView2 或 .NET。使用聊天、上传和报告时需要能连接团队的 EnGenie 站点。
 
-构建 Windows 版需要 .NET SDK、NSIS 3 和 bsdtar（Windows 自带 tar.exe）。在 macOS 可用 Homebrew 安装 dotnet 和 makensis，工具也可通过 `DOTNET` 和 `MAKENSIS` 指定。首次构建从 NuGet 恢复锁定的 WebView2 SDK 和 .NET Framework 引用程序集，后续构建可复用 NuGet 缓存。Windows 运行 `npm start` 会启动 WebView2 版。
+构建 Windows 安装程序需要 NSIS 3 和 bsdtar（Windows 自带 tar.exe）。在 macOS 上可通过 Homebrew 安装 `makensis`，在 Windows 上安装 NSIS。如不在 PATH，可设置 `MAKENSIS` 指向可执行文件。
 
 在 macOS 上可构建以下发行包：
 
@@ -37,15 +37,15 @@ Windows 版使用系统的 Microsoft Edge WebView2 Evergreen Runtime 和 .NET Fr
 npm run build -- darwin-arm64 win32-x64
 ```
 
-在 Windows 上运行 `npm run build -- win32-x64`。默认产物位于 `desktop/release/<版本>/`。macOS 构建可用 ELECTRON_ZIP_DIR 指向已下载的官方 Electron ZIP。Mac 开发包使用本地 ad-hoc 签名，Windows 开发包未作发布者签名。
+在 Windows 上运行 `npm run build -- win32-x64`。默认产物位于 `desktop/release/<版本>/`。两个平台均可用 `ELECTRON_ZIP_DIR` 指向已下载的对应平台和架构的官方 Electron ZIP。Mac 开发包使用本地 ad-hoc 签名，Windows 开发包未作发布者签名。
 
 ### 通过内网站点发布更新
 
-将 Windows 的 `EnGenie-<平台>.exe` 和同名 `.zip`、macOS 的 `.zip` 复制到站点的 `<发布根目录>/<版本>/`，最后复制各平台包含大小和 SHA-256 的同名 `.json`。例如 Windows x64 的三个文件可放在 `/data/desktop-releases/1.7.1/`。主页和客户端会自动读取每个平台最新的完整版本。
+将 Windows 的 `EnGenie-<平台>.exe` 和同名 `.zip`、macOS 的 `.zip` 复制到站点的 `<发布根目录>/<版本>/`，最后复制各平台包含大小和 SHA-256 的同名 `.json`。例如 Windows x64 的三个文件可放在 `/data/desktop-releases/1.8.1/`。主页和客户端会自动读取每个平台最新的完整版本。
 
 服务端发布根目录由 `ENGENIE_DESKTOP_RELEASE_DIR` 指定。设置了 `FOS_DATA_DIR` 的部署默认读取其下的 `desktop-releases/`，本地开发默认读取仓库的 `desktop/release/`。公司签名构建也使用这个发布流程。
 
-构建当前平台的发行包后，运行 `npm run test:native` 可以验证双击聊天、分两次拖放、账号登录、选库入库、重启恢复。该测试使用项目的 Python 虚拟环境和 Playwright，在临时数据库中创建测试账号与文件。
+构建当前平台的发行包后，运行 `npm run test:native` 可以验证双击聊天、分两次拖放、账号登录、选库入库、重启恢复。该测试使用项目的 Python 虚拟环境和 Playwright，在临时数据库中创建测试账号与文件。装有 7-Zip 的构建机还可运行 `python tests/verify_windows_package.py`，解开 Windows 安装程序，核对 x64 主程序、内置 Chromium、更新 ZIP 和发布文件哈希。
 
 ### 公司签名发行
 

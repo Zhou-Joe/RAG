@@ -249,15 +249,16 @@ async function run(cfg) {
     await dock.evaluate(() => window.companion.command('panel','settings'));
     await dock.locator('#checkUpdate').click();
     await dock.waitForFunction(() => document.querySelector('#updateStatus').textContent.includes('9.9.9'));
-    const savedPackage = path.join(cfg.root,'checked-update.zip');
+    const updateExt = win ? 'exe' : 'zip';
+    const savedPackage = path.join(cfg.root,'checked-update.'+updateExt);
     await app.evaluate(({dialog},target) => {
       const original = dialog.showSaveDialog;
       dialog.showSaveDialog = async () => { dialog.showSaveDialog = original; return {canceled:false,filePath:target}; };
     },savedPackage);
     await dock.locator('#updateAction').click();
     await dock.waitForFunction(() => document.querySelector('#updateStatus').textContent.includes('Download complete'));
-    assert.deepEqual(fs.readFileSync(savedPackage),fs.readFileSync(path.join(cfg.root,'data','desktop-releases','9.9.9','EnGenie-'+process.platform+'-'+process.arch+'.zip')));
-    console.log('Home reused the signed-in site window and the update checker downloaded the matching verified ZIP');
+    assert.deepEqual(fs.readFileSync(savedPackage),fs.readFileSync(path.join(cfg.root,'data','desktop-releases','9.9.9','EnGenie-'+process.platform+'-'+process.arch+'.'+updateExt)));
+    console.log('Home reused the signed-in site window and the update checker downloaded the verified '+updateExt.toUpperCase());
     await chat.locator('#input').fill('The short name for the west platform is Cedar Two.');
     await chat.locator('#sendBtn').click();
     await chat.locator('.msg.ai .answer').filter({hasText:'Saved to your personal memory'}).waitFor();
@@ -515,8 +516,7 @@ async function main() {
       try { if ((await fetch(config.base+'health/')).ok) break; } catch {}
       await new Promise(resolve=>setTimeout(resolve,200));
     }
-    if (win) await require('./windows-smoke.cjs')({...config,root},driver,dropFile);
-    else await run({...config,root});
+    await run({...config,root});
   } finally {
     if (server.exitCode === null) server.kill();
     await closed;

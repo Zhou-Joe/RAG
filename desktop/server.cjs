@@ -22,8 +22,11 @@ function decode(status, body) {
   return data;
 }
 
-function verifySource(file, info) {
-  if (!info.isFile() || info.size !== file.size || info.mtimeMs !== file.mtime)
+function verifySource(file, info, platform = process.platform) {
+  // The .NET host stored Windows FILETIME in double milliseconds. Reuse its one-microsecond tolerance.
+  const sameTime = info.mtimeMs === file.mtime || (platform === 'win32' && Number.isFinite(file.mtime)
+    && Math.abs(info.mtimeMs - file.mtime) <= 0.001);
+  if (!info.isFile() || info.size !== file.size || !sameTime)
     throw new ServiceError(422, '文件在确认后已修改，请重新拖入。');
 }
 
@@ -134,4 +137,4 @@ class Server {
     return result;
   }
 }
-module.exports = {Server, ServiceError, serverAddress};
+module.exports = {Server, ServiceError, serverAddress, verifySource};

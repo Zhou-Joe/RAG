@@ -1,5 +1,5 @@
 'use strict';
-const {app, BrowserWindow, Menu, Notification, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell} = require('electron');
+const {app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell} = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
@@ -7,7 +7,8 @@ const {Server, serverAddress} = require('./server.cjs');
 const {Queue, activeStates} = require('./queue.cjs');
 const {panelSize} = require('./companion-core.js');
 const {ReportMonitor, registerWindowsNotifications} = require('./report-monitor.cjs');
-const {checkRelease,downloadRelease} = require('./updates.cjs');
+const {checkRelease,downloadRelease,updatePackage} = require('./updates.cjs');
+const {windowsProfileDirectory,cookiePartition} = require('./profile.cjs');
 const i18n = require('./i18n.js');
 const catalogDir = app.isPackaged ? path.join(__dirname,'i18n') : path.join(__dirname,'../static/i18n');
 const siteMessages = {...require(path.join(catalogDir,'kb.json')).messages,...require(path.join(catalogDir,'system.json')).messages};
@@ -15,6 +16,7 @@ const t = source => i18n.text(saved.language,source);
 const translatedDetail = (source,failed) => i18n.detail(saved.language,source,siteMessages,failed);
 
 if (process.env.ENGENIE_PROFILE) app.setPath('userData', path.resolve(process.env.ENGENIE_PROFILE));
+else if (process.platform === 'win32') app.setPath('userData',windowsProfileDirectory(app.getPath('appData')));
 const multiple = !app.requestSingleInstanceLock();
 if (multiple) app.quit();
 let dock, chat, service, queue, stateFile, account, saved, anchor, drag, issue = '', pane = 'idle', choice = [];
@@ -24,7 +26,7 @@ const signedOut = () => !!saved?.signedOutSites?.[service?.base];
 let left = false, below = false, minimizedBatch = false;
 const extras = new Set();
 const trackedBatches = new Set();
-let reportMonitor, reportTimer, inboxWindow, toast, cookieChanged;
+let reportMonitor, reportTimer, inboxWindow, toast, cookieChanged, tray;
 let homeWindow, updateStage = 'idle', release, updateAbort, downloadedPath, updatePercent = 0;
 let pickerHeight = 330;
 function save() {
@@ -38,7 +40,7 @@ function visibleJobs() {
 function state() {
   return {pane, signingOut, signedOut:signedOut(), language:saved.language, issue:translatedDetail(issue), left, below, base:service?.base || '', user:account?.username, needsSignIn:account === null, libraries:account?.libraries || [], choice, trackedBatches:[...trackedBatches],
     unseenReports:reportMonitor?.unseen || 0,
-    version:app.getVersion(), update:{stage:updateStage,latest:release?.version,target:release?.target,percent:updatePercent},
+    version:app.getVersion(), update:{stage:updateStage,latest:release?.version,target:release?.target,format:release && updatePackage(release).extension,percent:updatePercent},
     jobs:visibleJobs().map(({id,name,size,state,percent,detail,library,batch,members}) => ({id,name,size,state,percent,detail:translatedDetail(detail,state === 'failed'),library,batch,sources:members?.map(file => file.name)}))};
 }
 function layout() {
@@ -103,6 +105,7 @@ function setLanguage(value) {
   writeLanguageCookie(service);
   syncWindowLanguage(chat);
   for (const win of extras) syncWindowLanguage(win);
+  if (tray) tray.setContextMenu(actionMenu());
   notify();
 }
 function connect(base) {
@@ -111,7 +114,7 @@ function connect(base) {
   if (cookieChanged) service.session.cookies.removeListener('changed',cookieChanged);
   reportMonitor?.stop();
   const identity = createHash('sha256').update(base).digest('hex').slice(0,32);
-  const remote = session.fromPartition('persist:engenie-' + identity);
+  const remote = session.fromPartition(cookiePartition(process.platform,identity));
   remote.setPermissionRequestHandler((_web, _permission, answer) => answer(false));
   // An unverified session is undefined. A confirmed signed-out session is null.
   service = new Server(base,remote); account = signedOut() ? null : undefined; lastAuth = 0; issue = '';
@@ -305,9 +308,10 @@ async function saveUpdate() {
   updateStage = 'choosing'; notify();
   let controller;
   try {
+    const {extension} = updatePackage(selected);
     const result = await dialog.showSaveDialog(dock,{title:t('下载更新'),
-      defaultPath:path.join(app.getPath('downloads'),'EnGenie-'+selected.version+'-'+selected.target+'.zip'),
-      filters:[{name:'ZIP',extensions:['zip']}]});
+      defaultPath:path.join(app.getPath('downloads'),'EnGenie-'+selected.version+'-'+selected.target+'.'+extension),
+      filters:[{name:extension.toUpperCase(),extensions:[extension]}]});
     if (target !== service) return;
     if (result.canceled || !result.filePath) { updateStage = 'available'; return; }
     controller = new AbortController(); updateAbort = controller;
@@ -328,7 +332,7 @@ async function openUploads(options) {
   try { await identify(options); }
   catch (err) { if (target === service && pane === 'uploads') report(err); }
 }
-function menu() {
+function actionMenu() {
   // The two rows use the same website glyphs in light- and dark-menu colors.
   const atlas = nativeImage.createFromPath(path.join(__dirname,'assets','menu-icons.png'));
   const row = process.platform !== 'darwin' && nativeTheme.shouldUseDarkColors ? 32 : 0;
@@ -337,11 +341,11 @@ function menu() {
     if (process.platform === 'darwin') icon.setTemplateImage(true);
     return {label:t(label),icon,click};
   }
-  Menu.buildFromTemplate([
+  return Menu.buildFromTemplate([
     item('打开主页',0,openHome),item('打开聊天',1,openChat),item('上传文件',2,() => openUploads()),
     item('投递收件箱',3,() => openInbox()),item('设置',4,() => show('settings')),item('检查更新',5,checkUpdates),
     {type:'separator'},item('退出 EnGenie',6,() => app.quit())
-  ]).popup({window:dock});
+  ]);
 }
 async function stage(paths) {
   const skipped = await queue.stage(paths);
@@ -388,7 +392,7 @@ async function action(name, data) {
     case 'language': setLanguage(data); break;
     case 'chat': openChat(); break;
     case 'reports': openInbox(); break;
-    case 'menu': menu(); break;
+    case 'menu': actionMenu().popup({window:dock}); break;
     case 'panel':
       if (data === 'minimize') {
         minimizedBatch = visibleJobs().some(j => trackedBatches.has(j.batch) && activeStates.has(j.state));
@@ -502,6 +506,13 @@ async function start() {
   layout();
   dock.once('ready-to-show',() => dock.showInactive());
   dock.loadFile(path.join(__dirname,'dock.html'));
+  if (process.platform === 'win32') {
+    tray = new Tray(path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname,'assets'),'companion.ico'));
+    tray.setToolTip('EnGenie');
+    tray.setContextMenu(actionMenu());
+    tray.on('double-click',() => { dock.show(); dock.focus(); show('actions'); });
+    nativeTheme.on('updated',() => tray?.setContextMenu(actionMenu()));
+  }
   screen.on('display-metrics-changed',layout);
   screen.on('display-removed',layout);
   for (const j of queue.jobs) if (j.base === service?.base && activeStates.has(j.state)) trackedBatches.add(j.batch);
@@ -509,7 +520,7 @@ async function start() {
   schedule();
 }
 if (!multiple) {
-  app.on('before-quit',() => { shuttingDown = true; updateAbort?.abort(); clearTimeout(reportTimer); });
+  app.on('before-quit',() => { shuttingDown = true; updateAbort?.abort(); clearTimeout(reportTimer); tray?.destroy(); tray = null; });
   app.whenReady().then(start);
   app.on('second-instance',() => { if (dock) { dock.show(); dock.focus(); } });
   app.on('activate',() => dock?.show());

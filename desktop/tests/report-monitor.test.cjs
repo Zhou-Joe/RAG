@@ -58,7 +58,13 @@ test('Windows portable shortcut follows the executable and keeps its notificatio
   assert.equal(latest.appUserModelId,identity.appUserModelId);
   assert.equal(latest.toastActivatorClsid,identity.toastActivatorClsid);
   assert.equal(latest.target,'D:\\Apps\\EnGenie.exe');
+  fs.writeFileSync(shortcut,JSON.stringify({target:latest.target})); // Plain NSIS shortcut.
+  registerWindowsNotifications(app,shell,latest.target);
+  assert.equal(writes.length,3);
+  assert.equal(writes[2][1].appUserModelId,identity.appUserModelId);
+  fs.writeFileSync(shortcut,JSON.stringify({target:'C:\\Other\\Program.exe'}));
+  registerWindowsNotifications(app,shell,latest.target);
   fs.writeFileSync(shortcut,JSON.stringify({target:'custom',appUserModelId:'another.app'}));
   registerWindowsNotifications(app,shell,'D:\\Apps\\EnGenie.exe');
-  assert.equal(writes.length,2);
+  assert.equal(writes.length,3);
 });

@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-import {buildWindowsHost, windowsInstaller, wrapInstaller} from './build-windows.mjs';
+import {windowsInstaller, wrapInstaller} from './build-windows.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const signed = process.argv.includes('--signed');
@@ -35,26 +35,27 @@ const out = path.resolve(process.env.ENGENIE_RELEASE_DIR || path.join(root, sign
 await mkdir(out,{recursive:true});
 const publishing = await mkdtemp(path.join(out,'.publishing-'));
 try {
-  if (targets.some(target => target.startsWith('darwin'))) {
-    for (const f of ['companion-core.js','main.cjs','preload.cjs','site-language.cjs','i18n.js','queue.cjs','server.cjs','report-monitor.cjs','updates.cjs','dock.html','dock.js','dock.css'])
-      await copyFile(path.join(root,f), path.join(stage,f));
-    await mkdir(path.join(stage,'i18n'));
-    for (const file of ['kb.json','system.json'])
-      await copyFile(path.join(root,'../static/i18n',file),path.join(stage,'i18n',file));
-    await mkdir(path.join(stage,'assets'));
-    await copyFile(path.join(root,'assets','menu-icons.png'),path.join(stage,'assets','menu-icons.png'));
-    await cp(path.join(root,'assets/motions'),path.join(stage,'assets/motions'),{recursive:true});
-    await writeFile(path.join(stage,'package.json'),JSON.stringify({name:meta.name,productName:meta.productName,version:meta.version,main:meta.main}));
-  }
-  let installer;
+  for (const file of ['companion-core.js','main.cjs','preload.cjs','profile.cjs','site-language.cjs','i18n.js','queue.cjs','server.cjs','report-monitor.cjs','updates.cjs','dock.html','dock.js','dock.css'])
+    await copyFile(path.join(root,file),path.join(stage,file));
+  await mkdir(path.join(stage,'i18n'));
+  for (const file of ['kb.json','system.json'])
+    await copyFile(path.join(root,'../static/i18n',file),path.join(stage,'i18n',file));
+  await mkdir(path.join(stage,'assets'));
+  await copyFile(path.join(root,'assets/menu-icons.png'),path.join(stage,'assets/menu-icons.png'));
+  await cp(path.join(root,'assets/motions'),path.join(stage,'assets/motions'),{recursive:true});
+  await writeFile(path.join(stage,'package.json'),JSON.stringify({name:meta.name,productName:meta.productName,version:meta.version,main:meta.main}));
+
   for (const target of targets) {
     const [platform,arch] = target.split('-');
     const basename = 'EnGenie-' + target;
     const archive = path.join(publishing,basename + '.zip');
+    const [folder] = await packager({dir:stage,out,platform,arch,name:'EnGenie',appBundleId:'com.engenie.companion',
+      win32metadata:{CompanyName:'EnGenie',ProductName:'EnGenie'},
+      extraResource:platform === 'win32' ? path.join(root,'assets/companion.ico') : undefined,
+      appVersion:meta.version,electronVersion:meta.devDependencies.electron,electronZipDir:process.env.ELECTRON_ZIP_DIR,
+      icon:path.join(root,'assets/companion'),asar:true,overwrite:true,prune:false});
+    let installer;
     if (platform === 'darwin') {
-      const [folder] = await packager({dir:stage,out,platform,arch,name:'EnGenie',appBundleId:'com.engenie.companion',
-        appVersion:meta.version,electronVersion:meta.devDependencies.electron,electronZipDir:process.env.ELECTRON_ZIP_DIR,
-        icon:path.join(root,'assets/companion'),asar:true,overwrite:true,prune:false});
       const bundle = path.join(folder,'EnGenie.app');
       for (const notice of ['LICENSE','LICENSES.chromium.html'])
         await copyFile(path.join(folder,notice),path.join(bundle,'Contents','Resources',notice));
@@ -70,11 +71,7 @@ try {
       execFileSync('codesign',['--verify','--deep','--strict',bundle]);
       execFileSync('ditto',['-c','-k','--keepParent',bundle,archive]);
     } else {
-      if (!installer) {
-        const folder = path.join(publishing,'windows-host');
-        await buildWindowsHost(folder,meta.version);
-        installer = await windowsInstaller(folder,publishing,meta.version,signed);
-      }
+      installer = await windowsInstaller(folder,publishing,meta.version,signed);
       wrapInstaller(installer,archive);
     }
     const manifest = {version:meta.version,target,...await fingerprint(archive)};
