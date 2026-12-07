@@ -119,7 +119,7 @@ class TrackerLayoutBrowserTests(StaticLiveServerTestCase):
                 expect(root.locator("tbody th").first).to_have_text("景点000")
                 root.locator("[data-span]").select_option("7")
                 expect(root.locator("thead tr").first.locator("th")).to_have_count(8)
-                scroll = root.locator(".tl-scroll")
+                scroll = root.locator("[data-matrix] .tl-scroll")
                 x = root.locator("tbody th").first.bounding_box()["x"]
                 self.assertGreater(scroll.evaluate("(n) => (n.scrollLeft=240) && n.scrollLeft"), 0)
                 self.assertAlmostEqual(root.locator("tbody th").first.bounding_box()["x"], x, delta=2)

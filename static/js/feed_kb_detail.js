@@ -93,10 +93,22 @@
     return q;
   }
 
-  async function request(kind, offset) {
-    const response = await fetch(`${endpoint}?${params(kind, offset)}`, {headers: {'Accept': 'application/json'}});
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.message || `HTTP ${response.status}`);
+  async function readRows(query, token) {
+    const url = `${endpoint}?${query}`;
+    const get = () => fetch(url, {headers: {'Accept': 'application/json'}, cache: 'no-store'});
+    // Retry a transient read once. Never retry permissions, redirects or writes.
+    let response = await get();
+    if (!response.redirected && [500, 502, 503, 504].includes(response.status)) {
+      await new Promise(resolve => setTimeout(resolve, 350));
+      if (token !== state.rowToken) return;
+      response = await get();
+    }
+    if (response.redirected || response.status === 401) throw new Error(uiText('登录已过期，请刷新页面重新登录'));
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.ok) {
+      const message = response.status === 403 ? '你没有权限查看这些记录。' : '暂时无法读取记录，请稍后重试。';
+      throw new Error(data?.message || uiText(message));
+    }
     return data;
   }
 
@@ -366,11 +378,16 @@
     $('feedKbError').hidden = true;
     $('feedKbMore').disabled = true;
     try {
-      const data = await request('rows', append ? state.rowOffset : 0);
+      const query = params('rows', append ? state.rowOffset : 0);
+      const data = await readRows(query, token);
       if (token !== state.rowToken) return;
       if (typeof data.active_fields_all === 'boolean') panel.dataset.sourceField = String(data.active_fields_all);
       if (Array.isArray(data.fields)) syncFields(data.fields);
       showRun(data); renderRows(data, append);
+      const filters = Object.fromEntries(['scope','feed','q','field','value','from','to'].map(k => [k, query.get(k)]));
+      if (filters.scope === 'latest') filters.batch = data.latest_success?.id;
+      if (query.has('status')) filters.recordStatus = query.get('status');
+      document.dispatchEvent(new CustomEvent('tracker:scope', {detail:{kind:'rows', filters}}));
     } catch (error) {
       if (token === state.rowToken) { $('feedKbError').textContent = error.message; $('feedKbError').hidden = false; }
     } finally { if (token === state.rowToken) $('feedKbMore').disabled = false; }
@@ -418,6 +435,7 @@
       if (deleted) void loadRows(); else updateSelection();
     });
   }
+  $('feedKbScope').addEventListener('change', () => void loadRows());
   $('feedKbColumns').addEventListener('change', () => void loadRows());
   $('feedKbFeed').addEventListener('change', () => void loadRows());
   document.addEventListener('fos:activefieldschange', () => {

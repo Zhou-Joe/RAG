@@ -60,7 +60,7 @@
    const body=document.createElement('div');body.className='kb-library-body';
    while(section.firstChild)body.appendChild(section.firstChild);
    panel.appendChild(body);section.appendChild(panel);
-   panel.addEventListener('toggle',()=>{const saved=readFolds();saved[section.id]=panel.open;try{global.localStorage.setItem(foldsKey,JSON.stringify(saved));}catch(e){}});
+   panel.addEventListener('toggle',()=>{if(panel.hasAttribute('data-before-filter'))return;const saved=readFolds();saved[section.id]=panel.open;try{global.localStorage.setItem(foldsKey,JSON.stringify(saved));}catch(e){}});
   }
  }
  function init(){for(const root of document.querySelectorAll('[data-kb-access]')){const form=root.closest('form'),field=root.querySelector('[data-access-level]');if(!form||!field)continue;field.addEventListener('change',()=>sync(form));sync(form);}initDelete();initSections();}

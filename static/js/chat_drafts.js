@@ -3,8 +3,12 @@
   'use strict';
   function create(user, input, attachments) {
     const prefix = 'engenie-draft:' + encodeURIComponent(root.APP_BASE || '/') + ':' + user + ':';
-    const filesBySlot = new Map();
-    const textBySlot = new Map();
+    let shared;
+    try {
+      if (root.parent !== root && root.parent.FosEmbeddedDrafts?.user === user) shared = root.parent.FosEmbeddedDrafts;
+    } catch (_) { /* Cross-origin embeds keep drafts inside the frame. */ }
+    const filesBySlot = shared?.files || new Map();
+    const textBySlot = shared?.text || new Map();
     let slot = '';
     function saveText() {
       if (!slot) return;
@@ -22,6 +26,19 @@
       try { sessionStorage.removeItem(prefix + key); } catch (_) {}
       if (slot === key) slot = '';
     }
+    function saveCurrent() {
+      if (!slot) return;
+      saveText();
+      const files = attachments.items().map(entry => entry.file);
+      if (files.length) filesBySlot.set(slot, files);
+      else filesBySlot.delete(slot);
+    }
+    document.addEventListener('engenie:save-draft', saveCurrent);
+    function has(key) {
+      if (filesBySlot.has(key) || textBySlot.has(key)) return true;
+      try { return !!sessionStorage.getItem(prefix + key); }
+      catch (_) { return false; }
+    }
     function select(key, carry = false) {
       if (key === slot) return;
       if (carry) {
@@ -30,12 +47,7 @@
         saveText();
         return;
       }
-      if (slot) {
-        saveText();
-        const files = attachments.items().map(entry => entry.file);
-        if (files.length) filesBySlot.set(slot, files);
-        else filesBySlot.delete(slot);
-      }
+      saveCurrent();
       slot = key;
       attachments.clear();
       attachments.add(filesBySlot.get(key) || []);
@@ -67,7 +79,7 @@
       attachments.clear();
       input.value = '';
     }
-    return {select, remove, clear};
+    return {select, has, remove, clear};
   }
   root.FosChatDrafts = {create};
 })(globalThis);

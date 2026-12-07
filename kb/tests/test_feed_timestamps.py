@@ -102,7 +102,7 @@ class FeedTimestampTests(TestCase):
             'period':'day', 'op':'count', 'from':'2022-03-01', 'to':'2022-03-01'}).json()
         self.assertEqual(trend['points'][0]['value'], 1, trend)
         self.assertEqual(analyze(first, '读数', start='2022-03-01', end='2022-03-02')['summary']['sample_count'], 1)
-        page = self.client.get(reverse('kb:tracker', args=[self.kb.slug]))
+        page = self.client.get(reverse('kb:tracker', args=[self.kb.slug]), {'manage':1})
         self.assertContains(page, '2022/03/01 02:15')
         book = load_workbook(io.BytesIO(self.client.get(reverse('kb:tracker', args=[self.kb.slug]), {'xlsx': 1}).content))
         exported = list(book.active.values)

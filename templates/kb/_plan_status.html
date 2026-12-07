@@ -1,0 +1,1 @@
+<span class="plan-state" data-enabled="{{ plan.enabled|yesno:'true,false' }}">{% if plan.enabled %}已启用{% elif not plan.spec %}草稿{% elif plan.schedule_mode == 'manual' %}仅按需发送{% else %}已暂停{% endif %}</span>

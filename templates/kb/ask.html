@@ -77,6 +77,7 @@
 
       <div class="chat-jump-wrap"><button class="btn outline sm" type="button" id="chatJumpLatest" aria-controls="messages" hidden>回到最新</button></div>
       {{ initial_scope|json_script:"initialChatScope" }}
+      <div class="chat-source chat-global" id="chatGlobal"><span>查询范围</span><strong>全部可见知识库</strong></div>
       <div class="chat-source" id="chatSource" hidden>
         <span>查询范围</span><strong id="chatSourceName" translate="no"></strong>
         <button id="clearChatSource" type="button" title="在新对话中搜索全部知识库">搜索全部知识库</button>
@@ -108,7 +109,7 @@
 <script src="{% static 'js/chat_table_cards.js' %}?v=2-expanded-tables"></script>
 <script src="{% static 'js/chat_citations.js' %}?v=20261129-page-sources"></script>
 <script src="{% static 'js/chat_attachments.js' %}?v=2"></script>
-<script src="{% static 'js/chat_drafts.js' %}"></script>
+<script src="{% static 'js/chat_drafts.js' %}?v=20261207-2"></script>
 <script src="{% static 'js/chat_stream.js' %}?v=20261202-ack"></script>
 <script src="{% static 'js/tool_disclosure.js' %}?v=20261129-memory-search"></script>
 <script src="{% static 'js/assistant_activity.js' %}?v=20261202-search-timing"></script>
@@ -696,6 +697,7 @@ except ImportError:
     else digestUrl.searchParams.delete('kb');
     digestLink.href = digestUrl;
     document.getElementById('chatSource').hidden = !scope;
+    document.getElementById('chatGlobal').hidden = !!scope;
     document.getElementById('chatSourceName').textContent = scope
       ? (scope.row ? scope.kb_name + ' › ' + scope.name : scope.name) : '';
   }
@@ -826,7 +828,8 @@ except ImportError:
   document.getElementById('newChatBtn').addEventListener('click', newConversation);
   document.getElementById('clearChatSource').addEventListener('click', () => {
     if (clearingChatHistory) return;
-    newConversation({keepDraft: true});
+    // Carry the current draft only when the destination has no draft of its own.
+    newConversation({keepDraft: !drafts.has('new//')});
     const url = new URL(location.href);
     for (const key of ['scope_kb', 'scope_row', 'conv']) url.searchParams.delete(key);
     history.replaceState(null, '', url);

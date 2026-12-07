@@ -611,6 +611,7 @@ class FolderDocumentBrowserTests(StaticLiveServerTestCase):
                 dialog.get_by_role("button", name="保存").click()
                 expect(row.locator("[data-doc-desc]")).to_have_text("本文件说明租约到期时间。")
                 page.goto(child_url)
+                row.locator(".doc-more summary").click()
                 row.get_by_role("button", name="删除").click()
                 confirmation = page.locator("dialog[open]")
                 expect(confirmation).to_contain_text("云端原文件会保留")

@@ -169,6 +169,21 @@ class DesignedSheetTests(TestCase):
         self.assertEqual(self.post("remove", sheet=newer["id"], revision=1).status_code, 200)
         self.assertEqual(query.lookup(kb_slug=slug)["applied_query"]["sheet_id"], current["id"])
 
+    def test_analysis_respects_explicit_archives_and_does_not_fall_back(self):
+        original = self.populate()["id"]
+        self.tracker.fields = [{"label":"原始名称"}]
+        self.tracker.save(update_fields=["fields"])
+        for doc in self.docs:
+            self.tracker.rows.create(document=doc, status="done", values={"原始名称":doc.original_name})
+        url = reverse("kb:kb_analysis_data", args=[self.kb.slug])
+        params = {"kind":"summary", "op":"count"}
+        self.assertEqual(self.client.get(url, params).json()["sheet_id"], original)
+        self.assertEqual(self.client.get(url, {**params, "source":"raw:" + self.kb.slug}).json()["total_matched"], 2)
+        self.apply()
+        self.assertEqual(self.client.get(url, {**params, "source":f"sheet:{original}"}).json()["sheet_id"], original)
+        for source in ("sheet:999999", "raw:wrong-library"):
+            self.assertEqual(self.client.get(url, {**params, "source":source}).status_code, 404)
+
     def test_analysis_page_uses_current_design_for_filtering_export_and_pagination(self):
         from io import BytesIO
         from openpyxl import load_workbook
@@ -347,6 +362,21 @@ class DesignedSheetTests(TestCase):
         self.assertEqual(self.post("remove",sheet=sheet.pk,revision=1).status_code,200)
         self.assertTrue(Document.objects.filter(pk=third.pk).exists())
         self.assertFalse(TrackerSheetSource.objects.exists())
+
+    def test_read_only_views_do_not_change_design_or_trigger_extraction(self):
+        key = self.populate()["id"]
+        sheet = TrackerSheet.objects.get(pk=key)
+        params = {"sheet":key, "action":"data", "project":"group", "axis":"景点", "metric":"游客", "reduce":"sum"}
+        with patch("kb.tracker_sheets.invoke") as infer:
+            summary = self.client.get(self.url, params).json()["grid"]
+            self.assertEqual(summary["total"], 2)
+            self.assertEqual(next(r["cells"][1] for r in summary["rows"] if r["cells"][0]=="火车"), 40)
+            pivot = self.client.get(self.url, {**params,"project":"pivot","across":"日期"}).json()["grid"]
+            self.assertEqual(len(pivot["headers"]), 3)
+            for bad in ({"axis":"未授权"}, {"reduce":"bad"}, {"project":"pivot","across":"景点"}):
+                self.assertEqual(self.client.get(self.url, {**params, **bad}).status_code, 400)
+            infer.assert_not_called()
+        self.assertEqual(TrackerSheet.objects.get(pk=key).revision, sheet.revision)
 
     def test_large_cross_tab_and_numeric_range_use_all_rows(self):
         spec=park_spec("records")

@@ -191,7 +191,9 @@ class TrackerAnalysisTests(TestCase):
 
     def test_auto_feed_tracker_keeps_records_without_duplicate_analysis_panel(self):
         row = self.row()
-        response = self.client.get(reverse('kb:tracker', args=[self.kb.slug]))
+        viewer = reverse('kb:tracker', args=[self.kb.slug])
+        self.assertRedirects(self.client.get(viewer), reverse('kb:manage_detail', args=[self.kb.slug]))
+        response = self.client.get(viewer, {'manage':1})
         self.assertNotContains(response, 'id="trackerAnalysis"')
         self.assertNotContains(response, 'id="trkRawRecords"')
         self.assertNotContains(response, '<button type="button" class="trk-analyze"')

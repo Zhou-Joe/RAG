@@ -141,6 +141,7 @@ def index(request):
     feed=get_object_or_404(KnowledgeFeed,kb__in=libraries,pk=request.GET['feed']) if request.GET.get('feed') else None
     return render(request,'kb/connector.html',{'libraries':libraries,'departments':access.all_departments(),
         'is_global_admin':access.is_global_admin(request.user),
+        'can_cross_analyze':bool(feed and access.accessible_kbs(request.user).order_by().values('pk')[1:2].exists()),
         'editing_feed':feed,'can_choose_digest':bool(feed and access.can_edit_feed(request.user, feed)),'drafts':[]})
 
 

@@ -58,6 +58,7 @@ def _feed_json(feed,user):
             'next_run_at':feed.next_run_at.isoformat() if feed.next_run_at else None,
             'items':items,
             'tracker_url':reverse('kb:manage_detail' if feed.kb.category == 'business' else 'kb:tracker',args=[feed.kb.slug]),
+            'delivery_url': reverse('kb:tracker_delivery', args=[feed.kb.slug]),
             'analysis_url':reverse('kb:kb_analysis',args=[feed.kb.slug]),
             'ai_edit_url':reverse('kb:connector_builder')+'?feed='+str(feed.pk) if access.can_edit_feed(user, feed) else None,
             'timestamp_field':feed.timestamp_rule.get('field', '') if access.can_edit_feed(user, feed) else '',
@@ -69,7 +70,10 @@ def _feed_json(feed,user):
 def index(request):
     from accounts.models import PersonalTeamsWorkflow
     libraries=_managed(request.user)
-    return render(request,'kb/feeds.html',{'libraries':libraries,'selected_kb':request.GET.get('kb',''),
+    selected = request.GET.get('kb', '')
+    if selected and not libraries.filter(slug=selected).exists():
+        return render(request, 'kb/feed_unavailable.html', status=403)
+    return render(request,'kb/feeds.html',{'libraries':libraries,'selected_kb':selected,
         'teams_workflows':PersonalTeamsWorkflow.Target.choices,
         'departments':access.all_departments(),'is_global_admin':access.is_global_admin(request.user)})
 

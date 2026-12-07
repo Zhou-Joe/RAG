@@ -68,12 +68,52 @@
     options(date, fields.filter(f => f !== obj.value), value.date, '记录时间');
     fillMetrics(value.metrics);
   }
+  const projected=el('[data-projected]');
+  let viewPage=1, viewColumn=1, applied={};
+  const projection=window.TrackerViews.controls(root, () => {viewPage=viewColumn=1; loadProjection();});
+  document.addEventListener('tracker:scope', event => {
+    if (event.detail.kind!=='rows') return;
+    applied=event.detail.filters;
+    if(!projected.hidden) {viewPage=viewColumn=1; loadProjection();}
+  });
+  async function loadProjection(){
+    if (projected.hidden) return;
+    pending?.abort();
+    const controller=new AbortController(); pending=controller;
+    const url=new URL(root.dataset.source || root.dataset.url,location.href);
+    const query=url.searchParams;
+    const filters={...applied};
+    for(const [key,value] of Object.entries({...projection.params(), kind:'projection', page:viewPage, column_page:viewColumn,
+      scope:filters.scope||'history',batch:filters.batch,feed:filters.feed,from:filters.from,to:filters.to,
+      analysis_search:filters.q})) if(value) query.set(key,value);
+    if(filters.field && filters.value) query.set('analysis_filters',JSON.stringify([{field:filters.field,op:'contains',value:filters.value}]));
+    message(error); projected.setAttribute('aria-busy','true');
+    try{
+      const grid=await request(url,null,controller.signal);
+      if(controller.signal.aborted)return;
+      window.TrackerViews.drawTable(el('[data-view-table]'),grid);
+      viewPage=grid.page; viewColumn=grid.column_page;
+      el('[data-view-count]').textContent=grid.total+' '+t('个分组')+' · '+viewPage+' / '+grid.pages;
+      el('[data-view-prev]').disabled=viewPage<=1; el('[data-view-next]').disabled=viewPage>=grid.pages;
+      el('[data-view-left]').hidden=el('[data-view-right]').hidden=grid.column_pages<=1;
+      el('[data-view-left]').disabled=viewColumn<=1; el('[data-view-right]').disabled=viewColumn>=grid.column_pages;
+    }catch(err){
+      if(err.name!=='AbortError'){el('[data-view-table]').replaceChildren();message(error,err.message);}
+    }finally{if(pending===controller)projected.removeAttribute('aria-busy');}
+  }
+  for(const [name,dx,dy] of [['prev',0,-1],['next',0,1],['left',-1,0],['right',1,0]]){
+    el('[data-view-'+name+']').addEventListener('click',()=>{viewColumn+=dx;viewPage+=dy;loadProjection();});
+  }
   function display() {
     const mode = layout.mode;
     document.documentElement.dataset.trackerMode = mode;
     for (const b of modes) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
     matrix.hidden = mode !== 'matrix';
+    projected.hidden = !['group','pivot'].includes(mode);
+    projection.set(mode); message(error);
     pending?.abort();
+    el('[data-edit]').hidden=!projected.hidden;
+    if(!projected.hidden){viewPage=viewColumn=1;loadProjection();}
     if (!matrix.hidden) load();
   }
   function render(data) {
@@ -139,7 +179,12 @@
     matrix.setAttribute('aria-busy', 'true');
     try {
       const data = await request(url, null, controller.signal);
-      if (!controller.signal.aborted) render(data);
+      if (!controller.signal.aborted) {
+        render(data);
+        const filters = {feed, fromMatrix:'1', field:layout.object, value:params.get('q'),
+          from:data.days[0], to:data.days[data.days.length - 1], matrixDate:layout.date};
+        document.dispatchEvent(new CustomEvent('tracker:scope', {detail:{kind:'matrix', filters}}));
+      }
     } catch (err) {
       if (err.name !== 'AbortError') {
         result = null; el('thead').replaceChildren(); el('tbody').replaceChildren();
@@ -158,6 +203,9 @@
   }
   for (const button of modes) button.addEventListener('click', () => {
     if (!layout || layout.mode === button.dataset.mode) return;
+    if(['group','pivot'].includes(button.dataset.mode)){
+      layout={...layout,mode:button.dataset.mode}; openSettings(false); display(); return;
+    }
     draft({...layout, mode:button.dataset.mode});
     if (draftMode === 'matrix' && (!obj.value || !checked().length)) {openSettings(true); return;}
     save({...layout, mode:button.dataset.mode});
@@ -181,6 +229,7 @@
   setBusy(true);
   request(root.dataset.url).then(data => {
     fields = data.fields; layout = data.layout;
+    projection.reset(fields.map(label=>({label, type:'auto'})));
     if (new URL(location.href).searchParams.has('record')) layout = {...layout, mode:'records'};
     draft(layout); display(); setBusy(false);
   }).catch(err => {message(error,err.message);});

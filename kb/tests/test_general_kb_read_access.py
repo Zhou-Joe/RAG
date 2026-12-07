@@ -527,12 +527,14 @@ class TrendAnalysisReadAccessTests(TestCase):
 
     def test_readonly_auto_feed_tracker_page_keeps_records_without_duplicate_panel(self):
         self.client.force_login(self.rse)
-        page = self.client.get(reverse('kb:tracker', args=[self.kb.slug]))
-        self.assertEqual(page.status_code, 200)
-        self.assertFalse(page.context['show_analysis'])
+        page = self.client.get(reverse('kb:tracker', args=[self.kb.slug]), follow=True)
+        self.assertRedirects(page, reverse('kb:manage_detail', args=[self.kb.slug]))
+        self.assertContains(page, 'id="feedKbData"')
         self.assertNotContains(page, 'id="taItem"')
         self.assertNotContains(page, '<button type="button" class="trk-analyze"')
-        self.assertContains(page, '海盗演出')
+        self.assertNotContains(page, '维护记录')
+        records = self.client.get(reverse('kb:feed_kb_data', args=[self.kb.slug]), {'scope':'history'}).json()
+        self.assertEqual([row['values']['标题'] for row in records['rows']], ['海盗演出', '海盗演出'])
         self.assertFalse(page.context['can_manage'])          # 但依旧不能写
 
     def test_disabled_tracker_closed_to_readers_open_to_admins(self):

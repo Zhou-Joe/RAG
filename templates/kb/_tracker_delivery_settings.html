@@ -3,11 +3,21 @@
   <form id="trackerDeliveryForm">
     {% csrf_token %}
     <p>报告和生成的文件会投递到你的桌面 EnGenie。需要同时发送邮件或 Teams 时，可配置对应工作流。</p>
-    <a class="btn sm outline" href="{% url 'kb:desktop_reports' %}">打开投递收件箱</a>
+
     <div class="field"><label for="trackerEmailWorkflow">邮件工作流 URL</label><input id="trackerEmailWorkflow" name="email_workflow_url" type="password" autocomplete="new-password" maxlength="8000" spellcheck="false">
       <small data-workflow-state="email">{% if 'email' in tracker_state.saved_workflow_types %}已保存{% endif %}</small></div>
-    <div class="field"><label for="trackerTeamsWorkflow">Teams 工作流 URL</label><input id="trackerTeamsWorkflow" name="teams_workflow_url" type="password" autocomplete="new-password" maxlength="8000" spellcheck="false">
-      <small data-workflow-state="teams">{% if 'teams' in tracker_state.saved_workflow_types %}已保存{% endif %}</small></div>
+    <div class="field">
+      <label for="trackerTeamsSource">Teams 工作流</label>
+      <select id="trackerTeamsSource" name="teams_workflow_source">
+        <option value="task">任务专用链接</option>
+        {% for choice in teams_choices %}
+          <option value="{{ choice.target }}"{% if choice.target == tracker_state.teams_workflow_source %} selected{% elif not choice.saved %} disabled{% endif %}>{{ choice.label }}{% if not choice.saved %} · 未设置{% endif %}</option>
+        {% endfor %}
+      </select>
+      <a href="{% url 'accounts:profile' %}#teams-workflows">管理个人工作流</a>
+    </div>
+    <div class="field" id="trackerTeamsOverride"><label for="trackerTeamsWorkflow">Teams 工作流 URL</label><input id="trackerTeamsWorkflow" name="teams_workflow_url" type="password" autocomplete="new-password" maxlength="8000" spellcheck="false">
+      <small data-workflow-state="teams">{% if tracker_state.task_teams_workflow_saved %}已保存{% endif %}</small></div>
     <label for="trackerHtmlSupport"><input id="trackerHtmlSupport" name="html_attachments_supported" type="checkbox" {% if tracker_state.html_attachments_supported %}checked{% endif %}> 此邮件工作流已映射附件</label>
     <div><button class="btn outline sm" type="submit">保存投递设置</button></div>
   </form>

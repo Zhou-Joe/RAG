@@ -11,6 +11,7 @@
   </div>
   {% if not MYID_DOOR %}<div class="page-actions"><button type="button" class="btn outline pw-open">修改密码</button></div>{% endif %}
 </header>
+{% include 'accounts/_settings_nav.html' %}
 <div class="profile-grid">
   <section class="card" aria-labelledby="profileDetailsTitle">
     <h2 class="card-title" id="profileDetailsTitle">基本资料</h2>
@@ -37,8 +38,6 @@
       <div><dt>注册时间</dt><dd><time datetime="{{ user.date_joined|date:'c' }}">{{ user.date_joined|date:"Y-m-d H:i" }}</time></dd></div>
       <div><dt>上次登录</dt><dd>{% if user.last_login %}<time datetime="{{ user.last_login|date:'c' }}">{{ user.last_login|date:"Y-m-d H:i" }}</time>{% else %}未记录{% endif %}</dd></div>
     </dl>
-    <a class="btn outline" href="{% url 'accounts:services' %}">个人 AI 服务</a>
-    <a class="btn outline" href="{% url 'accounts:memory' %}">我的记忆</a>
     <a class="btn outline" href="{% url 'kb:manage_list' %}">管理我的知识库</a>
   </section>
   <section class="card profile-entra" id="entra-connection" aria-labelledby="profileEntraTitle">

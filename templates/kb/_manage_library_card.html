@@ -1,4 +1,4 @@
-<article class="kb-list-card{% if kb.is_pinned %} is-pinned{% endif %}{% if kb.auto_collected %} is-auto-collected{% endif %}" data-slug="{{ kb.slug }}">
+<article class="kb-list-card{% if kb.is_pinned %} is-pinned{% endif %}{% if kb.auto_collected %} is-auto-collected{% endif %}" {% include "kb/_catalog_attributes.html" %}>
   {% include "kb/_catalog_cover.html" with icon=kb.catalog_icon only %}
   <div class="kb-list-identity">
     <strong id="kb-name-{{ kb.pk }}" translate="no"><a class="kb-name-link" href="{% url 'kb:manage_detail' kb.slug %}">{{ kb.name }}</a></strong>

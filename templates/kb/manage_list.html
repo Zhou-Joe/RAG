@@ -2,7 +2,7 @@
 {% block title %}知识库中心 · EnGenie{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=2">
-<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=3">
+<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=20261207-2">
 {% endblock %}
 {% block content %}
 <header class="page-head">
@@ -17,6 +17,18 @@
   </div>
 </header>
 
+<div class="catalog-tools">
+  <div class="catalog-filter" id="catalogFilter" role="search" aria-label="筛选知识库">
+    <input type="search" placeholder="搜索知识库" aria-label="搜索知识库" maxlength="100">
+    <select aria-label="资料类型" data-by="type"><option value="">全部类型</option>
+      <option value="documents">文档</option><option value="records">记录追踪</option>
+      <option value="spreadsheets">电子表格</option><option value="gallery">照片图库</option></select>
+    <select aria-label="数据来源" data-by="origin"><option value="">全部来源</option>
+      <option value="upload">手动上传</option><option value="onedrive">OneDrive</option><option value="sharepoint">SharePoint</option>
+      <option value="feed">自动采集</option><option value="digest">跨库分析</option></select>
+    <select aria-label="我的权限" data-by="permission"><option value="">全部权限</option><option value="upload"{% if request.GET.upload == '1' %} selected{% endif %}>可上传</option><option value="manage">可管理</option><option value="contribute">贡献者</option><option value="read">只读</option></select>
+    <button type="button" class="btn ghost sm" hidden>清除筛选</button>
+  </div>
 <div class="fos-segmented kb-catalog-views" id="kbCatalogViews" role="radiogroup" aria-label="知识库视图" data-user="{{ request.user.pk }}">
   <label title="列表视图">
     <input class="sr-only" type="radio" name="kbCatalogView" value="list" autocomplete="off" checked>
@@ -27,6 +39,8 @@
     <span><svg class="ic" aria-hidden="true" focusable="false"><use href="#kb-i-grid"/></svg>网格</span>
   </label>
 </div>
+</div>
+<div class="empty" id="catalogNoMatch" role="status" hidden>没有匹配的知识库。</div>
 <script>
 (() => {
   const picker = document.getElementById('kbCatalogViews');
@@ -42,8 +56,8 @@
 
 <section id="kbFavoriteSection" data-kb-category {% if not pinned_kbs %}data-kb-empty="true" hidden{% endif %}>
   <div class="section-bar kb-favorite-bar">
-    <div><h2>My Favorite</h2><p>你置顶的知识库集中在这里，方便快速打开。</p></div>
-    <span class="count-chip">{{ pinned_kbs|length }} 个</span>
+    <div><h2>已置顶</h2><p>你置顶的知识库集中在这里，方便快速打开。</p></div>
+    <span class="count-chip" data-match-count>{{ pinned_kbs|length }}</span>
   </div>
   <div class="kb-list-grid" id="kbFavoriteGrid">
     {% for kb in pinned_kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
@@ -58,15 +72,19 @@
     <fieldset id="kbPurposeStep">
       <legend>你要管理什么资料？</legend>
       <div class="kb-purpose-grid">
+        <strong class="purpose-section">上传资料</strong>
         {% for value, label, hint in library_purposes %}
+        {% if value == "sharepoint" %}<strong class="purpose-section">连接来源</strong>
+        <a class="kb-purpose-card" href="{% url 'kb:connector_builder' %}"><span><strong>自主数据引擎</strong><small>从网页或接口定时采集数据。</small></span></a>{% endif %}
         <label class="kb-purpose-card">
           <input type="radio" name="purpose" value="{{ value }}" required>
           <span><strong>{{ label }}</strong><small>{{ hint }}</small></span>
         </label>
         {% endfor %}
-        <label class="kb-purpose-card">
-          <input type="radio" name="purpose" value="digest" data-design-url="{% url 'kb:digest_design_new' %}">
-          <span><strong>跨库分析追踪表</strong><small>与 EnGenie 设计分析规则，从多个知识库定时写入结果。</small></span>
+        <strong class="purpose-section">分析已有库</strong>
+        <label class="kb-purpose-card purpose-wide">
+          <input type="radio" name="purpose" value="digest" {% if not can_cross_analyze %}disabled{% endif %} data-design-url="{% url 'kb:digest_design_new' %}">
+          <span><strong>跨库分析追踪表</strong><small>{% if can_cross_analyze %}与 EnGenie 设计分析规则，从多个知识库定时写入结果。{% else %}至少需要两个可读取的知识库。{% endif %}</small></span>
         </label>
       </div>
     </fieldset>
@@ -98,22 +116,22 @@
 
 <section id="kbManualSection" data-kb-category>
   <div class="section-bar">
-    <div><h2>上传的知识库</h2><p>PDF / Word / Excel / 邮件 / Markdown / TXT / 图片，上传至指定知识库。</p></div>
+    <div><h2>可管理与贡献的知识库</h2></div>
+    <span class="count-chip" data-match-count>{{ available_count }}</span>
   </div>
-  <div class="kb-list-grid" id="kbManualGrid">
-    {% for kb in kbs %}{% include "kb/_manage_library_card.html" %}
-    {% empty %}<div class="empty">{% if pinned_kbs %}其他上传的知识库会显示在这里。{% elif read_kbs %}你可查阅的共享资料列在下方公共知识库中。{% else %}暂无上传的知识库{% endif %}</div>{% endfor %}
+  <div class="kb-list-grid" id="kbAllGrid">
+    <div id="kbManualGrid" class="catalog-subgroup">
+      {% for kb in kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
+    </div>
+    <div id="kbBusinessGrid" class="catalog-subgroup">
+      {% for kb in business_kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
+    </div>
+    {% if not kbs and not business_kbs %}<div class="empty">暂无其他可管理的知识库。</div>{% endif %}
   </div>
 </section>
-
-<section id="kbBusinessSection" data-kb-category>
-  <div class="section-bar dataset-bar">
-    <div><h2>业务数据</h2><p>自动采集的数据与导入的 xlsx / csv 在这里管理。</p></div>
-    <span class="count-chip">{{ business_kbs|length }} 个采集库{% if is_global_admin %} · {{ datasets|length }} 个导入表{% endif %}</span>
-  </div>
-  {% if datasets and is_global_admin or business_kbs %}
-  <div class="kb-list-grid" id="kbBusinessGrid">
-    {% for kb in business_kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
+<section id="kbBusinessSection" data-kb-category {% if not datasets or not is_global_admin %}data-kb-empty="true" hidden{% endif %}>
+  <div class="section-bar dataset-bar"><div><h2>已导入的业务表</h2></div></div>
+  <div class="kb-list-grid">
     {% if is_global_admin %}{% for dataset in datasets %}
     <article class="kb-list-card kb-import-card">
       {% include "kb/_catalog_cover.html" with icon="table" only %}
@@ -125,19 +143,16 @@
     </article>
     {% endfor %}{% endif %}
   </div>
-  {% else %}
-  <div class="empty">{% if pinned_kbs %}其余业务数据会显示在这里。{% else %}尚未导入业务数据{% endif %}</div>
-  {% endif %}
 </section>
 
 <section id="kbReadSection" data-kb-category {% if not read_kbs %}data-kb-empty="true" hidden{% endif %}>
   <div class="section-bar public-bar">
     <div><h2>公共知识库</h2><p>其它部门或「通用」范围开放给你的库：可查阅、可检索、可问答；上传与修改由所属部门或全局管理员维护。</p></div>
-    <span class="count-chip">{{ read_kbs|length }} 个只读库</span>
+    <span class="count-chip"><span data-match-count>{{ read_kbs|length }}</span> 个只读库</span>
   </div>
   <ul class="public-list">
     {% for kb in read_kbs %}
-    <li>
+    <li {% include "kb/_catalog_attributes.html" with readonly=True %}>
       <button type="button" class="kb-pin-toggle kb-pin-inline" data-pin-url="{% url 'kb:kb_pin' kb.slug %}" data-pin-state="0" aria-pressed="false" aria-label="置顶" title="置顶">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M9 3h6l-.9 5.4 2.9 2.9v1.8H7v-1.8l2.9-2.9L9 3Z"/><path d="M12 13.1V21"/></svg>
       </button>
@@ -161,7 +176,7 @@
 </section>
 {% endblock %}
 
-{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=3-shared-chips" defer></script>
+{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
 <style>
 .kb-create{min-width:0;width:min(590px,94vw);max-height:90dvh;overflow:auto}
 .kb-create h2{font:600 23px/1.25 var(--fd);margin:24px 0 18px;color:var(--text)}

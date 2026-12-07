@@ -1,0 +1,11 @@
+<nav class="library-shortcuts" aria-label="知识库工具">
+  {% if kb.is_folder %}
+    <strong>数据来源</strong>
+    {% if kb.purpose == "sharepoint" and not kb.parent_id and kb.created_by_id == request.user.pk %}
+    <a class="btn sm outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">文件夹同步</a>
+    {% endif %}
+    <a class="btn sm outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">管理采集任务</a>
+  {% endif %}
+  {% if can_manage_contributors %}<a class="btn sm outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
+  <a class="btn sm outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>
+</nav>

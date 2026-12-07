@@ -157,6 +157,19 @@ def talk(draft, revision, ids, message):
                 {'role': 'user', 'content': f'Correct the JSON to the required schema. Validation: {exc}'}],
                 structured_rows=True)
             reply, proposal = read_answer(raw)
+    _save_turn(draft, revision, ids, message, reply, proposal, before)
+
+
+def manual(draft, revision, ids, proposal, base_stamp):
+    require_revision(draft, revision)
+    if stamp(draft.plan) != base_stamp:
+        raise StaleDesign(STALE)
+    if draft.plan and str(draft.plan.tracker.kb_id) in ids:
+        raise ValueError('结果知识库不能用作自己的来源。')
+    _save_turn(draft, revision, ids, '手动编辑方案', '已保存为待确认方案。', checked(proposal), base_stamp, manual=True)
+
+
+def _save_turn(draft, revision, ids, message, reply, proposal, before, *, manual=False):
     with transaction.atomic():
         current = DigestDesignDraft.objects.select_for_update(of=('self',)).select_related('plan__tracker__kb').get(pk=draft.pk)
         require_revision(current, revision)
@@ -164,6 +177,8 @@ def talk(draft, revision, ids, message):
             raise StaleDesign(STALE)
         engine.sources(draft.owner, ids, lock=True)
         entry = {'user': message, 'reply': reply.strip(), 'sources': ids}
+        if manual:
+            entry['manual'] = True
         if proposal:
             entry['proposal'] = proposal
         updated = DigestDesignDraft.objects.filter(pk=current.pk, revision=revision).update(

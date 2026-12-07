@@ -6,6 +6,49 @@
   const trackerMode = panel.dataset.mode === 'tracker';
   const documentMode = panel.dataset.mode === 'documents';
   const sourceSelect = $('kbAnalysisSource');
+  const origin = new URLSearchParams(location.search);
+  const batchScope = origin.get('scope') === 'latest' && panel.dataset.mode === 'feed';
+  const inherited = origin.get('field') && origin.get('value') ? {
+    field:origin.get('field'), op:origin.get('match') || 'contains',
+    value:origin.get('match') === 'between' ? [origin.get('value'), origin.get('end')] : origin.get('value'),
+    type:origin.get('type') || 'text'
+  } : null;
+  const fromList = origin.get('from') || origin.get('to');
+  function applyContext() {
+    const labels = [];
+    if (batchScope) labels.push(uiText('最新成功采集'));
+    if (origin.get('feed')) {
+      const feed = $('feedKbFeed');
+      feed.value = origin.get('feed');
+      if (feed.value !== origin.get('feed')) {
+        $('analysisContextText').textContent=uiText('所选数据源不可用，请重新选择。');
+        $('analysisContext').hidden=false;
+        return false;
+      }
+      if (feed.selectedOptions?.length) labels.push(feed.selectedOptions[0].textContent);
+    }
+    $('feedKbSearch').value = origin.get('q') || '';
+    if (inherited) {
+      const operators = {contains:'包含',eq:'=',gte:'≥',lte:'≤',between:'介于'};
+      labels.push([inherited.field,uiText(operators[inherited.op] || inherited.op),
+        [inherited.value].flat().join(' – ')].join(' '));
+    }
+    if (fromList || batchScope) {
+      const range = fromList ? [origin.get('from')||'…',origin.get('to')||'…'].join(' – ') : uiText('最新成功采集');
+      for (const control of panel.querySelectorAll('[data-fkd-range="all"], #feedKbAnalysisPreset option[value="all"]')) {
+        control.textContent = range;
+      }
+    }
+    if (origin.get('matrixDate')) labels.push(origin.get('matrixDate'));
+    if (origin.get('fromMatrix')) labels.push(uiText('统计明细记录，包含同日重复项。'));
+    const status=origin.get('recordStatus');
+    if(status && status!=='done') labels.push(uiText('仅统计已完成记录'));
+    if (labels.length || origin.get('q')) {
+      $('analysisContext').hidden = false;
+      $('analysisContextText').textContent = [uiText('来自追踪表'),...labels].join(' · ');
+    }
+    return true;
+  }
   sourceSelect?.addEventListener('change', () => sourceSelect.form.requestSubmit());
   const state = {summaryOffset: 0, summaryToken: 0, fields: [], objects: [], trendSeries: [], trendMeta: {},
     hiddenObjects: new Set(), numericFields: [], temporalFields: [], objectChoices: [], objectOffset: 0,
@@ -113,13 +156,25 @@
   }
 
   function params(kind, offset) {
-    const q = new URLSearchParams({kind, offset: String(offset), scope: 'history', feed: $('feedKbFeed').value,
+    const q = new URLSearchParams({kind, offset: String(offset), scope: batchScope ? 'latest' : 'history', feed: $('feedKbFeed').value,
       from: $('feedKbAnalysisFrom').value, to: $('feedKbAnalysisTo').value});
-    if (panel.dataset.source) q.set('source', panel.dataset.source);
+    if (panel.dataset.source) q.set('source', panel.dataset.querySheet ? 'sheet:' + panel.dataset.querySheet : panel.dataset.source);
     if (kind !== 'trend' && $('feedKbAnalysisPreset').value === 'all') { q.delete('from'); q.delete('to'); }
     const field = $('feedKbFilterField').value, value = $('feedKbSearch').value.trim();
-    if (value && field) q.set('analysis_filters', JSON.stringify([{field, op:'contains', value}]));
+    if (batchScope && origin.get('batch')) q.set('batch',origin.get('batch'));
+    const matrixDate = origin.get('matrixDate');
+    if (!matrixDate && fromList && $('feedKbAnalysisPreset').value === 'all') {
+      for (const key of ['from','to']) {
+        if (origin.get(key)) q.set(key,origin.get(key)); else if (kind !== 'trend') q.delete(key);
+      }
+    }
+    const conditions = inherited ? [inherited] : [];
+    if (matrixDate && $('feedKbAnalysisPreset').value === 'all') {
+      conditions.push({field:matrixDate, op:'between', type:'date', value:[origin.get('from'), origin.get('to')]});
+    }
+    if (value && field) conditions.push({field, op:'contains', value});
     else if (value) q.set('analysis_search', value);
+    if (conditions.length) q.set('analysis_filters',JSON.stringify(conditions));
     if (kind === 'summary') {
       q.set('group', $('feedKbSummaryGroup').value);
       q.set('op', $('feedKbOperation').value);
@@ -600,7 +655,9 @@
     if ($('feedKbOperation').value !== 'count' && $('feedKbMeasure').value) entries.push([$('feedKbMeasure').value, true]);
     if ($('feedKbAnalysisPreset').value === 'custom') {
       entries.push([`${$('feedKbAnalysisFrom').value.replace('T', ' ')} – ${$('feedKbAnalysisTo').value.replace('T', ' ')}`, true]);
-    } else entries.push([label('feedKbAnalysisPreset'), false]);
+    } else if ($('feedKbAnalysisPreset').value !== 'all' || !(batchScope || fromList)) {
+      entries.push([label('feedKbAnalysisPreset'), false]);
+    }
     if (periodMode()) {
       entries.push([`${periodSpan()} × ${label('feedKbGroup')}`, false]);
       entries.push([state.objects.length ? uiText(`已选 ${state.objects.length} / 8 个对象`) : uiText('选择对象'), false, !state.objects.length]);
@@ -682,6 +739,9 @@
       if (token !== state.summaryToken) return;
       if (period) renderTrend(data);
       else renderSummary(data, append, snapshot);
+      const criteria = [$('feedKbSearch').value.trim()];
+      if (!period && Number.isInteger(data.total_matched)) criteria.push(String(data.total_matched) + ' ' + uiText('条记录'));
+      $('analysisContextResults').textContent = criteria.filter(Boolean).map(v => ' · ' + v).join('');
       state.analysisDirty = false; state.appliedSignature = signature;
       state.analysisValid = true;
     } catch (error) {
@@ -835,6 +895,8 @@
   $('feedKbSearch').addEventListener('input', filterChanged);
   $('feedKbFilterField').addEventListener('change', filterChanged);
   async function initialize() {
+    if (!applyContext()) return;
+    if (batchScope) $('feedKbFeed').disabled=true;
     // The first count needs only the fields already rendered by the server.
     state.fields = Array.from($('feedKbFilterField').options, option => option.value).filter(Boolean);
     setRangePreset($('feedKbAnalysisPreset').value);

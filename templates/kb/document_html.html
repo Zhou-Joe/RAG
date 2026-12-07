@@ -24,6 +24,10 @@
     <h1 class="dv-title" translate="no" title="{{ doc.original_name }}">{{ doc.original_name }}</h1>
   </div>
   {% if ask_record %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ ask_record.tracker.kb.slug|urlencode }}&amp;scope_row={{ ask_record.pk }}">询问此记录</a>{% else %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ reader_kb.slug|urlencode }}">询问此知识库</a>{% endif %}
+  {% if doc.status == 'completed' and doc.md_content %}<details class="inline-tools">
+    <summary class="btn sm ghost">高级工具</summary>
+    <a class="btn sm outline" href="{% url 'kb:graph_documents' %}?document={{ doc.pk }}">文档知识</a>
+  </details>{% endif %}
   {% if page_count and not gallery_pages %}<button type="button" class="btn sm outline doc-pages-toggle" data-doc-pages-toggle aria-pressed="true" title="显示或收起右侧的原文页">原文页</button>{% endif %}
 </header>
 

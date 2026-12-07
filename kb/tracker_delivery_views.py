@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 
+from accounts.teams_workflows import choices_for
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
@@ -51,7 +52,7 @@ def digest_start(request):
                  .order_by().annotate(root=Coalesce("kb__parent_id", "kb_id")).values("root"))
     document_libraries = managed.filter(pk__in=doc_roots).exclude(tracker__enabled=True)
     sources.extend({"name": name, "kb": slug, "kind": "知识库文档",
-                    "url": reverse("kb:tracker_delivery", args=[slug], query={"new": "1", "edit": "digest"})}
+                    "url": reverse("kb:tracker_delivery", args=[slug], query={"edit": "digest"})}
                    for name, slug in document_libraries.order_by("name", "pk").values_list("name", "slug"))
     sources.extend({"name": name, "library": library, "kb": slug, "kind": "自动任务",
                     "url": reverse("kb:connector_builder", query={"feed": pk, "edit": "digest"})}
@@ -162,7 +163,15 @@ def page(request, slug):
     latest = current.tracker_drafts.only("pk").order_by("-created_at", "-pk").first() if current and not readonly else None
     source = TrackerReportSource(current) if current else None
     state = report_controls.state(source, request.user) if current else {}
+    from .digest_library_views import _plans
+    feed_plans = (FeedReportPlan.objects.filter(created_by=request.user, feed__created_by=request.user,
+                  feed__kb=kb, writes_tracker=False).select_related("feed").order_by("-updated_at"))
+    outputs = (_plans(request.user).filter(Q(tracker__kb=kb) | Q(source_links__left=kb) |
+                                           Q(source_links__right=kb)).distinct())
     response = render(request, "kb/connector.html", {
+        "feed_plans": report_controls.with_last_result(feed_plans),
+        "output_plans": report_controls.with_last_result(outputs), "teams_choices": choices_for(request.user),
+        "can_cross_analyze": access.accessible_kbs(request.user).order_by().values("pk")[1:2].exists(),
         "delivery_kb": kb, "delivery_readonly": readonly, "documents_first": documents_first, "tracker_plans": plans, "tracker_plan": current, "can_choose_digest": True,
         "tracker_plan_id": current.pk if current else uuid.uuid4(),
         "tracker_thread": latest,

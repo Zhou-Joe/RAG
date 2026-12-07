@@ -76,7 +76,7 @@ class LastValue:
 def live_grid(sheet, query, params):
     spec = sheet.definition
     fields = {f["label"]: f["type"] for f in spec["fields"]}
-    view = spec["view"]
+    view = projection_view(params, fields) if params.get("project") else spec["view"]
     qs = query.sheet_data(sheet, [sheet.tracker]).filter(status="done")
     search, field = params.get("q", "").strip(), params.get("field", "")
     if search:
@@ -120,44 +120,80 @@ def live_grid(sheet, query, params):
         result = detail_grid(spec, records)
         columns = None
     else:
-        axes = [f"axis_{i}" for i in range(len(view["rows"]))]
-        qs = qs.annotate(**{a: NullIf(TrackerText(f, "values"), Value(""), output_field=TextField())
-                            for a, f in zip(axes, view["rows"])})
-        page = Paginator(qs.order_by(*axes).values(*axes).distinct(), page_size).get_page(params.get("page"))
-        keys = [tuple(row[a] for a in axes) for row in page.object_list]
-        cols, columns = [None], None
-        dimension = view["column"]
-        if dimension:
-            qs = qs.annotate(cross_key=NullIf(TrackerText(dimension, "values"), Value(""), output_field=TextField()))
-            columns = Paginator(qs.order_by("cross_key").values_list("cross_key", flat=True).distinct(), 7).get_page(params.get("column_page"))
-            cols = list(columns.object_list)
-            qs = qs.filter(Q(cross_key__in=[v for v in cols if v is not None]) |
-                           (Q(cross_key__isnull=True) if None in cols else Q(pk__in=[])))
-        selected = Q(pk__in=[])
-        for key in keys:
-            selected |= Q(**dict(zip(axes, key)))
-        reducers = {}
-        for i, measure in enumerate(view["measures"]):
-            field, op = measure["field"], measure["op"]
-            val = TrackerText(field, "values")
-            if op == "count":
-                expression = Count("pk")
-            elif op == "last":
-                conn = connections[qs.db]
-                conn.ensure_connection()
-                conn.connection.create_aggregate("tracker_sheet_last", 3, LastValue)
-                expression = Aggregate(val, "updated_at", "pk", function="tracker_sheet_last", output_field=TextField())
-            else:
-                if fields[field] == "number":
-                    alias = f"raw_{i}"
-                    qs = qs.annotate(**{alias: val})
-                    val = Case(When(**{alias + "__regex":NUMERIC}, then=Cast(alias, FloatField())),
-                               default=Value(None), output_field=FloatField())
-                expression = {"sum": Sum, "avg": Avg, "min": Min, "max": Max}[op](val)
-            reducers[f"val_{i}"] = expression
-        grouped = qs.filter(selected).order_by().values(*axes, *(["cross_key"] if dimension else [])).annotate(**reducers)
-        values = {(tuple(row[a] for a in axes), row.get("cross_key")): [row[m] for m in reducers] for row in grouped}
-        result = grouped_grid(view, keys, cols, values)
+        return projection_grid(qs, fields, view, params)
+    return {**result, "page": page.number, "pages": page.paginator.num_pages, "total":page.paginator.count,
+            "column_page": columns.number if columns is not None else 1,
+            "column_pages": columns.paginator.num_pages if columns is not None else 1}
+
+
+def projection_view(params, fields):
+    """A temporary view can reference only the visible fields supplied by the caller."""
+    kind, axis = params.get("project"), params.get("axis")
+    column = params.get("across", "") if kind == "pivot" else ""
+    metric, op = params.get("metric", ""), params.get("reduce", "count")
+    if kind not in ("group", "pivot") or axis not in fields:
+        raise ValueError("请选择有效的分组字段。")
+    if kind == "pivot" and (column not in fields or column == axis):
+        raise ValueError("交叉表的列分组须与行分组不同。")
+    if op not in ("count", "last", "sum", "avg", "min", "max") or op != "count" and metric not in fields:
+        raise ValueError("指标计算方式无效。")
+    if op == "count":
+        metric = ""
+    elif op in ("sum", "avg") and fields[metric] not in ("number", "auto"):
+        raise ValueError("求和与平均值需要数值字段。")
+    return {"kind": kind, "rows": [axis], "column": column,
+            "measures": [{"field":metric, "op":op, "label":metric or "记录数"}]}
+
+
+def project_records(rows, fields, params):
+    types = {name: "auto" for name in fields}
+    view = projection_view(params, types)
+    metric = view["measures"][0]
+    if metric["op"] in ("sum", "avg"):
+        types[metric["field"]] = "number"
+    return projection_grid(rows.filter(status="done"), types, view, params)
+
+
+def projection_grid(qs, fields, view, params):
+    page_size = 50
+    axes = [f"axis_{i}" for i in range(len(view["rows"]))]
+    qs = qs.annotate(**{a: NullIf(TrackerText(f, "values"), Value(""), output_field=TextField())
+                        for a, f in zip(axes, view["rows"])})
+    page = Paginator(qs.order_by(*axes).values(*axes).distinct(), page_size).get_page(params.get("page"))
+    keys = [tuple(row[a] for a in axes) for row in page.object_list]
+    cols, columns = [None], None
+    dimension = view["column"]
+    if dimension:
+        qs = qs.annotate(cross_key=NullIf(TrackerText(dimension, "values"), Value(""), output_field=TextField()))
+        columns = Paginator(qs.order_by("cross_key").values_list("cross_key", flat=True).distinct(), 7).get_page(params.get("column_page"))
+        cols = list(columns.object_list)
+        qs = qs.filter(Q(cross_key__in=[v for v in cols if v is not None]) |
+                       (Q(cross_key__isnull=True) if None in cols else Q(pk__in=[])))
+    selected = Q(pk__in=[])
+    for key in keys:
+        selected |= Q(**dict(zip(axes, key)))
+    reducers = {}
+    for i, measure in enumerate(view["measures"]):
+        field, op = measure["field"], measure["op"]
+        val = TrackerText(field, "values")
+        if op == "count":
+            expression = Count("pk")
+        elif op == "last":
+            conn = connections[qs.db]
+            conn.ensure_connection()
+            conn.connection.create_aggregate("tracker_sheet_last", 3, LastValue)
+            expression = Aggregate(val, "updated_at", "pk", function="tracker_sheet_last", output_field=TextField())
+        else:
+            if fields[field] == "number":
+                alias = f"raw_{i}"
+                qs = qs.annotate(**{alias: val})
+                val = Case(When(**{alias + "__regex":NUMERIC}, then=Cast(alias, FloatField())),
+                           default=Value(None), output_field=FloatField())
+            expression = {"sum": Sum, "avg": Avg, "min": Min, "max": Max}[op](val)
+        reducers[f"val_{i}"] = expression
+    grouped = qs.filter(selected).order_by().values(*axes, *(["cross_key"] if dimension else [])).annotate(**reducers)
+    values = {(tuple(row[a] for a in axes), row.get("cross_key")): [row[m] for m in reducers] for row in grouped}
+    result = grouped_grid(view, keys, cols, values)
     return {**result, "page": page.number, "pages": page.paginator.num_pages, "total":page.paginator.count,
             "column_page": columns.number if columns is not None else 1,
             "column_pages": columns.paginator.num_pages if columns is not None else 1}

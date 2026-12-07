@@ -7,6 +7,7 @@
   <h1>个人 AI 服务</h1>
   <p class="page-desc">你可以为每项服务指定自己的地址。未设置或请求失败时，EnGenie 会自动使用管理员配置的系统服务。</p>
 </div></header>
+{% include 'accounts/_settings_nav.html' %}
 <div class="service-list">
 {% for s in services %}
 <section class="card"><form method="post">

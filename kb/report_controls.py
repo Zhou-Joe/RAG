@@ -1,14 +1,20 @@
 """Creator-only web controls for report schedules; collection settings are untouched."""
 from django.db import transaction
-from django.db.models import Case, Value, When
+from django.db.models import Case, OuterRef, Subquery, Value, When
 from django.urls import reverse
 from django.utils import timezone
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from . import access,feed_reports as reports
 from .feed_cron import CronSchedule
-from .models import ConnectorDraft, ConnectorEvent, FeedReportPlan
+from .models import ConnectorDraft, ConnectorEvent, FeedReportDelivery, FeedReportPlan
 from .report_sources import TrackerReportSource, report_plan
+
+
+def with_last_result(plans):
+    """Only the latest outcome is needed in lists, never an attachment or its contents."""
+    last = FeedReportDelivery.objects.filter(plan=OuterRef("pk")).exclude(status="preview").order_by("-created_at", "-pk")
+    return plans.annotate(last_result=Subquery(last.values("status")[:1]))
 
 
 def selection(plan):

@@ -8,6 +8,21 @@
  let panelMotion=null,motionVersion=0,returnFocusTo=null;
  let sourceEntry = root.dataset.autoOpen === 'true' ? new URL(location.href) : null;
  const dock=!!document.querySelector('[data-assistant-dock]');
+ // Replacing the embedded conversation must not discard the previous scope's attachments.
+ window.FosEmbeddedDrafts = {user:root.dataset.user, files:new Map(), text:new Map()};
+ // Dense workspaces need every corner of the canvas/table for direct manipulation.
+ if (!dock && document.querySelector('#klWorkspace,#kbCatalogViews,#feedKbData,#trkRecords,#trackerDesigner,#feedKbAggregate,.doc-list,#feedPage,.dg-page,.doc-viewer')) {
+  const small = matchMedia('(max-width:1080px)');
+  const place = () => {
+   const tools = document.querySelector(small.matches ? '.fos-topbar' : '.side-foot');
+   if (!tools) return;
+   launcher.classList.add('in-tools');
+   if (small.matches) tools.insertBefore(launcher,tools.querySelector('[data-cmdk-open]'));
+   else tools.prepend(launcher);
+  };
+  place();
+  small.addEventListener('change',place);
+ }
  if(dock){
   root.classList.add('is-docked');document.body.classList.add('rag-chat-docked');expanded=false;
   document.getElementById('pageContent').appendChild(root);
@@ -117,6 +132,7 @@
    event.preventDefault();
    if(url.searchParams.has('scope_kb')){
     sourceEntry=url;pendingThread='';pendingNew=false;ready=false;
+    frame?.contentDocument?.dispatchEvent(new Event('engenie:save-draft'));
     frame?.remove();frame=null;loading.hidden=false;
    }
    setOpen(true,url.searchParams.get('conv')||'');

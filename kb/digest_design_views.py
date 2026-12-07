@@ -14,7 +14,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from . import access, digest_design as design
-from .digest_library_views import _plans
+from .digest_library_views import CreateForm, _plans, _schedule_initial
 from .feed_cron import CronSchedule
 from .models import DigestDesignDraft, KnowledgeBase
 
@@ -96,7 +96,11 @@ def designer(request, draft_id=None, plan_id=None):
     source_ids = (draft.source_ids if draft and draft.revision else plan.spec['sources'] if plan else
                   [str(pk) for pk in choices.filter(slug=request.GET.get('kb')).values_list('pk', flat=True)])
     talking = request.method == 'POST' and request.POST.get('action') == 'talk'
+    manual = request.method == 'POST' and request.POST.get('action') == 'manual'
+    if manual:
+        source_ids = request.POST.getlist('libraries')
     form = TurnForm(request.POST if talking else None, choices=choices, initial={'libraries': source_ids})
+    manual_form = None
     error, sample, status = '', None, 200
     if request.method == 'POST':
         action = request.POST.get('action')
@@ -111,6 +115,17 @@ def designer(request, draft_id=None, plan_id=None):
                         draft = _start(user, plan, request.POST.get('token'))
                     design.talk(draft, revision, [str(kb.pk) for kb in form.cleaned_data['libraries']],
                                 form.cleaned_data['message'])
+                    return redirect('kb:digest_design_draft', draft_id=draft.pk)
+                status = 400
+            elif manual:
+                manual_form = CreateForm(request.POST, user=user)
+                manual_form.fields['libraries'].queryset = choices
+                if manual_form.is_valid():
+                    data = manual_form.cleaned_data
+                    if not draft:
+                        draft = _start(user, plan, data['token'].hex)
+                    ids = [str(kb.pk) for kb in data['libraries']]
+                    design.manual(draft, revision, ids, data, request.POST.get('base_stamp', ''))
                     return redirect('kb:digest_design_draft', draft_id=draft.pk)
                 status = 400
             elif draft and action == 'preview':
@@ -149,7 +164,18 @@ def designer(request, draft_id=None, plan_id=None):
         for item in draft_page:
             if set(item.source_ids) <= allowed:
                 item.display_title = item.proposal.get('name') or (item.turns[-1]['user'] if item.turns else '')
-    context = {'form': form, 'plan': plan, 'draft': draft, 'turns': turns, 'proposal': proposal,
+    if manual_form is None:
+        initial = {}
+        # A clarifying reply may have no proposal of its own. Keep the last readable draft.
+        seed = proposal
+        if not proposed and draft and draft.revision > draft.applied_revision:
+            seed = next((turn['proposal'] for turn in reversed(turns) if turn.get('proposal')), proposal)
+        if seed:
+            initial = {**_schedule_initial(seed, seed['cron'], seed['zone']),
+                       'name': seed['name'], 'fields': '，'.join(seed['fields'])}
+        manual_form = CreateForm(user=user, initial=initial)
+    context = {'manual_form': manual_form, 'manual': manual, 'base_stamp': design.stamp(plan),
+               'enough_sources': len(allowed) >= 2, 'form': form, 'plan': plan, 'draft': draft, 'turns': turns, 'proposal': proposal,
                'source_labels': [readable.get(key) for key in ids], 'proposal_sources': ids,
                'can_apply': proposed and not stale, 'stale': stale, 'preview': sample, 'error': error,
                'source_lost': bool(draft and draft.source_ids and not permitted),

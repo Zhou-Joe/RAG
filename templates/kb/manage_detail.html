@@ -20,19 +20,17 @@
     {% if kb.table_query %}<p class="kb-table-query-help">每份表格可以选择按行追踪或向量索引。按行追踪支持多张工作表，使用首个非空行作为表头。</p>{% endif %}
   </div>
   <div class="page-actions">
-    {% if kb.purpose == "sharepoint" and not kb.parent_id and can_manage and kb.created_by_id == request.user.pk %}<a class="btn outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">文件夹同步</a>{% endif %}
     {% if can_upload %}
       {% if not kb.table_query and not is_document_feed %}<a class="btn primary" id="addTrackerRecord" href="#uploadForm"{% if not item_upload %} hidden{% endif %}>提交新记录</a>{% endif %}
       <a class="btn primary" id="kbUploadEntry" href="#uploadForm"{% if item_upload %} hidden{% endif %}>上传文件</a>
     {% endif %}
     <a class="btn outline" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
-    <a class="btn outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>
-    {% if kb.is_folder %}<a class="btn outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">自动更新数据源</a>{% endif %}
     {% if can_manage %}<a class="btn outline" id="trackerDeliveryEntry" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
-    {% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">配置 AI 提炼字段</a>{% elif tracker.enabled or kb.table_query and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}
-    {% if can_manage_contributors %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
-    {% if can_manage %}<button type="button" id="descEditBtn" class="btn outline">编辑知识库</button>{% endif %}
+    {% if is_document_feed and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/?manage=1#trackerConfiguration">配置 AI 提炼字段</a>{% elif tracker.enabled or kb.table_query and can_manage %}<a class="btn outline" id="trkEntry" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/">追踪表</a>{% endif %}
+    {% if can_manage_contributors and not can_manage %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
+    {% if not can_manage %}<a class="btn outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>{% endif %}
+    {% if can_manage %}<button type="button" id="descEditBtn" class="btn outline" aria-haspopup="dialog">管理知识库</button>{% endif %}
   </div>
 </header>
 <style>
@@ -102,7 +100,9 @@
 <dialog id="kbEditDialog" class="fos-dialog">
   <form id="descForm">
     {% csrf_token %}
-    <div class="dialog-title">编辑知识库</div>
+    <div class="dialog-title">管理知识库</div>
+    {% include "kb/_library_management.html" %}
+    <h3 class="workspace-subhead">编辑知识库</h3>
     <div class="field"><label>名称</label>
       <input name="name" value="{{ kb.name }}" required></div>
     <div class="field kb-query-mode-info"><span class="kb-query-mode-label">用途</span><strong>{% if kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}文档知识问答{% endif %}</strong></div>
@@ -165,9 +165,8 @@
 </div>
 
 {% if can_upload %}
-<div class="section-bar">
-  <div><h2>{% if kb.table_query %}上传表格{% else %}上传{% endif %}</h2><p>可多选文件或拖入整个文件夹。</p></div>
-</div>
+<details class="upload-panel" id="uploadPanel"{% if not doc_list_count %} open{% endif %}>
+  <summary><strong>{% if kb.table_query %}上传表格{% else %}上传{% endif %}</strong> <span>可多选文件或拖入整个文件夹。</span></summary>
 <div class="upload-area">
   <form method="post" enctype="multipart/form-data" id="uploadForm">
     {% csrf_token %}
@@ -193,6 +192,7 @@
     <button class="btn primary" type="submit" id="uploadBtn" style="margin-top:10px;display:none">开始上传</button>
   </form>
 </div>
+</details>
 {% else %}
 <div class="readonly-note">此库为只读（通用库由全局管理员维护）：可正常查看文档、检索与问答；需上传或修改请联系全局管理员。</div>
 {% endif %}
@@ -200,7 +200,7 @@
 
 {% endblock %}
 
-{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=3-shared-chips" defer></script>
+{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
 {% if can_manage %}<script src="{% static 'js/kb_descriptions.js' %}?v=2" defer></script>{% endif %}
 <script>
 // ── 名称/描述 编辑弹窗（POST kb_rename，AJAX；与全站 fos-dialog 同款）──
@@ -578,15 +578,31 @@ function scanEntry(entry, skipped, prefix = ''){
 }
 
 (function(){
-  const area = document.querySelector('.upload-area');
-  if (!area) return;
-  ['dragenter','dragover'].forEach(ev => area.addEventListener(ev, e => {
-    e.preventDefault(); area.classList.add('drag-over');
+  const panel = document.getElementById('uploadPanel');
+  if (!panel) return;
+  const area = panel.querySelector('.upload-area');
+  const reveal = () => { panel.open = true; };
+  document.querySelectorAll('a[href="#uploadForm"]').forEach(link => link.addEventListener('click', reveal));
+  function revealAnchor() {
+    if (location.hash !== '#uploadForm') return;
+    reveal();
+    panel.querySelector('form').scrollIntoView({block:'nearest'});
+  }
+  revealAnchor();
+  window.addEventListener('hashchange', revealAnchor);
+  ['dragenter','dragover'].forEach(ev => panel.addEventListener(ev, e => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    reveal();
+    area.classList.add('drag-over');
   }));
-  ['dragleave','drop'].forEach(ev => area.addEventListener(ev, e => {
-    e.preventDefault(); area.classList.remove('drag-over');
-  }));
-  area.addEventListener('drop', async e => {
+  panel.addEventListener('dragleave', e => {
+    if (!panel.contains(e.relatedTarget)) area.classList.remove('drag-over');
+  });
+  panel.addEventListener('drop', async e => {
+    e.preventDefault();
+    area.classList.remove('drag-over');
+    reveal();
     const items = Array.from(e.dataTransfer.items || []);
     const entries = items.map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
     if (entries.length){

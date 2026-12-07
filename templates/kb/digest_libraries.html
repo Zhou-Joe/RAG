@@ -7,11 +7,14 @@
     <a class="page-back" href="{% url 'kb:digest_start' %}">EnGenie Digest</a>
     <h1>跨库分析追踪表</h1>
     <p class="page-desc">选择多个知识库，定时把分析结果写入同一张个人追踪表。</p>
-  </div><div class="page-actions"><a class="btn primary" href="{% url 'kb:digest_design_new' %}{% if request.GET.kb %}?kb={{ request.GET.kb|urlencode }}{% endif %}">与 EnGenie 设计追踪表</a></div></header>
+  </div><div class="page-actions">{% if can_cross_analyze %}<a class="btn primary" href="{% url 'kb:digest_design_new' %}{% if request.GET.kb %}?kb={{ request.GET.kb|urlencode }}{% endif %}">与 EnGenie 设计追踪表</a>{% else %}<span>跨库分析至少需要两个可读知识库。</span><a class="btn outline" href="{% url 'kb:digest_design_new' %}">继续之前的草稿</a>{% endif %}</div></header>
   {% if plans %}<section class="dg-panel"><h2>我的跨库分析计划</h2><ul class="dg-list">
-    {% for plan in plans %}<li><a href="{% url 'kb:digest_library_plan' plan.pk %}" translate="no">{{ plan.tracker.kb.name }}</a>
-      <small>{% if plan.enabled %}已启用{% else %}已暂停{% endif %}</small></li>{% endfor %}
+    {% for plan in plans %}<li><div><a href="{% url 'kb:digest_library_plan' plan.pk %}" translate="no">{{ plan.tracker.kb.name }}</a>
+        {% include "kb/_plan_timing.html" %}</div>
+      {% include "kb/_plan_status.html" %}</li>{% endfor %}
   </ul></section>{% endif %}
+  {% if not plans %}<p class="dg-note">还没有跨库分析计划。</p>{% endif %}
+  {% if form.is_bound %}
   <form method="post" class="dg-panel dg-form">{% csrf_token %}{{ form.token }}{{ form.token.errors }}{{ form.non_field_errors }}
     <h2>新建跨库分析</h2>
     <fieldset><legend>{{ form.libraries.label }}</legend>
@@ -23,5 +26,6 @@
     {% include "kb/_digest_schedule.html" %}
     <div><button type="submit" class="btn primary">创建结果库并启用计划</button></div>
   </form>
+  {% endif %}
 </section>
 {% endblock %}

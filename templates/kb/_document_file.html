@@ -39,13 +39,16 @@
     <button type="button" class="btn sm outline desc-edit-btn" data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}"
             data-description-url="{% url 'kb:doc_desc_update' kb.slug doc.pk %}"
             title="更新文档描述（会展示给 AI 帮其判断文档相关性）">更新描述</button>
-    {% if doc.file_type == 'pdf' and not doc.folder_file %}
+    {% endif %}
+    <details class="inline-tools doc-more">
+    <summary class="btn sm ghost"><span>更多操作</span><span class="sr-only" translate="no"> · {{ doc.original_name }}</span></summary>
+    {% if doc.status == 'completed' and doc.file_type == 'pdf' and not doc.folder_file %}
     <button type="button" class="btn sm outline page-embed-btn" data-doc-id="{{ doc.id }}"{% if doc.page_embed %} data-on="1"{% endif %}
             data-name="{{ doc.original_name }}"{% if doc.visual_album %} data-visual-album="1"{% endif %}
             title="适用于以图纸或图片为主的 PDF，可按整页画面检索。文字型 PDF 默认通过 OCR 识别正文。">{% if doc.page_embed %}关闭视觉模式{% else %}开启视觉模式{% endif %}</button>
     {% endif %}
-    {% endif %}
     <button type="button" class="btn sm danger doc-del-btn" title="删除此文档及其向量"
             data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}"{% if doc.folder_file %} data-folder-synced="{{ doc.folder_file }}"{% if kb.parent_id %} data-folder-delete-url="{% url 'kb:doc_delete' kb.parent.slug doc.pk %}"{% endif %}{% endif %}>删除</button>
+    </details>
   </div>{% endif %}{% endif %}
 </div>

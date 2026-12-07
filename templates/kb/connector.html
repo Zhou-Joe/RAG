@@ -15,15 +15,17 @@
     </div>
     {% else %}<div class="page-head-main cx-heading"><a class="page-back" href="{% url 'kb:feeds' %}">自主数据引擎</a><h1>EnGenie · {% if editing_feed %}{{ editing_feed.kb.name }}{% else %}自动任务{% endif %}</h1><p class="page-desc">{% if editing_feed %}对话随此任务保存。告诉 EnGenie 想调整什么，查看新样例并确认后更新任务。{% else %}告诉我数据在哪，剩下的我们一起完成。{% endif %}</p></div>{% endif %}
     <div class="page-actions cx-header-actions">
-      {% if delivery_kb or editing_feed %}<a class="btn outline" href="{% url 'kb:digest_libraries' %}?kb={% if delivery_kb %}{{ delivery_kb.slug|urlencode }}{% else %}{{ editing_feed.kb.slug|urlencode }}{% endif %}">跨库分析追踪表</a>{% endif %}
+      {% if can_cross_analyze %}<a class="btn outline" href="{% url 'kb:digest_design_new' %}?kb={% if delivery_kb %}{{ delivery_kb.slug|urlencode }}{% else %}{{ editing_feed.kb.slug|urlencode }}{% endif %}">跨库分析追踪表</a>{% endif %}
       <a href="{% url 'kb:ask' %}" class="btn ghost cx-assistant-open" data-rag-chat-open><svg class="ic" aria-hidden="true"><use href="#i-message-square-text"/></svg>知识问答</a>
       {% if delivery_kb %}
+      <a class="btn outline" href="{% url 'kb:desktop_reports' %}">打开投递收件箱</a>
       {% if delivery_readonly %}
         <a class="btn primary" href="?new=1">从知识库文档新建计划</a>
         {% if delivery_kb.table_query %}<a class="btn outline" href="{% url 'kb:manage_detail' delivery_kb.slug %}?view=documents#uploadForm">上传表格</a>
-        {% else %}<a class="btn outline" href="{% url 'kb:tracker' delivery_kb.slug %}#trkEnable">打开追踪表</a>{% endif %}
+        {% else %}<a class="btn outline" href="{% url 'kb:tracker' delivery_kb.slug %}?manage=1#trkEnable">打开追踪表</a>{% endif %}
       {% endif %}
-      <select id="trackerPlanSelect"{% if delivery_readonly and not tracker_plan %} hidden{% endif %} aria-label="选择投递计划">{% if not delivery_readonly %}<option value="" {% if not tracker_plan %}selected{% endif %}>新建投递计划</option>{% endif %}{% for plan in tracker_plans %}<option value="{{ plan.pk }}" {% if tracker_plan.pk == plan.pk %}selected{% endif %}{% if plan.spec.title %} translate="no"{% endif %}>{{ plan.spec.title|default:"投递草稿" }}</option>{% endfor %}</select>
+      {% if not tracker_plan %}<span id="creatingDelivery" class="plan-state">新建投递计划</span>{% endif %}
+      <select id="trackerPlanSelect"{% if not tracker_plans %} hidden{% endif %} aria-label="选择投递计划">{% if not tracker_plan %}<option value="" disabled selected>选择已有计划</option>{% endif %}{% for plan in tracker_plans %}<option value="{{ plan.pk }}" {% if tracker_plan.pk == plan.pk %}selected{% endif %}{% if plan.spec.title %} translate="no"{% endif %}>{{ plan.spec.title|default:"投递草稿" }}</option>{% endfor %}</select>
       {% if not delivery_readonly %}<button type="button" id="trackerDeliveryToggle" class="btn outline" data-action="{% if tracker_state.enabled %}pause{% else %}resume{% endif %}"{% if not tracker_state.has_report or tracker_state.schedule.mode == 'manual' %} hidden{% endif %}>{% if tracker_state.enabled %}暂停投递{% else %}恢复投递{% endif %}</button>{% endif %}
       <form id="trackerPlanDelete" method="post" action="{% url 'kb:tracker_delivery_delete' delivery_kb.slug tracker_plan_id %}"
             data-confirm-title="删除投递计划" data-confirm-ok="删除计划"
@@ -32,11 +34,12 @@
       </form>
       {% endif %}
       {% if not delivery_readonly %}<button type="button" class="btn outline" id="connectorClearContext" title="清空历史对话和工具上下文，保留已批准脚本、凭据、定时任务和业务数据" {% if not editing_feed %}hidden{% endif %}>清空上下文</button>
-      <button type="button" class="btn outline" id="connectorNew">{% if delivery_kb %}新建计划{% else %}新任务{% endif %}</button>{% endif %}
+      <button type="button" class="btn outline" id="connectorNew"{% if delivery_kb and not tracker_plan %} hidden{% endif %}>{% if delivery_kb %}新建计划{% else %}新任务{% endif %}</button>{% endif %}
     </div>
   </header>
   {% if delivery_kb %}
-  <div class="tracker-plan-panels">
+  {% include "kb/_related_plans.html" %}
+  <div class="tracker-plan-panels"{% if not tracker_plan %} hidden{% endif %}>
     <section class="tracker-plan-panel" id="currentPlan" aria-labelledby="currentPlanHeading">
       <div class="tracker-panel-head"><h2 id="currentPlanHeading">当前计划</h2><span id="trackerPlanPhase" class="tracker-plan-phase"></span></div>
       <div id="trackerPlanDefinition">{% if tracker_overview.title %}<h3 translate="no">{{ tracker_overview.title }}</h3>{% endif %}</div>
@@ -62,11 +65,11 @@
       <div class="cx-welcome" id="connectorWelcome">
         <div class="cx-welcome-icon" aria-hidden="true">{% include 'kb/_assistant_avatar.html' with avatar_pose='welcome' %}</div>
         {% if delivery_kb %}
-        <h2>{% if documents_first %}你想从新入库的文档中了解什么？{% else %}你想怎样投递这份追踪表？{% endif %}</h2>
-        <div class="cx-prompts">
+        <h2>{% if tracker_plan %}调整当前计划{% elif documents_first %}你想从新入库的文档中了解什么？{% else %}你想怎样投递这份追踪表？{% endif %}</h2>
+        {% if not tracker_plan %}<div class="cx-prompts">
           {% if documents_first %}<button type="button" class="cx-prompt" data-prompt="每周一上午九点，总结上周新入库文档的重点，发送到桌面。"><span class="cx-prompt-copy"><strong>新增文档周报</strong><small>总结上周入库的文档</small></span></button>{% else %}<button type="button" class="cx-prompt" data-prompt="每周一上午九点，把上周登记的记录整理成周报并发邮件。"><span class="cx-prompt-copy"><strong>定时投递</strong><small>按固定时间发送台账报告</small></span></button>{% endif %}
           <button type="button" class="cx-prompt" data-prompt="每天上午九点检查合同到期日，提前三个自然月发邮件提醒我。"><span class="cx-prompt-copy"><strong>条件触发</strong><small>例如在合同到期前三个月提醒</small></span></button>
-        </div>
+        </div>{% endif %}
         {% else %}<span class="cx-welcome-kicker">自动采集 · 定时更新</span>
         <h2>你好，我是 EnGenie</h2>
         <p>发来数据页面或接口地址，告诉我要采集什么、多久更新一次。<br>我会先试采并展示结果，等你确认后再启动自动更新。</p>
@@ -94,4 +97,4 @@
   </section>{% endif %}
 </div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script src="{% static 'js/tool_disclosure.js' %}?v=5-document-tools" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script src="{% static 'js/tracker_delivery.js' %}?v=delete-delivery-1" defer></script>{% endif %}{% if not delivery_readonly %}<script src="{% static 'js/connector_reports.js' %}?v=desktop-delivery-1" defer></script><script src="{% static 'js/connector.js' %}?v=delete-delivery-1" defer></script>{% endif %}{% endblock %}
+{% block scripts %}<script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script src="{% static 'js/tool_disclosure.js' %}?v=5-document-tools" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script src="{% static 'js/tracker_delivery.js' %}?v=20261207-2" defer></script>{% endif %}{% if not delivery_readonly %}<script src="{% static 'js/connector_reports.js' %}?v=desktop-delivery-1" defer></script><script src="{% static 'js/connector.js' %}?v=delete-delivery-1" defer></script>{% endif %}{% endblock %}

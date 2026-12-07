@@ -5,7 +5,8 @@
 <div id="kbConnections" data-url="{% url 'kb:graph_connections' %}" data-suggestions="{% url 'kb:graph_suggestions' '__slug__' %}" data-fact="{% url 'kb:graph_fact' '__fact__' %}" data-focus="{{ focus_slug }}">
   <header class="page-head">
     <div class="page-head-main"><h1>知识图谱</h1><p class="page-desc">查看哪些知识库互相引用、依赖或共用标识。</p></div>
-    <div class="page-actions"><a class="btn outline" href="{% url 'kb:graph_documents' %}">文档知识</a>
+    <div class="page-actions"><details class="inline-tools"><summary class="btn ghost">高级工具</summary>
+        <a class="btn sm outline" href="{% url 'kb:graph_documents' %}">文档知识</a></details>
       <button type="button" class="btn primary" id="klCreate" data-kb-connect="" hidden>连接知识库</button></div>
   </header>
   <section id="klClusterView" aria-label="知识库关联群">
@@ -76,4 +77,4 @@
   </dialog>
 </div>
 {% endblock %}
-{% block scripts %}<script type="module" src="{% static 'js/kb_connections.js' %}?v=20261205-digest"></script>{% endblock %}
+{% block scripts %}<script type="module" src="{% static 'js/kb_connections.js' %}?v=20261207-2"></script>{% endblock %}

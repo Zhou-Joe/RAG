@@ -140,6 +140,11 @@ async function init(root) {
     }
     return list;
   }
+  function planLink(link) {
+    const action = element('a', 'btn sm outline', '查看跨库计划');
+    action.href = link.plan_url;
+    return action;
+  }
   function linkRow(link, origin) {
     const reverse = origin === link.right, type = state.types[link.kind];
     const row = element('div', 'kl-connection-row'), body = element('div', 'kl-link-body');
@@ -147,6 +152,7 @@ async function init(root) {
     const from = reverse ? link.right : link.left, to = reverse ? link.left : link.right;
     body.append(relation(from, to, reverse ? type.inverse : type.label));
     if (link.summary) body.append(link.basis === 'digest' ? element('span', '', link.summary) : literal(link.summary));
+    if (link.plan_url) body.append(planLink(link));
     if (link.basis === 'confirmed') body.append(evidence(link.reasons));
     if (link.basis === 'changed') body.append(element('small', 'kl-stale', '当前无法复核确认时的依据'));
     const actions = element('div', 'kl-row-actions');
@@ -217,6 +223,7 @@ async function init(root) {
     }
     const basis = {digest: 'EnGenie Digest 自动建立', confirmed: '依据已复核', changed: '依据有变化'}[link.basis] || '手动建立';
     panel.append(element('p', 'kl-edge-basis', basis));
+    if (link.plan_url) panel.append(planLink(link));
     if (link.basis === 'confirmed') panel.append(evidence(link.reasons));
     if (link.can_edit) {
       const actions = element('div', 'kl-row-actions');

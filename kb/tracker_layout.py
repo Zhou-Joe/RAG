@@ -163,6 +163,13 @@ def preferences(request, slug):
         raise Http404
     fields = visible_fields(kb, tracker)
     if request.method == "GET":
+        if request.GET.get("kind") == "projection":
+            from .tracker_sheet_grid import project_records
+            from .views import _editable_tracker_rows
+            try:
+                return JsonResponse(project_records(_editable_tracker_rows(tracker, kb, request.user), fields, request.GET))
+            except ValueError as exc:
+                return JsonResponse({"error": str(exc)}, status=400)
         if request.GET.get("kind") == "matrix":
             from .views import _editable_tracker_rows
             return matrix(request, _editable_tracker_rows(tracker, kb, request.user), fields, timezone.get_default_timezone())

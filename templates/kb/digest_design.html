@@ -13,25 +13,39 @@
   {% if error %}<div class="dg-error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
   {% if source_lost %}<p class="dg-error" role="alert">部分来源已不可用，请重新选择来源并生成方案。</p>{% endif %}
   <section class="dg-panel dg-chat" aria-labelledby="dgConversation"><h2 id="dgConversation" tabindex="-1">设计对话</h2>
-    {% for turn in turns %}<article class="dg-turn dg-user"><b>你</b><p translate="no">{{ turn.user }}</p></article>
-      <article class="dg-turn dg-assistant"><b translate="no">EnGenie Digest</b><p translate="no">{{ turn.reply }}</p>
+    {% for turn in turns %}<article class="dg-turn dg-user"><b>你</b><p{% if not turn.manual %} translate="no"{% endif %}>{{ turn.user }}</p></article>
+      <article class="dg-turn dg-assistant"><b translate="no">EnGenie Digest</b><p{% if not turn.manual %} translate="no"{% endif %}>{{ turn.reply }}</p>
         {% if turn.proposal %}<details><summary>查看此轮方案</summary><p translate="no">{{ turn.proposal.row_grain }}</p>
           <div class="dg-chips">{% for col in turn.proposal.fields %}<span translate="no">{{ col }}</span>{% endfor %}</div>
           <p translate="no">{{ turn.proposal.instructions }}</p>
           <small translate="no">{{ turn.proposal.cron }} · {{ turn.proposal.zone }}</small></details>{% endif %}</article>
     {% endfor %}
     <form class="dg-form" id="dgCompose" method="post" action="{{ draft_url }}">{% csrf_token %}
-      <input type="hidden" name="action" value="talk"><input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="action" value="{% if manual %}manual{% else %}talk{% endif %}"><input type="hidden" name="token" value="{{ token }}">
       <input type="hidden" name="revision" value="{{ draft.revision|default:0 }}">
-      <details class="dg-source-picker"{% if not turns or form.libraries.errors or source_lost %} open{% endif %}><summary>选择来源知识库 <span id="dgSelected" aria-live="polite"></span></summary>
+      <input type="hidden" name="base_stamp" value="{{ base_stamp }}">
+      {% if not enough_sources %}<p class="dg-note">跨库分析至少需要两个可读知识库。</p>{% endif %}
+      <details class="dg-source-picker"{% if not turns or form.libraries.errors or manual_form.libraries.errors or source_lost %} open{% endif %}><summary>选择来源知识库 <span id="dgSelected" aria-live="polite"></span></summary>
         <p class="dg-note">至少选择两个可读取的知识库。</p>
         <label class="field dg-search" for="dgFilter"><span>筛选来源</span><input type="search" id="dgFilter" autocomplete="off"></label>
-        <div class="dg-sources" translate="no">{{ form.libraries }}</div>{{ form.libraries.errors }}</details>
+        <div class="dg-sources" translate="no">{{ form.libraries }}</div>{{ form.libraries.errors }}{{ manual_form.libraries.errors }}</details>
+      <fieldset class="dg-editor" {% if not enough_sources %}disabled{% endif %}>
+      <div class="dg-compose-actions"><button class="btn outline sm" id="dgMode" type="button" aria-controls="dgManual dgChat" aria-expanded="{{ manual|yesno:'true,false' }}">{% if manual %}返回设计对话{% else %}手动编辑方案{% endif %}</button></div>
+      <fieldset class="dg-editor" id="dgChat"{% if manual %} hidden disabled{% endif %}>
       <div class="field">{{ form.message.label_tag }}{{ form.message }}{{ form.message.errors }}</div>
       <div class="dg-compose-actions">
         {% if not turns and not plan %}<button type="button" class="btn ghost" data-dg-example>试用示例</button>{% endif %}
         <button class="btn primary" type="submit">发送给 EnGenie</button>
       </div>
+      </fieldset>
+      <fieldset class="dg-editor" id="dgManual"{% if not manual %} hidden disabled{% endif %}>
+        {{ manual_form.non_field_errors }}{{ manual_form.token.errors }}
+        <div class="field">{{ manual_form.name.label_tag }}{{ manual_form.name }}{{ manual_form.name.errors }}</div>
+        <div class="field">{{ manual_form.fields.label_tag }}{{ manual_form.fields }}{{ manual_form.fields.errors }}</div>
+        {% include "kb/_digest_schedule.html" with form=manual_form %}
+        <button class="btn primary" type="submit">保存为待确认方案</button>
+      </fieldset>
+      </fieldset>
     </form>
   </section>
   {% if proposal %}<section class="dg-panel dg-proposal" id="dgProposal" aria-labelledby="dgPlanTitle">
@@ -60,4 +74,4 @@
   </section>{% endif %}
   <p class="dg-note" role="status" id="dgWork"></p>
 </section>{% endblock %}
-{% block scripts %}<script defer src="{% static 'js/digest_design.js' %}"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/digest_design.js' %}?v=20261207-2"></script>{% endblock %}

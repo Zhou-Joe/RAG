@@ -1,0 +1,1 @@
+{% if not readonly %}data-slug="{{ kb.slug }}"{% endif %} data-title="{{ kb.name }}" data-type="{{ kb.content_kind }}" data-origin="{{ kb.source_kind }}" data-uploadable="{{ kb.accepts_upload|yesno:'yes,no' }}" data-permission="{% if kb.can_manage %}manage{% elif kb.can_upload %}contribute{% else %}read{% endif %}"

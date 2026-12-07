@@ -1,0 +1,87 @@
+/* Keep the analysis link in step with the data actually rendered on screen. */
+(() => {
+  'use strict';
+  const link = document.querySelector('[data-analysis-link]');
+  if (link) {
+    const href = link.href;
+    const scopes = {rows: {}, matrix: {}, sheet: {}};
+    let selected = null;
+    function update() {
+      const target = new URL(href);
+      const params = target.searchParams;
+      const matrix = document.documentElement.dataset.trackerMode === 'matrix';
+      const view = selected ? scopes.sheet : matrix ? scopes.matrix : scopes.rows;
+      const prefix = document.querySelector('#trackerDesigner [data-tabs] button') ? 'raw:' : 'tracker:';
+      params.set('source', selected ? 'sheet:' + selected : prefix + link.dataset.library);
+      for (const [k,v] of Object.entries(view)) {
+        if (v !== '' && v != null) params.set(k, v);
+      }
+      link.href = target.href;
+    }
+    document.addEventListener('tracker:scope', ({detail}) => {
+      if (detail.kind === 'sheet') selected = detail.sheet;
+      if (detail.kind === 'sheet' && !detail.sheet && !document.querySelector('#trackerDesigner [data-tabs] button')
+          && !document.getElementById('feedKbData')) { link.href=href; return; }
+      scopes[detail.kind] = detail.filters || {};
+      update();
+    });
+    new MutationObserver(update).observe(document.documentElement, {attributes:true, attributeFilter:['data-tracker-mode']});
+  }
+})();
+
+(() => {
+  const form = document.querySelector('#catalogFilter');
+  if (!form) return;
+  const search = form.querySelector('input');
+  const selects = [...form.querySelectorAll('select')];
+  const clear = form.querySelector('button');
+  function filter() {
+    const text = search.value.toLocaleLowerCase().trim();
+    const active = !!text || selects.some(s => !!s.value);
+    clear.hidden = !active;
+    const url = new URL(location.href);
+    if (url.searchParams.has('upload') && form.querySelector('[data-by=permission]').value !== 'upload') {
+      url.searchParams.delete('upload');
+      history.replaceState(history.state, '', url);
+    }
+    let matches = 0;
+    for (const section of document.querySelectorAll('[data-kb-category]')) {
+      if (section.id === 'kbBusinessSection') {
+        section.hidden = active || section.dataset.kbEmpty === 'true';
+        continue;
+      }
+      const cards = section.querySelectorAll('[data-title][data-permission]');
+      let count = 0;
+      for (const row of cards) {
+        row.hidden = !row.dataset.title.toLocaleLowerCase().includes(text) ||
+          selects.some(s => {
+            if (s.dataset.by === 'permission' && s.value === 'upload') return row.dataset.uploadable !== 'yes';
+            return s.value && row.dataset[s.dataset.by] !== s.value;
+          });
+        if (!row.hidden) count++;
+      }
+      matches += count;
+      const countBadge = section.querySelector('[data-match-count]');
+      if (countBadge) countBadge.textContent = String(count);
+      section.hidden = !count && (active || section.id !== 'kbManualSection' || !!document.querySelector('#kbReadSection [data-permission]'));
+      const panel=section.querySelector('.kb-library-panel');
+      if (panel && active && count) {
+        if (!panel.hasAttribute('data-before-filter')) panel.dataset.beforeFilter=String(panel.open);
+        panel.open=true;
+      } else if (panel && !active && panel.hasAttribute('data-before-filter')) {
+        panel.open=panel.dataset.beforeFilter==='true';
+        delete panel.dataset.beforeFilter;
+      }
+    }
+    document.getElementById('catalogNoMatch').hidden = !active || !!matches;
+  }
+  form.addEventListener('input',filter);
+  form.addEventListener('change',filter);
+  clear.addEventListener('click',() => {
+    search.value='';
+    selects.forEach(s=>s.value='');
+    filter(); search.focus();
+  });
+  document.addEventListener('kb-libraries-changed',filter);
+  document.addEventListener('DOMContentLoaded',filter);
+})();

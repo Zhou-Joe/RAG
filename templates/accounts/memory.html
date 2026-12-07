@@ -10,6 +10,7 @@
   </div>
   <div class="page-actions"><a class="btn outline" href="{% url 'accounts:agent_md' %}" download="agent.md">导出记忆</a></div>
 </header>
+{% include 'accounts/_settings_nav.html' %}
 <div class="memory-page" data-stream-url="{% url 'kb:stream' %}">
   <section class="card" aria-labelledby="memoryListHeading">
     <h2 class="card-title" id="memoryListHeading">已保存的记忆</h2>

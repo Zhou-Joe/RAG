@@ -53,6 +53,27 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             }
         """, list(names))
 
+    def test_existing_library_reveals_upload_for_button_deep_link_and_drop(self):
+        child = KnowledgeBase.objects.create(name='Report', slug='report-child', parent=self.kb)
+        Document.objects.create(kb=child, original_name="report.txt", status="completed")
+        with self.browser_page() as page:
+            form = page.locator('#uploadForm')
+            expect(form).to_be_hidden()
+            page.locator('#kbUploadEntry').click()
+            expect(form).to_be_in_viewport()
+            page.reload()
+            expect(form).to_be_in_viewport()
+            page.locator('#uploadPanel > summary').click()
+            expect(form).to_be_hidden()
+            page.locator('#uploadPanel > summary').evaluate("""summary => {
+                const dataTransfer = new DataTransfer();
+                dataTransfer.items.add(new File(['a'], 'example.txt'));
+                summary.dispatchEvent(new DragEvent('dragenter', {dataTransfer, bubbles:true, cancelable:true}));
+            }""")
+            expect(form).to_be_visible()
+            self.drop(page, 'example.txt')
+            expect(page.locator('#uploadQueue')).to_contain_text('example.txt')
+
     def test_spreadsheet_modes_can_be_set_before_and_after_mobile_upload(self):
         with self.browser_page() as page:
             page.set_viewport_size({"width": 390, "height": 844})
@@ -294,6 +315,30 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         row.refresh_from_db()
         self.assertEqual(row.values["F0"], "checked")
 
+    def test_dashboard_recovers_from_transient_read_error_but_does_not_retry_denied_access(self):
+        from kb.models import KnowledgeFeed
+        self.kb.category = "business"
+        self.kb.save(update_fields=["category"])
+        KnowledgeFeed.objects.create(kb=self.kb, name=self.kb.name, adapter_spec={"ingest_mode": "documents"})
+        KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "Reading"}])
+        with self.browser_page("en") as page:
+            calls = []
+            def rows(route):
+                calls.append(route.request.method)
+                if len(calls) == 2:
+                    return route.continue_()
+                route.fulfill(status=503 if len(calls) == 1 else 403, content_type="text/html", body="<html>Error</html>")
+
+            page.route("**/tracker-data/?kind=rows**", rows)
+            page.reload()
+            error = page.locator('#feedKbError')
+            expect(page.locator('#feedKbPageInfo')).to_contain_text("0")
+            expect(error).to_be_hidden()
+            self.assertEqual(calls, ['GET', 'GET'])
+            page.locator('#feedKbFilters').evaluate('form => form.requestSubmit()')
+            expect(error).to_have_text("You do not have permission to view these records.")
+            self.assertEqual(calls, ['GET', 'GET', 'GET'])
+
     def test_dashboard_updates_processing_records_and_preserves_expanded_details(self):
         from concurrent.futures import ThreadPoolExecutor
         from django.db import connections
@@ -385,7 +430,7 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         with self.browser_page("en") as page:
             card = page.locator("#docList > .record-entry")
             expect(card.locator(".record-descriptions")).to_contain_text("Original brake inspection.")
-            card.locator(".record-controls summary").click()
+            card.locator(".record-controls > summary").click()
             card.locator(f'.record-source-row[data-doc-id="{first.pk}"] .desc-edit-btn').click()
             editor = page.locator("#documentDescriptionDialog")
             editor.locator("textarea").fill("Annual parking brake inspection.")
@@ -533,6 +578,7 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             checkbox = page.locator("label.page-embed-opt")
             expect(checkbox).to_contain_text("Drawings or image-based PDFs")
             expect(checkbox).to_have_attribute("title", re.compile("Text documents use OCR"))
+            page.locator(".doc-more summary").click()
             button = page.locator(".page-embed-btn")
             expect(button).to_have_attribute("title", re.compile("image-based PDFs"))
             button.click()

@@ -8,7 +8,12 @@
       <span data-tabs></span>
       <details data-archive><summary>归档</summary><div data-archive-list></div></details>
     </nav>
-    {% if can_manage %}<button type="button" class="btn primary" data-new disabled>设计追踪表</button>{% endif %}
+    {% if can_manage %}
+      <div class="ts-actions">
+        <button type="button" class="btn sm outline" data-edit hidden>调整这张表</button>
+        <button type="button" class="btn sm outline" data-new disabled>设计追踪表</button>
+      </div>
+    {% endif %}
   </div>
   <p class="ts-error" data-error role="alert" hidden></p>
   <section data-editor class="ts-panel" aria-labelledby="tsEditorTitle" hidden>
@@ -46,15 +51,23 @@
   </section>
   <section class="ts-panel" data-live hidden>
     <div class="ts-heading"><div><h2 data-title translate="no"></h2><p data-description translate="no"></p></div>
-      {% if can_manage %}<button type="button" class="btn sm outline" data-edit>调整这张表</button>{% endif %}</div>
+    </div>
+    <div class="fos-segmented view-options" role="group" aria-label="切换视图">
+      <button type="button" data-view="saved">设计视图</button>
+      <button type="button" data-view="detail" data-detail>记录明细</button>
+      <button type="button" data-view="date">按项目看日期</button>
+      <button type="button" data-view="group">分组汇总</button>
+      <button type="button" data-view="pivot">交叉表</button>
+    </div>
+    {% include "kb/_projection_controls.html" %}
     <div class="ts-query"><label>搜索记录<input type="search" data-search></label><label>搜索字段<select data-filter></select></label>
       <label data-op-wrap hidden>筛选条件<select data-op></select></label><label data-end-wrap hidden>结束值<input type="text" data-end></label>
       <label data-sort-wrap>排序字段<select data-sort></select></label><label data-desc-wrap><input type="checkbox" data-desc> 降序</label>
-      <button type="button" class="btn sm outline" data-detail>查看明细</button></div>
+    </div>
     <p data-state role="status" hidden></p><div data-failure hidden><ul></ul>{% if can_manage %}<button type="button" class="btn sm outline" data-retry>重试失败文件</button>{% endif %}</div>
     <div data-result class="ts-scroll" tabindex="0"></div>
     <div class="ts-pager"><span data-page role="status"></span><button type="button" class="btn sm outline" data-prev>上一页</button><button type="button" class="btn sm outline" data-next>下一页</button>
       <span data-col-controls><button type="button" class="btn sm outline" data-col-prev>上一组列</button><span data-col-page></span><button type="button" class="btn sm outline" data-col-next>下一组列</button></span></div>
   </section>
 </section>
-<script src="{% static 'js/tracker_designer.js' %}?v=4" defer></script>
+<script src="{% static 'js/tracker_designer.js' %}?v=20261207-2" defer></script>

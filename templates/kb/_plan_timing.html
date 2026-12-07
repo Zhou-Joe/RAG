@@ -1,0 +1,13 @@
+{% load tz %}
+{% if plan.next_run_at and plan.enabled or plan.last_result %}
+<small class="plan-timing">
+  {% if plan.enabled and plan.next_run_at %}<span>下次运行</span> <time datetime="{{ plan.next_run_at|date:'c' }}">{{ plan.next_run_at|timezone:plan.timezone|date:"Y-m-d H:i T" }}</time>{% endif %}
+  {% if plan.last_result %}<span>最近结果</span>
+  {% if plan.last_result == 'accepted' %}{% if plan.writes_tracker %}<span>已写入</span>{% else %}<span>已投递</span>{% endif %}
+  {% elif plan.last_result == 'failed' %}<span>失败</span>
+  {% elif plan.last_result == 'skipped' %}<span>本次检查已跳过</span>
+  {% elif plan.last_result == 'pending' %}<span>排队中</span>
+  {% elif plan.last_result == 'unknown' %}<span>投递结果待确认</span>
+  {% else %}<span>处理中</span>{% endif %}{% endif %}
+</small>
+{% endif %}

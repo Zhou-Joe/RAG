@@ -30,6 +30,19 @@ class PaletteTests(TestCase):
         Conversation.objects.create(user=cls.user, thread_id="inaccessible", title="Secret needle", kb=private)
         Conversation.objects.create(user=other, thread_id="other", title="Other needle")
 
+    def test_navigation_and_direct_access_share_the_same_permissions(self):
+        self.client.force_login(self.user)
+        catalogue = reverse('kb:manage_list')
+        self.assertNotContains(self.client.get(catalogue), 'data-nav-dashboard')
+        self.assertEqual(self.client.get(reverse('dashboard:index')).status_code, 403)
+        blocked = self.client.get(reverse('kb:feeds'), {'kb':self.visible.slug})
+        self.assertEqual(blocked.status_code, 403)
+        self.assertNotContains(blocked, 'id="feedPage"', status_code=403)
+        self.user.is_staff = True
+        self.user.save(update_fields=['is_staff'])
+        self.assertContains(self.client.get(catalogue), 'data-nav-dashboard')
+        self.assertEqual(self.client.get(reverse('dashboard:index')).status_code, 200)
+
     def test_suggestions_and_home_respect_current_user(self):
         url = reverse("kb:palette")
         self.assertEqual(self.client.get(url).status_code, 302)
@@ -73,6 +86,69 @@ class ShellBrowserTests(StaticLiveServerTestCase):
                 yield page, user
             finally:
                 browser.close()
+
+    def test_filtered_latest_batch_drives_projection_analysis_and_export(self):
+        from openpyxl import load_workbook
+        from django.utils import timezone
+        from kb.models import FeedRun, KbTracker
+        user = get_user_model().objects.create_user("scope-owner")
+        kb = KnowledgeBase.objects.create(name="园区客流" * 20, slug="scope-visits", created_by=user,
+                                          visibility="individual", category="business", is_folder=True)
+        feed = KnowledgeFeed.objects.create(kb=kb, created_by=user, mode="push", name="园区客流")
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{"label": "区域"}, {"label":"客流"}])
+        for day in range(2):
+            run = FeedRun.objects.create(feed=feed, status="completed", finished_at=timezone.now())
+            for name in ["剧场", "花园"]:
+                tracker.rows.create(feed=feed, feed_run=run, external_id=f"{name}-{day}", status="done",
+                                    values={"区域": name, "客流":day+1})
+        with self.workspace(320, user=user) as (page, _):
+            page.goto(self.live_server_url + reverse("kb:feeds") + "?kb=" + kb.slug)
+            expect(page.locator("#feedFilter")).to_have_value(kb.slug)
+            self.assertEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+            page.goto(self.live_server_url + reverse("kb:manage_detail", args=[kb.slug]))
+            expect(page.locator("#feedKbMatchCount")).to_contain_text("2 ")
+            page.locator("#feedKbSearch").fill("剧场")
+            page.locator("#feedKbFilters button[type=submit]").click()
+            expect(page.locator("#feedKbMatchCount")).to_contain_text("1 ")
+            page.locator("#trackerLayout [data-mode=group]").click()
+            expect(page.locator("[data-view-table] tbody tr")).to_have_count(1)
+            page.locator("[data-analysis-link]").click()
+            expect(page.locator("#feedKbSummaryBody td").last).to_have_text("1")
+            expect(page.locator("#analysisContextResults")).to_contain_text("剧场")
+            self.assertIn(str(run.pk), page.url)
+            with page.expect_download() as pending:
+                page.locator("#feedKbExport").click()
+            with pending.value.path().open("rb") as file:
+                book=load_workbook(file, read_only=True)
+                try:
+                    self.assertEqual(list(book.active.values)[1][1], 1)
+                finally:
+                    book.close()
+            page.locator("#analysisContext a").click()
+            expect(page.locator("#feedKbSummaryBody td").last).to_have_text("4")
+
+    def test_scope_switch_preserves_both_drafts_and_local_files(self):
+        user = get_user_model().objects.create_user("scope-chat")
+        kb = KnowledgeBase.objects.create(name="Drafts", slug="drafts", visibility="individual", created_by=user)
+        with self.workspace(390, user=user) as (page, _):
+            page.goto(self.live_server_url + reverse("kb:manage_detail", args=[kb.slug]))
+            page.locator("#ragChatLauncher").click()
+            chat = page.frame_locator("#ragChatFrame")
+            expect(chat.locator("#chatGlobal")).to_be_visible()
+            chat.locator("#input").fill("Global draft")
+            chat.locator("#chatAttachmentPicker").set_input_files({
+                "name":"global.txt", "mimeType":"text/plain", "buffer":b"local attachment"})
+            page.locator("#ragChatClose").click()
+            page.locator('.page-actions a[href*="scope_kb="]').click()
+            expect(chat.locator("#chatSourceName")).to_have_text(kb.name)
+            expect(chat.locator("#input")).to_have_value("")
+            chat.locator("#input").fill("Scoped draft")
+            chat.locator("#clearChatSource").click()
+            expect(chat.locator("#input")).to_have_value("Global draft")
+            expect(chat.locator("#chatAttachmentPending")).to_contain_text("global.txt")
+            page.locator("#ragChatClose").click()
+            page.locator('.page-actions a[href*="scope_kb="]').click()
+            expect(chat.locator("#input")).to_have_value("Scoped draft")
 
     def test_mobile_drawer_palette_and_focus_return(self):
         with self.workspace(390) as (page, _):

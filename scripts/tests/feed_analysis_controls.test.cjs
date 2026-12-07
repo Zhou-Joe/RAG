@@ -5,7 +5,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../../static/js/kb_analysis.js'),'utf8');
 
-function harness(){
+function harness(search=''){
   const make=(id='')=>({id,dataset:{},value:'',hidden:false,disabled:false,open:false,children:[],events:{},attributes:{},options:[],
     get selectedOptions(){return this.options.filter(item=>item.value===this.value)},
     setAttribute(name,value){this.attributes[name]=value},
@@ -35,7 +35,8 @@ function harness(){
   const counts={dirty:0,requests:0,draws:0};
   const state={objects:['Ride A','Ride,B'],timezone:'Asia/Shanghai',dataFrom:'2026-01-01T00:00:00Z',dataTo:'2026-11-01T00:00:00Z'};
   const translations={'分组字段':'Group field','统计方式':'Metric','对比周期':'Interval','图表口径':'Chart metric','最小值':'Minimum','最大值':'Maximum'};
-  const scope={$,state,panel:$('feedKbAggregate'),URLSearchParams,Date,Intl,Event,
+  $('feedKbAggregate').dataset.mode='feed';
+  const scope={$,state,panel:$('feedKbAggregate'),location:{search},URLSearchParams,Date,Intl,Event,
     document:{querySelectorAll:selector=>groups[selector]||[],createTextNode:textContent=>({textContent})},
     window:{FOSI18n:{originalText:node=>node.textContent}},
     element:(tag,className,textContent)=>Object.assign(make(),{tag,className,textContent}),
@@ -46,13 +47,14 @@ function harness(){
     loadOptions:async()=>{counts.requests++},drawTrend(){counts.draws++},renderLegend(){},
   };
   vm.createContext(scope);
+  const context=source.slice(source.indexOf('  const origin ='),source.indexOf('  function applyContext()'));
   const functions=source.slice(source.indexOf('  function syncPeriodControls()'),source.indexOf('  function promptForObject()'));
   const rangeFunctions=source.slice(source.indexOf('  function dateInput('),source.indexOf('  function chart('));
   const params=source.slice(source.indexOf('  function params('),source.indexOf('  async function request('));
   const handlers=source.slice(source.indexOf("  document.querySelectorAll('[data-fkd-mode]').forEach(button => button.addEventListener"),source.indexOf("  $('feedKbTrendChips').addEventListener"));
   const rangeHandlers=source.slice(source.indexOf("  $('feedKbAnalysisPreset').addEventListener('change'"),source.indexOf("  $('feedKbAnalysisForm').addEventListener"));
   const viewHandlers=source.slice(source.indexOf("  document.querySelectorAll('[data-fkd-view]').forEach(button => button.addEventListener"),source.indexOf("  let filterTimer;"));
-  vm.runInContext(functions+rangeFunctions+params+handlers+rangeHandlers+viewHandlers+'\nsyncPeriodControls();',scope);
+  vm.runInContext(context+functions+rangeFunctions+params+handlers+rangeHandlers+viewHandlers+'\nsyncPeriodControls();',scope);
   const button=(group,value)=>groups[`[data-fkd-${group}]`].find(node=>Object.values(node.dataset).includes(value));
   const click=(group,value)=>button(group,value).dispatchEvent(new Event('click'));
   const change=(id,value)=>{$(id).value=value;$(id).dispatchEvent(new Event('change'))};
@@ -63,6 +65,17 @@ test('all analysis requests follow the selected data source',()=>{
   const h=harness();
   h.$('feedKbAggregate').dataset.source='documents';
   for(const kind of ['summary','trend','options']) assert.equal(h.params(kind).get('source'),'documents');
+});
+
+test('analysis carries the selected batch only for the latest feed scope',()=>{
+  const latest=harness('?scope=latest&batch=run-2');
+  const history=harness('?scope=history&batch=run-2');
+  for(const kind of ['summary','trend','options']){
+    assert.equal(latest.params(kind).get('scope'),'latest');
+    assert.equal(latest.params(kind).get('batch'),'run-2');
+    assert.equal(history.params(kind).get('scope'),'history');
+    assert.equal(history.params(kind).has('batch'),false);
+  }
 });
 
 test('metric chips drive backing selects and advanced metrics remain active when collapsed',()=>{

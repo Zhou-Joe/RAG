@@ -177,6 +177,21 @@ class LibraryGraphBrowserTests(StaticLiveServerTestCase):
             page.locator("#klMapToggle").click()
             expect(mini).to_be_visible()
 
+    def test_canvas_tools_are_not_covered_by_chat(self):
+        with self.page(self.reader, 390) as page:
+            expect(page.locator("#klFocus")).to_have_value("operations")
+            for width in (390, 320, 768, 1440):
+                page.set_viewport_size({"width":width, "height":844})
+                for item in ("klZoomIn", "klFit", "klArrange", "klMapToggle"):
+                    hit = page.locator("#" + item).evaluate('''e => {
+                        e.scrollIntoView({block:'center', behavior:'instant'});
+                        const r = e.getBoundingClientRect();
+                        return e.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+                    }''')
+                    self.assertTrue(hit, (width, item))
+                page.locator("#klFit").click()
+                expect(page.locator("#ragChatPanel")).to_be_hidden()
+
     def test_phone_pinch_and_read_only_relationship_details(self):
         with self.page(self.reader, 390) as page:
             expect(page.locator("#klFocus")).to_have_value("operations")

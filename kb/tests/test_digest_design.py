@@ -49,6 +49,24 @@ class DigestDesignTests(TestCase):
     def action(self, which, revision=1, **extra):
         return self.client.post(self.draft_url, {'action': which, 'revision': revision, **extra})
 
+    def test_manual_edits_are_reviewable_revisions_of_the_same_draft(self):
+        self.talk(proposal())
+        values = {**proposal(), 'libraries':[self.a.pk, self.b.pk], 'token':self.key,
+                  'frequency':'* * *', 'clock':'09:15', 'fields':'项目，净收入', 'action':'manual', 'revision':1}
+        response = self.client.post(self.draft_url, values)
+        self.assertRedirects(response, self.draft_url)
+        draft = DigestDesignDraft.objects.get(pk=self.key)
+        self.assertEqual((draft.revision, draft.applied_revision, len(draft.turns)), (2, 0, 2))
+        self.assertEqual(draft.proposal['fields'], ['项目', '净收入'])
+        self.assertEqual(draft.proposal['cron'], '15 9 * * *')
+        self.assertFalse(FeedReportPlan.objects.exists())
+        self.assertEqual(self.client.post(self.draft_url, values).status_code, 409)
+        self.assertEqual(self.client.post(self.draft_url, {**values, 'revision':2,
+                         'libraries':[self.a.pk, self.hidden.pk]}).status_code, 400)
+        _, model = self.talk(proposal(), revision=2)
+        sent = json.loads(model.call_args.args[0][1]['content'])
+        self.assertEqual(sent['draft']['fields'], ['项目', '净收入'])
+
     def test_create_refine_preview_confirm_then_write_multiple_rows_once(self):
         self.assertContains(self.client.get(reverse('kb:manage_list')), self.new)
         self.assertNotContains(self.client.get(self.new), self.hidden.name)

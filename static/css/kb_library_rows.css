@@ -3,7 +3,7 @@
 .kb-catalog-views label > span { gap: 6px; }
 
 .kb-list-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
-.kb-list-grid:has(> .kb-list-card), .public-list {
+.kb-list-grid:has(.kb-list-card), .public-list {
   overflow: hidden;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
@@ -137,7 +137,7 @@
   .public-list li { grid-template-columns: 40px 22px minmax(0, 1fr) auto; gap: 2px 7px; padding-inline: 7px 12px; }
 }
 
-#pageContent:has(#kbCatalogGrid:checked) :is(.kb-list-grid:has(> .kb-list-card), .public-list) {
+#pageContent:has(#kbCatalogGrid:checked) :is(.kb-list-grid:has(.kb-list-card), .public-list) {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(9.5rem, 40vw, 15rem)), 1fr));
   gap: 12px;

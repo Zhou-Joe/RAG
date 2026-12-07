@@ -100,3 +100,21 @@ html.fx-enter .fos-container>.rag-assistant.is-docked{animation:none}
 @media(prefers-reduced-motion:reduce){
   .rag-assistant *,.rag-assistant *::after{animation:none!important;transition:none!important}
 }
+/* Place the shortcut outside scrollable work areas and map controls. */
+#ragChatLauncher.in-tools {position:relative;inset:auto;z-index:auto;width:100%;height:44px;min-height:44px;padding:4px 8px;cursor:pointer;box-shadow:none;font:inherit;gap:8px}
+#ragChatLauncher.in-tools[hidden],#ragChatBadge[hidden]{display:none!important}
+#ragChatLauncher.in-tools .rag-chat-launcher-label{display:flex;gap:6px;align-items:center}
+#ragChatLauncher.in-tools .rag-chat-launcher-label strong{font-size:13px}
+#ragChatLauncher.in-tools .rag-chat-launcher-label small{font-size:11px}
+#ragChatLauncher.in-tools>svg:first-child {flex-shrink:0;width:30px;height:30px}
+#ragChatLauncher.in-tools .rag-chat-launcher-arrow{margin-left:auto}
+@media(max-width:1080px){
+ .fos-topbar #ragChatLauncher.in-tools{display:flex;flex:0 0 40px;justify-content:center;width:40px;padding:0;box-shadow:none;background:transparent;border:0}
+ .fos-topbar #ragChatLauncher.in-tools :is(.rag-chat-launcher-arrow,.rag-chat-launcher-label){display:none}
+}
+html.side-rail .side-foot #ragChatLauncher.in-tools{padding:4px;justify-content:center}
+html.side-rail .side-foot #ragChatLauncher.in-tools :is(.rag-chat-launcher-arrow,.rag-chat-launcher-label){display:none}
+@media(max-width:365px){
+ .fos-topbar:has(#ragChatLauncher.in-tools){gap:4px;padding-inline:10px}
+ .fos-topbar:has(#ragChatLauncher.in-tools) .brand{gap:5px;font-size:14px}
+}

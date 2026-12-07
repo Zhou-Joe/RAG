@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from . import access
+from . import access, report_controls
 from .digest_libraries import DEFAULT_GRAIN, create_plan, sources
 from .digest_design import validate_fields
 from .feed_cron import CronSchedule
@@ -107,18 +107,25 @@ def index(request):
             return redirect('kb:digest_library_plan', plan_id=plan.pk)
         else:
             return redirect('kb:digest_library_plan', plan_id=plan.pk)
-    return render(request, 'kb/digest_libraries.html', {'form': form, 'plans': _plans(request.user)})
+    return render(request, 'kb/digest_libraries.html', {
+        'form': form, 'plans': report_controls.with_last_result(_plans(request.user)),
+        'can_cross_analyze': access.accessible_kbs(request.user).order_by().values('pk')[1:2].exists(),
+    })
 
 
 def _initial(plan):
-    minute, hour, *calendar = plan.cron.split()
+    return _schedule_initial(plan.spec, plan.cron, plan.timezone)
+
+
+def _schedule_initial(spec, cron, zone):
+    minute, hour, *calendar = cron.split()
     frequency = ' '.join(calendar)
     simple = (minute.isdecimal() and hour.isdecimal() and
               frequency in dict(ScheduleForm.base_fields['frequency'].choices))
-    return {'row_grain': plan.spec.get('row_grain') or DEFAULT_GRAIN,
-            'frequency': frequency if simple else 'custom', 'custom_cron': '' if simple else plan.cron,
-            'clock': f'{int(hour):02}:{int(minute):02}' if simple else '08:00', 'zone': plan.timezone,
-            **{key: plan.spec[key] for key in ('days', 'instructions', 'totals_only', 'tracker_window')}}
+    return {'row_grain': spec.get('row_grain') or DEFAULT_GRAIN,
+            'frequency': frequency if simple else 'custom', 'custom_cron': '' if simple else cron,
+            'clock': f'{int(hour):02}:{int(minute):02}' if simple else '08:00', 'zone': zone,
+            **{key: spec[key] for key in ('days', 'instructions', 'totals_only', 'tracker_window')}}
 
 
 @transaction.atomic

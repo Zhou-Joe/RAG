@@ -1,0 +1,15 @@
+{% if feed_plans or output_plans %}
+<details class="related-plans"{% if not tracker_plan %} open{% endif %}>
+  <summary>此库的自动任务与跨库计划</summary>
+  {% for plan in feed_plans %}
+    <a href="{% url 'kb:connector_builder' %}?feed={{ plan.feed_id }}&amp;edit=digest">
+      <span>自动任务</span><strong translate="no">{{ plan.spec.title|default:plan.feed.name }}</strong>
+      {% include "kb/_plan_status.html" %}{% include "kb/_plan_timing.html" %}</a>
+  {% endfor %}
+  {% for plan in output_plans %}
+    <a href="{% url 'kb:digest_library_plan' plan.pk %}">
+      <span>跨库分析</span><strong translate="no">{{ plan.tracker.kb.name }}</strong>
+      {% include "kb/_plan_status.html" %}{% include "kb/_plan_timing.html" %}</a>
+  {% endfor %}
+</details>
+{% endif %}

@@ -42,6 +42,10 @@ def graph_state(user, *, managed_only: bool = False) -> dict:
     edges = list(KnowledgeBaseLink.objects.filter(left_id__in=ids, right_id__in=ids))
     stamped_roots = {pk for edge in edges if edge.evidence_stamp for pk in (edge.left_id, edge.right_id)}
     objects = reviewed_objects(user, stamped_roots)
+    plan_ids = {edge.digest_plan_id for edge in edges if edge.digest_plan_id}
+    if plan_ids:
+        from .digest_library_views import _plans
+        plan_ids = set(_plans(user).filter(pk__in=plan_ids).values_list('pk', flat=True))
     for link in edges:
         left, right = by_id[link.left_id], by_id[link.right_id]
         source, target = (left, right) if link.source_is_left else (right, left)
@@ -49,6 +53,8 @@ def graph_state(user, *, managed_only: bool = False) -> dict:
                "kind": link.kind, "can_edit": {left.pk, right.pk} <= editable, "basis": "manual"}
         if link.digest_plan_id:
             row.update(basis="digest", can_edit=False)
+            if link.digest_plan_id in plan_ids:
+                row["plan_url"] = reverse("kb:digest_library_plan", args=[link.digest_plan_id])
         if link.evidence_stamp:
             current = suggestion(left, right, objects, editable)
             if current and current["stamp"] == link.evidence_stamp:

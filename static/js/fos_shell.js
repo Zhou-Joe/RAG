@@ -230,7 +230,7 @@
     ['前往自主数据引擎', [['G', 'F']], true],
     ['前往综合搜索', [['G', 'S']], true],
     ['前往知识图谱', [['G', 'G']], true],
-    ['前往运行日志', [['G', 'D']], true],
+    ...($('[data-nav-dashboard]') ? [['前往运行概览', [['G', 'D']], true]] : []),
   ];
   function showShortcuts() {
     let d = $('#kbdDialog');
@@ -567,7 +567,7 @@
   addEventListener('message', e => { if (e.origin === location.origin && e.source === $('#ragChatFrame')?.contentWindow && e.data?.type === 'rag-chat:palette') window.fosCommand.toggle(); });
 
   /* ── 全局快捷键 ── */
-  const GOTO = {h: '/', k: '/kb/manage/', f: '/kb/feeds/', s: '/kb/search/', g: '/kb/graph/', d: '/dashboard/'};
+  const GOTO = {h: '/', k: '/kb/manage/', f: '/kb/feeds/', s: '/kb/search/', g: '/kb/graph/', d: $('[data-nav-dashboard]') && '/dashboard/'};
   let pendingG = 0;
   document.addEventListener('keydown', e => {
     if (e.defaultPrevented || e.isComposing) return;

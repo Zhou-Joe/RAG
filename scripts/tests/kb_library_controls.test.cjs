@@ -21,6 +21,7 @@ class Node {
   replaceWith(node){const parent=this.parentNode,index=parent.childNodes.indexOf(this);this.remove();node.remove();node.parentNode=parent;parent.childNodes.splice(index,0,node)}
   setAttribute(name,value){this.attributes[name]=String(value);if(name==='id')this.id=String(value);if(name==='class')this.className=String(value)}
   getAttribute(name){return this.attributes[name]??null}
+  hasAttribute(name){return Object.hasOwn(this.attributes,name)}
   addEventListener(type,fn,options){(this.events[type]??=[]).push(fn);(this.eventOptions[type]??=[]).push(options)}
   dispatch(type){for(const handler of this.events[type]||[])handler({type,target:this})}
   cloneNode(deep){const result=new Node(this.tagName);Object.assign(result,{attributes:{...this.attributes},id:this.id,className:this.className,value:this.value,name:this.name,type:this.type});if(deep)this.childNodes.forEach(n=>result.appendChild(n.nodeType===3?new Node('',n.textContent):n.cloneNode(true)));return result}
@@ -105,6 +106,8 @@ test('sections become native details without replacing their cards or action lis
 test('fold state survives pin/create AJAX section replacement',()=>{
   const h=environment(),s=section();h.document.body.appendChild(s.root);h.load();
   const panel=s.root.querySelector('details');panel.open=false;panel.dispatch('toggle');
+  assert.equal(JSON.parse(h.store.get('fos-library-sections')).kbManualSection,false);
+  panel.setAttribute('data-before-filter','closed');panel.open=true;panel.dispatch('toggle');
   assert.equal(JSON.parse(h.store.get('fos-library-sections')).kbManualSection,false);
   const fresh=section();s.root.replaceWith(fresh.root);h.document.dispatch('kb-libraries-changed');
   assert.equal(fresh.root.querySelector('details').open,false);assert.equal(fresh.root.querySelectorAll('details').length,1);

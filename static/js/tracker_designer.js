@@ -45,7 +45,7 @@
   }
 
   let sheets = [], rawFields = [], active = null, editing = null, draft = null, examples = [];
-  let selected = new Map(), filePage = 1, page = 1, colPage = 1, detail = false;
+  let selected = new Map(), filePage = 1, page = 1, colPage = 1, view = 'saved';
   let filesVersion = 0, liveVersion = 0, editorVersion = 0, poll, searchTimer, fileTimer, canManage = false;
   const types = [['text','文本'],['number','数值'],['date','日期'],['time','时间']].map(([k,v])=>[k,t(v)]);
   const ops = [['last','最后非空值'],['count','记录数'],['sum','求和'],['avg','平均值'],['min','最小值'],['max','最大值']].map(([k,v])=>[k,t(v)]);
@@ -54,44 +54,8 @@
   const blank = () => ({label:'',type:'text',group:'',hint:'',column:''});
   const fieldOpts = () => [['', t('请选择')], ...names().map(n => [n,n])];
 
-  function drawTable(target, data) {
-    target.replaceChildren();
-    if (!data || !data.rows.length) {target.append(node('p', t('没有匹配的记录'))); return;}
-    const table = node('table'), head = table.createTHead(), body = table.createTBody();
-    const header = head.insertRow(), bands = data.headers.some(col => col.group);
-    const labels = bands ? head.insertRow() : header;
-    const th = (parent, value, scope) => {const cell = node('th', value); cell.scope = scope; cell.translate=false; parent.append(cell); return cell;};
-    for (let i=0;i<data.headers.length;) {
-      const col = data.headers[i];
-      if (bands && col.group) {
-        let end = i+1;
-        while (end<data.headers.length && data.headers[end].group === col.group) end++;
-        th(header, col.group, 'colgroup').colSpan = end-i;
-        while (i<end) th(labels, data.headers[i++].label, 'col');
-      } else {
-        const cell = th(header,col.label,'col'); if (bands) cell.rowSpan = 2; i++;
-      }
-    }
-    for (const row of data.rows) {
-      const tr = body.insertRow();
-      row.cells.forEach((value, index) => {
-        const cell = index === 0 ? th(tr, undefined, 'row') : tr.insertCell();
-        const label = value ?? '—';
-        cell.translate = false;
-        if (index === 0 && row.url) {
-          const link = node('a', label);
-          const source = [t('查看原文'), row.source].filter(Boolean).join(' · ');
-          link.href = row.url;
-          link.title = [source, row.quote].filter(Boolean).join('\n');
-          link.setAttribute('aria-label', [label, source].join(' · '));
-          cell.append(link);
-        } else {
-          cell.textContent = label;
-        }
-      });
-    }
-    target.append(table);
-  }
+  const drawTable = window.TrackerViews.drawTable;
+  const projection = window.TrackerViews.controls(root, () => {page=colPage=1; loadGrid();});
   function drawTabs() {
     const nav = get('tabs'), archive = get('archive-list');
     nav.replaceChildren(); archive.replaceChildren();
@@ -109,7 +73,10 @@
   }
   function selectSheet(sheet, updateUrl=true) {
     clearTimeout(poll); liveVersion++; closeEditor(); msg('error');
-    active=sheet; detail=false; page=colPage=1;
+    active=sheet; page=colPage=1;
+    view=sheet?.definition.view.kind==='detail'?'detail':'saved';
+    if(get('new')) get('new').textContent=t(sheets.length?'新建设计':'设计追踪表');
+    if(get('edit')) get('edit').hidden=!sheet;
     if (updateUrl) {
       const url = new URL(location.href);
       if (!sheets.length || sheet?.id === sheets[0].id) {
@@ -124,7 +91,11 @@
     }
     document.documentElement.dataset.designedSheet=sheet ? 'active' : '';
     get('live').hidden=!sheet; drawTabs();
+    document.dispatchEvent(new CustomEvent('tracker:scope', {detail:{kind:'sheet', sheet:sheet?.id}}));
     if (!sheet) return;
+    projection.reset(sheet.definition.fields);
+    projection.set(view);
+    get('view=saved').hidden = sheet.definition.view.kind==='detail';
     get('title').textContent=sheet.definition.name; get('description').textContent=sheet.definition.grain;
     get('search').value=''; get('desc').checked=false;
     get('end').value='';
@@ -143,16 +114,21 @@
     if (!active) return;
     const id=++liveVersion, cfg=active.definition;
     clearTimeout(poll); msg('error');
-    const flat=detail || cfg.view.kind==='detail';
+    const flat=view==='detail';
+    for (const b of root.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view===view));
     get('sort-wrap').hidden=get('desc-wrap').hidden=!flat;
-    get('detail').hidden=cfg.view.kind==='detail';
-    get('detail').textContent=t(detail?'查看设计视图':'查看明细');
     try {
-      const data=await api('data',{sheet:active.id,page,column_page:colPage,detail:detail?'1':'0',
+      const params={sheet:active.id,page,column_page:colPage,detail:flat?'1':'0', ...projection.params(),
         q:get('search').value,field:get('filter').value,op:get('op').value,end:get('end').value,
         sort:get('sort').value,desc:get('desc').checked?'1':'0',
-        feed:document.getElementById('feedKbFeed')?.value});
+        feed:document.getElementById('feedKbFeed')?.value};
+      const data=await api('data',params);
       if(id!==liveVersion) return;
+      const {q,field,op,end,feed}=params;
+      const type=active.definition.fields.find(f=>f.label===field)?.type;
+      const filters={feed, q:field?'':q, field, value:field?q:'', match:field?op:'', end:op==='between'?end:'',
+        type:op!=='contains' && ['date','number'].includes(type)?type:''};
+      document.dispatchEvent(new CustomEvent('tracker:scope', {detail:{kind:'sheet',sheet:active.id,filters}}));
       const g=data.grid; page=g.page; colPage=g.column_page; drawTable(get('result'),g);
       get('page').textContent=g.total+' '+t(flat?'条记录':'个分组')+' · '+page+' / '+g.pages;
       get('prev').disabled=page<=1; get('next').disabled=page>=g.pages;
@@ -327,7 +303,19 @@
       params.instruction=get('instruction').value;
       if(draft){const current=readDraft();if(current.name&&current.grain&&current.fields.every(f=>f.label))params.current=current;}
     }else params.definition=readDraft();
-    if(action==='apply'){params.auto=get('auto').checked;params.all_files=get('all').checked;}
+    if(action==='apply'){
+      params.auto=get('auto').checked;params.all_files=get('all').checked;
+      const extraction=spec=>JSON.stringify([spec.grain,!!spec.split_pdf_reports,
+        spec.fields.map(f=>[f.label,f.type,f.hint||'',f.column||'']).sort()]);
+      const reprocess=editing && extraction(editing.definition)!==extraction(params.definition);
+      if(params.source==='documents'&&(reprocess || params.all_files)){
+        const title=t('确认处理范围');
+        const message=t(reprocess?'抽取规则已改变，将重新处理这张表已有的文件。':'将把库内其他已入库文件一并加入这张表。')
+          +(reprocess&&params.all_files?' '+t('还会加入库内其他已入库文件。'):'');
+        const yes=window.fosConfirm?await window.fosConfirm({title,message}):window.confirm(message);
+        if(!yes||generation!==editorVersion)return;
+      }
+    }
     get('controls').disabled=true;msg('error');msg('progress',action==='apply'?'正在应用…':'正在读取资料并设计表格…');
     try {
       const data=await api(action,params,true);
@@ -369,7 +357,9 @@
   get('draft').addEventListener('click',e=>{if(e.target.closest('[data-fields] button,[data-measures] button'))rearrange();});
   bind('file-prev',()=>{filePage--;return files();});bind('file-next',()=>{filePage++;return files();});
   get('file-find').oninput=()=>{clearTimeout(fileTimer);fileTimer=setTimeout(()=>{filePage=1;files();},200);};
-  bind('detail',()=>{detail=!detail;page=colPage=1;return loadGrid();});
+  for(const b of root.querySelectorAll('[data-view]')) b.addEventListener('click',()=>{
+    view=b.dataset.view; projection.set(view); page=colPage=1; loadGrid();
+  });
   for(const [key,step] of [['prev',-1],['next',1]])bind(key,()=>{page+=step;return loadGrid();});
   for(const [key,step] of [['col-prev',-1],['col-next',1]])bind(key,()=>{colPage+=step;return loadGrid();});
   for(const key of ['search','end'])get(key).oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{

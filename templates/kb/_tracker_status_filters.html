@@ -1,5 +1,5 @@
 <nav class="tracker-status-filters" aria-label="记录状态">
   {% for value, count in status_counts.items %}
-  <a href="?status={{ value }}{% if per_page %}&amp;per={{ per_page }}{% endif %}{% if dashboard %}#feedKbData{% endif %}" data-status-filter="{{ value }}"{% if value == selected_status and not focus_row %} aria-current="true"{% endif %}><span>{% if value == "all" %}全部记录{% elif value == "proposed" %}待确认{% elif value == "failed" %}失败{% elif value == "processing" %}处理中{% else %}已完成{% endif %}</span> <b>{{ count }}</b></a>
+  <a href="?status={{ value }}{% if maintenance %}&amp;manage=1{% endif %}{% if per_page %}&amp;per={{ per_page }}{% endif %}{% if dashboard %}#feedKbData{% endif %}" data-status-filter="{{ value }}"{% if value == selected_status and not focus_row %} aria-current="true"{% endif %}><span>{% if value == "all" %}全部记录{% elif value == "proposed" %}待确认{% elif value == "failed" %}失败{% elif value == "processing" %}处理中{% else %}已完成{% endif %}</span> <b>{{ count }}</b></a>
   {% endfor %}
 </nav>

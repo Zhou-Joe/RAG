@@ -473,13 +473,23 @@ def manage_list(request):
                       .annotate(business_row_count=Count(
                           'tracker__rows', filter=Q(tracker__rows__status='done')))}
     _auto_kbs = set(KnowledgeFeed.objects.filter(kb_id__in=_visible_pks).values_list('kb_id', flat=True))
+    upload_targets = set(kb_access.file_upload_libraries().filter(pk__in=_uploadable).values_list('pk', flat=True))
+    digest_roots = set(KnowledgeBase.objects.filter(pk__in=_visible_pks,
+        tracker__report_plans__writes_tracker=True).values_list('pk', flat=True))
     pinned_kbs, kbs, business_kbs, read_kbs = [], [], [], []
     for kb in _visible:
         kb.can_upload = kb.pk in _uploadable
+        kb.accepts_upload = kb.pk in upload_targets
         kb.business_row_count = _business_rows.get(kb.pk, 0)
         kb.list_doc_count = child_counts.get(kb.pk, 0) if kb.is_folder else kb.doc_count
         kb.auto_collected = kb.pk in _auto_kbs
         kb.catalog_icon, kb.catalog_kind = _catalog_kind(kb)
+        if kb.pk in digest_roots:
+            kb.catalog_kind = '跨库分析追踪表'
+        kb.source_kind = ('digest' if kb.pk in digest_roots else kb.folder_provider or
+                          ('feed' if kb.auto_collected else 'upload'))
+        kb.content_kind = ('spreadsheets' if kb.table_query else 'records' if kb.category == 'business'
+                           else 'documents' if kb.purpose == 'sharepoint' else kb.purpose or 'documents')
         kb.is_pinned = kb.pk in _pinned_rank
         if kb.is_pinned:
             pinned_kbs.append(kb)
@@ -501,6 +511,8 @@ def manage_list(request):
         "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
         "kb_shared": [],
         "pinned_kbs": pinned_kbs,
+        "can_cross_analyze": len(_visible_pks) >= 2,
+        "available_count": len(kbs) + len(business_kbs),
         "kbs": kbs,
         "business_kbs": business_kbs,
         "read_kbs": read_kbs,
@@ -630,7 +642,8 @@ def manage_detail(request, slug):
             "has_tracker_rows": bool(tracker and (tracker.enabled or can_manage) and tracker.has_fields_or_items),
             "active_field_options": field_options(kb, tracker), "active_fields_all": kb.active_fields is None,
             "tracker_enabled": bool(tracker and tracker.enabled), "tracker_designs": sheet_catalog(tracker, can_manage),
-            "can_manage": can_manage, "can_manage_contributors": can_manage_contributors,
+            "can_manage": can_manage,
+            "can_manage_contributors": can_manage_contributors and (document_feed or kb.contributors.exists()),
             "is_global_admin": kb_access.is_global_admin(request.user), "shared_manager": kb_access.is_manager(request.user),
             "departments": kb_access.all_departments(), "my_departments": kb_access.manageable_departments(request.user),
             "user_department": kb_access.user_department(request.user),
@@ -1083,6 +1096,10 @@ def tracker_view(request, slug):
     if request.method == "GET" and len(legacy_item) <= 19 and legacy_item.isascii() and legacy_item.isdecimal():
         from django.urls import reverse
         return redirect(reverse("kb:kb_analysis", args=[kb.slug]) + "?item=" + legacy_item + "#trackerAnalysis")
+    # The library is the canonical viewer for an engine. Explicit management,
+    # export, polling, pagination and record links retain their original targets.
+    if request.method == 'GET' and not request.GET and kb.engine_mode:
+        return redirect('kb:manage_detail', slug=kb.slug)
     if can_manage:
         tr, _ = KbTracker.objects.get_or_create(kb=kb, defaults={"fields": []})
     else:
@@ -1559,6 +1576,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)).values("id")
     missing = completed.exclude(id__in=done_doc_ids).count()
     context = {"kb": kb, "tracker": tracker, "displayed_fields": fields, "rows": rows,
+               "maintenance": bool(can_manage and has_feeds and kb.category == "business" and request.GET.get("manage") == "1"),
                "can_contribute": can_contribute, "can_manage": can_manage, "show_analysis": show_analysis, "is_document_feed": document_feed,
                "missing_n": missing, "total_rows": paginator.count, "can_submit": can_submit,
                "status_counts": counts, "selected_status": selected, "focus_row": focus_id}
@@ -2724,6 +2742,8 @@ def search_view(request):
     from .models import DEPARTMENT_GENERAL
     datasets = datasets.filter(Q(kb__isnull=True) | kb_access.kb_q(request.user,"kb__"))
     return render(request, "kb/asset_lookup.html", {
+        "can_upload": kb_access.uploadable_kbs(request.user).filter(
+            parent__isnull=True, pk__in=kb_access.file_upload_libraries()).exists(),
         "q": q,
         "lookup": lookup,
         "semantic_matches": semantic_matches,

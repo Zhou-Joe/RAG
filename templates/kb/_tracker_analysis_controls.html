@@ -1,5 +1,5 @@
 <section class="fkd-panel fkd-analysis" id="feedKbAggregate" data-url="{% url 'kb:kb_analysis_data' kb.slug %}"
-         data-source="{{ source.key }}" data-mode="{% if document_mode %}documents{% elif record_feed %}feed{% else %}tracker{% endif %}" data-source-field="{{ active_fields_all|yesno:'true,false' }}" aria-labelledby="feedKbAggregateHeading">
+         data-source="{{ source.key }}"{% if current_sheet %} data-query-sheet="{{ current_sheet.pk }}"{% endif %} data-mode="{% if document_mode %}documents{% elif record_feed %}feed{% else %}tracker{% endif %}" data-source-field="{{ active_fields_all|yesno:'true,false' }}" aria-labelledby="feedKbAggregateHeading">
   <div class="section-bar fkd-analysis-heading"><div><h2 id="feedKbAggregateHeading">汇总与周期对比</h2></div>
     <div class="fos-segmented fkd-view-switch" role="group" aria-label="汇总视图"><button type="button" data-fkd-view="table" aria-pressed="true">表格</button><button type="button" data-fkd-view="chart" aria-pressed="false">图表</button></div>
   </div>

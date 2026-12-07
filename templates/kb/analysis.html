@@ -11,7 +11,7 @@
       <label for="kbAnalysisSource">分析来源</label>
       <select id="kbAnalysisSource" name="source">
         {% for choice in sources %}
-        <option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}{% if choice.kb.pk != kb.pk or choice.sheet %} translate="no"{% endif %}>{% if not choice.tracker %}知识库文档{% elif choice.kb.pk != kb.pk %}{{ choice.kb.name }}{% if choice.sheet %} · {{ choice.sheet.definition.name }}{% endif %}{% elif choice.sheet %}{{ choice.sheet.definition.name }}{% elif choice.tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</option>
+        <option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}{% if choice.kb.pk != kb.pk or choice.sheet %} translate="no"{% endif %}>{% if choice.archived %}归档 · {% if choice.kb.pk != kb.pk %}{{ choice.kb.name }} · {% endif %}{{ choice.sheet.definition.name|default:"原始记录" }}{% elif not choice.tracker %}知识库文档{% elif choice.kb.pk != kb.pk %}{{ choice.kb.name }}{% if choice.sheet %} · {{ choice.sheet.definition.name }}{% endif %}{% elif choice.sheet %}{{ choice.sheet.definition.name }}{% elif choice.tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</option>
         {% endfor %}
       </select>
       <noscript><button class="btn sm" type="submit">切换</button></noscript>
@@ -21,9 +21,13 @@
     {% elif tracker %}<p class="page-desc">{% if source.kb.pk != kb.pk %}<span translate="no">{{ source.kb.name }}</span>{% elif tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</p>{% endif %}
   </div>
   <div class="page-actions"><a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
-    {% if tracker %}<a class="btn outline" href="{% url 'kb:tracker' source.kb.slug %}">追踪表</a>{% endif %}</div>
+    {% if tracker %}<a class="btn outline" href="{% if record_feed %}{% url 'kb:manage_detail' source.kb.slug %}{% else %}{% url 'kb:tracker' source.kb.slug %}{% endif %}{% if source.archived %}?tracker_view={{ source.sheet.pk|default:'archive' }}{% endif %}">追踪表</a>{% endif %}</div>
 </header>
 {% if has_data %}
+  <aside class="analysis-context" id="analysisContext" hidden>
+    <span><span id="analysisContextText" translate="no"></span><span id="analysisContextResults" translate="no"></span></span>
+    <a class="btn sm outline" href="?source={% if current_sheet %}sheet%3A{{ current_sheet.pk }}{% else %}{{ source.key|urlencode }}{% endif %}">清除筛选 · 全部历史</a>
+  </aside>
   {% include "kb/_tracker_analysis_controls.html" %}
 {% else %}
   <div class="empty"><p>此库暂无可分析的文档或追踪记录。</p>
@@ -33,6 +37,6 @@
 {% endblock %}
 {% block scripts %}
 {% if has_data or show_parameters %}<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script>{% endif %}
-{% if has_data %}<script src="{% static 'js/kb_analysis.js' %}?v=20261204" defer></script>{% endif %}
+{% if has_data %}<script src="{% static 'js/kb_analysis.js' %}?v=20261207-2" defer></script>{% endif %}
 {% if show_parameters %}<script type="module" src="{% static 'js/tracker_analysis.js' %}?v=20261203"></script>{% endif %}
 {% endblock %}

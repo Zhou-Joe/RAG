@@ -55,6 +55,19 @@ class TrackerDeliveryTests(TestCase):
         url = reverse("kb:tracker_delivery_action", args=[self.kb.slug, plan_id])
         return self.client.post(url, data, content_type="application/json")
 
+    def test_tracker_delivery_reuses_private_teams_workflow_without_exposing_url(self):
+        self.client.post(reverse("accounts:teams_workflows"), {"chat_workflow_url": WORKFLOW})
+        key = uuid.uuid4()
+        response = self.post(key, action="settings", teams_workflow_source="chat")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["report"]["teams_workflow_source"], "chat")
+        page = self.client.get(self.page)
+        self.assertContains(page, 'value="chat" selected')
+        self.assertNotContains(page, WORKFLOW)
+        self.assertEqual(self.post(key, action="settings", teams_workflow_source="channel").status_code, 400)
+        changed = self.post(key, action="settings", teams_workflow_source="task", teams_workflow_url=WORKFLOW)
+        self.assertEqual(changed.json()["report"]["teams_workflow_source"], "task")
+
     def plan(self):
         plan_id = uuid.uuid4()
         result = self.post(plan_id, action="settings", email_workflow_url=WORKFLOW)

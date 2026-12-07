@@ -47,7 +47,8 @@ class FeedKnowledgeBaseDetailTests(TestCase):
         self.assertContains(analytics, 'id="feedKbChart"')
         self.assertContains(analytics, 'id="feedKbSummaryBody"', count=1)
         self.assertNotContains(analytics, 'id="feedKbRowsBody"')
-        self.assertContains(page, '>追踪表</a>')
+        self.assertContains(page, '>维护记录</a>')
+        self.assertContains(page, '?manage=1')
         self.assertNotContains(page, '追踪表与趋势分析')
         self.assertNotContains(page, 'id="docList"')
         self.assertNotContains(page, 'id="uploadForm"')
@@ -66,6 +67,31 @@ class FeedKnowledgeBaseDetailTests(TestCase):
         self.assertEqual(filtered["total_matched"], 1)
         self.assertEqual(filtered["rows"][0]["values"]["景点"], "飞越地平线")
         self.assertEqual(self.client.get(self.url, {"scope": "history", "offset": 100}).json()["rows"], [])
+
+    def test_analysis_pins_the_displayed_batch_including_export(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        run, _ = self.run_and_row("2026-12-01", "剧场", "10")
+        self.tracker.rows.create(feed=self.feed, feed_run=run, external_id="two", status="done",
+                                 values={"景点": "花园", "运行时长": "8"})
+        self.run_and_row("2026-12-02", "剧场", "12")
+        url = reverse("kb:kb_analysis_data", args=[self.kb.slug])
+        params = {"scope": "latest", "batch": str(run.pk), "source": "tracker:" + self.kb.slug,
+                  "kind": "summary", "op": "sum", "measure": "运行时长", "analysis_search": "剧场"}
+        data = self.client.get(url, params).json()
+        self.assertEqual(data["total_matched"], 1)
+        self.assertEqual(data["groups"][0]["metrics"]["value"], 10)
+        result = self.client.get(url, {**params, "export": "xlsx"})
+        book = load_workbook(BytesIO(result.content), read_only=True)
+        try:
+            self.assertIn(10, list(book.active.values)[1])
+        finally:
+            book.close()
+        self.assertEqual(self.client.get(url, {"kind":"summary", "op":"count"}).json()["total_matched"], 3)
+        self.assertEqual(self.client.get(url, {**params, "batch":"missing"}).status_code, 400)
+        view = {**params, "kind":"projection", "project":"group", "axis":"景点", "metric":"运行时长", "reduce":"sum"}
+        self.assertEqual(self.client.get(self.url, view).json()["rows"], [{"cells":["剧场", 10]}])
+        self.assertEqual(self.client.get(self.url, {**view,"axis":"未知字段"}).status_code, 400)
 
     def test_summary_aggregates_all_matching_rows_and_numeric_strings(self):
         self.run_and_row("2026-11-09", "加勒比海盗", "10")

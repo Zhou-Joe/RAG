@@ -53,12 +53,14 @@ class DigestLibrariesTests(TestCase):
         self.assertTrue(all(e['kind'] == 'depends_on' and e['basis'] == 'digest' and not e['can_edit'] for e in edges))
         self.assertEqual(graph_state(self.other)['links'], [])
         own_edge = next(e for e in edges if e['right'] == 'contracts')
+        self.assertEqual(own_edge['plan_url'], reverse('kb:digest_library_plan', args=[plan.pk]))
         api = reverse('kb:graph_connections')
         for payload in ({'action': 'delete', 'id': own_edge['id']},
                         {'action': 'save', 'left': target.slug, 'right': 'contracts', 'kind': 'related'}):
             self.assertEqual(self.client.post(api, payload, content_type='application/json').status_code, 409)
         self.assertContains(self.client.get(reverse('kb:digest_start')), self.index)
-        self.assertContains(self.client.get(self.index), self.docs.name)
+        self.assertContains(self.client.get(reverse('kb:digest_design_new')), self.docs.name)
+        self.assertNotContains(self.client.get(self.index), '创建结果库并启用计划')
         url = reverse('kb:digest_library_plan', args=[plan.pk])
         self.assertContains(self.client.get(url), '暂无运行记录')
         self.assertRedirects(self.client.get(reverse('kb:manage_detail', args=[target.slug])),
@@ -125,6 +127,9 @@ class DigestLibrariesTests(TestCase):
         service = TrackerQuery(lambda kb: access.kb_accessible(self.user, kb), source_libraries=KnowledgeBase.objects.filter(access.kb_q(self.user)))
         answer = json.loads(service.call('lookup', kb_slug=plan.tracker.kb.slug, metrics=[{'op': 'sum', 'field': '差额', 'as': '总差额'}]))
         self.assertEqual(answer['groups'][0]['metrics']['总差额'], 3)
+        summary = self.client.get(reverse('kb:kb_analysis_data', args=[plan.tracker.kb.slug]),
+                                  {'kind':'summary', 'op':'sum', 'measure':'差额'}).json()
+        self.assertEqual(summary['groups'][0]['metrics']['value'], 3)
         self.assertContains(self.client.get(reverse('kb:digest_library_plan', args=[plan.pk])), '已写入')
 
     def test_current_designed_document_sheet_with_different_grain_wins_over_original(self):

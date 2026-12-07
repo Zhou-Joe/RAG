@@ -85,7 +85,7 @@ def analysis_data(request, slug):
         return JsonResponse({"ok": False, "message": "请选择有效的对象字段。"}, status=400)
     if not sheet:
         if library.engine_mode == "records":
-            return feed_data(request, library.slug, history=True)
+            return feed_data(request, library.slug, analysis=True)
         if request.GET.get("feed"):
             return JsonResponse({"ok": False, "message": "文档追踪表请按知识库分析。"}, status=400)
         return tracker_data(request, library.slug, include_feed_rows=True)
@@ -117,7 +117,7 @@ def _run_info(run, *, show_error=False):
 @user_passes_test(access.can_use_kbs)
 @login_required
 @require_GET
-def feed_data(request, slug, *, history=False):
+def feed_data(request, slug, *, analysis=False):
     kb = get_object_or_404(KnowledgeBase, slug=slug, category="business")
     if not access.kb_accessible(request.user, kb):
         raise Http404("知识库不存在")
@@ -138,13 +138,26 @@ def feed_data(request, slug, *, history=False):
     runs = FeedRun.objects.filter(feed__in=feeds).select_related("feed__kb")
     latest_run = runs.order_by("-started_at", "-pk").first()
     latest_success = runs.filter(status="completed").order_by("-finished_at", "-pk").first()
+    analysis = analysis or request.GET.get("kind") == "projection"
+    scope = request.GET.get("scope", "history" if analysis else "latest")
+    batch = request.GET.get("batch") if analysis and scope == "latest" else None
+    if batch:
+        try:
+            snapshot = runs.filter(pk=UUID(batch), status="completed").first()
+        except ValueError:
+            snapshot = None
+        if snapshot is None:
+            return JsonResponse({"ok": False, "message": "所选批次不可用，请返回追踪表刷新。"}, status=400)
+        current_run = latest_success
+        latest_success = snapshot
     latest_mode = None
     if latest_success:
         latest_mode = latest_success.counts.get("write_mode") if isinstance(latest_success.counts, dict) else None
         if latest_mode not in ("append", "upsert"):
             latest_mode = ("append" if TrackerRow.objects.filter(feed_run=latest_success).exists()
                            else latest_success.feed.write_mode)
-    scope = "history" if history else request.GET.get("scope", "latest")
+    if batch and latest_mode == "upsert" and current_run.pk != latest_success.pk:
+        return JsonResponse({"ok": False, "message": "该批次已被更新，请返回追踪表刷新。"}, status=400)
     if scope not in ("latest", "history"):
         return JsonResponse({"ok": False, "message": "查看范围无效。"}, status=400)
     if scope == "history":
@@ -165,7 +178,9 @@ def feed_data(request, slug, *, history=False):
         "latest_is_current": latest_mode == "upsert",
     }
     trend_timezone = feeds.first().timezone if feed_id else settings.TIME_ZONE
-    return _record_data(request, kb, tracker, row_scope, Q(feed__in=feeds), common,
+    # Options, aggregates, charts and exports must see the same batch.
+    records = row_scope if analysis else Q(feed__in=feeds)
+    return _record_data(request, kb, tracker, row_scope, records, common,
                         trend_timezone=trend_timezone)
 
 
@@ -186,6 +201,8 @@ def tracker_data(request, slug, *, include_feed_rows=False):
     scope = Q(tracker=tracker, feed__isnull=True) & (Q(document__in=docs) | visible_items(docs))
     if include_feed_rows:
         scope |= Q(tracker=tracker, feed__kb=kb, document__isnull=True, item__isnull=True)
+        scope |= Q(tracker=tracker, feed__isnull=True, document__isnull=True, item__isnull=True,
+                   external_id__startswith="digest:")
     # Append-mode document feeds retain completed old versions as superseded
     # documents. Only the trend needs their past snapshots; the record list
     # and ordinary aggregation continue to show current documents.
@@ -347,9 +364,11 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
     full = bool(export_format or getattr(request, "analysis_full_result", False))
     if export_format and (export_format not in ("xlsx", "svg") or kind not in ("summary", "trend")):
         return JsonResponse({"ok": False, "message": "仅汇总与周期对比支持导出，格式为 xlsx/svg。"}, status=400)
-    if kind not in ("rows", "summary", "record", "trend", "options"):
+    if kind not in ("rows", "summary", "record", "trend", "options", "projection"):
         return JsonResponse({"ok": False, "message": "视图无效。"}, status=400)
-    if kind in ("summary", "trend", "options"):
+    if kind == "projection":
+        analysis_base_scope = row_scope
+    if kind in ("summary", "trend", "options", "projection"):
         try:
             raw_filters = request.GET.get("analysis_filters", "[]")
             if len(raw_filters) > 30000:
@@ -368,6 +387,12 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         except (TypeError, ValueError, OverflowError) as exc:
             return JsonResponse({"ok": False, "message": str(exc)[:400]}, status=400)
     analysis_scope = analysis_base_scope & time_scope
+    if kind == "projection":
+        from .tracker_sheet_grid import project_records
+        try:
+            return JsonResponse(project_records(TrackerRow.objects.filter(analysis_scope, tracker=tracker), fields, request.GET))
+        except ValueError as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
     if kind in ("options", "trend"):
         mapped = mapped_time(fields)
         rows = TrackerRow.objects.filter(analysis_base_scope, tracker=tracker, status="done").annotate(

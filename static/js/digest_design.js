@@ -8,10 +8,22 @@
     const original = JSON.parse(page.querySelector('#dgSourceIds').textContent);
     const hint = page.querySelector('#dgWork');
     let busy = false;
+    const manual = page.querySelector('#dgManual'), chat = page.querySelector('#dgChat');
+    const mode = page.querySelector('#dgMode');
+    function edit(open) {
+      manual.hidden = manual.disabled = !open;
+      chat.hidden = chat.disabled = open;
+      compose.elements.namedItem('action').value = open ? 'manual' : 'talk';
+      mode.setAttribute('aria-expanded', String(open));
+      mode.textContent = t(open ? '返回设计对话' : '手动编辑方案');
+      changed();
+      (open ? manual.querySelector('input') : message).focus();
+    }
+    mode.addEventListener('click', () => edit(manual.hidden));
     function changed() {
       const selected = checkboxes.filter(input => input.checked);
       page.querySelector('#dgSelected').textContent = ' · ' + selected.length;
-      const dirty = message.value.trim() || selected.length !== original.length ||
+      const dirty = !manual.hidden || message.value.trim() || selected.length !== original.length ||
         selected.some(input => !original.includes(input.value));
       for (const button of review) button.disabled = busy || !!dirty;
     }
@@ -28,7 +40,7 @@
       message.focus(); changed();
     });
     page.querySelector('#dgCorrect')?.addEventListener('click', event => {
-      event.preventDefault(); message.focus();
+      event.preventDefault(); edit(false);
     });
     message.addEventListener('keydown', event => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') compose.requestSubmit();
@@ -44,12 +56,12 @@
       const data = new FormData(form);
       busy = true; page.setAttribute('aria-busy','true');
       for (const button of page.querySelectorAll('form button')) button.disabled = true;
-      hint.textContent = t({talk:'EnGenie 正在设计方案…',preview:'正在读取来源并预览，不会写入记录…',apply:'正在保存方案…'}[action]);
+      hint.textContent = t({manual:'正在保存方案…',talk:'EnGenie 正在设计方案…',preview:'正在读取来源并预览，不会写入记录…',apply:'正在保存方案…'}[action]);
       form.append(hint);
       if (action === 'apply' || !window.fetch) return;
       event.preventDefault();
       // Keep the message visible while the model is working; the server owns the revision and transcript.
-      const editables = [...compose.querySelectorAll('textarea,input[type=checkbox],input[type=search]')];
+      const editables = [...compose.querySelectorAll('textarea,input:not([type=hidden]),select')];
       for (const field of editables) field.disabled = true;
       try {
         const response = await fetch(form.getAttribute('action'), {method:'POST', body:data, credentials:'same-origin'});
