@@ -79,9 +79,10 @@ def normalize_openai_base_url(value: str, *, ollama: bool = False) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
-def llm_settings() -> dict:
+def llm_settings(*, read_only=False) -> dict:
     from django.utils.translation import get_language
-    c = get_config()
+    # Isolated analysis must not create the singleton or modify the live retrieval allowlist.
+    c = (SiteConfig.objects.first() or SiteConfig()) if read_only else get_config()
     base_url = normalize_openai_base_url(_eff(c.llm_base_url, settings.LLM_BASE_URL))
     vision = c.llm_vision or getattr(settings, "LLM_VISION", False)
     return {
@@ -97,6 +98,21 @@ def llm_settings() -> dict:
         "vision": bool(vision),
         # 问答管线增强：回答前问题规划 + 回答后核实（核实不过拒答）
         "qa_enhance": bool(c.qa_enhance or getattr(settings, "QA_ENHANCE", False)),
+    }
+
+
+ANSWER_REQUEST_TIMEOUT = 180
+
+
+def answer_model_options(cfg):
+    """Common OpenAI client options for chat and isolated Digest inference."""
+    return {
+        "model": cfg["model"], "base_url": cfg["base_url"],
+        "api_key": cfg["api_key"] or "local-no-key",
+        "temperature": cfg["temperature"], "max_tokens": settings.LLM_MAX_OUTPUT_TOKENS,
+        "stream_usage": not cfg.get("remote_enabled", False),
+        "extra_body": answer_extra_body(cfg),
+        "timeout": ANSWER_REQUEST_TIMEOUT, "max_retries": 0,
     }
 
 

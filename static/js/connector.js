@@ -78,36 +78,7 @@
   const STATUS = { answered:'已回复',running: '正在思考…', ready: '样例已就绪，等待你确认', needs_info: '需要你补充信息', enabled: '已启用自动更新', enabling: '正在启用…', failed: '未完成', cancelled: '已停止', revised: '此预览已有新版', context_cleared:'上下文已清空，请重新打开脚本编辑' };
 
   function toolTrail(job) {
-    const open = new Map();
-    for (const ev of job.events || []) {
-      const id=(ev.turn||0)+':'+ev.call_id;
-      if (ev.kind === 'tool_start') open.set(id, {id,name:ev.tool,note:'Running…',seconds:null,state:'running'});
-      else if (ev.kind === 'tool_end') { const row=open.get(id)||{id,name:ev.tool};row.seconds=ev.seconds??null;row.state=ev.warning?'warning':ev.ok===false?'error':'done';row.note=window.FosToolText?.message(ev.message,{warning:'Completed with a warning',error:'Failed',done:'Completed'}[row.state])||({warning:'Completed with a warning',error:'Failed',done:'Completed'})[row.state];open.set(id,row); }
-    }
-    const rows=[...open.values()];
-    if(job.status!=='running')for(const row of rows)if(row.state==='running'){row.state='warning';row.note='Round ended without a tool completion result';}
-    if (!rows.length) return null;
-    const work = el('details', 'cx-work');work.setAttribute('translate','no');work.setAttribute('lang','en');work.dataset.nodeKey='tools';work.dataset.detailKey=job.id+':tools';
-    let disclosure=toolDisclosures.get(job.id);
-    if(!disclosure){disclosure=new window.FosToolDisclosure();toolDisclosures.set(job.id,disclosure);}
-    work.open=disclosure.update(window.FosToolDisclosure.builderPhase(job),detailStates.get(work.dataset.detailKey)??true);
-    detailStates.set(work.dataset.detailKey,work.open);
-    work.append(el('summary', null, `Tool activity · ${rows.length} ${rows.length===1?'call':'calls'}`));
-    const list = el('div', 'cx-tool-list');
-    for (const row of rows) {
-      const key=job.id+':'+row.id,fresh=row.state!=='running'&&!completedTools.has(key);
-      if(row.state!=='running')completedTools.add(key);
-      const line=el('div','cx-tool is-'+row.state+(fresh?' is-fresh':''));line.dataset.toolState=row.state;
-      line.dataset.nodeKey='tool:'+row.id;
-      const icon=el('span','cx-tool-icon');icon.setAttribute('aria-hidden','true');
-      if(row.state==='done')icon.innerHTML='<svg viewBox="0 0 20 20" fill="none"><path d="m4 10 4 4 8-8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-      else if(row.state==='error')icon.innerHTML='<svg viewBox="0 0 20 20" fill="none"><path d="M6 6l8 8m0-8-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-      else if(row.state==='warning')icon.innerHTML='<svg viewBox="0 0 20 20" fill="none"><path d="M10 5v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="10" cy="15" r="1.2" fill="currentColor"/></svg>';
-      const title=el('span','cx-tool-name',window.FosToolText?.name(row.name)||row.name||'Run tool');title.title=title.textContent;
-      line.append(icon,title,el('span','cx-tool-note',row.note||'Completed'),el('span','cx-tool-time',row.seconds!=null?row.seconds+'s':row.state==='running'?'Running':'Finished'));
-      list.append(line);
-    }
-    work.append(list); return work;
+    return window.FosToolTrail(job, {el, detailStates, toolDisclosures, completedTools});
   }
 
   function previewCard(job) {

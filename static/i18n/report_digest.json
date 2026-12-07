@@ -1,5 +1,34 @@
 {
   "messages": {
+    "回答模型响应超时，本次未发送或写入。请稍后重试。": "The model timed out. Nothing was sent or saved. Try again later.",
+    "无法连接回答模型，请检查模型服务地址和网络。": "Could not connect to the model. Check its endpoint and network.",
+    "回答模型达到输出 token 上限，结果不完整。请缩小范围或提高 DIGEST_MAX_OUTPUT_TOKENS。": "The model reached its output token limit. Reduce the scope or increase DIGEST_MAX_OUTPUT_TOKENS.",
+    "回答模型的响应流中断，未收到完整结果。请重试。": "The model stream ended before the response was complete. Try again.",
+    "回答模型没有返回正文，请检查模型的推理和输出设置。": "The model returned no text. Check its reasoning and output settings.",
+    "回答模型返回了不支持的工具调用，本次未执行。": "The model requested an unsupported tool. No action was taken.",
+    "回答模型拒绝了本次请求，请调整分析要求。": "The model declined the request. Adjust the analysis instructions.",
+    "模型返回的结果过大，请减少结果列或缩小数据范围。": "The result was too large. Request fewer columns or a smaller data range.",
+    "回答模型返回了无法解析的内容，请检查接口兼容性。": "The model returned an unreadable response. Check API compatibility.",
+    "无法运行 Digest 模型进程，请检查服务器运行环境。": "Could not run the Digest model process. Check the server environment.",
+    "回答模型拒绝了请求参数，请检查模型兼容性和上下文长度。": "The model rejected the request parameters. Check model compatibility and context length.",
+    "找不到回答模型或接口，请检查模型名称和 API 地址。": "Model or endpoint not found. Check the model name and API address.",
+    "回答模型已限流或额度不足，请稍后重试。": "The model is rate limited or out of quota. Try again later.",
+    "描述分析需求…": "Describe the analysis…",
+    "已生成方案": "Proposal ready",
+    "对话已保存": "Conversation saved",
+    "清空当前对话": "Clear this conversation",
+    "清空当前对话并放弃未确认的修改？已保存的计划和记录会保留。": "Clear this conversation and discard unconfirmed changes? Saved plans and records will be kept.",
+    "设计任务已中断，请重新发送。": "The design was interrupted. Please send your request again.",
+    "已关联计划": "Linked to plan",
+    "正在设计": "Designing",
+    "正在生成方案…": "Preparing the proposal…",
+    "正在使用工具…": "Running tools…",
+    "停止生成": "Stop generating",
+    "正在排队…": "Queued…",
+    "这轮工具调用已达上限，请简化要求后重试。": "The tool limit for this turn was reached. Simplify the request and try again.",
+    "只允许调用跨库方案的只读工具。": "Only read-only cross-library design tools are allowed.",
+    "这轮对话不可用。": "This conversation turn is unavailable.",
+    "请提供运行周期和时区。": "Enter a schedule and time zone.",
     "选择多个可读知识库，创建定时分析计划。": "Select two or more readable libraries to schedule an analysis.",
     "分析进程中断，本次没有写入。": "Analysis was interrupted before the results could be saved.",
     "跨库分析计划已变更或暂停，本次没有写入。": "The cross-library plan was changed or paused before its results could be saved.",
@@ -199,6 +228,7 @@
     "散点图横轴需为有效数值，请选择数值字段。": "The scatter chart's horizontal axis requires valid numbers. Choose a numeric field."
   },
   "patterns": [
+    {"source": "{reason} (HTTP {status})", "target": "{reason} (HTTP {status})", "translate": ["reason"]},
     {
       "source": "EnGenie Digest 指标「{label}」包含未解析的非数值，请先在报告中配置数值转换。",
       "target": "EnGenie Digest metric “{label}” contains unparsed non-numeric values. Configure numeric conversion in the report first."

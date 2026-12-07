@@ -1331,6 +1331,8 @@ class DigestDesignDraft(models.Model):
                                 related_name="design_draft")
     source_ids = models.JSONField(default=list)
     turns = models.JSONField(default=list)
+    # Transient until the run commits its message, events and proposed revision together.
+    active_turn = models.JSONField(default=dict, blank=True)
     proposal = models.JSONField(default=dict)
     revision = models.PositiveIntegerField(default=0)
     applied_revision = models.PositiveIntegerField(default=0)

@@ -100,7 +100,8 @@ class DigestLibrariesTests(TestCase):
         plan = self.create()
         due = timezone.now()
         FeedReportPlan.objects.filter(pk=plan.pk).update(next_run_at=due)
-        def extract(prompt, data):
+        def extract(prompt, data, *, max_tokens, timeout):
+            self.assertEqual((max_tokens, timeout), (16384, 180))
             self.assertIn(doc.md_content, data['document'])
             return {'rows': [{'values': dict(zip(DOC_FIELDS, ['A', '合同额', 9, '元'])), 'source_line': 1}]}
         def analyze(messages, *, structured_rows):

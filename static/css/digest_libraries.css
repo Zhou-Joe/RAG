@@ -48,3 +48,63 @@ details .dg-form {margin-top: 18px}
 .dg-table-wrap :is(td,th) {padding:7px 12px;text-align:start;border-bottom:1px solid var(--rule);white-space:nowrap}
 .dg-error {color:var(--danger);margin-block:12px}#dgWork:empty {display:none}
 @media(max-width:540px){.dg-proposal dl{grid-template-columns:minmax(0,1fr);gap:4px}.dg-proposal dd{margin-bottom:10px}.dg-user{margin-inline-start:12px}}
+
+/* The same conversation, activity and composer components as the data engine. */
+.fos-container:has(>.dg-designer) {display:flex;flex-direction:column;height:calc(100dvh - var(--topbar-h));padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.dg-designer {max-width:1040px;width:100%;display:flex;flex:1;min-height:0;flex-direction:column}
+.dg-designer>.cx-header,.dg-designer>.dg-threads{flex:none}
+.dg-designer .dg-chat{height:auto;min-height:0;flex:1 0 430px}
+.dg-threads {margin-bottom:12px;font-size:.875rem;color:var(--dim)}
+.dg-threads summary,.dg-past summary,.dg-source-picker summary {cursor:pointer}
+.dg-threads .dg-list{max-height:14rem;overflow:auto}
+.dg-threads [aria-current]{font-weight:650;color:var(--brand)}
+.dg-designer .cx-welcome{min-height:0;justify-content:center;height:100%;gap:10px}
+.dg-designer .cx-prompt small{display:block;margin-top:6px;color:var(--dim)}
+.dg-chat .cx-messages {min-height:140px;overflow-x:hidden}
+.dg-chat .cx-messages .dg-panel {margin-block:12px;padding:14px 16px}
+.dg-chat .dg-past {margin:8px 0;color:var(--dim);font-size:.84rem}
+.dg-chat .dg-past summary{font-size:.8rem}
+.dg-chat .cx-composer{position:relative;max-height:65%;overflow:auto;flex:none}
+.dg-chat .dg-form{margin:0;gap:8px}
+.dg-options {display:flex;justify-content:space-between;align-items:start;gap:8px;flex-wrap:wrap}
+.dg-options .dg-source-picker{flex:1;min-width:0}
+.dg-options .dg-source-picker>summary{min-height:32px;display:list-item;padding:6px 0;font-weight:600;color:var(--brand)}
+.dg-options .dg-source-picker[open]{flex-basis:100%}
+.dg-options:has(details[open]){position:relative}
+.dg-options:has(details[open]) #dgMode{position:absolute;inset-inline-end:0;top:0}
+.dg-options .dg-source-picker[open] summary{padding-inline-end:9rem}
+.dg-chat .dg-search{margin-block:4px 8px}
+.dg-chat .dg-sources>div{max-height:min(20dvh,155px);font-size:.85rem}
+.dg-chat .dg-sources label{min-width:0;overflow-wrap:anywhere}
+.dg-chat #dgChat textarea {min-width:0;padding:9px 10px;border:0;box-shadow:none;resize:none;background:transparent}
+.dg-chat #dgManual:not([hidden]) {display:grid;gap:12px;padding:12px 2px}
+.dg-chat #dgManual .field{margin:0}
+.dg-chat #dgManual button{justify-self:end}
+.dg-chat:has(#dgManual:not([hidden])) .cx-composer{max-height:73%}
+.dg-chat:has(#dgStop) #dgChat{display:none}
+.dg-chat #dgStop{display:block;margin:10px auto}
+.dg-chat .cx-msg-bot .cx-tool{overflow-wrap:anywhere}
+.dg-chat #dgWork {margin:4px 0;font-size:.85rem}
+@media(max-width:600px){
+  .dg-designer>.cx-header{padding:12px;margin-bottom:10px}
+  .dg-designer>.cx-header .btn{font-size:12px;padding:6px 9px;min-height:34px}
+  .dg-designer>.cx-header .page-actions{gap:5px}
+  .dg-designer .dg-chat{flex-basis:414px}
+  .dg-chat .cx-messages{min-height:115px}
+  .dg-chat .cx-welcome{gap:4px}
+  .dg-chat .dg-options .dg-source-picker>summary{font-size:13px}
+  .dg-chat .cx-hint{margin-inline:0}
+  .dg-chat .cx-welcome h2{font-size:16px}
+  .dg-chat .cx-messages{padding:14px 12px}
+  .dg-chat .cx-composer{padding:8px}
+  .dg-chat .cx-welcome-icon{width:42px;height:42px}
+  .dg-chat .cx-welcome .cx-prompts{margin-top:4px}
+  .dg-chat .cx-welcome p,.dg-chat .cx-welcome .cx-prompt small{display:none}
+  .dg-chat .cx-tool{grid-template-columns:16px minmax(0,1fr) auto}
+  .dg-chat .cx-tool-note{grid-column:2/-1}
+  .dg-chat .cx-tool-time{grid-column:3;grid-row:1}
+  .dg-options .dg-source-picker[open] summary{padding-inline-end:0}
+  .dg-options:has(details[open]) #dgMode{position:static}
+  .dg-chat .dg-sources>div{max-height:min(12dvh,116px)}
+  .dg-chat .dg-options{gap:4px}
+}

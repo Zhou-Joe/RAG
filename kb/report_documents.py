@@ -1,13 +1,16 @@
 """Time-bounded source discovery and live document extraction for KB deliveries."""
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
+from functools import partial
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db.models import Q
 from django.db.models.functions import Substr
 from django.utils import timezone
 
+from .config import ANSWER_REQUEST_TIMEOUT
 from .models import Document
 from .personal_services import load_routes, use_routes
 from .tracker_sheets import invoke
@@ -144,7 +147,7 @@ def definition(value):
             'ids': list(dict.fromkeys(document_id(pk) for pk in ids))}
 
 
-def evidence(body, rule, on_progress=None):
+def evidence(body, rule, on_progress=None, *, extractor=None):
     if len(body) <= MAX_TEXT:
         return body
     # For long documents, locate evidence across the entire file before extracting
@@ -157,7 +160,7 @@ def evidence(body, rule, on_progress=None):
         if on_progress:
             on_progress()
         chunk = body[max(0, start-500):start+16000]
-        reply = invoke(prompt, {'document': chunk, 'fields': rule['fields'], 'instructions': rule['instructions']})
+        reply = (extractor or invoke)(prompt, {'document': chunk, 'fields': rule['fields'], 'instructions': rule['instructions']})
         snippets = reply.get('passages') if isinstance(reply, dict) else None
         if not isinstance(snippets, list):
             raise ValueError('长文档原文提取失败，请重试。')
@@ -186,6 +189,9 @@ def evidence(body, rule, on_progress=None):
 
 def records(source, spec, at, zone, scope, on_progress=None):
     rule = spec['documents']
+    extractor = invoke
+    if spec.get('digest', {}).get('enabled') or getattr(source.plan, 'spec', {}).get('kind') == 'kb_digest':
+        extractor = partial(invoke, max_tokens=settings.DIGEST_MAX_OUTPUT_TOKENS, timeout=ANSWER_REQUEST_TIMEOUT)
     docs = select(source, spec['range'], rule['query'], at, zone, ids=rule['ids'])
     # Snapshot only IDs. Each inference sees one file, regardless of library size.
     ids = list(docs.values_list('pk', flat=True))
@@ -214,12 +220,12 @@ def records(source, spec, at, zone, scope, on_progress=None):
                     body = render_ocr_tables(body)
                 except ValueError:
                     pass  # A malformed OCR table can still be read as its original markup.
-            body = evidence(body, rule, on_progress)
+            body = evidence(body, rule, on_progress, extractor=extractor)
             lines = [line for line in body.splitlines() if line.strip()]
             if not lines:
                 continue
             numbered = '\n'.join(f'[{index}] {line}' for index, line in enumerate(lines, start=1))
-            response = invoke(prompt, {'name': doc['original_name'], 'document': numbered, 'fields': rule['fields'],
+            response = extractor(prompt, {'name': doc['original_name'], 'document': numbered, 'fields': rule['fields'],
                                        'instructions': rule['instructions']})
             rows = response.get('rows') if isinstance(response, dict) else None
             if not isinstance(rows, list):

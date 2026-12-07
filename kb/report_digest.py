@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 
+from django.conf import settings
 from django.utils import timezone
 from zoneinfo import ZoneInfo
 from .report_conditions import digest_condition
@@ -302,62 +303,115 @@ def _sample(headers, rows):
             'notice': 'Examples are bounded previews, not a statistical sample. All aggregate facts cover the complete final report.'}
 
 
-_WORKER = r'''
-import json, sys, httpx
-def main():
-    value=json.loads(sys.stdin.read(192*1024));config=value['config']
-    excluded={'model','messages','tools','tool_choice','functions','function_call','stream','max_tokens','response_format'}
-    payload={k:v for k,v in config.get('extra',{}).items() if k not in excluded}
-    payload.update(model=config['model'],messages=value['messages'],temperature=0.1,max_tokens=4096 if config.get('structured_rows') else 2048,stream=False)
-    with httpx.Client(timeout=httpx.Timeout(40,connect=5),trust_env=False,follow_redirects=False) as client:
-        headers={'Authorization':'Bearer '+config['api_key']} if config.get('api_key') else {}
-        extensions={}
-        if config.get('tls_name'):
-            headers['Host']=config['host_header']
-            extensions['sni_hostname']=config['tls_name']
-        with client.stream('POST',config['base_url'].rstrip('/')+'/chat/completions',headers=headers,extensions=extensions,json=payload) as response:
-            if response.status_code!=200:return {'ok':False}
-            chunks=[];size=0
-            for chunk in response.iter_bytes():
-                size+=len(chunk)
-                if size>80000:return {'ok':False}
-                chunks.append(chunk)
-    choice=json.loads(b''.join(chunks))['choices'][0];message=choice['message']
-    if message.get('tool_calls') or message.get('function_call'):return {'ok':False}
-    finish=choice.get('finish_reason')
-    if finish not in ('stop',None):return {'ok':False}
-    content=message.get('content')
-    if isinstance(content,list):
-        if any(not isinstance(item,dict) or item.get('type')!='text' for item in content):return {'ok':False}
-        content='\n'.join(item.get('text','') for item in content)
-    return {'ok':True,'content':content,'finish_reason':finish}
-try:result=main()
-except Exception:result={'ok':False}
-print(json.dumps(result,ensure_ascii=False))
-'''
+# Digest gets the answer model's budget. Keep the report's display limit independent
+# of the larger structured responses used to design and populate a tracker.
+MAX_STRUCTURED_TEXT = 131072
+_MODEL_ERRORS = {
+    'timeout': '回答模型响应超时，本次未发送或写入。请稍后重试。',
+    'connection': '无法连接回答模型，请检查模型服务地址和网络。',
+    'length': '回答模型达到输出 token 上限，结果不完整。请缩小范围或提高 DIGEST_MAX_OUTPUT_TOKENS。',
+    'stream': '回答模型的响应流中断，未收到完整结果。请重试。',
+    'empty': '回答模型没有返回正文，请检查模型的推理和输出设置。',
+    'tools': '回答模型返回了不支持的工具调用，本次未执行。',
+    'refusal': '回答模型拒绝了本次请求，请调整分析要求。',
+    'size': '模型返回的结果过大，请减少结果列或缩小数据范围。',
+    'format': '回答模型返回了无法解析的内容，请检查接口兼容性。',
+    'worker': '无法运行 Digest 模型进程，请检查服务器运行环境。',
+}
+
+
+def _model_error(reply):
+    reason = reply.get('error')
+    if not isinstance(reason, str):
+        return ValueError(_MODEL_ERRORS['format'])
+    if reason == 'http':
+        status = reply.get('status')
+        if type(status) is int and 100 <= status <= 599:
+            if status in (401, 403):
+                detail = '当前回答模型认证失败，请检查站点中的模型连接。'
+            elif status in (400, 422):
+                detail = '回答模型拒绝了请求参数，请检查模型兼容性和上下文长度。'
+            elif status == 404:
+                detail = '找不到回答模型或接口，请检查模型名称和 API 地址。'
+            elif status == 429:
+                detail = '回答模型已限流或额度不足，请稍后重试。'
+            elif status in (408, 504):
+                detail = _MODEL_ERRORS['timeout']
+            else:
+                detail = '回答模型暂时不可用，请稍后重试。'
+            return ValueError(f'{detail} (HTTP {status})')
+    return ValueError(_MODEL_ERRORS.get(reason, _MODEL_ERRORS['format']))
+
+
+def _digest_request(config, messages):
+    """Use chat's actual OpenAI serializer, with the report's own language and no tools."""
+    from langchain_openai import ChatOpenAI
+    from fos_rag.ai_clock import with_runtime_clock
+    from .config import answer_model_options
+
+    options = answer_model_options(config)
+    options['max_tokens'] = settings.DIGEST_MAX_OUTPUT_TOKENS
+    default_extra = options.pop('extra_body')
+    extra = config.get('extra', default_extra)
+    # Only serialize here. The validated endpoint and credentials stay out of the model payload.
+    options['api_key'] = 'request-shaping-only'
+    try:
+        model = ChatOpenAI(**options)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('EnGenie Digest 无法使用当前回答模型，请检查站点模型设置。') from exc
+    stream = bool(config.get('structured_rows'))
+    payload = model._get_request_payload(with_runtime_clock(messages), stream=stream)
+    if stream and model.stream_usage:
+        payload['stream_options'] = {'include_usage': True}
+    blocked = {'model', 'messages', 'tools', 'tool_choice', 'parallel_tool_calls', 'functions', 'function_call',
+               'stream', 'stream_options', 'max_tokens', 'max_output_tokens', 'max_completion_tokens',
+               'temperature', 'response_format', 'n'}
+    payload = {**{k: v for k, v in extra.items() if k not in blocked}, **payload}
+    connection = {key: config[key] for key in ('base_url', 'api_key', 'tls_name', 'host_header') if key in config}
+    connection['timeout'] = options['timeout']
+    return {'config': connection, 'payload': payload}
 
 
 def _call_digest_model(config, messages):
     """One isolated request: no tool execution, credentials in stdin only."""
-    from fos_rag.ai_clock import with_runtime_clock
-    from fos_rag.isolated_model import child_environment
-    value = {'config': config, 'messages': with_runtime_clock(messages)}
+    from pathlib import Path
+    from fos_rag import isolated_model
+    value = _digest_request(config, messages)
     encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
     if len(encoded.encode('utf-8')) > MAX_PROMPT_BYTES:
         raise ValueError('EnGenie Digest 数据过多，请减少报告字段或分组指标。')
+    worker = Path(isolated_model.__file__).with_name('digest_model_worker.py')
     try:
-        result = subprocess.run([sys.executable, '-X', 'utf8', '-s', '-P', '-c', _WORKER],
+        result = subprocess.run([sys.executable, '-X', 'utf8', '-s', '-P', str(worker)],
             input=encoded, text=True, encoding='utf-8', stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=child_environment(), timeout=45, check=False)
-        if result.returncode or len(result.stdout) > (120000 if config.get('structured_rows') else 20000):
-            raise ValueError
+            stderr=subprocess.DEVNULL, env=isolated_model.child_environment(),
+            timeout=value['config']['timeout'] + 5, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(_MODEL_ERRORS['timeout']) from exc
+    except OSError as exc:
+        raise ValueError(_MODEL_ERRORS['worker']) from exc
+    if result.returncode:
+        raise ValueError(_MODEL_ERRORS['worker'])
+    limit = MAX_STRUCTURED_TEXT if config.get('structured_rows') else MAX_TEXT
+    if len(result.stdout) > limit * 6 + 1024:
+        raise ValueError(_MODEL_ERRORS['size'])
+    try:
         reply = json.loads(result.stdout)
-        text = reply.get('content')
-        if (not reply.get('ok') or reply.get('finish_reason') not in ('stop', None)
-                or not isinstance(text, str) or not text.strip() or len(text.strip()) > (16000 if config.get('structured_rows') else MAX_TEXT)):
-            raise ValueError
-    except (subprocess.TimeoutExpired, OSError, ValueError, TypeError, AttributeError) as exc:
-        raise ValueError('EnGenie Digest 生成失败或超时，本次未发送；请检查模型或调整摘要要求。') from exc
+    except ValueError as exc:
+        raise ValueError(_MODEL_ERRORS['format']) from exc
+    if not isinstance(reply, dict):
+        raise ValueError(_MODEL_ERRORS['format'])
+    if not reply.get('ok'):
+        raise _model_error(reply)
+    if reply.get('finish_reason') == 'length':
+        raise ValueError(_MODEL_ERRORS['length'])
+    if reply.get('finish_reason') != 'stop':
+        raise ValueError(_MODEL_ERRORS['stream'])
+    text = reply.get('content')
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(_MODEL_ERRORS['empty'])
+    if len(text.strip()) > limit:
+        raise ValueError(_MODEL_ERRORS['size'])
     return text.strip()
 
 

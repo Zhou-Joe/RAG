@@ -16,30 +16,19 @@ class AnalysisError(Exception):
 
 def read_model_config():
     from .interface_language import response_language_instruction
-    # Avoid SiteConfig.get() and kb.config.llm_settings(): the former can write
-    # and the latter reconfigures the retrieval process's global allowlist.
-    from kb.models import SiteConfig
-    from kb.config import normalize_openai_base_url, validate_answer_endpoint
-    fields = ("llm_base_url", "llm_api_key", "llm_model", "llm_temperature",
-              "llm_remote_enabled", "all_remote_apis_enabled")
-    row = SiteConfig.objects.values(*fields).first() or {}
-    cfg = {
-        "base_url": normalize_openai_base_url(row.get("llm_base_url") or settings.LLM_BASE_URL),
-        "api_key": row.get("llm_api_key") or settings.LLM_API_KEY or "local-no-key",
-        "model": row.get("llm_model") or settings.LLM_MODEL,
-        "language_instruction": response_language_instruction(),
-        "temperature": row.get("llm_temperature") if row.get("llm_temperature") is not None else settings.LLM_TEMPERATURE,
-        "remote_enabled": bool(row.get("llm_remote_enabled") or row.get("all_remote_apis_enabled")),
-        # 与 kb/agent.py 的回答使用同一个输出预算；上限仅防止异常环境变量把子进程无限挂住。
-        "max_tokens": min(max(int(settings.LLM_MAX_OUTPUT_TOKENS), 256), 32768),
-    }
+    from kb.config import answer_extra_body, llm_settings, validate_answer_endpoint
+    site = llm_settings(read_only=True)
+    cfg = {key: site[key] for key in ("base_url", "model", "temperature", "remote_enabled")}
+    cfg.update(api_key=site["api_key"] or "local-no-key",
+               language_instruction=response_language_instruction(),
+               max_tokens=min(max(int(settings.LLM_MAX_OUTPUT_TOKENS), 256), 32768))
     if not cfg["base_url"] or not cfg["model"]:
         raise AnalysisError("请先在站点配置中选择可用的回答模型。", 503)
     try:
         validate_answer_endpoint(cfg)
     except ValueError as exc:
         raise AnalysisError(str(exc), 503) from exc
-    cfg["extra"] = {} if cfg["remote_enabled"] else getattr(settings, "LLM_EXTRA_BODY", {})
+    cfg["extra"] = answer_extra_body(site)
     return cfg
 
 

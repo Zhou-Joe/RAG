@@ -17,10 +17,123 @@
     const review = [...page.querySelectorAll('#dgReviewActions button')];
     const original = JSON.parse(page.querySelector('#dgSourceIds').textContent);
     const hint = page.querySelector('#dgWork');
+    const messages = page.querySelector('#dgMessages');
+    const run = JSON.parse(page.querySelector('#dgActive').textContent);
+    const active = run.status === 'running';
+    const trails = JSON.parse(page.querySelector('#dgActivity').textContent);
+    const state = {detailStates:new Map(),toolDisclosures:new Map(),completedTools:new Set(),
+      el(tag, cls, value) {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (value != null) node.textContent = value;
+        return node;
+      }};
+    function trail(slot, id, events, status) {
+      if (!events?.length || !slot) return;
+      const current = slot.querySelector('details');
+      if (current) state.detailStates.set(current.dataset.detailKey,current.open);
+      const view = window.FosToolTrail({id,events,status},state);
+      if (view) slot.replaceChildren(view);
+    }
+    for (const slot of page.querySelectorAll('[data-dg-trail]')) {
+      const index = slot.dataset.dgTrail;
+      trail(slot,index,trails[index],'answered');
+    }
+    const phases = {queued:'正在排队…',model:'正在生成方案…',tools:'正在使用工具…'};
+    let lastActivity = '';
+    function showActivity(turn) {
+      const signature = JSON.stringify([turn.status,turn.events,turn.phase,turn.model_calls]);
+      if (signature === lastActivity) return;
+      lastActivity = signature;
+      const nearBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 70;
+      trail(page.querySelector('#dgLiveTrail'),turn.id,turn.events,turn.status);
+      if (active) page.querySelector('#dgPhase').textContent = t(phases[turn.phase] || phases.queued);
+      if (nearBottom) messages.scrollTop = messages.scrollHeight;
+    }
+    if (run.id) showActivity(run);
+    const url = new URL(compose.getAttribute('action'), location.href);
+    async function display(response, action) {
+      const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const fresh = doc.querySelector('.dg-designer');
+      const target = fresh?.querySelector('#dgCompose')?.getAttribute('action');
+      if (!target) throw new Error('Missing design form');
+      const canonical = new URL(target, location.href);
+      if (canonical.origin !== location.origin) throw new Error('Invalid form origin');
+      if (!page.isConnected) return;
+      history.replaceState(null, '', canonical.pathname+canonical.search);
+      page.replaceWith(fresh);
+      window.FOSI18n?.render(fresh);
+      bind(fresh);
+      const focus = fresh.querySelector('.dg-error,[aria-invalid=true]') ||
+        fresh.querySelector(action === 'preview' ? '#dgPreviewTitle' : '#dgPlanTitle') ||
+        fresh.querySelector('#id_message');
+      focus?.focus({preventScroll:true});
+      if (focus && (action === 'preview' || focus.matches('.dg-error,[aria-invalid=true]'))) {
+        focus.scrollIntoView({block:'nearest'});
+      }
+    }
+    async function poll() {
+      if (!page.isConnected) return;
+      let response;
+      try {
+        const status = new URL(url);
+        status.searchParams.set('activity','1');
+        response = await fetch(status,{cache:'no-store',signal:AbortSignal.timeout(12000)});
+        if (!response.ok) throw new Error('Activity unavailable');
+        const {turn} = await response.json();
+        if (!page.isConnected) return;
+        if (turn.status !== 'running' || turn.id !== run.id) {
+          response = await fetch(url,{cache:'no-store'});
+          await display(response,'talk');
+          return;
+        }
+        showActivity(turn);
+        hint.textContent = '';
+        setTimeout(poll, 900);
+      } catch {
+        if (!page.isConnected) return;
+        hint.textContent = submissionError(response);
+        if (!response || response.status >= 500) setTimeout(poll, 3000);
+      }
+    }
+    async function control(button, action) {
+      if (button.disabled) return;
+      button.disabled = true;
+      const data = new FormData();
+      for (const field of ['csrfmiddlewaretoken','revision']) data.set(field,compose.elements.namedItem(field).value);
+      data.set('action',action);
+      if (run.id) data.set('run',run.id);
+      let response;
+      try {
+        response = await fetch(url,{method:'POST',body:data});
+        await display(response,action);
+      } catch {
+        hint.textContent = submissionError(response);
+        button.disabled = false;
+      }
+    }
+    page.querySelector('#dgStop')?.addEventListener('click',e=>control(e.currentTarget,'cancel'));
+    page.querySelector('#dgClear')?.addEventListener('click',e=>{
+      if (confirm(t('清空当前对话并放弃未确认的修改？已保存的计划和记录会保留。'))) control(e.currentTarget,'clear');
+    });
+    if (active) setTimeout(poll, 300);
+    function resize() {
+      message.style.height = 'auto';
+      message.style.height = Math.min(150, Math.max(42,message.scrollHeight)) + 'px';
+    }
+    message.addEventListener('input',resize);
+    requestAnimationFrame(() => {
+      if (!page.isConnected) return;
+      resize();
+      const latest = messages.querySelector('.cx-turn:last-of-type');
+      const target = messages.querySelector('#dgPreview,.dg-error') || latest;
+      if (target) messages.scrollTop += target.getBoundingClientRect().top - messages.getBoundingClientRect().top - 12;
+    });
     let busy = false;
     const manual = page.querySelector('#dgManual'), chat = page.querySelector('#dgChat');
     const mode = page.querySelector('#dgMode');
     function edit(open) {
+      if (open) page.querySelector('.dg-source-picker').open = false;
       manual.hidden = manual.disabled = !open;
       chat.hidden = chat.disabled = open;
       compose.elements.namedItem('action').value = open ? 'manual' : 'talk';
@@ -47,28 +160,38 @@
     });
     page.querySelector('[data-dg-example]')?.addEventListener('click', () => {
       message.value = t('每天早上八点对比收入库和成本库，按项目各写一行，列出收入、成本和差额。');
-      message.focus(); changed();
+      resize(); message.focus(); changed();
     });
     page.querySelector('#dgCorrect')?.addEventListener('click', event => {
       event.preventDefault(); edit(false);
     });
     message.addEventListener('keydown', event => {
-      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') compose.requestSubmit();
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !active) {
+        event.preventDefault();
+        compose.requestSubmit();
+      }
     });
+    const buttons = [...page.querySelectorAll('form button')].filter(button => !button.disabled);
     function ready() {
       busy = false; page.removeAttribute('aria-busy');
-      for (const button of page.querySelectorAll('form button')) button.disabled = false;
+      for (const button of buttons) button.disabled = false;
       changed();
     }
     for (const form of page.querySelectorAll('form')) form.addEventListener('submit', async event => {
-      if (busy) { event.preventDefault(); return; }
+      if (busy || active) { event.preventDefault(); return; }
       const action = form.elements.namedItem('action').value;
       const data = new FormData(form);
+      if ((action === 'manual' || action === 'talk') && data.getAll('libraries').length < 2) {
+        event.preventDefault();
+        page.querySelector('.dg-source-picker').open = true;
+        hint.textContent = t('请选择至少两个来源知识库。');
+        return;
+      }
       busy = true; page.setAttribute('aria-busy','true');
-      for (const button of page.querySelectorAll('form button')) button.disabled = true;
+      for (const button of buttons) button.disabled = true;
       hint.classList.remove('dg-error');
       hint.textContent = t({manual:'正在保存方案…',talk:'EnGenie 正在设计方案…',preview:'正在读取来源并预览，不会写入记录…',apply:'正在保存方案…'}[action]);
-      form.append(hint);
+      if (action === 'preview' || action === 'apply') form.append(hint);
       if (action === 'apply' || !window.fetch) return;
       event.preventDefault();
       // Keep the message visible while the model is working; the server owns the revision and transcript.
@@ -76,19 +199,17 @@
       for (const field of editables) field.disabled = true;
       let response;
       try {
-        response = await fetch(form.getAttribute('action'), {method:'POST', body:data, credentials:'same-origin'});
-        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const fresh = doc.querySelector('.dg-designer');
-        const resultForm = fresh?.querySelector('#dgCompose');
-        if (!resultForm) throw new Error('Missing design form');
-        // Also retain the canonical draft URL when a failed first turn has already allocated a draft.
-        const canonical = new URL(resultForm.getAttribute('action'),location.href);
-        if (canonical.origin === location.origin) history.replaceState(null,'',canonical.pathname+canonical.search);
-        page.replaceWith(fresh); bind(fresh); window.FOSI18n?.render(fresh);
-        const focus = fresh.querySelector('.dg-error,[aria-invalid=true]') ||
-          fresh.querySelector(action === 'preview' ? '#dgPreviewTitle' : '.dg-proposal:has(#dgReviewActions) h2') ||
-          fresh.querySelector('#id_message');
-        focus?.focus();
+        response = await fetch(form.getAttribute('action'), {
+          method:'POST', body:data, credentials:'same-origin',
+          headers:action === 'talk' ? {'X-Digest-Background':'1'} : {}
+        });
+        if (response.status === 202) {
+          const target = new URL((await response.json()).url, location.href);
+          if (target.origin !== location.origin) throw new Error('Invalid draft URL');
+          history.replaceState(null,'',target.pathname);
+          response = await fetch(target,{cache:'no-store'});
+        }
+        await display(response,action);
       } catch {
         for (const field of editables) field.disabled = false;
         ready();

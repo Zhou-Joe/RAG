@@ -286,3 +286,82 @@ class DigestDesignTests(TestCase):
         self.assertNotContains(response, 'private-endpoint.example', status_code=400)
         self.assertTrue(response.context['can_apply'])
         self.assertFalse(FeedReportPlan.objects.exists())
+
+    def test_tool_results_history_and_preview_metadata_survive_new_requests(self):
+        for revision in range(8):
+            self.talk(proposal(name=f'经营方案 {revision}'), revision=revision, message=f'要求 {revision}')
+        responses = [
+            ('{"tool":"compare_source_fields"}', 'fixture'),
+            ('{"tool":"read_design_turn","turn":1}', 'fixture'),
+            ('{"tool":"preview_schedule","cron":"0 7 * * *","zone":"Asia/Shanghai"}', 'fixture'),
+            answer(proposal()),
+        ]
+        prompts = []
+
+        def respond(messages, **kwargs):
+            prompts.append(json.loads(messages[-1]['content']))
+            return responses[len(prompts)-1]
+
+        with patch('kb.digest_design.infer_digest', side_effect=respond):
+            page = self.client.post(self.draft_url, {'revision': 8, 'action': 'talk', 'libraries': [self.a.pk, self.b.pk],
+                                                     'message': '回看第一轮，比较关联字段，检查运行时间'})
+        self.assertEqual(page.status_code, 302)
+        self.assertEqual(len(prompts[0]['conversation']), 8)
+        self.assertEqual(prompts[0]['conversation'][0]['user'], '要求 0')
+        self.assertEqual(prompts[0]['conversation'][0]['tool_results'][-1]['tool'], 'validate_digest_design')
+        self.assertEqual(prompts[2]['tool_result']['tool_results'][0]['tool'], 'inspect_digest_sources')
+        self.assertEqual(set(prompts[1]['tool_result']['shared_fields']), {'项目','金额'})
+        self.assertEqual(prompts[2]['tool_result']['proposal']['name'], '经营方案 0')
+        self.assertEqual(len(prompts[3]['tool_result']['next_runs']), 3)
+        with patch('kb.digest_libraries.infer_digest', return_value=('{"rows":[{"项目":"private-preview","净额":1}]}','fixture')):
+            self.assertEqual(self.action('preview', 9).status_code, 200)
+        draft = DigestDesignDraft.objects.get(pk=self.key)
+        latest = draft.turns[-1]
+        self.assertEqual(latest['preview_count'], 1)
+        self.assertNotIn('private-preview', repr(draft.turns))
+        self.assertEqual([event['tool'] for event in latest['events'] if event['kind']=='tool_end'],
+                         ['inspect_digest_sources', 'compare_source_fields', 'read_design_turn', 'preview_schedule',
+                          'validate_digest_design', 'read_digest_sources', 'preview_engenie_digest'])
+        self.assertEqual(self.client.get(self.draft_url).context['activity_log'][-1], latest['events'])
+        self.assertFalse(FeedReportPlan.objects.exists())
+        self.action('apply', 9)
+        self.assertContains(self.client.get(self.new), self.draft_url)
+        self.assertEqual(self.action('clear', 9).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual((draft.turns,draft.active_turn,draft.proposal), ([],{},{}))
+        self.assertTrue(FeedReportPlan.objects.get().enabled)
+        self.assertEqual(self.action('apply', 9).status_code, 409)
+
+    def test_private_activity_recovers_and_cancel_prevents_late_writes(self):
+        from kb import digest_design_activity as activity
+        self.talk(proposal())
+        data = {'revision': 1, 'action':'talk', 'libraries':[self.a.pk,self.b.pk], 'message':'private change'}
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            response = self.client.post(self.draft_url, data, HTTP_X_DIGEST_BACKGROUND='1')
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(self.client.post(self.draft_url, data, HTTP_X_DIGEST_BACKGROUND='1').status_code, 409)
+        run = self.client.get(self.draft_url + '?activity=1').json()['turn']
+        self.assertEqual(run['user'], data['message'])
+        self.assertEqual(self.action('apply').status_code, 409)
+        self.client.force_login(self.peer)
+        self.assertEqual(self.client.get(self.draft_url + '?activity=1').status_code, 404)
+        self.assertEqual(self.action('cancel', run=run['id']).status_code, 404)
+        self.client.force_login(self.user)
+        self.b.created_by = self.peer
+        self.b.save()
+        self.assertEqual(self.client.get(self.draft_url + '?activity=1').json()['turn'], {})
+        self.assertNotContains(self.client.get(self.new), 'private change')
+        self.b.created_by = self.user
+        self.b.save()
+        self.assertEqual(self.action('cancel', run='different').status_code, 409)
+        draft = DigestDesignDraft.objects.get(pk=self.key)
+        self.assertEqual(self.action('cancel', run=run['id']).status_code, 302)
+        with self.assertRaises(activity.Cancelled):
+            digest_design._save_turn(draft, 1, run['sources'], run['user'], 'late', proposal(), '',
+                                     progress=activity.Progress(draft,run))
+        draft.refresh_from_db()
+        self.assertEqual(draft.revision, 1)
+        self.assertEqual(draft.active_turn['status'], 'cancelled')
+        self.assertEqual(len(draft.turns), 1)
+        self.assertFalse(FeedReportPlan.objects.exists())

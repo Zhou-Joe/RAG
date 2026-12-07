@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
 from django.conf import settings
@@ -144,3 +145,75 @@ class DigestDesignBrowserTests(StaticLiveServerTestCase):
                 browser.close()
         self.assertEqual(FeedReportPlan.objects.get().cron, '0 9 * * *')
         self.assertEqual(DigestDesignDraft.objects.count(), 1)
+
+    def test_reload_running_conversation_open_history_and_stop_a_followup(self):
+        owner = get_user_model().objects.create_user('designer')
+        for i in range(2):
+            KnowledgeBase.objects.create(name=f'Source {i}', slug=f'source-{i}', created_by=owner,
+                                         visibility='individual')
+        self.client.force_login(owner)
+        url = self.live_server_url + reverse('kb:digest_design_new')
+        started, release = [Event(), Event()], [Event(), Event()]
+
+        def delayed(messages, **kwargs):
+            index = int(started[0].is_set())
+            started[index].set()
+            if not release[index].wait(20):
+                raise TimeoutError
+            return answer(proposal(name=('Project overview', 'Discarded')[index]))
+
+        with (sync_playwright() as playwright, patch('kb.digest_design.infer_digest', side_effect=delayed) as model,
+              ThreadPoolExecutor(max_workers=1) as pool, patch('kb.digest_design_activity._pool', pool)):
+            browser = playwright.chromium.launch(**launch_options())
+            try:
+                page = browser.new_page(viewport={'width': 390, 'height': 844})
+                page.context.add_cookies([{'name': settings.SESSION_COOKIE_NAME, 'url': self.live_server_url,
+                                           'value': self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
+                page.goto(url)
+                for box in page.locator('[name=libraries]').all():
+                    box.check()
+                message = page.locator('#id_message')
+                message.fill('Compare costs')
+                message.press('Shift+Enter')
+                message.press_sequentially('by project')
+                expect(message).to_have_value('Compare costs\nby project')
+                message.press('Enter')
+                expect(page.locator('#dgPending')).to_be_visible()
+                self.assertTrue(started[0].wait(5))
+                draft_url = page.url
+                self.assertNotEqual(draft_url, url)
+                page.reload()
+                expect(page.locator('#dgPending')).to_contain_text('Compare costs')
+                expect(page.locator('#dgLiveTrail')).to_contain_text('Inspect selected libraries')
+                expect(page.locator('#dgStop')).to_be_enabled()
+                release[0].set()
+                expect(page.locator('#dgPlanTitle')).to_have_text('Project overview', timeout=10000)
+                page.goto(url)
+                page.locator('.dg-threads summary').click()
+                page.locator('.dg-threads li a').click()
+                expect(page).to_have_url(draft_url)
+                expect(page.locator('.cx-turn .cx-user-text')).to_contain_text('by project')
+                work = page.locator('[data-dg-trail] .cx-work')
+                work.locator('summary').click()
+                expect(work.locator('.cx-tool')).to_have_count(2)
+                expect(work.locator('.cx-tool').first).to_be_visible()
+                message.fill('Replace the plan')
+                message.press('Enter')
+                expect(page.locator('#dgStop')).to_be_enabled()
+                self.assertTrue(started[1].wait(5))
+                page.locator('#dgStop').click()
+                expect(page.locator('#dgPhase')).to_have_text('已停止')
+                expect(message).to_have_value('Replace the plan')
+                release[1].set()
+                pool.submit(lambda: None).result(timeout=10)
+                page.reload()
+                expect(page.locator('#dgPlanTitle')).to_have_text('Project overview')
+                self.assertEqual(model.call_count, 2)
+            finally:
+                for gate in release:
+                    gate.set()
+                browser.close()
+        draft = DigestDesignDraft.objects.get()
+        self.assertEqual(len(draft.turns), 1)
+        self.assertEqual(draft.active_turn['status'], 'cancelled')
+        self.assertFalse(FeedReportPlan.objects.exists())

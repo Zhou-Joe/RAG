@@ -1,17 +1,15 @@
 """Digest statistics use complete report output; model access stays bounded."""
 from datetime import datetime, timezone
-from contextlib import redirect_stdout
-from io import StringIO
 import json
 import subprocess
-import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
+from fos_rag.digest_model_worker import complete
 from kb.report_digest import (
-    _WORKER, _call_digest_model, build_facts, fact_lines, generate_digest, normalize_digest,
+    _digest_request, _call_digest_model, build_facts, fact_lines, generate_digest, normalize_digest,
 )
 
 
@@ -186,12 +184,9 @@ class DigestGenerationTests(SimpleTestCase):
             def stream(self, *args, **kwargs):
                 sent.append({'args': args, **kwargs})
                 return Response()
-        fake = SimpleNamespace(Client=Client, Timeout=lambda *args, **kwargs: (args, kwargs))
-        value = {'config': {**CONFIG, 'extra': extra or {}}, 'messages': [{'role': 'user', 'content': 'Facts'}]}
-        output = StringIO()
-        with patch.dict(sys.modules, {'httpx': fake}), patch('sys.stdin', StringIO(json.dumps(value))), redirect_stdout(output):
-            exec(compile(_WORKER, '<isolated-digest-worker-test>', 'exec'), {})
-        return json.loads(output.getvalue()), sent
+        value = _digest_request({**CONFIG, 'extra': extra or {}}, [{'role': 'user', 'content': 'Facts'}])
+        with patch('fos_rag.digest_model_worker.httpx.Client', Client):
+            return complete(value), sent
 
     def test_isolated_worker_does_not_allow_tool_override_or_redirects(self):
         reply, sent = self.worker({'message': {'content': 'Valid summary.'}, 'finish_reason': 'stop'},
@@ -240,7 +235,8 @@ class DigestGenerationTests(SimpleTestCase):
             result = _call_digest_model(CONFIG, [{'role': 'user', 'content': 'Facts'}])
         self.assertEqual(result, 'Useful summary.')
         run.assert_called_once()
-        self.assertEqual(run.call_args.kwargs['timeout'], 45)
+        self.assertEqual(run.call_args.kwargs['timeout'], 185)
+        self.assertEqual(json.loads(run.call_args.kwargs['input'])['config']['timeout'], 180)
         self.assertNotIn('private-fixture-key', repr(run.call_args.args[0]))
         self.assertIn('private-fixture-key', run.call_args.kwargs['input'])
         self.assertIs(run.call_args.kwargs['stderr'], subprocess.DEVNULL)
@@ -254,8 +250,25 @@ class DigestGenerationTests(SimpleTestCase):
             with self.subTest(reply=reply), patch('kb.report_digest.subprocess.run',
                 return_value=SimpleNamespace(returncode=0, stdout=json.dumps(reply))), self.assertRaises(ValueError):
                 _call_digest_model(CONFIG, [])
-        with patch('kb.report_digest.subprocess.run', side_effect=subprocess.TimeoutExpired('worker', 45)), self.assertRaisesMessage(ValueError, '未发送'):
+        with patch('kb.report_digest.subprocess.run', side_effect=subprocess.TimeoutExpired('worker', 185)), self.assertRaisesMessage(ValueError, '未发送'):
             _call_digest_model(CONFIG, [])
+
+    def test_errors_distinguish_provider_rejection_timeout_and_truncation_without_secrets(self):
+        for error, expected in [
+            ({'error': 'http', 'status': 401}, '认证失败'),
+            ({'error': 'http', 'status': 400}, 'HTTP 400'),
+            ({'error': 'http', 'status': 429}, '限流'),
+            ({'error': 'timeout'}, '超时'),
+            ({'error': 'length'}, 'DIGEST_MAX_OUTPUT_TOKENS'),
+            ({'error': 'empty'}, '没有返回正文'),
+            ({'error': 'stream'}, '响应流中断'),
+        ]:
+            reply = {'ok': False, 'message': 'private-fixture-key', **error}
+            result = SimpleNamespace(returncode=0, stdout=json.dumps(reply))
+            with self.subTest(error=error), patch('kb.report_digest.subprocess.run', return_value=result):
+                with self.assertRaisesMessage(ValueError, expected) as failure:
+                    _call_digest_model(CONFIG, [])
+                self.assertNotIn('private-fixture-key', str(failure.exception))
 
     def test_excessive_prompt_fails_before_starting_worker(self):
         with patch('kb.report_digest.subprocess.run') as run, self.assertRaisesMessage(ValueError, '数据过多'):

@@ -5,15 +5,17 @@ from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db import IntegrityError, OperationalError
-from django.http import Http404
+from django.db import IntegrityError, OperationalError, transaction
+from django.db.models import Q
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from . import access, digest_design as design
+from . import access, digest_design as design, digest_design_activity as activity
+from .db_retry import retry_on_db_lock
 from .digest_library_views import CreateForm, _plans, _schedule_initial
 from .feed_cron import CronSchedule
 from .models import DigestDesignDraft, KnowledgeBase
@@ -23,7 +25,7 @@ class TurnForm(forms.Form):
     libraries = forms.ModelMultipleChoiceField(queryset=KnowledgeBase.objects.none(), label='来源知识库',
                                               widget=forms.CheckboxSelectMultiple)
     message = forms.CharField(max_length=2000, label='告诉 EnGenie 你的要求',
-                              widget=forms.Textarea(attrs={'rows': 3, 'required': True}))
+                              widget=forms.Textarea(attrs={'rows': 1, 'required': True, 'placeholder': '描述分析需求…'}))
 
     def __init__(self, *args, choices, **kwargs):
         super().__init__(*args, label_suffix='', **kwargs)
@@ -40,6 +42,7 @@ def _drafts(user):
     return DigestDesignDraft.objects.filter(owner=user).select_related('owner', 'plan__tracker__kb')
 
 
+@retry_on_db_lock(base_delay=0.04, message=activity.INTERRUPTED)
 def _resolve(user, draft_id, plan_id):
     if draft_id:
         draft = get_object_or_404(_drafts(user), pk=draft_id)
@@ -50,6 +53,18 @@ def _resolve(user, draft_id, plan_id):
         plan = get_object_or_404(_plans(user), pk=plan_id)
         return _drafts(user).filter(plan=plan).first(), plan
     return None, None
+
+
+@retry_on_db_lock(base_delay=0.04, message=activity.INTERRUPTED)
+def _history(user, page, allowed):
+    saved = _drafts(user).filter(Q(plan__isnull=True) | Q(plan__in=_plans(user))).exclude(
+        turns=[], active_turn={}).order_by('-updated_at', 'pk')
+    draft_page = Paginator(saved, 12).get_page(page)
+    for item in draft_page:
+        if set(item.source_ids) <= allowed and set(item.active_turn.get('sources', [])) <= allowed:
+            item.display_title = (item.proposal.get('name') or item.active_turn.get('user') or
+                                  (item.turns[-1]['user'] if item.turns else ''))
+    return draft_page
 
 
 def _start(user, plan, token):
@@ -90,16 +105,29 @@ def designer(request, draft_id=None, plan_id=None):
     if not access.can_use_kbs(user):
         raise Http404()
     draft, plan = _resolve(user, draft_id, plan_id)
+    activity.recover(draft)
     choices = access.accessible_kbs(user).order_by('name', 'pk')
     if plan:
         choices = choices.exclude(pk=plan.tracker.kb_id)
+    allowed = {str(pk) for pk in choices.values_list('pk', flat=True)}
+    run = draft.active_turn if draft else {}
+    run_lost = not set(run.get('sources', [])) <= allowed
+    if run_lost:
+        run = {}
+    if request.method == 'GET' and draft and request.GET.get('activity') == '1':
+        return JsonResponse({'turn': run, 'revision': draft.revision})
     source_ids = (draft.source_ids if draft and draft.revision else plan.spec['sources'] if plan else
                   [str(pk) for pk in choices.filter(slug=request.GET.get('kb')).values_list('pk', flat=True)])
     talking = request.method == 'POST' and request.POST.get('action') == 'talk'
     manual = request.method == 'POST' and request.POST.get('action') == 'manual'
     if manual:
         source_ids = request.POST.getlist('libraries')
-    form = TurnForm(request.POST if talking else None, choices=choices, initial={'libraries': source_ids})
+    initial_turn = {'libraries': source_ids}
+    if run and request.method == 'GET':
+        initial_turn['libraries'] = run['sources']
+        if run['status'] in ('failed', 'cancelled'):
+            initial_turn['message'] = run['user']
+    form = TurnForm(request.POST if talking else None, choices=choices, initial=initial_turn)
     manual_form = None
     error, sample, status = '', None, 200
     if request.method == 'POST':
@@ -109,12 +137,34 @@ def designer(request, draft_id=None, plan_id=None):
                 revision = int(request.POST['revision'])
             except (KeyError, ValueError):
                 raise design.StaleDesign(design.STALE) from None
+            if draft and action == 'cancel':
+                if not activity.cancel(draft, request.POST.get('run')):
+                    raise design.StaleDesign(design.STALE)
+                return redirect('kb:digest_design_draft', draft_id=draft.pk)
+            if draft and draft.active_turn.get('status') == 'running':
+                raise design.StaleDesign(design.STALE)
+            if draft and action == 'clear':
+                with transaction.atomic():
+                    current = _drafts(user).select_for_update(of=('self',)).get(pk=draft.pk)
+                    design.require_revision(current, revision)
+                    if current.active_turn.get('status') == 'running':
+                        raise design.StaleDesign(design.STALE)
+                    current.turns, current.active_turn, current.proposal = [], {}, {}
+                    current.source_ids = current.plan.spec['sources'] if current.plan else []
+                    current.revision += 1
+                    current.applied_revision = current.revision
+                    current.save(update_fields=['turns', 'active_turn', 'proposal', 'source_ids', 'revision',
+                                                'applied_revision', 'updated_at'])
+                return redirect('kb:digest_design_draft', draft_id=draft.pk)
             if action == 'talk':
                 if form.is_valid():
                     if not draft:
                         draft = _start(user, plan, request.POST.get('token'))
-                    design.talk(draft, revision, [str(kb.pk) for kb in form.cleaned_data['libraries']],
-                                form.cleaned_data['message'])
+                    ids = [str(kb.pk) for kb in form.cleaned_data['libraries']]
+                    if request.headers.get('X-Digest-Background') == '1':
+                        activity.start(draft, revision, ids, form.cleaned_data['message'])
+                        return JsonResponse({'url': reverse('kb:digest_design_draft', args=[draft.pk])}, status=202)
+                    design.talk(draft, revision, ids, form.cleaned_data['message'])
                     return redirect('kb:digest_design_draft', draft_id=draft.pk)
                 status = 400
             elif manual:
@@ -148,7 +198,9 @@ def designer(request, draft_id=None, plan_id=None):
             error, status = str(exc), 400
         if draft:
             draft, plan = _resolve(user, draft.pk, None)
-    allowed = {str(pk) for pk in choices.values_list('pk', flat=True)}
+    if request.method == 'POST':
+        allowed = {str(pk) for pk in choices.values_list('pk', flat=True)}
+        run = draft.active_turn if draft and set(draft.active_turn.get('sources', [])) <= allowed else {}
     turns = design.readable_turns(draft, allowed) if draft else []
     permitted = bool(draft and set(draft.source_ids) <= allowed)
     proposed = bool(permitted and draft.proposal and draft.revision > draft.applied_revision)
@@ -164,13 +216,7 @@ def designer(request, draft_id=None, plan_id=None):
         draft_url = reverse('kb:digest_design_edit', args=[plan.pk])
     else:
         draft_url = reverse('kb:digest_design_new')
-    draft_page = None
-    if not draft and not plan:
-        saved = DigestDesignDraft.objects.filter(owner=user, plan__isnull=True, revision__gt=0).order_by('-updated_at')
-        draft_page = Paginator(saved, 12).get_page(request.GET.get('draft_page'))
-        for item in draft_page:
-            if set(item.source_ids) <= allowed:
-                item.display_title = item.proposal.get('name') or (item.turns[-1]['user'] if item.turns else '')
+    draft_page = _history(user, request.GET.get('draft_page'), allowed)
     if manual_form is None:
         initial = {}
         # A clarifying reply may have no proposal of its own. Keep the last readable draft.
@@ -185,7 +231,9 @@ def designer(request, draft_id=None, plan_id=None):
                'enough_sources': len(allowed) >= 2, 'form': form, 'plan': plan, 'draft': draft, 'turns': turns, 'proposal': proposal,
                'source_labels': [readable.get(key) for key in ids], 'proposal_sources': ids,
                'can_apply': proposed and not stale, 'stale': stale, 'preview': sample, 'error': error,
-               'source_lost': bool(draft and draft.source_ids and not permitted),
+               'source_lost': run_lost or bool(draft and draft.source_ids and not permitted),
+               'active_turn': run, 'is_running': run.get('status') == 'running',
+               'activity_log': [turn.get('events', []) for turn in turns],
                'token': draft.pk if draft else uuid.uuid4(), 'draft_url': draft_url,
                'drafts': draft_page}
     if proposal:

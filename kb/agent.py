@@ -9,7 +9,6 @@ from typing import AsyncGenerator, Literal
 from uuid import UUID
 
 from asgiref.sync import sync_to_async
-from django.conf import settings
 from langgraph.constants import TAG_NOSTREAM
 from .clocked_chat import ClockedChatOpenAI as ChatOpenAI
 
@@ -257,24 +256,12 @@ async def _get_checkpointer():
 def _get_llm(llm_cfg: dict) -> ChatOpenAI:
     from .personal_chat import chat_clients
     from django.utils.translation import get_language
-    from .config import validate_answer_endpoint, answer_extra_body
+    from .config import validate_answer_endpoint, answer_model_options
     validate_answer_endpoint(llm_cfg)
     return ChatOpenAI(
         interface_language=llm_cfg.get("response_language") or get_language() or "zh-hans",
-        model=llm_cfg["model"],
-        # OpenAI's client requires a non-empty credential even when a local
-        # OpenAI-compatible server (for example LM Studio) disables auth.
-        api_key=llm_cfg["api_key"] or "local-no-key",
-        base_url=llm_cfg["base_url"],
-        temperature=llm_cfg["temperature"],
-        # Ask OpenAI-compatible local servers (LM Studio included) to include
-        # usage in the final streaming chunk, otherwise UI token counts stay 0.
-        stream_usage=not llm_cfg.get("remote_enabled", False),
-        max_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
-        extra_body=answer_extra_body(llm_cfg),
+        **answer_model_options(llm_cfg),
         **chat_clients(llm_cfg.get("single_request_connections", False)),
-        timeout=180,
-        max_retries=0,
     )
 
 

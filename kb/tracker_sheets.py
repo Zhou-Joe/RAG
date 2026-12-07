@@ -169,11 +169,11 @@ def temporal_value(value, kind):
         return None
 
 
-def invoke(system, data, *, timeout=120):
+def invoke(system, data, *, timeout=120, max_tokens=4096):
     from .agent import _get_llm
     from .config import llm_settings
     model = _get_llm({**llm_settings(), "temperature": 0, "single_request_connections": True})
-    reply = model.bind(max_tokens=4096, timeout=timeout).invoke(
+    reply = model.bind(max_tokens=max_tokens, timeout=timeout).invoke(
         [("system", system), ("user", json.dumps(data, ensure_ascii=False, allow_nan=False))])
     content = reply.content
     if isinstance(content, list):
