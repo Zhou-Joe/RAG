@@ -1,5 +1,15 @@
 (() => {
   const t = value => window.FOSI18n?.t(value) || value;
+  function submissionError(response) {
+    if (!response) return t('未能取得最新方案，请检查网络后重试。');
+    const status = response.status;
+    if (response.ok) return t('未收到方案页面，请检查登录状态和应用地址。');
+    let reason = '方案服务暂时无法响应，请稍后重试。';
+    if (status === 401 || status === 403) reason = '请检查登录状态和跨库分析权限。';
+    if (status === 404 || status === 405) reason = '找不到方案提交地址，请重新打开跨库分析页面。';
+    if (status === 408 || status === 504) reason = '请求超时，请先查看草稿，避免重复提交。';
+    return t(reason) + ' (HTTP ' + status + ')';
+  }
   function bind(page) {
     const compose = page.querySelector('#dgCompose');
     const checkboxes = [...compose.querySelectorAll('[name=libraries]')];
@@ -56,6 +66,7 @@
       const data = new FormData(form);
       busy = true; page.setAttribute('aria-busy','true');
       for (const button of page.querySelectorAll('form button')) button.disabled = true;
+      hint.classList.remove('dg-error');
       hint.textContent = t({manual:'正在保存方案…',talk:'EnGenie 正在设计方案…',preview:'正在读取来源并预览，不会写入记录…',apply:'正在保存方案…'}[action]);
       form.append(hint);
       if (action === 'apply' || !window.fetch) return;
@@ -63,15 +74,13 @@
       // Keep the message visible while the model is working; the server owns the revision and transcript.
       const editables = [...compose.querySelectorAll('textarea,input:not([type=hidden]),select')];
       for (const field of editables) field.disabled = true;
+      let response;
       try {
-        const response = await fetch(form.getAttribute('action'), {method:'POST', body:data, credentials:'same-origin'});
+        response = await fetch(form.getAttribute('action'), {method:'POST', body:data, credentials:'same-origin'});
         const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
         const fresh = doc.querySelector('.dg-designer');
-        if (!fresh) {
-          if (response.redirected) { location.assign(response.url); return; }
-          throw Error();
-        }
-        const resultForm = fresh.querySelector('#dgCompose');
+        const resultForm = fresh?.querySelector('#dgCompose');
+        if (!resultForm) throw new Error('Missing design form');
         // Also retain the canonical draft URL when a failed first turn has already allocated a draft.
         const canonical = new URL(resultForm.getAttribute('action'),location.href);
         if (canonical.origin === location.origin) history.replaceState(null,'',canonical.pathname+canonical.search);
@@ -82,7 +91,10 @@
         focus?.focus();
       } catch {
         for (const field of editables) field.disabled = false;
-        ready(); hint.textContent = t('未能取得最新方案，请检查网络后重试。');
+        ready();
+        hint.classList.add('dg-error');
+        hint.textContent = submissionError(response);
+        hint.scrollIntoView({block:'nearest'});
       }
     });
     ready();

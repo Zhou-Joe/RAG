@@ -15,6 +15,47 @@ from kb.tests.test_digest_design import answer, proposal
 
 
 class DigestDesignBrowserTests(StaticLiveServerTestCase):
+    def test_gateway_errors_preserve_inputs_and_allow_manual_save(self):
+        owner = get_user_model().objects.create_user('designer')
+        for i in range(2):
+            KnowledgeBase.objects.create(name=f'Source {i}', slug=f'source-{i}', created_by=owner,
+                                         visibility='individual')
+        self.client.force_login(owner)
+        url = self.live_server_url + reverse('kb:digest_design_new')
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(**launch_options())
+            try:
+                page = browser.new_page()
+                page.context.add_cookies([{'name': settings.SESSION_COOKIE_NAME, 'url': self.live_server_url,
+                                           'value': self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
+                page.add_init_script("localStorage.setItem('fos-language','en')")
+                page.goto(url)
+                for box in page.locator('[name=libraries]').all():
+                    box.check()
+                message = page.locator('#id_message')
+                message.fill('Compare each project')
+                error = page.locator('#dgWork')
+                for status, text in [(404, 'address'), (403, 'signed in'), (504, 'timed out')]:
+                    page.route(url, lambda route: route.fulfill(status=status, content_type='text/html',
+                               body='<html>Upstream failure</html>'), times=1)
+                    page.locator('#dgChat [type=submit]').click()
+                    expect(error).to_contain_text(f'HTTP {status}')
+                    expect(error).to_contain_text(text)
+                    expect(message).to_have_value('Compare each project')
+                    expect(message).to_be_enabled()
+                    expect(page.locator('[name=libraries]:checked')).to_have_count(2)
+                page.locator('#dgMode').click()
+                page.locator('#id_name').fill('Weekly report')
+                page.locator('#id_fields').fill('Project,Margin')
+                page.locator('#id_instructions').fill('Summarize by project')
+                page.locator('#dgManual [type=submit]').click()
+                expect(page.locator('#dgPlanTitle')).to_have_text('Weekly report')
+                expect(page.locator('#dgReviewActions button')).to_have_count(2)
+            finally:
+                browser.close()
+        self.assertEqual(DigestDesignDraft.objects.get().revision, 1)
+        self.assertFalse(FeedReportPlan.objects.exists())
+
     def test_new_template_rehearsal_correction_approval_and_existing_plan(self):
         owner = get_user_model().objects.create_user('designer')
         for index, name in enumerate(('收入库', '支出库')):

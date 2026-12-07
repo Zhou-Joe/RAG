@@ -2,9 +2,10 @@ import json
 import uuid
 from unittest.mock import patch
 
+from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
-from django.test import TestCase
-from django.urls import reverse
+from django.test import TestCase, override_settings
+from django.urls import get_script_prefix, reverse, set_script_prefix
 from django.utils import timezone
 
 from kb import digest_design, feed_reports
@@ -48,6 +49,37 @@ class DigestDesignTests(TestCase):
 
     def action(self, which, revision=1, **extra):
         return self.client.post(self.draft_url, {'action': which, 'revision': revision, **extra})
+
+    @override_settings(FORCE_SCRIPT_NAME='/uc12')
+    def test_designer_posts_to_public_paths_when_asgi_proxy_strips_mount(self):
+        # The gateway removes the mount before Django receives the request.
+        plan = digest_design.engine.create_plan(self.user, [self.a, self.b], '已有方案', '旧规则',
+                                                ['项目'], 5, '5 7 * * *', 'Asia/Shanghai')
+        edit = reverse('kb:digest_design_edit', args=[plan.pk])
+        self.async_client.cookies = self.client.cookies
+        get = async_to_sync(self.async_client.get)
+        post = async_to_sync(self.async_client.post)
+        mount = '/uc12'
+        self.addCleanup(set_script_prefix, get_script_prefix())
+        set_script_prefix(mount)
+        for path in (self.new, edit):
+            with self.subTest(path=path):
+                page = get(path)
+                self.assertEqual(page.asgi_request.path, path)
+                self.assertEqual(page.context['draft_url'], mount + path)
+                self.assertContains(page, f'id="dgCompose" method="post" action="{mount}{path}"')
+
+        data = {'action': 'talk', 'revision': 0, 'token': self.key,
+                'libraries': [self.a.pk, self.b.pk], 'message': '按项目汇总'}
+        with patch('kb.digest_design.infer_digest', return_value=answer(proposal())):
+            result = post(self.new, data)
+        self.assertEqual(result.url, mount + self.draft_url)
+        page = get(self.draft_url)
+        self.assertContains(page, f'action="{mount}{self.draft_url}"', count=3)
+        saved = post(self.draft_url, {**data, **proposal(), 'action': 'manual', 'revision': 1,
+                                    'frequency': '* * *', 'clock': '08:15', 'fields': '项目,净额'})
+        self.assertEqual(saved.url, mount + self.draft_url)
+        self.assertEqual(DigestDesignDraft.objects.get(pk=self.key).revision, 2)
 
     def test_manual_edits_are_reviewable_revisions_of_the_same_draft(self):
         self.talk(proposal())

@@ -156,7 +156,14 @@ def designer(request, draft_id=None, plan_id=None):
     proposal = draft.proposal if proposed else (design.active_proposal(plan) if plan else None)
     ids = draft.source_ids if proposed else plan.spec['sources'] if plan else []
     readable = {str(kb.pk): kb for kb in choices.filter(pk__in=ids)}
-    draft_url = (reverse('kb:digest_design_draft', args=[draft.pk]) if draft else request.path)
+    # Behind a prefix-stripping gateway the ASGI request path is internal.
+    # Reverse every form target so the browser posts to the public mount.
+    if draft:
+        draft_url = reverse('kb:digest_design_draft', args=[draft.pk])
+    elif plan:
+        draft_url = reverse('kb:digest_design_edit', args=[plan.pk])
+    else:
+        draft_url = reverse('kb:digest_design_new')
     draft_page = None
     if not draft and not plan:
         saved = DigestDesignDraft.objects.filter(owner=user, plan__isnull=True, revision__gt=0).order_by('-updated_at')
