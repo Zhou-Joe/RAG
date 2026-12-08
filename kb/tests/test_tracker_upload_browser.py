@@ -400,6 +400,8 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             self.drop(page, 'approval.txt')
             page.get_by_role('button', name='移除 wrong.txt').click()
             expect(page.locator('#uploadQueue li')).to_have_count(2)
+            expect(page.locator('#uploadQueue .uq-state')).to_have_text(['待上传', '待上传'])
+            expect(page.locator('#uploadQueue .uq-state svg')).to_have_count(0)
             group = page.get_by_role('radio', name='将所选文件合为一条记录')
             expect(group).to_be_visible()
             group.check()

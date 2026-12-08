@@ -151,7 +151,7 @@ async function init(root) {
     row.dataset.kind = link.kind;
     const from = reverse ? link.right : link.left, to = reverse ? link.left : link.right;
     body.append(relation(from, to, reverse ? type.inverse : type.label));
-    if (link.summary) body.append(link.basis === 'digest' ? element('span', '', link.summary) : literal(link.summary));
+    if (link.summary) body.append(['digest','tracker_reference'].includes(link.basis) ? element('span', '', link.summary) : literal(link.summary));
     if (link.plan_url) body.append(planLink(link));
     if (link.basis === 'confirmed') body.append(evidence(link.reasons));
     if (link.basis === 'changed') body.append(element('small', 'kl-stale', '当前无法复核确认时的依据'));
@@ -219,9 +219,9 @@ async function init(root) {
     }, 'kl-inspector-back');
     panel.replaceChildren(back, heading, endpoints);
     if (link.summary) {
-      const note = element('p', 'kl-edge-note', link.summary); note.translate = link.basis === 'digest'; panel.append(note);
+      const note = element('p', 'kl-edge-note', link.summary); note.translate = ['digest','tracker_reference'].includes(link.basis); panel.append(note);
     }
-    const basis = {digest: 'EnGenie Digest 自动建立', confirmed: '依据已复核', changed: '依据有变化'}[link.basis] || '手动建立';
+    const basis = {tracker_reference:'追踪表登记参考', digest: 'EnGenie Digest 自动建立', confirmed: '依据已复核', changed: '依据有变化'}[link.basis] || '手动建立';
     panel.append(element('p', 'kl-edge-basis', basis));
     if (link.plan_url) panel.append(planLink(link));
     if (link.basis === 'confirmed') panel.append(evidence(link.reasons));
@@ -312,8 +312,8 @@ async function init(root) {
   }
 
   function currentLink() {
-    return state.links.find(link => (link.left === left.value && link.right === right.value) ||
-      (link.right === left.value && link.left === right.value));
+    return state.links.find(link => link.basis !== 'tracker_reference' &&
+      ((link.left === left.value && link.right === right.value) || (link.right === left.value && link.left === right.value)));
   }
   function matchesProposal() {
     return proposed && proposed.kind === kind.value &&

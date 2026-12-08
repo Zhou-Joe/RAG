@@ -1,0 +1,22 @@
+<details class="fkd-panel original-tables" id="originalTables" data-url="{% url 'kb:kb_original_table' kb.slug %}">
+  <summary><strong>查看原表</strong></summary>
+  <div class="original-controls">
+    <label>原表来源<select data-source>{% for choice in sources %}<option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}>{% if not choice.tracker %}文档中的表格{% else %}{% if choice.archived %}归档 · {% endif %}{{ choice.kb.name }} · {{ choice.sheet.definition.name|default:"原始记录" }}{% endif %}</option>{% endfor %}</select></label>
+    <div class="original-lookup" data-docs hidden><label>搜索文档<input type="search" data-search maxlength="200"></label>
+      <label>文档<select data-document></select></label><button type="button" class="btn sm outline" data-more hidden>更多文档</button>
+      <label>文档内表格<select data-table></select></label>
+    </div>
+    <div class="original-dates" data-options hidden>
+      <label>时间戳列<select data-time></select></label>
+      <label>开始日期<input type="date" data-from></label><label>结束日期<input type="date" data-to></label>
+      <button type="button" class="btn outline sm" data-time-sort>按时间排序</button>
+      <button type="button" class="btn sm ghost" data-reset>重置筛选</button>
+    </div>
+  </div>
+  <p data-status role="status" aria-live="polite"></p>
+  <div data-grid class="fkd-table-scroll" tabindex="0" aria-label="原表内容"></div>
+  <div class="original-pager" data-pager hidden><button class="btn sm outline" type="button" data-prev>上一页</button>
+    <span data-page></span><button class="btn sm outline" type="button" data-next>下一页</button></div>
+  <button type="button" data-retry class="btn sm outline" hidden>重试</button>
+  <form hidden>{% csrf_token %}</form>
+</details>

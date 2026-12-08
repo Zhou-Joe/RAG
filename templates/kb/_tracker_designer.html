@@ -15,6 +15,7 @@
       </div>
     {% endif %}
   </div>
+  {% if can_manage %}{% include "kb/_tracker_references.html" %}{% endif %}
   <p class="ts-error" data-error role="alert" hidden></p>
   <section data-editor class="ts-panel" aria-labelledby="tsEditorTitle" hidden>
     <div class="ts-heading"><h2 id="tsEditorTitle">设计追踪表</h2><button type="button" class="btn sm outline" data-close>关闭</button></div>
@@ -70,4 +71,4 @@
       <span data-col-controls><button type="button" class="btn sm outline" data-col-prev>上一组列</button><span data-col-page></span><button type="button" class="btn sm outline" data-col-next>下一组列</button></span></div>
   </section>
 </section>
-<script src="{% static 'js/tracker_designer.js' %}?v=20261207-2" defer></script>
+<script src="{% static 'js/tracker_designer.js' %}?v=sort1" defer></script>

@@ -34,9 +34,10 @@
     <a class="btn outline" href="{% url 'kb:manage_detail' kb.slug %}">返回知识库</a></div>
 {% endif %}
 {% if show_parameters %}{% include "kb/_tracker_analysis.html" with kb=source.kb %}{% endif %}
+{% if has_data %}{% include "kb/_original_tables.html" %}{% endif %}
 {% endblock %}
 {% block scripts %}
 {% if has_data or show_parameters %}<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script>{% endif %}
-{% if has_data %}<script src="{% static 'js/kb_analysis.js' %}?v=20261207-2" defer></script>{% endif %}
+{% if has_data %}<script src="{% static 'js/original_tables.js' %}" defer></script><script src="{% static 'js/kb_analysis.js' %}?v=20261207-2" defer></script>{% endif %}
 {% if show_parameters %}<script type="module" src="{% static 'js/tracker_analysis.js' %}?v=20261203"></script>{% endif %}
 {% endblock %}

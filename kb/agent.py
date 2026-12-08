@@ -318,7 +318,7 @@ def _chunk_neighbors(source: str, anchor: str, direction: str, department="",
     from .pipeline import _md_for_embedding, _section_aware_chunk
 
     from . import access
-    q = Document.objects.select_related("kb").filter(original_name=source).filter(access.kb_q(user,"kb__") if user is not None else access.shared_q("kb__"))
+    q = Document.objects.select_related("kb").filter(original_name=source, status=Document.Status.COMPLETED).filter(access.kb_q(user,"kb__") if user is not None else access.shared_q("kb__"))
     if department:
         q = q.filter(kb__department__in=[DEPARTMENT_GENERAL, *_dept_names(department)])
     if kb_slug:
@@ -634,7 +634,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
 
     def _readable_libraries(queryset):
         readable = access.kb_q(actor) if actor is not None else access.shared_q()
-        return queryset.filter(readable, **_dept_filter)
+        libraries = queryset.filter(readable, **_dept_filter)
+        return libraries if actor is not None else access.model_source_libraries(libraries)
 
     def _child_slugs(folder, *, documents_only=True):
         children = _readable_libraries(folder.children.filter(is_folder=False))
@@ -851,7 +852,9 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                     kb=target_kb, feed__adapter_spec__ingest_mode='documents',
                 ).first()
                 from .feeds import _is_managed_feed_document
-                for doc in Document.objects.filter(kb=target_kb, status=Document.Status.COMPLETED).exclude(row_documents_q()):
+                muted = Document.objects.filter(kb=target_kb, status=Document.Status.DISABLED).values("original_name")
+                for doc in (Document.objects.filter(kb=target_kb, status=Document.Status.COMPLETED)
+                            .exclude(row_documents_q()).exclude(original_name__in=muted)):
                     if source and doc.original_name != source:
                         continue
                     if generated and doc.pk == generated.document_id:
@@ -1162,7 +1165,10 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
             original_name=source, status='completed').exclude(row_documents_q()).only('pk', 'kb__slug', 'original_name')[:2])
         if len(docs)!=1:
             return '来源文档不存在或不唯一，请用准确的文档库kb_slug限定范围。'
-        doc = docs[0]; rows = get_chunks(doc.kb.slug,doc.original_name)
+        doc = docs[0]
+        if Document.objects.filter(kb_id=doc.kb_id, original_name=source, status=Document.Status.DISABLED).exists():
+            return '无法可靠区分同名文件的片段，请使用文档目录按编号读取。'
+        rows = get_chunks(doc.kb.slug,doc.original_name)
         norm = lambda text: ''.join((text or '').split())
         index = next((i for i,row in enumerate(rows) if norm(anchor) in norm(row['text'])),None)
         if index is None:
@@ -1216,13 +1222,24 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         tools.append(request_verified_export)
         if dept_scoped:
             system_prompt += "\n可用部门范围（JSON）\n" + json.dumps(dept_allowed, ensure_ascii=False)
-        catalog = knowledge_prompt(_readable_libraries(KnowledgeBase.objects.all()), _structured_target,
-                                   catalog_question, row_scopes=spreadsheet_scopes()[0])
+        from .tracker_prompt import SelectedTrackerHeaders
+        library_scope = _readable_libraries(KnowledgeBase.objects.all())
+        headers = SelectedTrackerHeaders(library_scope)
+        selected_slug = (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")
+        catalog = knowledge_prompt(library_scope, _structured_target, catalog_question,
+                                   row_scopes=spreadsheet_scopes()[0], selected_slug=selected_slug, headers=headers)
     from .outline_tools import outline_tools
     if not (record_scope and search_scope.get("report_number")):
         tools.extend(outline_tools(_document_allowed, rag_selection, allowed_document=allowed_document,
                                    record_id=search_scope["row"] if record_scope else None))
         system_prompt += "\n查修订版、适用范围、附录或跨页表格，用 kb_document_outline 和 kb_section_passages 定位原文。"
+    if not record_scope:
+        # Keep tool names, schemas and results intact. Add headers only after the
+        # user or the agent actually selects an authorized library this turn.
+        selecting_tools = {"kb_search", "kb_image_search", "kb_fetch_doc", "kb_neighbor_chunk",
+                           "kb_document_outline", "kb_section_passages", "tracker_lookup",
+                           "tracker_analyze", "tracker_visualize"}
+        tools = [headers.on_tool(fn) if fn.__name__ in selecting_tools else fn for fn in tools]
     if memory_tools and actor is not None:
         from .memory_tools import MEMORY_INSTRUCTIONS, MEMORY_READ_INSTRUCTIONS
         system_prompt += MEMORY_READ_INSTRUCTIONS

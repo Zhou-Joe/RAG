@@ -269,6 +269,8 @@ def finalize_feed_document(doc):
     with transaction.atomic():
         record=(FeedRecord.objects.select_for_update().select_related('document')
                 .filter(kb_id=doc.kb_id).first())
+        if record and record.paused:
+            return False
         if record is None or record.deleted or doc.id not in (record.document_id,record.pending_document_id):
             _retire_document(doc,removed)
             active=False
@@ -278,6 +280,10 @@ def finalize_feed_document(doc):
             record.pending_document=None;record.pending_digest=''
             record.save(update_fields=['document','content_digest','pending_document','pending_digest','updated_at'])
             if old:
+                from .descriptions import transfer_batch_request
+                transfer_batch_request(old,doc)
+                from .tracker_reference_config import replace_document
+                replace_document(old,doc)
                 _retire_document(old,removed)
                 if record.feed.write_mode=='upsert':TrackerRow.objects.filter(document_id=old.id).delete()
             active=True
@@ -375,6 +381,10 @@ def execute(run_id):
             for record,item,fingerprint,stamp in actions:
                 if document_mode:
                     if record is None:record=FeedRecord.objects.create(feed=current,external_id=item['id'])
+                    record = FeedRecord.objects.select_for_update().get(pk=record.pk)
+                    if record.paused:
+                        counts['unchanged'] += 1
+                        continue
                     record,staged,new_record=_publish_document(
                         current,record,item,fingerprint,removed,created_files,queued)
                     counts['created' if new_record else 'updated']+=1 if staged else 0
@@ -399,6 +409,11 @@ def execute(run_id):
                     record.save(update_fields=['document','content_digest','deleted','title','source_url','metadata','upstream_updated_at','updated_at'])
             for external_id in payload.get('deleted',[]) if payload is not None else []:
                 record,new=FeedRecord.objects.get_or_create(feed=feed,external_id=external_id,defaults={'deleted':True})
+                if not new and document_mode:
+                    record = FeedRecord.objects.select_for_update().get(pk=record.pk)
+                    if record.paused:
+                        counts['unchanged'] += 1
+                        continue
                 if not new and record.deleted:counts['unchanged']+=1;continue
                 if not new:
                     if document_mode:_delete_document_record(record,removed)
@@ -409,7 +424,7 @@ def execute(run_id):
                 # earlier indexing failed or finished just before a crash.
                 # Retry/finalize it without requiring the upstream to resend.
                 stranded=(FeedRecord.objects.select_for_update().select_related('pending_document')
-                          .filter(feed=current,deleted=False,pending_document__status__in=[
+                          .filter(feed=current,deleted=False,paused=False,pending_document__status__in=[
                               Document.Status.FAILED,Document.Status.COMPLETED]))
                 for record in stranded:
                     pending=record.pending_document

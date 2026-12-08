@@ -11,7 +11,7 @@
     "查看文档与 AI 提炼": "View documents and AI refinement",
     "（拟生成文档）": "(documents to be created)",
     "采集完成，文档已排队处理；后续按计划自动更新。": "Collection complete. Documents are queued for processing; future collections will run on schedule.",
-    "✓ 数据已入库到知识库追踪表，后续按计划自动更新。": "✓ Data was saved to the knowledge base tracker; future collections will run on schedule.",
+    "数据已入库到知识库追踪表，后续按计划自动更新。": "Data was saved to the knowledge base tracker. Future updates will run on schedule.",
     "AI分析范围": "AI analysis scope",
     "Apex 设备日志": "Apex equipment logs",
     "C 型架": "C-Frame",

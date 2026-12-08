@@ -129,10 +129,28 @@ def matrix(request, rows, fields, zone):
     search = params.get("q", "").strip()
     if search:
         records = records.filter(layout_name__icontains=search)
-    objects = records.order_by("layout_name").values_list("layout_name", flat=True).distinct()
+    metrics = layout["metrics"]
+    direction = params.get("desc") == "1"
+    selected_sort = params.get("matrix_sort", "")
+    objects = records.order_by("-layout_name" if selected_sort == "object" and direction else "layout_name").values_list("layout_name", flat=True).distinct()
+    if selected_sort not in ("", "object"):
+        from django.db.models import Aggregate, Q
+        from django.db.models.functions import NullIf
+        from .table_order import order_scalar
+        from .tracker_sheet_grid import LastValue
+        stamp, _, index = selected_sort.partition("|")
+        if stamp not in days or not index.isascii() or not index.isdigit() or len(index) > 3 or int(index) >= len(metrics):
+            return JsonResponse({"error": "请选择有效的排序字段。"}, status=400)
+        connection = connections[records.db]
+        connection.ensure_connection()
+        connection.connection.create_aggregate("tracker_sheet_last", 3, LastValue)
+        cell = Aggregate(NullIf(Trim(TrackerText(metrics[int(index)], "values")), Value(""), output_field=TextField()),
+                         "updated_at", "pk", function="tracker_sheet_last", filter=Q(layout_day=stamp),
+                         output_field=TextField())
+        groups = records.order_by().values("layout_name").annotate(matrix_cell=cell)
+        objects = order_scalar(groups, "matrix_cell", direction, "layout_name").values_list("layout_name", flat=True)
     page = Paginator(objects, 50).get_page(params.get("page"))
     names = list(page.object_list)
-    metrics = layout["metrics"]
     values = {name: {} for name in names}
     selected = records.filter(layout_name__in=names, layout_day__range=(days[0], days[-1])).annotate(
         **{f"metric_{i}": TrackerText(f, "values") for i, f in enumerate(metrics)})

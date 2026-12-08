@@ -18,7 +18,7 @@ def read_model_config():
     from .interface_language import response_language_instruction
     from kb.config import answer_extra_body, llm_settings, validate_answer_endpoint
     site = llm_settings(read_only=True)
-    cfg = {key: site[key] for key in ("base_url", "model", "temperature", "remote_enabled")}
+    cfg = {key: site[key] for key in ("base_url", "model", "temperature", "reasoning_effort", "remote_enabled")}
     cfg.update(api_key=site["api_key"] or "local-no-key",
                language_instruction=response_language_instruction(),
                max_tokens=min(max(int(settings.LLM_MAX_OUTPUT_TOKENS), 256), 32768))

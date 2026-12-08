@@ -1,4 +1,5 @@
 """Paged detail, grouped and cross-tab projections of a designed table."""
+import json
 from collections import defaultdict
 
 from django.core.paginator import Paginator
@@ -12,16 +13,17 @@ from .tracker_query import NUMERIC, TrackerText
 
 def detail_grid(spec, records):
     fields = spec["fields"]
-    return {"headers": [{"group": f["group"], "label": f["label"]} for f in fields],
+    return {"headers": [{"group": f["group"], "label": f["label"], "sort": f["label"]} for f in fields],
             "rows": [{"cells": [r["values"].get(f["label"]) for f in fields],
                       **{k: r[k] for k in ("source", "url", "quote") if r.get(k)}} for r in records]}
 
 
 def grouped_grid(view, keys, pivots, values):
-    headers = [{"group": "", "label": name} for name in view["rows"]]
+    headers = [{"group": "", "label": name, "sort": {"axis": i}} for i, name in enumerate(view["rows"])]
     for column in pivots:
-        for metric in view["measures"]:
-            headers.append({"group": str(column if column not in (None, "") else "—") if view["column"] else "", "label": metric["label"]})
+        for i, metric in enumerate(view["measures"]):
+            headers.append({"group": str(column if column not in (None, "") else "—") if view["column"] else "",
+                            "label": metric["label"], "sort": {"metric": i, "pivot": column}})
     rows = [{"cells": [*key, *(v for column in pivots for v in values.get((key, column), [None]*len(view["measures"])))]}
             for key in keys]
     return {"headers": headers, "rows": rows}
@@ -96,12 +98,8 @@ def live_grid(sheet, query, params):
         if order:
             if order not in fields:
                 raise ValueError("请选择有效的排序字段。")
-            qs = qs.annotate(sort_key=TrackerText(order, "values"))
-            if fields[order] == "number":
-                qs = qs.annotate(sort_key=Case(When(sort_key__regex=NUMERIC, then=Cast("sort_key", FloatField())),
-                                                default=Value(None), output_field=FloatField()))
-            qs = qs.order_by(F("sort_key").desc(nulls_last=True) if params.get("desc") == "1"
-                             else F("sort_key").asc(nulls_last=True), "pk")
+            from .table_order import order_cell
+            qs = order_cell(qs, order, params.get("desc") == "1", fields[order])
         else:
             qs = qs.order_by("record_title", "pk")
         page = Paginator(qs, page_size).get_page(params.get("page"))
@@ -159,19 +157,9 @@ def projection_grid(qs, fields, view, params):
     axes = [f"axis_{i}" for i in range(len(view["rows"]))]
     qs = qs.annotate(**{a: NullIf(TrackerText(f, "values"), Value(""), output_field=TextField())
                         for a, f in zip(axes, view["rows"])})
-    page = Paginator(qs.order_by(*axes).values(*axes).distinct(), page_size).get_page(params.get("page"))
-    keys = [tuple(row[a] for a in axes) for row in page.object_list]
-    cols, columns = [None], None
     dimension = view["column"]
     if dimension:
         qs = qs.annotate(cross_key=NullIf(TrackerText(dimension, "values"), Value(""), output_field=TextField()))
-        columns = Paginator(qs.order_by("cross_key").values_list("cross_key", flat=True).distinct(), 7).get_page(params.get("column_page"))
-        cols = list(columns.object_list)
-        qs = qs.filter(Q(cross_key__in=[v for v in cols if v is not None]) |
-                       (Q(cross_key__isnull=True) if None in cols else Q(pk__in=[])))
-    selected = Q(pk__in=[])
-    for key in keys:
-        selected |= Q(**dict(zip(axes, key)))
     reducers = {}
     for i, measure in enumerate(view["measures"]):
         field, op = measure["field"], measure["op"]
@@ -191,6 +179,46 @@ def projection_grid(qs, fields, view, params):
                            default=Value(None), output_field=FloatField())
             expression = {"sum": Sum, "avg": Avg, "min": Min, "max": Max}[op](val)
         reducers[f"val_{i}"] = expression
+    groups = qs.order_by().values(*axes).distinct()
+    raw_sort = params.get("header_sort", "")
+    order = list(axes)
+    if raw_sort:
+        if len(raw_sort) > 4000:
+            raise ValueError("请选择有效的排序字段。")
+        choice = json.loads(raw_sort)
+        if not isinstance(choice, dict):
+            raise ValueError("请选择有效的排序字段。")
+        if set(choice) == {"axis"} and type(choice["axis"]) is int and 0 <= choice["axis"] < len(axes):
+            index = choice["axis"]
+            sort_key = axes[index]
+            if fields.get(view["rows"][index]) == "number":
+                groups = groups.annotate(sort_numeric=Case(When(**{sort_key+"__regex":NUMERIC},
+                    then=Cast(sort_key, FloatField())), default=Value(None), output_field=FloatField()))
+                sort_key = "sort_numeric"
+        elif (set(choice) == {"metric","pivot"} and type(choice["metric"]) is int and
+              0 <= choice["metric"] < len(reducers) and (choice["pivot"] is None or isinstance(choice["pivot"], str))
+              and (dimension or choice["pivot"] is None)):
+            expr = reducers[f"val_{choice['metric']}"].copy()
+            if dimension:
+                expr.filter = Q(cross_key=choice["pivot"])
+                if view["measures"][choice["metric"]]["op"] == "count":
+                    expr = NullIf(expr, Value(0))
+            groups = qs.order_by().values(*axes).annotate(sort_metric=expr)
+            sort_key = "sort_metric"
+        else:
+            raise ValueError("请选择有效的排序字段。")
+        order.insert(0, F(sort_key).desc(nulls_last=True) if params.get("header_desc") == "1" else F(sort_key).asc(nulls_last=True))
+    page = Paginator(groups.order_by(*order), page_size).get_page(params.get("page"))
+    keys = [tuple(row[a] for a in axes) for row in page.object_list]
+    cols, columns = [None], None
+    if dimension:
+        columns = Paginator(qs.order_by("cross_key").values_list("cross_key", flat=True).distinct(), 7).get_page(params.get("column_page"))
+        cols = list(columns.object_list)
+        qs = qs.filter(Q(cross_key__in=[v for v in cols if v is not None]) |
+                       (Q(cross_key__isnull=True) if None in cols else Q(pk__in=[])))
+    selected = Q(pk__in=[])
+    for key in keys:
+        selected |= Q(**dict(zip(axes, key)))
     grouped = qs.filter(selected).order_by().values(*axes, *(["cross_key"] if dimension else [])).annotate(**reducers)
     values = {(tuple(row[a] for a in axes), row.get("cross_key")): [row[m] for m in reducers] for row in grouped}
     result = grouped_grid(view, keys, cols, values)

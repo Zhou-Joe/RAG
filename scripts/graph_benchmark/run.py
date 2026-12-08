@@ -67,6 +67,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 raise ValueError('Request input budget exceeded')
             body = json.loads(self.rfile.read(size))
             body.update(model=self.server.config['model'], stream=False, temperature=0)
+            if self.server.config.get('reasoning_effort'):
+                body['reasoning_effort'] = self.server.config['reasoning_effort']
             if self.server.config.get('_benchmark_disable_thinking'):
                 body['chat_template_kwargs'] = {**body.get('chat_template_kwargs', {}), 'enable_thinking': False}
                 body['reasoning_effort'] = 'none'

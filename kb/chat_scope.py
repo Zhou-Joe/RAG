@@ -13,7 +13,7 @@ from .tracker_items import visible_items
 
 
 def visible_record_rows(user):
-    docs = Document.objects.filter(access.visible_q(user, "kb__")).exclude(status=Document.Status.SUPERSEDED)
+    docs = Document.objects.filter(access.visible_q(user, "kb__")).exclude(status__in=(Document.Status.SUPERSEDED, Document.Status.DISABLED))
     sources = Q(item__isnull=True, document__isnull=True) | Q(document__in=docs) | visible_items(docs)
     return TrackerRow.objects.filter(sources, access.kb_q(user, "tracker__kb__")).filter(
         Q(tracker__enabled=True) | access.managed_q(user, "tracker__kb__"))
@@ -42,13 +42,13 @@ class ChatScope:
         if not self.kb.is_folder:
             return {self.kb.slug}
         children = self.kb.children.filter(is_folder=False).filter(access.visible_q(user))
-        return {self.kb.slug, *children.values_list("slug", flat=True)}
+        return {self.kb.slug, *access.model_source_libraries(children).values_list("slug", flat=True)}
 
 
 def resolve(user, slug, row_id=None):
     if not slug and row_id in (None, ""):
         return None
-    kb = get_object_or_404(KnowledgeBase.objects.filter(access.kb_q(user)), slug=slug)
+    kb = get_object_or_404(access.model_source_libraries(KnowledgeBase.objects.filter(access.kb_q(user))), slug=slug)
     if row_id in (None, ""):
         return ChatScope(kb)
     if not str(row_id).isascii() or not str(row_id).isdigit() or len(str(row_id)) > 18:

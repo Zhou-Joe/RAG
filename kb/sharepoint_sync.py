@@ -98,10 +98,11 @@ def exclude_folder_file(folder, remote_id, user):
         return None
     if any(not access.can_manage_kb(user, revision.kb) for revision in revisions.values()):
         raise PermissionDenied
+    item.paused = False
     item.excluded_name = revisions[item.current_id or item.pending_id].original_name
     item.current = item.pending = None
     item.current_version = item.pending_version = ""
-    item.save(update_fields=["excluded_name", "current", "pending", "current_version", "pending_version"])
+    item.save(update_fields=["paused", "excluded_name", "current", "pending", "current_version", "pending_version"])
     for revision in revisions.values():
         _discard(revision)
     return item.excluded_name
@@ -129,9 +130,12 @@ def publish(doc):
     """Called inside the indexing transaction; pending failures leave the old version live."""
     if doc.kb.purpose != KnowledgeBase.Purpose.SHAREPOINT:
         return
-    item = SharePointFile.objects.select_for_update().select_related("current__kb").filter(pending=doc).first()
+    item = SharePointFile.objects.select_for_update(of=("self",)).select_related("current__kb").filter(pending=doc).first()
     if item is None:
         return
+    if item.paused:
+        from .pipeline import SpreadsheetModeChanged
+        raise SpreadsheetModeChanged
     old = item.current
     item.current, item.current_version = doc, item.pending_version
     item.pending, item.pending_version = None, ""
@@ -140,6 +144,10 @@ def publish(doc):
         if old.description_state == DescriptionState.MANUAL and doc.description_state != DescriptionState.MANUAL:
             Document.objects.filter(pk=doc.pk).exclude(description_state=DescriptionState.MANUAL).update(
                 description=old.description, description_state=DescriptionState.MANUAL)
+        from .descriptions import transfer_batch_request
+        transfer_batch_request(old, doc)
+        from .tracker_reference_config import replace_document
+        replace_document(old, doc)
         _transfer_tracker_records(old, doc)
         from .tracker_sheet_ingestion import transfer
         transfer(old, doc)
@@ -186,7 +194,7 @@ def _transfer_tracker_records(old, doc):
 def _existing(item, version):
     if not item:
         return None
-    if item.excluded_name:
+    if item.excluded_name or item.paused:
         return "excluded"
     if item.pending_id:
         if version and item.pending_version == version:
@@ -209,12 +217,12 @@ def _existing(item, version):
 
 
 def _mapping(run, file):
-    return SharePointFile.objects.select_related("pending__kb").filter(source_id=run.source_id, remote_id=file.key).first()
+    return SharePointFile.objects.select_for_update(of=("self",)).select_related("pending__kb").filter(source_id=run.source_id, remote_id=file.key).first()
 
 
 def _stage(run, client, file, *, has_pending):
     from .views import _create_manual_document
-    if file.version and has_pending:
+    if has_pending or SharePointFile.objects.filter(source_id=run.source_id, remote_id=file.key, paused=True).exists():
         with transaction.atomic():
             _fence(run)
             action = _existing(_mapping(run, file), file.version)
@@ -254,12 +262,12 @@ def _stage(run, client, file, *, has_pending):
 
 def _remove_missing(run, seen, counts):
     # Compare only entries managed by this source; a manual upload has no such row.
-    keys = set(run.source.files.filter(excluded_name="").values_list("remote_id", flat=True)) - seen
+    keys = set(run.source.files.filter(excluded_name="", paused=False).values_list("remote_id", flat=True)) - seen
     for key in keys:
         with transaction.atomic():
             _fence(run)
-            item = run.source.files.select_related("pending__kb", "current__kb").filter(remote_id=key).first()
-            if item is None or item.excluded_name:
+            item = run.source.files.select_for_update(of=("self",)).select_related("pending__kb", "current__kb").filter(remote_id=key).first()
+            if item is None or item.excluded_name or item.paused:
                 continue
             if item.pending_id and item.pending.status in BUSY:
                 counts["waiting"] += 1
@@ -296,9 +304,9 @@ def execute(source_id):
                 renew_at = now + LEASE_TIME / 3
 
         files = client.listing(source.provider, source.folder, checkpoint)
-        versions = {key: (current, version, pending, staged, excluded) for key, current, version, pending, staged, excluded in
+        versions = {key: (current, version, pending, staged, excluded or paused) for key, current, version, pending, staged, excluded, paused in
                     source.files.values_list("remote_id", "current_id", "current_version", "pending_id", "pending_version",
-                                             "excluded_name")}
+                                             "excluded_name", "paused")}
 
         def outstanding(file):
             """Left for a later run: in scope, not excluded and no copy of this version staged or indexed.

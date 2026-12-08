@@ -133,6 +133,19 @@ class CreateLibraryTests(MultiDepartmentFixture):
         self.assertTrue(r.json()['ok'], r.json())
         self.assertEqual(KnowledgeBase.objects.get(name='AFE 新库').department, AFE)
 
+    def test_department_picker_uses_primary_on_create_and_library_owner_on_edit(self):
+        assign_departments(self.gadmin, [AFE, RSE], primary=RSE)
+        self.client.force_login(self.gadmin)
+        home = self.client.get(reverse('kb:manage_list'))
+        self.assertContains(home, '<option value="RSE" selected>RSE</option>', html=True)
+        self.assertEqual(home.context["selected_department"], RSE)
+        self.assertEqual(access.creation_fields(self.gadmin, "department")["department"], RSE)
+        self.client.force_login(self.both)
+        self.assertEqual(self.client.get(reverse('kb:manage_list')).context["selected_department"], RSE)
+        edited = self.client.get(reverse("kb:manage_detail", args=[self.afe_lib.slug]))
+        self.assertEqual(edited.context["selected_department"], AFE)
+        self.assertNotContains(edited, '<option value="RSE" selected>RSE</option>', html=True)
+
     def test_foreign_department_falls_back_to_own(self):
         """部门管理员伪造别的部门 → 落到自己的主部门，不越权。"""
         r = self._create(self.both, '越权库', 'department', FOS)

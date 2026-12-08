@@ -189,7 +189,17 @@ def visible_kbs(user,prefix=''):
     return rows
 
 
-def accessible_doc_slugs(user):return set(KnowledgeBase.objects.filter(kb_q(user)).values_list('slug',flat=True))
+def model_source_libraries(libraries):
+    # A folder upload has a child KB named after the file. Hiding just the
+    # Document in the prefetch would still disclose its name in the model's catalogue.
+    disabled = Document.objects.filter(status=Document.Status.DISABLED).order_by().values("kb_id")
+    completed = Document.objects.filter(kb_id=OuterRef("pk"), status=Document.Status.COMPLETED)
+    return libraries.exclude(Q(parent__isnull=False, is_folder=False, pk__in=disabled) & ~Exists(completed))
+
+
+def accessible_doc_slugs(user):
+    rows = model_source_libraries(KnowledgeBase.objects.filter(kb_q(user)))
+    return set(rows.values_list("slug", flat=True))
 
 
 def accessible_docs(user,completed_only=True):
@@ -209,6 +219,35 @@ def all_departments():
     return [DEPARTMENT_GENERAL]+sorted(values)
 
 
+def _default_department(primary, choices):
+    if primary in choices:
+        return primary
+    return choices[0] if len(choices) == 1 else ""
+
+
+def access_form_fields(user, kb=None):
+    """Use a single owning department in the creation and management forms."""
+    primary = user_department(user)
+    global_admin = is_global_admin(user)
+    writable = write_departments(user)
+    # all_departments also includes unregistered primary departments in older profiles.
+    pool = all_departments() if global_admin else writable
+    choices = [name for name in pool if name != DEPARTMENT_GENERAL]
+    managed = global_admin or is_manager(user)
+    general = global_admin or DEPARTMENT_GENERAL in writable
+    selected = (kb.department if kb and kb.access_level == "department"
+                else _default_department(primary, choices))
+    return {
+        "department_options": choices, "selected_department": selected,
+        "departments": pool, "my_departments": [d for d in writable if d != DEPARTMENT_GENERAL],
+        "my_department": primary, "is_global_admin": global_admin, "shared_manager": managed,
+        "can_create_general": general,
+        "default_access_level": "" if kb else (
+            "individual" if not managed else "general" if general and (
+                global_admin or primary == DEPARTMENT_GENERAL or not choices) else "department"),
+    }
+
+
 def creation_fields(user,level=None,department=None):
     if not can_use_kbs(user):raise ValueError('请先登录。')
     own=user_department(user)
@@ -222,11 +261,14 @@ def creation_fields(user,level=None,department=None):
         if not is_global_admin(user) and DEPARTMENT_GENERAL not in write_departments(user):
             raise ValueError('无权创建通用知识库。')
         return {'visibility':'shared','department':DEPARTMENT_GENERAL}
-    if is_global_admin(user):department=department or own
-    # 部门管理员只能落到自己所辖的部门；越权或留空时退回自己的主部门
-    else:department=department if department in mine else (own if own in mine else (mine[0] if mine else own))
-    if department==DEPARTMENT_GENERAL:raise ValueError('请选择具体部门，或使用通用访问范围。')
-    if department not in all_departments():raise ValueError('请选择已有部门。')
+    pool = all_departments()
+    choices = [name for name in pool if name != DEPARTMENT_GENERAL] if is_global_admin(user) else mine
+    if not department or (not is_global_admin(user) and department not in choices):
+        department = _default_department(own, choices)
+    if not department or department == DEPARTMENT_GENERAL:
+        raise ValueError('请选择具体部门，或使用通用访问范围。')
+    if department not in choices or department not in pool:
+        raise ValueError('请选择有权限管理的所属部门。')
     return {'visibility':'shared','department':department}
 
 

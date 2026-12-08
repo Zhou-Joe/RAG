@@ -209,7 +209,7 @@ def tracker_data(request, slug, *, include_feed_rows=False):
     historical = (
         Q(tracker=tracker, feed__isnull=True, document__status=Document.Status.SUPERSEDED,
           document__kb__parent=kb, document__kb__feed_record__feed__kb=kb,
-          document__kb__feed_record__deleted=False,
+          document__kb__feed_record__deleted=False, document__kb__feed_record__paused=False,
           document__kb__feed_record__feed__write_mode="append",
           document__kb__feed_record__feed__adapter_spec__ingest_mode="documents")
         & access.visible_q(request.user, "document__kb__")
@@ -477,7 +477,8 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         if kind == "rows":
             result = query.lookup(kb_slug=slug, query=search, filters=filters,
                                   columns=fields[column_offset:column_offset + 12], limit=25, offset=offset,
-                                  cell_chars=2000, cap=250000, status=record_status)
+                                  cell_chars=2000, cap=250000, status=record_status,
+                                  _view_order=(request.GET["sort"], request.GET.get("desc") == "1") if request.GET.get("sort") else None)
         else:
             group = request.GET.get("group", "")
             operation = request.GET.get("op", "count")

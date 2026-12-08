@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from itertools import chain
 
 from django.core.exceptions import ValidationError
 from django.db.models import Count, Q, UUIDField
@@ -20,6 +21,20 @@ def managed_kbs(user):
     rows = KnowledgeBase.objects.filter(parent__isnull=True).order_by('name', 'pk')
     rows = rows.filter(access.managed_q(user))
     return rows
+
+
+def registration_edges(roots, *, user=None):
+    from .models import TrackerReferenceLink
+    deps = TrackerReferenceLink.objects.filter(
+        Q(tracker__kb_id__in=roots) | Q(tracker__kb__parent_id__in=roots) | Q(library_id__in=roots),
+        tracker__enabled=True)
+    if user is not None:
+        deps = deps.filter(access.kb_q(user, "tracker__kb__"))
+    for dep in deps.select_related("tracker__kb__parent", "library").order_by("pk").iterator(chunk_size=100):
+        root = access.root_kb(dep.tracker.kb)
+        # Negative IDs keep automatic edges distinct from editable manual relationships.
+        yield KnowledgeBaseLink(pk=-dep.pk, left=root, right=dep.library, source_is_left=True,
+                                kind=KnowledgeBaseLink.Kind.REFERENCES, summary="登记追踪记录时参考此知识库。"), dep.tracker.kb
 
 
 def graph_state(user, *, managed_only: bool = False) -> dict:
@@ -63,6 +78,10 @@ def graph_state(user, *, managed_only: bool = False) -> dict:
             else:
                 row["basis"] = "changed"
         links.append(row)
+    for edge, _ in registration_edges(ids, user=user):
+        if edge.left_id in by_id and edge.right_id in by_id:
+            links.append({"id":edge.pk, "version":"", "left":edge.left.slug, "right":edge.right.slug,
+                          "kind":edge.kind, "summary":edge.summary, "basis":"tracker_reference", "can_edit":False})
     return {'ok': True, 'nodes': [{'slug': kb.slug, 'name': kb.name, 'category': kb.category,
         'department': kb.department, 'description': public_description(kb)[:200], 'can_edit': kb.pk in editable,
         'document_count': documents.get(kb.pk, 0), 'record_count': records.get(kb.pk, 0),
@@ -99,7 +118,8 @@ def relationship_context(kbs, allowed, *, offset: int = 0, limit: int = 4, cap: 
     rows = KnowledgeBaseLink.objects.filter(Q(left_id__in=roots) | Q(right_id__in=roots)).select_related(
         'left__tracker', 'right__tracker').order_by('pk')
     skipped = 0
-    for link in rows.iterator(chunk_size=100):
+    enabled_edges = (link for link, owner in registration_edges(roots) if allowed(owner))
+    for link in chain(rows.iterator(chunk_size=100), enabled_edges):
         source, target = (link.left, link.right) if link.left_id in roots else (link.right, link.left)
         if not allowed(source) or not allowed(target):
             continue

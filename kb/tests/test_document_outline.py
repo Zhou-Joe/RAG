@@ -53,6 +53,21 @@ class DocumentOutlineTests(TestCase):
         persist_content_list(self.doc.pk, self.blocks)
         self.client.force_login(self.owner)
 
+    def test_cached_ocr_failure_notice_does_not_change_source_symbols(self):
+        from kb.md2html import md_to_html
+        old = ("> ⚠️ **本页 OCR 未完成，内容未能识别**（timeout）。请查看原文第 3 页。\n"
+               "> OCR did not finish this page, so its content is missing. See page 3 of the original.")
+        self.doc.md_content = "⚠️ Original caution\n\n" + old
+        self.doc.html_content = md_to_html(self.doc.md_content)
+        self.doc.save(update_fields=["md_content", "html_content"])
+        body = self.client.get(reverse("kb:document_html", args=[self.doc.pk])).context["html_body"]
+        self.assertIn("⚠️ Original caution", body)
+        self.assertNotIn("⚠️ <strong>", body)
+        self.assertIn("本页 OCR 未完成，内容未能识别", body)
+        self.assertIn("See page 3 of the original.", body)
+        self.doc.refresh_from_db()
+        self.assertIn(old, self.doc.md_content)
+
     def test_hybrid_directory_older_pdf_cache_and_unpaged_markdown(self):
         tree = document_index(self.doc)
         self.assertEqual([(n["title"], n["page"], n["end_page"], n["depth"]) for n in tree["nodes"]],

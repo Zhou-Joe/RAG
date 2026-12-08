@@ -1278,11 +1278,17 @@ def process_document(doc_id: str, *, index_lane=None) -> None:
 @retry_on_db_lock(base_delay=0.05)
 def _save_stage(doc, *fields):
     from django.db import transaction
-    if not doc.is_spreadsheet:
-        doc.save(update_fields=[*fields, "updated_at"])
+    from django.utils import timezone
+    current = type(doc).objects.filter(pk=doc.pk).exclude(status=doc.Status.DISABLED)
+    if doc.is_spreadsheet:
+        current = current.filter(spreadsheet_revision=doc.spreadsheet_revision)
+    if fields == ("stage_detail",):
+        # Frequent OCR/index progress has no post-save consumers; fence it in one write.
+        if not current.update(stage_detail=doc.stage_detail, updated_at=timezone.now()):
+            raise SpreadsheetModeChanged
         return
     with transaction.atomic(savepoint=False):
-        if not type(doc).objects.filter(pk=doc.pk, spreadsheet_revision=doc.spreadsheet_revision).exists():
+        if not current.select_for_update().exists():
             raise SpreadsheetModeChanged
         doc.save(update_fields=[*fields, "updated_at"])
 
@@ -1310,6 +1316,8 @@ def _publish_document(doc, *fields):
     from .descriptions import enqueue_import
     from .feeds import finalize_feed_document
     with transaction.atomic():
+        from .document_controls import lock_publication
+        lock_publication(doc)
         _save_stage(doc, *fields)
         _refresh_ingestion_counts(doc.kb)
         if not finalize_feed_document(doc):
@@ -1335,6 +1343,8 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
     doc = None
     try:
         doc = Document.objects.select_related("kb", "kb__parent").defer("html_content").get(id=doc_id)
+        if doc.status == Document.Status.DISABLED:
+            return
         from .spreadsheet_rows import uses_rows, import_spreadsheet_document
         if doc.is_spreadsheet and index_lane is not None:
             index_lane.wait()
@@ -1425,7 +1435,7 @@ def _document_failed(doc_id, exc, spreadsheet_revision=None):
     from django.utils import timezone
     doc = Document.objects.only("pk", "tracker_item_id", "original_name").filter(pk=doc_id).first()
     if doc:
-        target = Document.objects.filter(pk=doc_id)
+        target = Document.objects.filter(pk=doc_id).exclude(status=Document.Status.DISABLED)
         if spreadsheet_revision is not None:
             target = target.filter(spreadsheet_revision=spreadsheet_revision)
         if target.update(status=Document.Status.FAILED, error_msg=str(exc)[:2000],

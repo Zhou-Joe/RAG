@@ -49,7 +49,13 @@ def _visible_members(visible_docs, item_key):
     return Exists(members) & ~Exists(members.exclude(pk__in=visible_docs.values("pk")))
 
 
+def active_record_rows(rows):
+    hidden = Document.objects.filter(status=Document.Status.DISABLED, tracker_item__isnull=False)
+    return rows.exclude(document__status=Document.Status.DISABLED).exclude(item_id__in=hidden.values("tracker_item_id"))
+
+
 def rows_in_libraries(rows, libraries):
+    rows = active_record_rows(rows)
     hidden_members = Document.objects.filter(tracker_item__isnull=False).exclude(kb__in=libraries)
     return rows.filter(Q(document__isnull=True) | Q(document__kb__in=libraries)).exclude(
         item_id__in=hidden_members.values("tracker_item_id"))

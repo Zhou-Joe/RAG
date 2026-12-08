@@ -1,5 +1,7 @@
 <nav class="library-shortcuts" aria-label="知识库工具">
-  {% if kb.is_folder %}
+  {% if digest_plan_id %}
+    <a class="btn sm outline" href="{% url 'kb:digest_library_plan' digest_plan_id %}">跨库分析计划</a>
+  {% elif kb.is_folder %}
     <strong>数据来源</strong>
     {% if kb.purpose == "sharepoint" and not kb.parent_id and kb.created_by_id == request.user.pk %}
     <a class="btn sm outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">文件夹同步</a>

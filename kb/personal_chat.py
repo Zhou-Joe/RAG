@@ -9,7 +9,7 @@ from .personal_services import client, current, failed
 # Explicitly forward inference parameters. Client headers and provider-specific
 # credentials always belong to the endpoint for which they were configured.
 PARAMETERS = frozenset(("messages", "tools", "tool_choice", "parallel_tool_calls", "temperature",
-    "top_p", "max_tokens", "max_completion_tokens", "response_format", "stop", "stream",
+    "top_p", "reasoning_effort", "max_tokens", "max_completion_tokens", "response_format", "stop", "stream",
     "stream_options", "frequency_penalty", "presence_penalty", "seed", "n"))
 
 

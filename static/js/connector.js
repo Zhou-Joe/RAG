@@ -129,7 +129,7 @@
     if (job.status === 'enabled' || job.first_run) {
       const run = job.first_run;
       const documentMode=ingestMode(job)==='documents';
-      card.append(el('p', 'cx-meta', run?.status === 'completed' ? (documentMode?'采集完成，文档已排队处理；后续按计划自动更新。':'✓ 数据已入库到知识库追踪表，后续按计划自动更新。')
+      card.append(el('p', 'cx-meta', run?.status === 'completed' ? (documentMode?'采集完成，文档已排队处理；后续按计划自动更新。':'数据已入库到知识库追踪表，后续按计划自动更新。')
         : run?.status === 'running' ? '已确认，正在首次入库…'
         : run?.status === 'failed' ? '已启用，但首次入库失败：' + (run.error || '') + ' 可在数据源页面重试。' : '已启用自动更新。'));
       if(run?.counts?.warnings)card.append(el('p','cx-badge is-warning',`${run.counts.warnings} 条记录已保留原文，请在${documentMode?'文档':'追踪表'}查看采集提示。`));

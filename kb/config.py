@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from django.conf import settings
 
-from .models import SiteConfig
+from .models import REASONING_EFFORTS, SiteConfig
 
 
 def _eff(db_value, settings_default):
@@ -79,17 +79,42 @@ def normalize_openai_base_url(value: str, *, ollama: bool = False) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
+def validate_reasoning_effort(value):
+    if value and (not isinstance(value, str) or value not in REASONING_EFFORTS):
+        raise ValueError("推理强度无效，请选择列表中的值。")
+    return value or ""
+
+
+def reasoning_options(cfg):
+    """An explicit 'none' is a wire value. An unset effort leaves legacy endpoints unchanged."""
+    effort = cfg.get("reasoning_effort")
+    return {"reasoning_effort": effort} if effort else {}
+
+
+def probe_completion_options(cfg):
+    """Leave room for both reasoning and the brief confirmation in a connection test."""
+    effort = reasoning_options(cfg)
+    if effort:
+        return {"max_completion_tokens": 2048, **effort}
+    return {"max_tokens": 64}
+
+
 def llm_settings(*, read_only=False) -> dict:
     from django.utils.translation import get_language
     # Isolated analysis must not create the singleton or modify the live retrieval allowlist.
     c = (SiteConfig.objects.first() or SiteConfig()) if read_only else get_config()
     base_url = normalize_openai_base_url(_eff(c.llm_base_url, settings.LLM_BASE_URL))
     vision = c.llm_vision or getattr(settings, "LLM_VISION", False)
+    remote = c.llm_remote_enabled or c.all_remote_apis_enabled
+    effort = c.llm_reasoning_effort or settings.LLM_REASONING_EFFORT
+    if not effort and not remote:
+        effort = settings.LLM_EXTRA_BODY.get("reasoning_effort", "")
     return {
         "base_url": base_url,
+        "reasoning_effort": validate_reasoning_effort(effort),
         "concurrency": getattr(c, "llm_concurrency", None) or settings.LLM_MAX_CONCURRENT_ANSWERS,
         "response_language": get_language() or "zh-hans",
-        "remote_enabled": c.llm_remote_enabled or c.all_remote_apis_enabled,
+        "remote_enabled": remote,
         "all_remote_enabled": c.all_remote_apis_enabled,
         "api_key": _eff(c.llm_api_key, settings.LLM_API_KEY),
         "model": _eff(c.llm_model, settings.LLM_MODEL),
@@ -110,6 +135,7 @@ def answer_model_options(cfg):
         "model": cfg["model"], "base_url": cfg["base_url"],
         "api_key": cfg["api_key"] or "local-no-key",
         "temperature": cfg["temperature"], "max_tokens": settings.LLM_MAX_OUTPUT_TOKENS,
+        **reasoning_options(cfg),
         "stream_usage": not cfg.get("remote_enabled", False),
         "extra_body": answer_extra_body(cfg),
         "timeout": ANSWER_REQUEST_TIMEOUT, "max_retries": 0,
@@ -184,4 +210,4 @@ def validate_answer_endpoint(cfg):
 
 def answer_extra_body(cfg):
     # Local engine switches are not portable OpenAI API parameters.
-    return {} if cfg.get("remote_enabled") else settings.LLM_EXTRA_BODY
+    return {} if cfg.get("remote_enabled") else {k: v for k, v in settings.LLM_EXTRA_BODY.items() if k != "reasoning_effort"}

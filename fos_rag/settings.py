@@ -198,6 +198,7 @@ RERANK_MODEL = _env("RERANK_MODEL", "")
 LLM_BASE_URL = _env("LLM_BASE_URL", "").rstrip("/")
 LLM_API_KEY = _env("LLM_API_KEY", "")
 LLM_MODEL = _env("LLM_MODEL", "")
+LLM_REASONING_EFFORT = _env("LLM_REASONING_EFFORT", "").strip().lower()
 LLM_TEMPERATURE = float(_env("LLM_TEMPERATURE", "0.2"))
 
 # 检索参数

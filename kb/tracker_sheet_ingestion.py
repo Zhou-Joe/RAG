@@ -95,6 +95,14 @@ def extracted(doc, spec):
         yield from extract_part(spec, doc.original_name, body[:600] if part != body else "", part)
 
 
+def enrich_entry(session, doc, spec, entry):
+    from .tracker_sheets import field_value
+    values, refs = session.enrich(spec["fields"],entry["values"],entry["quote"],[doc],
+        name=doc.original_name, report=entry.get("report_source"), instruction=spec["grain"])
+    return {**entry, "values":{f["label"]:field_value(values.get(f["label"]),f["type"]) for f in spec["fields"]},
+            "reference_sources":refs}
+
+
 def document_ready(doc):
     """Called in the original's publication transaction. Explicit membership survives reindexing."""
     if not permitted_docs(Document.objects.filter(pk=doc.pk)).exists():
@@ -116,6 +124,8 @@ def transfer(old, new):
 def publish(source, started, spool):
     active = TrackerSheetSource.objects.filter(pk=source.pk, status="running", updated_at=started,
         document__status="completed", sheet__tracker__enabled=True, sheet__revision=source.sheet.revision)
+    from .tracker_reference_config import assert_current
+    assert_current(source.sheet.tracker, lock=True)
     if not active.update(status="ready", error="", updated_at=timezone.now()):
         TrackerSheetSource.objects.filter(pk=source.pk, status="running", updated_at=started).update(
             status="pending", updated_at=timezone.now())
@@ -129,7 +139,7 @@ def publish(source, started, spool):
 
 def run_next():
     source = (TrackerSheetSource.objects.filter(status="pending", document__status="completed",
-              sheet__tracker__enabled=True).select_related("sheet", "document__kb__parent")
+              sheet__tracker__enabled=True).select_related("sheet__tracker__kb", "document__kb__parent")
               .defer("document__md_content", "document__html_content").order_by("updated_at", "pk").first())
     if source is None:
         return False
@@ -142,7 +152,12 @@ def run_next():
             raise ValueError("当前资料的字段可见范围已改变。")
         from .personal_services import document_routes, use_routes
         with use_routes(document_routes(source.document_id)), tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as spool:
+            from .tracker_reference_tools import ReferenceSession
+            tracker = source.sheet.tracker
+            session = ReferenceSession(tracker) if tracker.reference_config else None
             for entry in extracted(source.document, source.sheet.definition):
+                if session:
+                    entry = enrich_entry(session,source.document,source.sheet.definition,entry)
                 spool.write(json.dumps(entry, ensure_ascii=False, allow_nan=False) + "\n")
             publish(source, started, spool)
     except Exception as exc:

@@ -21,6 +21,7 @@
 <header class="page-head">
   <div class="page-head-main">
     <a class="page-back" translate="no" href="{% url 'kb:manage_detail' reader_kb.slug %}">{{ reader_kb.name }}</a>
+    {% if doc.status == "disabled" %}<span class="doc-badge">已停用</span>{% endif %}
     <h1 class="dv-title" translate="no" title="{{ doc.original_name }}">{{ doc.original_name }}</h1>
   </div>
   {% if ask_record %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ ask_record.tracker.kb.slug|urlencode }}&amp;scope_row={{ ask_record.pk }}">询问此记录</a>{% else %}<a class="btn sm outline" href="{% url 'kb:ask' %}?scope_kb={{ reader_kb.slug|urlencode }}">询问此知识库</a>{% endif %}
@@ -111,7 +112,7 @@
 </div>
 {% else %}
 <div class="fos-tag" style="margin-top:18px">
-  <div class="th warn">⚠ 暂无内容 NOTICE<span class="stamp">空</span></div>
+  <div class="th warn"><span>暂无内容</span><span class="stamp">空</span></div>
   <div class="tb"><p style="font-size:13px">{% if doc.status == 'failed' %}<span>处理失败</span> {{ doc.error_msg|truncatechars:160 }}{% else %}该文档尚未生成可查看的正文（可能仍在 OCR 处理中）。{% endif %}</p></div>
 </div>
 {% endif %}

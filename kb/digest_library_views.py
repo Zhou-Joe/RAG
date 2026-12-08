@@ -185,5 +185,5 @@ def detail(request, plan_id):
         return render(request, 'kb/_digest_library_history.html', context)
     available = access.accessible_kbs(request.user).filter(pk__in=plan.spec['sources'])
     by_id = {str(kb.pk): kb for kb in available}
-    context.update(form=form, libraries=[by_id.get(key) for key in plan.spec['sources']], run_token=uuid.uuid4())
+    context.update(form=form, can_manage_kb=access.can_manage_kb(request.user, plan.tracker.kb), libraries=[by_id.get(key) for key in plan.spec['sources']], run_token=uuid.uuid4())
     return render(request, 'kb/digest_library_plan.html', context)

@@ -207,6 +207,28 @@ class KnowledgeBasePin(models.Model):
         constraints = [models.UniqueConstraint(fields=["user", "kb"], name="unique_user_kb_pin")]
 
 
+class KnowledgeBaseGroup(models.Model):
+    """Personal catalog grouping. Membership does not grant access to a library."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="kb_groups")
+    name = models.CharField(max_length=80)
+    libraries = models.ManyToManyField(KnowledgeBase, blank=True, related_name="personal_groups")
+    revision = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        ordering = ["name", "pk"]
+        constraints = [models.UniqueConstraint(fields=["user", "name"], name="unique_personal_kb_group")]
+
+
+class TableViewPreference(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE)
+    source_key = models.CharField(max_length=200)
+    timestamp_field = models.TextField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "kb", "source_key"], name="unique_table_view_time")]
+
+
 class SourceVisitDay(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     day = models.DateField(db_index=True)
@@ -225,6 +247,7 @@ class Document(models.Model):
         COMPLETED = "completed", "已完成"
         FAILED = "failed", "失败"
         SUPERSEDED = "superseded", "历史版本"
+        DISABLED = "disabled", "已停用"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     tracker_item = models.ForeignKey("TrackerItem", null=True, blank=True, on_delete=models.SET_NULL,
@@ -239,6 +262,8 @@ class Document(models.Model):
         help_text="可选；会展示给 AI 帮其判断该文档与问题的相关性")
     description_state = models.CharField(max_length=8, choices=DescriptionState, default=DescriptionState.WAITING, db_index=True)
     description_requested_at = models.DateTimeField(null=True, blank=True)
+    description_template = models.CharField(max_length=1000, blank=True, default="")
+    resume_status = models.CharField(max_length=20, blank=True, default="")
     file = models.FileField("文件", upload_to="documents/")
     file_type = models.CharField("类型", max_length=10, default="pdf")
     md_content = models.TextField("OCR/提取的 Markdown", blank=True, default="")
@@ -377,6 +402,7 @@ class SharePointFile(models.Model):
     pending = models.OneToOneField(Document, null=True, on_delete=models.SET_NULL, related_name="+")
     current_version = models.CharField(max_length=64, blank=True)
     pending_version = models.CharField(max_length=64, blank=True)
+    paused = models.BooleanField(default=False)
     excluded_name = models.CharField("已从本库移除的文件", max_length=255, blank=True, default="")
 
     class Meta:
@@ -486,6 +512,10 @@ class KbTracker(models.Model):
         "补充提示", max_length=500, blank=True, default="",
         help_text="追加到抽取提示词，例如：结论只填 合格/不合格",
     )
+    reference_config = models.JSONField("登记参考设置", default=dict, blank=True)
+    reference_user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name="+")
+    reference_version = models.PositiveIntegerField(default=0)
     # 字段结构版本：配置里字段有任何增删改 → +1；行记录抽取时的版本，
     # 落后即说明该行是旧结构抽的（页面打「字段已变更」标，提示可重试补齐）
     schema_version = models.PositiveIntegerField("字段结构版本", default=0)
@@ -516,6 +546,15 @@ class KbTracker(models.Model):
         if not enabled:
             from django.utils import timezone
             self.report_plans.filter(enabled=True, document_based=False).update(enabled=False, next_run_at=None, updated_at=timezone.now())
+
+
+class TrackerReferenceLink(models.Model):
+    """Derived graph edges are separate from manually curated links and Digest plans."""
+    tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="reference_links")
+    library = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="referencing_trackers")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["tracker", "library"], name="one_tracker_reference_library")]
 
 
 class TrackerLayoutPreference(models.Model):
@@ -549,6 +588,7 @@ class TrackerSheetSource(models.Model):
 
 class TrackerSheetEntry(models.Model):
     source = models.ForeignKey(TrackerSheetSource, on_delete=models.CASCADE, related_name="entries")
+    reference_sources = models.JSONField(default=dict, blank=True)
     position = models.PositiveIntegerField()
     values = models.JSONField(default=dict)
     quote = models.TextField(blank=True)
@@ -659,6 +699,10 @@ class PersonalService(models.Model):
         constraints = [models.UniqueConstraint(fields=["user", "kind"], name="one_personal_service_per_kind")]
 
 
+# Values accepted by OpenAI-compatible Chat Completions reasoning models.
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
 class SiteConfig(models.Model):
     """站点服务配置（单行）。空字段回退到 .env / settings 默认值。
 
@@ -670,6 +714,8 @@ class SiteConfig(models.Model):
     llm_base_url = models.CharField("LLM Base URL", max_length=255, blank=True, default="")
     llm_api_key = models.CharField("LLM API Key", max_length=255, blank=True, default="")
     llm_model = models.CharField("LLM 模型", max_length=120, blank=True, default="")
+    llm_reasoning_effort = models.CharField("推理强度", max_length=8, blank=True, default="",
+                                            choices=[(value, value) for value in REASONING_EFFORTS])
     llm_temperature = models.FloatField("LLM 温度", null=True, blank=True)
     # 模型是否支持图片输入（视觉）。开启后 kb_search 命中图片时把图以
     # LangChain 多模态内容块随工具结果返回，模型可真正「看图」回答。
@@ -740,6 +786,8 @@ class SiteConfig(models.Model):
         fl = fields or [f for f, _t in _SITECONFIG_FIELDS]
         if "llm_remote_enabled" in fl and "llm_remote_enabled" not in data:
             self.llm_remote_enabled = False
+        if "llm_reasoning_effort" in fl and "llm_reasoning_effort" not in data:
+            self.llm_reasoning_effort = ""  # Old model presets inherit the deployment setting.
         for f in fl:
             if f in data:
                 setattr(self, f, data[f])
@@ -748,7 +796,7 @@ class SiteConfig(models.Model):
 # SiteConfig 的 (字段名, 类型) 列表，供 snapshot/apply 与预设共用
 _SITECONFIG_FIELDS = [
     ("llm_remote_enabled", "bool"),
-    ("llm_base_url", "text"), ("llm_api_key", "text"), ("llm_model", "text"), ("llm_temperature", "float"), ("llm_concurrency", "int"),
+    ("llm_base_url", "text"), ("llm_api_key", "text"), ("llm_model", "text"), ("llm_reasoning_effort", "text"), ("llm_temperature", "float"), ("llm_concurrency", "int"),
     ("embedding_base_url", "text"), ("embedding_api_key", "text"), ("embedding_model", "text"), ("embedding_dimensions", "int"),
     ("kb_chunk_size", "int"), ("kb_chunk_overlap", "int"), ("kb_top_k", "int"),
     ("ocr_api_base", "text"), ("ocr_api_key", "text"), ("ocr_model", "text"),
@@ -756,7 +804,7 @@ _SITECONFIG_FIELDS = [
 
 # 分类 → 该分类包含的 SiteConfig 字段名。预设按分类独立保存/加载。
 PRESET_CATEGORIES = {
-    "llm": ["llm_remote_enabled", "llm_base_url", "llm_api_key", "llm_model", "llm_temperature", "llm_concurrency", "llm_vision", "qa_enhance"],
+    "llm": ["llm_remote_enabled", "llm_base_url", "llm_api_key", "llm_model", "llm_reasoning_effort", "llm_temperature", "llm_concurrency", "llm_vision", "qa_enhance"],
     "embedding": ["embedding_base_url", "embedding_api_key", "embedding_model", "embedding_dimensions"],
     "retrieval": ["kb_chunk_size", "kb_chunk_overlap", "kb_top_k"],
     "ocr": ["ocr_api_base", "ocr_api_key", "ocr_model"],
@@ -1200,6 +1248,7 @@ class KnowledgeFeed(models.Model):
 class FeedRecord(models.Model):
     """上游稳定 ID 的最近状态；追踪表可按采集批次保留多个历史快照。"""
     feed = models.ForeignKey(KnowledgeFeed, on_delete=models.CASCADE, related_name='records')
+    paused = models.BooleanField(default=False)
     external_id = models.CharField('上游 ID', max_length=200)
     kb = models.OneToOneField(KnowledgeBase, null=True, on_delete=models.SET_NULL, related_name='feed_record')
     document = models.ForeignKey(Document, null=True, on_delete=models.SET_NULL, related_name='+')

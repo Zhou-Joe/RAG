@@ -126,7 +126,7 @@ class ClientTests(unittest.TestCase):
         self.assertIn("更换后重新检查。", md)
         marked = next(b for b in blocks if b.get("ocr_failed"))
         self.assertEqual(marked["page_idx"], 1)
-        self.assertTrue(marked["text"].startswith("> ⚠️ **本页 OCR 未完成"))
+        self.assertTrue(marked["text"].startswith("**本页 OCR 未完成"))
         self.assertIn("output truncated", marked["ocr_error"])
         self.assertEqual(marked["text"], md.split("\n\n")[-1])
         self.assertIn("See page 2 of the original", md)

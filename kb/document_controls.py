@@ -1,0 +1,90 @@
+"""Suspend a local document or a synchronized logical file without deleting its contents."""
+import os
+
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
+from django.db.models import Q
+from django.http import Http404
+from django.utils import timezone
+
+from . import access
+from .db_retry import retry_on_db_lock
+from .models import DescriptionState, Document, FeedRecord, KnowledgeBase, SharePointFile, TrackerSheetSource
+
+
+def lock_publication(doc):
+    """Acquire provider pointers before locking their documents, in the same order as a pause."""
+    if doc.kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        SharePointFile.objects.select_for_update().filter(Q(pending_id=doc.pk) | Q(current_id=doc.pk)).exists()
+    elif doc.kb.slug.startswith("syncitem-"):
+        FeedRecord.objects.select_for_update().filter(Q(pending_document_id=doc.pk) | Q(document_id=doc.pk)).exists()
+
+
+@retry_on_db_lock(base_delay=0.05)
+@transaction.atomic
+def set_enabled(user, kb, doc_id, enabled, remote_id=""):
+    from .pipeline import _refresh_ingestion_counts, process_document_async
+    if not access.can_manage_kb(user, kb):
+        raise Http404
+    root = access.root_kb(kb)
+    ids = [doc_id]
+    pair = None
+    if root.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        lookup = Q(current_id=doc_id) | Q(pending_id=doc_id)
+        if remote_id and kb.pk == root.pk:
+            lookup = Q(remote_id=remote_id)
+        pair = SharePointFile.objects.select_for_update().filter(lookup, source__kb=root, excluded_name="").first()
+        if pair:
+            ids = [pair.current_id, pair.pending_id]
+    if not pair:
+        pair = FeedRecord.objects.select_for_update().filter(Q(document_id=doc_id) | Q(pending_document_id=doc_id),
+            feed__kb=root, deleted=False).first()
+        if pair:
+            ids = [pair.document_id, pair.pending_document_id]
+    docs = list(Document.objects.select_for_update(of=("self",)).select_related("kb__parent").filter(
+        Q(kb_id=root.pk) | Q(kb__parent_id=root.pk), pk__in=ids).exclude(status=Document.Status.SUPERSEDED).defer("md_content", "html_content").order_by("pk"))
+    if not docs:
+        raise Http404
+    if any(access.root_kb(d.kb).pk != root.pk or not access.can_manage_kb(user,d.kb) for d in docs):
+        raise PermissionDenied
+    if not kb.is_folder and not any(d.kb_id == kb.pk for d in docs):
+        raise Http404
+    if pair:
+        pair.paused = not enabled
+        pair.save(update_fields=["paused"])
+    for doc in docs:
+        fields = ["status", "resume_status", "updated_at"]
+        if not enabled:
+            if doc.status == Document.Status.DISABLED:
+                continue
+            doc.resume_status, doc.status = doc.status, Document.Status.DISABLED
+            TrackerSheetSource.objects.filter(document=doc, status="running").update(status="pending", error="", updated_at=timezone.now())
+            if doc.description_state in (DescriptionState.QUEUED, DescriptionState.RUNNING):
+                doc.description_state = DescriptionState.DONE if doc.description else DescriptionState.WAITING
+                doc.description_requested_at, doc.description_template = None, ""
+                fields += ["description_state", "description_requested_at", "description_template"]
+        elif doc.status == Document.Status.DISABLED:
+            from .spreadsheet_rows import SUSPENDED_MODE_CHANGE
+            if doc.resume_status == SUSPENDED_MODE_CHANGE:
+                doc.tracker_rows.filter(source_row__isnull=False).delete()
+                doc.md_content, doc.html_content, doc.html_built_at, doc.chunk_count = "", "", None, 0
+                doc.error_msg, doc.stage_detail = "", "等待按新的表格入库方式处理"
+                fields += ["md_content","html_content","html_built_at","chunk_count","error_msg","stage_detail"]
+            doc.status = doc.resume_status if doc.resume_status in (Document.Status.COMPLETED,Document.Status.FAILED) else Document.Status.PENDING
+            doc.resume_status = ""
+        else:
+            continue
+        doc.save(update_fields=fields)
+        _refresh_ingestion_counts(doc.kb)
+        if enabled and os.environ.get("FOS_INGESTION_WORKER", "1") == "1":
+            if doc.status == Document.Status.PENDING:
+                transaction.on_commit(lambda pk=doc.pk: process_document_async(pk), robust=True)
+            elif doc.status == Document.Status.COMPLETED:
+                # A worker may have paused between publication and scheduling the initial extraction.
+                from .ingestion import start
+                from .descriptions import enqueue_import
+                from .tracker import run_extraction_async
+                enqueue_import(doc)
+                transaction.on_commit(lambda pk=doc.pk: run_extraction_async(pk), robust=True)
+                transaction.on_commit(start, robust=True)
+    return docs[0].original_name

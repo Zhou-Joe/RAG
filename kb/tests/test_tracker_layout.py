@@ -28,6 +28,16 @@ class TrackerLayoutTests(TestCase):
         return self.client.get(self.url, {"kind":"matrix", "object":"景点", "date":"日期", "metric":["开门","关门"],
                                           "days":"3", **kwargs})
 
+    def test_date_metric_header_sorts_all_objects_before_paging(self):
+        for i in range(55):
+            self.record(f"A{i:02}", "2026-12-02", str(i))
+        self.record("z", "2026-12-01", "99")
+        response = self.query(start="2026-12-01", matrix_sort="2026-12-02|0", desc="1").json()
+        self.assertEqual((response["total"], response["rows"][0]["name"]), (56, "A54"))
+        self.assertEqual(response["rows"][-1]["name"], "A05")
+        invalid = self.query(start="2026-12-01", matrix_sort="2026-12-02|8")
+        self.assertEqual(invalid.status_code,400)
+
     def test_separate_entries_missing_days_and_object_pagination(self):
         self.record("A", "2026年12月2日", "08:00")
         self.record("A", "2026-12-02", closing="21:00")

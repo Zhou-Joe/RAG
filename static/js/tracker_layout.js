@@ -69,8 +69,8 @@
     fillMetrics(value.metrics);
   }
   const projected=el('[data-projected]');
-  let viewPage=1, viewColumn=1, applied={};
-  const projection=window.TrackerViews.controls(root, () => {viewPage=viewColumn=1; loadProjection();});
+  let viewPage=1, viewColumn=1, applied={}, groupedSort='',groupedDesc=false,matrixSort=null,matrixDesc=false;
+  const projection=window.TrackerViews.controls(root, () => {groupedSort='';viewPage=viewColumn=1; loadProjection();});
   document.addEventListener('tracker:scope', event => {
     if (event.detail.kind!=='rows') return;
     applied=event.detail.filters;
@@ -83,7 +83,7 @@
     const url=new URL(root.dataset.source || root.dataset.url,location.href);
     const query=url.searchParams;
     const filters={...applied};
-    for(const [key,value] of Object.entries({...projection.params(), kind:'projection', page:viewPage, column_page:viewColumn,
+    for(const [key,value] of Object.entries({...projection.params(), kind:'projection', page:viewPage, column_page:viewColumn,header_sort:groupedSort,header_desc:groupedDesc?'1':'0',
       scope:filters.scope||'history',batch:filters.batch,feed:filters.feed,from:filters.from,to:filters.to,
       analysis_search:filters.q})) if(value) query.set(key,value);
     if(filters.field && filters.value) query.set('analysis_filters',JSON.stringify([{field:filters.field,op:'contains',value:filters.value}]));
@@ -91,7 +91,8 @@
     try{
       const grid=await request(url,null,controller.signal);
       if(controller.signal.aborted)return;
-      window.TrackerViews.drawTable(el('[data-view-table]'),grid);
+      window.TrackerViews.drawTable(el('[data-view-table]'),grid,{key:groupedSort,desc:groupedDesc,select:key=>{
+        const next=JSON.stringify(key);groupedDesc=groupedSort===next?!groupedDesc:false;groupedSort=next;viewPage=1;loadProjection();}});
       viewPage=grid.page; viewColumn=grid.column_page;
       el('[data-view-count]').textContent=grid.total+' '+t('个分组')+' · '+viewPage+' / '+grid.pages;
       el('[data-view-prev]').disabled=viewPage<=1; el('[data-view-next]').disabled=viewPage>=grid.pages;
@@ -105,6 +106,7 @@
     el('[data-view-'+name+']').addEventListener('click',()=>{viewColumn+=dx;viewPage+=dy;loadProjection();});
   }
   function display() {
+    groupedSort='';matrixSort=null;
     const mode = layout.mode;
     document.documentElement.dataset.trackerMode = mode;
     for (const b of modes) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
@@ -121,6 +123,9 @@
     start.value = data.days[0];
     const dates = node('tr'), labels = node('tr'), corner = node('th', data.object);
     corner.scope = 'col'; corner.rowSpan = 2; corner.translate = false; dates.append(corner);
+    const enableSort=(cell,label,key)=>window.KBTableSort(cell,label,matrixSort===key,matrixDesc,()=>{
+      matrixDesc=matrixSort===key?!matrixDesc:false;matrixSort=key;page=1;load();});
+    enableSort(corner,data.object,'object');
     const groups = document.createDocumentFragment();
     groups.append(node('colgroup'));
     for (const day of data.days) {
@@ -129,7 +134,7 @@
       data.metrics.forEach((name, i) => {
         const field = node('th', name); field.scope = 'col'; field.translate = false;
         if (i === 0) field.className = 'tl-group';
-        labels.append(field);
+        enableSort(field,name,day+'|'+i);labels.append(field);
       });
     }
     el('table').querySelectorAll('colgroup').forEach(group => group.remove());
@@ -173,6 +178,8 @@
     const params = url.searchParams;
     for (const [key,value] of Object.entries({kind:'matrix', scope:'history', object:layout.object, date:layout.date,
       start:start.value, days:span.value, q:el('[data-find]').value, page})) params.set(key, value);
+    if(matrixSort && matrixSort!=='object' && !((result?.days||[]).includes(matrixSort.split('|')[0]) && start.value===result?.days[0]))matrixSort=null;
+    if(matrixSort){params.set('matrix_sort',matrixSort);params.set('desc',matrixDesc?'1':'0');}
     for (const field of layout.metrics) params.append('metric', field);
     const feed = document.getElementById('feedKbFeed')?.value;
     if (feed) params.set('feed', feed);

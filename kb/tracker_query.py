@@ -9,7 +9,7 @@ from datetime import date
 
 from django.db.models import Avg, Case, Count, Exists, F, FloatField, JSONField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
 from django.db.models.fields.json import KeyTextTransform
-from django.db.models.functions import Cast, Substr
+from django.db.models.functions import Cast, Coalesce, Substr
 
 from .models import KbTracker, KnowledgeBase, TrackerItem, TrackerRow, TrackerSheet, TrackerSheetEntry
 from .active_fields import visible_fields
@@ -190,7 +190,8 @@ class TrackerQuery:
 
     def _rows(self, tables):
         from .models import Document
-        rows = TrackerRow.objects.filter(tracker__in=tables)
+        from .tracker_items import active_record_rows
+        rows = active_record_rows(TrackerRow.objects.filter(tracker__in=tables))
         if self.row_scope is not None:
             return rows.filter(self.row_scope)
         if self.source_libraries is not None:
@@ -323,7 +324,7 @@ class TrackerQuery:
     def lookup(self, kb_slug='', query='', columns=None, filters=None, order_by=None, metrics=None,
                group_by=None, limit=20, offset=0, status='done', cell_chars=CELL_CHARS, cap=RESPONSE_CHARS,
                _export=False, _matching_ids=False, presentation='text', card_title='', unit='',
-               card_field='', card_row_id=None, presentation_version=1, sheet_id=CURRENT_SHEET, _row_ids=None):
+               card_field='', card_row_id=None, presentation_version=1, sheet_id=CURRENT_SHEET, _row_ids=None, _view_order=None):
         if presentation not in ('auto', 'text'):
             raise ValueError('presentation 使用 auto 或 text。')
         if not isinstance(card_title, str) or len(card_title) > 160 or not isinstance(unit, str) or len(unit) > 40:
@@ -501,6 +502,18 @@ class TrackerQuery:
             alias = expression(rule.get('field'), rule.get('type','text'))
             ordering.append(F(alias).desc(nulls_last=True) if rule.get('direction')=='desc' else F(alias).asc(nulls_last=True))
         rows = rows.order_by(*(ordering or [F('record_at').desc(nulls_last=True)]), '-pk')
+        if _view_order:
+            from .table_order import order_scalar
+            name, desc = _view_order
+            if name.startswith('field:') and name[6:] in labels:
+                alias = expression(name[6:])  # Applies each tracker's visible-field selection.
+                rows = order_scalar(rows, alias, desc, 'pk')
+            elif name in ('time', 'title'):
+                expr = (F('record_at') if name == 'time' else
+                        Coalesce(F('record_title'), Cast('external_id', TextField()), output_field=TextField()))
+                rows = rows.order_by(expr.desc(nulls_last=True) if desc else expr.asc(nulls_last=True), 'pk')
+            else:
+                raise ValueError('请选择有效的排序字段。')
         result = {'kind':'tracker_rows', 'applied_query':applied, 'total_matched':total, 'columns':columns, 'unselected_columns':len(set(labels)-set(columns)),
                   'offset':offset, 'rows':[], 'has_more':False, 'next_offset':None,
                   'notice':'只返回本页；truncated 标记表示单元格省略，不能据此声称拿到完整内容。待确认记录不是已批准事实。'}

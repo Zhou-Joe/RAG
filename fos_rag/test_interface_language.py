@@ -208,6 +208,7 @@ class ModelInterfaceLanguageTests(SimpleTestCase):
             llm_api_key="fixture",
             llm_model="fixture-model",
             llm_temperature=0,
+            llm_reasoning_effort="",
             llm_vision=False,
             qa_enhance=False,
             llm_remote_enabled=False,

@@ -24,9 +24,15 @@ def merge_system_messages(messages):
 def complete(value):
     config = value["config"]
     payload = {key: value for key, value in config.get("extra", {}).items()
-               if key not in {"messages", "model", "tools", "tool_choice", "stream", "max_tokens"}}
+               if key not in {"messages", "model", "tools", "tool_choice", "stream", "max_tokens", "reasoning_effort"}}
     payload.update(model=config["model"], messages=value["messages"], temperature=config["temperature"],
                    max_tokens=config["max_tokens"], stream=False)
+    if config.get("reasoning_effort"):
+        effort = payload["reasoning_effort"] = config["reasoning_effort"]
+        payload["max_completion_tokens"] = payload.pop("max_tokens")
+        model = config["model"].lower()
+        if model.startswith(("o1", "o3", "o4")) or (model.startswith("gpt-5") and "chat" not in model and effort != "none"):
+            payload.pop("temperature", None)
     if config.get("language_instruction"):
         payload["messages"] = merge_system_messages([{"role": "system", "content": config["language_instruction"]}, *payload["messages"]])
     try:

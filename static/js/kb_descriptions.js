@@ -71,3 +71,11 @@
     } finally { save.disabled = false; }
   });
 })();
+
+(() => {
+  const dialog = document.getElementById("bulkDescriptionsDialog");
+  if (!dialog) return;
+  document.getElementById("openBulkDescriptions")?.addEventListener("click", () => dialog.showModal());
+  dialog.querySelector("[data-bulk-cancel]").addEventListener("click", () => dialog.close());
+  dialog.querySelector("form").addEventListener("submit", () => { dialog.querySelector("[type=submit]").disabled = true; });
+})();

@@ -3,15 +3,15 @@
   <td class="c-doc" title="{{ r.doc_name }}">{% if can_manage and r.status != 'running' and r.status != 'pending' %}<input type="checkbox" class="trk-row-select" value="{{ r.id }}" aria-label="选择记录：{{ r.doc_name }}">{% endif %}<button type="button" class="trk-expand" aria-controls="record-detail-{{ r.id }}" aria-expanded="{% if focus_row == r.id|stringformat:'s' %}true{% else %}false{% endif %}" translate="no">{{ r.doc_name }}</button>{% if show_analysis and r.is_feed and r.status == 'done' %}<a class="trk-analyze" href="{% url 'kb:kb_analysis' kb.slug %}?item={{ r.id }}#trackerAnalysis">趋势分析</a>{% endif %}</td>
   <td class="c-status">
     {% if r.status == 'done' %}
-      <span class="doc-badge badge-completed">✓ 已完成</span>
+      <span class="doc-badge badge-completed">已完成</span>
     {% elif r.status == 'proposed' %}
-      <span class="doc-badge badge-proposed">◆ 待确认</span>
+      <span class="doc-badge badge-proposed">待确认</span>
     {% elif r.status == 'running' %}
-      <span class="spinner"></span> 抽取中
+      <span class="spinner" aria-hidden="true"></span> 抽取中
     {% elif r.status == 'pending' %}
-      <span class="doc-badge badge-pending">⏳ 待抽取</span>
+      <span class="doc-badge badge-pending">待抽取</span>
     {% else %}
-      <span class="doc-badge badge-failed" title="{{ r.error }}">✗ 失败</span>
+      <span class="doc-badge badge-failed" title="{{ r.error }}">失败</span>
     {% endif %}
     {% if can_manage and tracker.enabled and r.status == 'proposed' %}<button type="button" class="btn sm outline trk-confirm" data-payload="{{ r.payload }}">确认变更</button>{% endif %}
     {% if can_manage and tracker.enabled and r.status == 'failed' and not r.is_feed %}<button type="button" class="btn sm outline trk-retry" data-row="{{ r.id }}">重试</button>{% endif %}
@@ -44,7 +44,7 @@
     {% if r.sources %}<div class="trk-sources"><strong>来源文件</strong><ul>
       {% for doc in r.sources %}<li><a href="{% url 'kb:document_html' doc.pk %}" target="_blank" rel="noopener" translate="no">{{ doc.original_name }}</a> · {{ doc.get_status_display }}</li>{% endfor %}
     </ul></div>{% endif %}
-    {% if r.error %}<div class="trk-err-full">✗ {{ r.error }}</div>{% endif %}
+    {% if r.error %}<div class="trk-err-full">{{ r.error }}</div>{% endif %}
     <dl>
       {% for p in r.pairs %}
       <div><dt translate="no">{{ p.label }}</dt><dd translate="no">{{ p.value|default:"—" }}{% for source in p.links %}<a class="trk-field-source" href="{{ source.url }}" target="_blank" rel="noopener" title="{{ source.quote }}" translate="no">{{ source.name }}{% if source.page %} · P{{ source.page }}{% endif %}</a>{% endfor %}</dd></div>

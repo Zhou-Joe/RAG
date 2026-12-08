@@ -1,6 +1,6 @@
 {% for entry in document_entries %}
   {% if entry.record_name is not None %}
-    <div class="doc-item record-entry" data-entry-id="{{ entry.key }}" data-status="{% if entry.processing %}indexing{% elif entry.failed %}failed{% else %}completed{% endif %}">
+    <div class="doc-item record-entry" data-entry-id="{{ entry.key }}" data-status="{% if entry.processing %}indexing{% elif entry.failed %}failed{% elif entry.disabled and not entry.completed %}disabled{% else %}completed{% endif %}">
       <a class="doc-name record-open" href="{% url 'kb:document_html' entry.opening_source.pk %}">
         <span class="record-icon"><svg class="kb-ui-icon" aria-hidden="true"><use href="#kb-i-folder"></use></svg></span>
         <span class="doc-name-text" translate="no">{{ entry.record_name }}</span>
@@ -20,10 +20,11 @@
       {% endif %}
       <div class="doc-detail record-detail">
         <span>{{ entry.sources|length }} <span>个文件</span></span>
-        {% if entry.processing %}<span class="spinner"></span>{% endif %}
-        <span class="doc-badge {% if entry.processing %}badge-pending{% elif not entry.failed %}badge-completed{% endif %}">
-          {% if entry.processing or entry.failed %}{{ entry.completed }}/{{ entry.sources|length }} {% endif %}<span>已完成</span>
-        </span>
+        {% if entry.processing %}<span class="spinner" aria-hidden="true"></span>{% endif %}
+        {% if entry.completed or not entry.disabled %}<span class="doc-badge {% if entry.processing %}badge-pending{% elif not entry.failed %}badge-completed{% endif %}">
+          {% if entry.processing or entry.failed or entry.disabled %}{{ entry.completed }}/{{ entry.sources|length }} {% endif %}<span>已完成</span>
+        </span>{% endif %}
+        {% if entry.disabled %}<span class="doc-badge">{{ entry.disabled }} <span>已停用</span></span>{% endif %}
         {% if entry.failed %}<span class="doc-badge badge-failed">{{ entry.failed }} <span>失败</span></span>{% endif %}
       </div>
       {% if can_manage %}

@@ -28,7 +28,13 @@ class AnalysisSource:
 
 
 def document_scope(kb, user):
-    return _scope_docs(kb, user).filter(kb__active_fields__isnull=True, kb__parent__active_fields__isnull=True)
+    docs = _scope_docs(kb, user)
+    if kb.is_folder:
+        from .models import Document
+        direct = kb.documents.filter(access.visible_q(user, "kb__")).exclude(
+            status__in=[Document.Status.DISABLED, Document.Status.SUPERSEDED])
+        docs = docs | direct
+    return docs.filter(kb__active_fields__isnull=True, kb__parent__active_fields__isnull=True)
 
 
 def analysis_sources(kb, user, selected="", *, menu=False):

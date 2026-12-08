@@ -365,7 +365,7 @@ def _digest_request(config, messages):
         payload['stream_options'] = {'include_usage': True}
     blocked = {'model', 'messages', 'tools', 'tool_choice', 'parallel_tool_calls', 'functions', 'function_call',
                'stream', 'stream_options', 'max_tokens', 'max_output_tokens', 'max_completion_tokens',
-               'temperature', 'response_format', 'n'}
+               'temperature', 'response_format', 'reasoning_effort', 'n'}
     payload = {**{k: v for k, v in extra.items() if k not in blocked}, **payload}
     connection = {key: config[key] for key in ('base_url', 'api_key', 'tls_name', 'host_header') if key in config}
     connection['timeout'] = options['timeout']

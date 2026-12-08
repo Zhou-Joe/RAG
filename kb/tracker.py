@@ -113,7 +113,7 @@ def _llm_invoke(prompt: str) -> str:
     """
     with _LLM_SEMAPHORE:
         from langchain_openai import ChatOpenAI
-        from .config import llm_settings
+        from .config import llm_settings, reasoning_options
 
         from .personal_chat import chat_clients, routing_active
         cfg = llm_settings()
@@ -123,6 +123,7 @@ def _llm_invoke(prompt: str) -> str:
             base_url=cfg["base_url"],
             **(chat_clients() if routing_active() else {}),
             temperature=0,
+            **reasoning_options(cfg),
             timeout=_LLM_TIMEOUT,
             max_retries=0,  # 默认 2 次重试会把最坏时长拖到 3×600s，超过卡死回收的 20 分钟窗
         )
@@ -275,7 +276,7 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None):
     from django.utils import timezone as _tz
     with transaction.atomic():
         # A single-file row may have been promoted while the hook was waiting.
-        if not Document.objects.filter(pk=doc.pk, tracker_item_id=doc.tracker_item_id).exists():
+        if not Document.objects.filter(pk=doc.pk, tracker_item_id=doc.tracker_item_id).exclude(status=Document.Status.DISABLED).exists():
             return False
         if doc.tracker_item_id:
             tracker = KbTracker.objects.select_for_update().filter(items__pk=doc.tracker_item_id, enabled=True).first()
@@ -316,21 +317,35 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None):
     try:
         name, instruction = doc.kb.name, tracker.instruction
         field_sources = {}
+        material = ""
         if report is not None:
             from .pdf_reports import extract_report
             data = extract_report(lines, tracker.fields, instruction, prior)["values"]
+            if tracker.reference_config:
+                material = "\n".join(line.text for line in lines)
         elif doc.tracker_item_id:
             from .tracker_evidence import extract_cells, extraction_instructions, select_passages
             item = doc.tracker_item
             selected = select_passages(item, tracker.fields, _MAX_CONTENT_CHARS,
                                        lambda request: parse_llm_json(_llm_invoke(request)))
-            content = "".join(p.render() for p in selected.values())
+            content = material = "".join(p.render() for p in selected.values())
             instruction += " " + extraction_instructions(item.name)
             prompt = build_extraction_prompt(tracker.kb.name, tracker.fields, content, instruction, prior, sourced=True)
-            data, field_sources = extract_cells(parse_llm_json(_llm_invoke(prompt)), tracker.fields, selected, prior)
+            if not selected and tracker.reference_config.get("pdf_images"):
+                data = {}
+            else:
+                data, field_sources = extract_cells(parse_llm_json(_llm_invoke(prompt)), tracker.fields, selected, prior)
         else:
-            prompt = build_extraction_prompt(name, tracker.fields, doc.md_content or "", instruction, prior)
-            data = parse_llm_json(_llm_invoke(prompt))
+            material = doc.md_content or ""
+            prompt = build_extraction_prompt(name, tracker.fields, material, instruction, prior)
+            data = parse_llm_json(_llm_invoke(prompt)) if material or not tracker.reference_config.get("pdf_images") else {}
+        if tracker.reference_config:
+            from .tracker_reference_tools import ReferenceSession
+            local = list(doc.tracker_item.documents.select_related("kb__parent")) if doc.tracker_item_id else [doc]
+            data, refs = ReferenceSession(tracker).enrich(tracker.fields, data, material, local,
+                report=report.report_source if report else None, name=row.record_name,
+                instruction=tracker.instruction)
+            field_sources.update(refs)
         values = {}
         for f in tracker.fields:
             v = data.get(f["label"])
@@ -351,11 +366,17 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None):
             # Serialize the terminal write with document-version publication.
             # Otherwise an old AI call can recreate an upsert row after its
             # document was replaced while the model was still responding.
+            from .tracker_reference_config import assert_current
+            assert_current(tracker, lock=True)
             current_doc = Document.objects.only("pk", "status").filter(pk=doc.pk).first()
             if current_doc is None:
                 return False
             record = (FeedRecord.objects.select_for_update().select_related("feed")
                       .filter(kb_id=doc.kb_id).first())
+            if current_doc.status == Document.Status.DISABLED or (doc.tracker_item_id and
+                    Document.objects.filter(tracker_item_id=doc.tracker_item_id, status=Document.Status.DISABLED).exists()):
+                active.update(status=TrackerRow.Status.PENDING, updated_at=_tz.now())
+                return False
             if not _extraction_allowed(current_doc, record):
                 if report is not None and current_doc.status in (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING):
                     active.update(status=TrackerRow.Status.PENDING, error="", updated_at=_tz.now())

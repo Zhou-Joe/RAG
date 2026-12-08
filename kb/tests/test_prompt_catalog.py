@@ -69,6 +69,50 @@ class PromptCatalogTests(TestCase):
         for secret in (self.hidden.name, self.hidden.slug, self.department.name, self.department.slug, "DOCUMENT_BODY_NOT_PRELOADED"):
             self.assertNotIn(secret, prompt)
 
+    def test_selected_raw_header_only_and_dynamic_tool_supplies_it_once(self):
+        from kb.models import KbTracker
+        self.private.category, self.private.active_fields = "business", ["设备"]
+        self.private.save(update_fields=["category", "active_fields"])
+        tracker = KbTracker.objects.create(kb=self.private, enabled=True, fields=[
+            {"label":"设备", "hint":"HIDDEN_EXTRACTION_HINT"}, {"label":"HIDDEN_COLUMN"}])
+        tracker.rows.create(values={"设备":"HIDDEN_SAMPLE_VALUE"}, status="done")
+        options = agent_options(self.owner, search_scope={"kb":self.private.slug})
+        data = prompt_data(options["system_prompt"], CATALOG_START, CATALOG_END)
+        self.assertEqual(data["libraries"][0]["kb_slug"], self.private.slug)
+        self.assertEqual(data["libraries"][0]["tracker_headers"]["tables"][0]["fields"], {"设备":None})
+        for secret in ("HIDDEN_EXTRACTION_HINT", "HIDDEN_COLUMN", "HIDDEN_SAMPLE_VALUE"):
+            self.assertNotIn(secret, options["system_prompt"])
+        for kwargs, first in [({}, True), ({"search_scope":{"kb":self.private.slug}}, False)]:
+            result = agent_options(self.owner, **kwargs)
+            tool = next(fn for fn in result["tools"] if getattr(fn,"__name__",None) == "kb_search")
+            self.assertEqual("tracker_headers" in json.loads(tool("设备", kb_slug=self.private.slug)), first)
+            self.assertNotIn("tracker_headers", json.loads(tool("设备", kb_slug=self.private.slug)))
+        tracker.enabled = False
+        tracker.save(update_fields=["enabled"])
+        self.assertNotIn("tracker_headers", prompt_data(self.prompt(search_scope={"kb":self.private.slug}),
+                                                       CATALOG_START, CATALOG_END)["libraries"][0])
+
+    def test_wide_selected_schema_reserves_space_without_document_body_or_suspended_child(self):
+        from kb.models import KbTracker
+        selected = KnowledgeBase.objects.create(name="ZZ-last", slug="wide-raw", is_folder=True,
+            description="STALE_LIBRARY_SUMMARY", description_state="done")
+        fields = [{"label":f"Measured field {i:03} " + "X"*40} for i in range(180)]
+        KbTracker.objects.create(kb=selected, enabled=True, fields=fields)
+        KnowledgeBase.objects.bulk_create([KnowledgeBase(name=f"A-{i}", slug=f"ahead-{i}", is_folder=True)
+                                           for i in range(CATALOG_LIMIT+3)])
+        gone = KnowledgeBase.objects.create(name="DISABLED_FILE_NAME", slug="disabled-child", parent=selected)
+        Document.objects.create(kb=gone, original_name="DISABLED_FILE_NAME.pdf", status="disabled", description="DISABLED_SUMMARY")
+        prompt = self.prompt(search_scope={"kb":selected.slug}, catalog_question=gone.name)
+        data = prompt_data(prompt, CATALOG_START, CATALOG_END)
+        schema = data["libraries"][0]["tracker_headers"]["tables"][0]
+        self.assertEqual(schema["next_field_offset"],len(schema["fields"]))
+        self.assertLess(schema["next_field_offset"],schema["field_count"])
+        self.assertLessEqual(len(json.dumps(data,ensure_ascii=False,separators=(",",":"))), CATALOG_CHARS)
+        self.assertNotIn(gone.name+ ".pdf", prompt)
+        self.assertNotIn("STALE_LIBRARY_SUMMARY", prompt)
+        from kb import access
+        self.assertNotIn(gone.slug, access.accessible_doc_slugs(self.owner))
+
     def test_global_admin_still_cannot_see_another_users_private_library(self):
         self.owner.is_staff = True
         self.owner.save(update_fields=["is_staff"])

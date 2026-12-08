@@ -46,6 +46,9 @@ def row_documents_q():
     return Q(file_type__in=SPREADSHEET_TYPES) & (Q(spreadsheet_mode='rows') | Q(spreadsheet_mode='') & global_rows)
 
 
+SUSPENDED_MODE_CHANGE = "spreadsheet_rebuild"
+
+
 def _requeue(ids):
     from .models import Document, TrackerRow
     from .pipeline import process_document_async
@@ -53,11 +56,14 @@ def _requeue(ids):
         return 0
     for start in range(0, len(ids), 500):
         batch = ids[start:start + 500]
-        Document.objects.filter(pk__in=batch).update(
+        # A changed default also applies when a suspended spreadsheet is resumed.
+        Document.objects.filter(pk__in=batch, status=Document.Status.DISABLED).update(
+            spreadsheet_revision=F('spreadsheet_revision') + 1, resume_status=SUSPENDED_MODE_CHANGE, updated_at=timezone.now())
+        Document.objects.filter(pk__in=batch).exclude(status=Document.Status.DISABLED).update(
             spreadsheet_revision=F('spreadsheet_revision') + 1, status=Document.Status.PENDING,
             md_content='', html_content='', html_built_at=None, chunk_count=0, error_msg='',
             stage_detail='等待按新的表格入库方式处理', updated_at=timezone.now())
-        TrackerRow.objects.filter(document_id__in=batch, source_row__isnull=False).delete()
+        TrackerRow.objects.filter(document_id__in=batch, source_row__isnull=False).exclude(document__status=Document.Status.DISABLED).delete()
     transaction.on_commit(lambda: process_document_async(ids[0]), robust=True)
     return len(ids)
 
@@ -84,7 +90,7 @@ def change_document(doc, mode):
     from .models import Document, SharePointFile
     mode = checked_mode(mode)
     current = Document.objects.select_for_update().select_related('kb__parent').get(pk=doc.pk)
-    if not current.is_spreadsheet or current.status == Document.Status.SUPERSEDED:
+    if not current.is_spreadsheet or current.status in (Document.Status.DISABLED, Document.Status.SUPERSEDED):
         raise ValueError('请选择可编辑的 Excel、CSV 或 TSV 文件。')
     # A synced replacement may already be staged. Keep both revisions on the same preference.
     pair = SharePointFile.objects.filter(Q(current=current) | Q(pending=current)).values_list('current_id', 'pending_id').first()
@@ -255,8 +261,12 @@ def import_spreadsheet_document(document):
                            | {'row_count': len(sheet['rows'])} for sheet in sheets]}
     metadata = json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False)
     with transaction.atomic():
+        from .document_controls import lock_publication
+        lock_publication(document)
         root = KnowledgeBase.objects.select_for_update().get(pk=root_id)
         current = Document.objects.select_for_update().select_related('kb__parent').get(pk=document.pk)
+        if current.status == Document.Status.DISABLED:
+            return
         if not uses_rows(current):
             raise ValueError('该文件未启用按行追踪。')
         if current.spreadsheet_revision != document.spreadsheet_revision:

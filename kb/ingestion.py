@@ -169,7 +169,7 @@ def run_next(index_lane=None):
                 process_document(str(doc.id))
         except Exception:
             logger.exception("文档任务异常 doc=%s", doc.id)
-            Document.objects.filter(id=doc.id).update(status=Document.Status.FAILED,
+            Document.objects.filter(id=doc.id).exclude(status=Document.Status.DISABLED).update(status=Document.Status.FAILED,
                 error_msg="文档处理异常，可点击重试继续", stage_detail="处理失败", updated_at=timezone.now())
             from .tracker_items import source_failed
             source_failed(doc)

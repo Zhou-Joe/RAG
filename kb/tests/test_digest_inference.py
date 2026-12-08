@@ -1,4 +1,5 @@
 """Exercise the real chat client and the isolated Digest client against the same HTTP server."""
+from django.conf import settings
 from django.test import TestCase, override_settings
 
 from kb.agent import _get_llm
@@ -34,7 +35,7 @@ class DigestInferenceTests(TestCase):
                 self.assertEqual({k: v for k,v in digest_request[2].items() if k not in ('messages', 'max_completion_tokens')},
                                  {k: v for k,v in chat_request[2].items() if k not in ('messages', 'max_completion_tokens')})
                 self.assertEqual(chat_request[2]['max_completion_tokens'], 9753)
-                self.assertEqual(digest_request[2]['max_completion_tokens'], 16384)
+                self.assertEqual(digest_request[2]['max_completion_tokens'], settings.DIGEST_MAX_OUTPUT_TOKENS)
                 self.assertNotIn('max_tokens', digest_request[2])
 
     def test_summary_and_structured_calls_share_the_independent_digest_limit(self):
@@ -54,7 +55,7 @@ class DigestInferenceTests(TestCase):
                 self.assertEqual(len(self.site.calls), 0)
                 path, credential, payload = personal.calls[0]
                 self.assertEqual((path, credential), ('/v1/chat/completions', 'Bearer personal-token'))
-                self.assertEqual(payload['max_completion_tokens'], 16384)
+                self.assertEqual(payload['max_completion_tokens'], settings.DIGEST_MAX_OUTPUT_TOKENS)
                 self.assertNotIn('enable_thinking', payload)
                 self.assertNotIn('site-token', str(payload))
                 personal.failure = 'unavailable'

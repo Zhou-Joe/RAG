@@ -7,22 +7,30 @@
     if (value !== undefined) n.textContent = value;
     return n;
   };
-  function drawTable(target, data) {
+  function drawTable(target, data, sorting) {
     target.replaceChildren();
     if (!data || !data.rows.length) {target.append(node('p', t('没有匹配的记录'))); return;}
     const table = node('table'), head = table.createTHead(), body = table.createTBody();
     const header = head.insertRow(), bands = data.headers.some(col => col.group);
     const labels = bands ? head.insertRow() : header;
     const th = (parent, value, scope) => {const cell = node('th', value); cell.scope = scope; cell.translate=false; parent.append(cell); return cell;};
+    const sortable = (parent, col) => {
+      const cell=th(parent,col.label,'col');
+      if(sorting && col.sort !== undefined) {
+        const key=JSON.stringify(col.sort);
+        window.KBTableSort(cell,col.label,key===sorting.key,sorting.desc,()=>sorting.select(col.sort));
+      }
+      return cell;
+    };
     for (let i=0;i<data.headers.length;) {
       const col = data.headers[i];
       if (bands && col.group) {
         let end = i+1;
         while (end<data.headers.length && data.headers[end].group === col.group) end++;
         th(header, col.group, 'colgroup').colSpan = end-i;
-        while (i<end) th(labels, data.headers[i++].label, 'col');
+        while (i<end) sortable(labels, data.headers[i++]);
       } else {
-        const cell = th(header,col.label,'col'); if (bands) cell.rowSpan = 2; i++;
+        const cell = sortable(header,col); if (bands) cell.rowSpan = 2; i++;
       }
     }
     for (const row of data.rows) {

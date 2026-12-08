@@ -14,7 +14,6 @@ import json
 import asyncio
 import logging
 import re
-from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +46,7 @@ def personal_verifier_context(evidence, notes):
 def build_llm(llm_cfg: dict, timeout: float = 45):
     """按站点配置构建 ChatOpenAI（规划/核实与主回答共用同一模型配置）。"""
     from .clocked_chat import ClockedChatOpenAI as ChatOpenAI
+    from .config import answer_extra_body, reasoning_options
     from .personal_chat import chat_clients, routing_active
     from django.utils.translation import get_language
     return ChatOpenAI(
@@ -61,7 +61,8 @@ def build_llm(llm_cfg: dict, timeout: float = 45):
         stream_usage=True,
         timeout=timeout,
         max_retries=0,
-        extra_body=settings.LLM_EXTRA_BODY,
+        **reasoning_options(llm_cfg),
+        extra_body=answer_extra_body(llm_cfg),
     )
 
 

@@ -6,9 +6,9 @@ from django.urls.converters import SlugConverter
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
 from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
-from . import desktop_reports
+from . import catalog_groups, desktop_reports, original_table_views
 from . import digest_design_views, digest_library_views
-from . import tracker_layout, tracker_sheet_views
+from . import tracker_layout, tracker_sheet_views, tracker_reference_views
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -78,14 +78,18 @@ urlpatterns = [
     # 知识库管理（共享库管理员或个人库创建者）
     path("manage/", views.manage_list, name="manage_list"),
     path("manage/<kbslug:slug>/team/", team.settings_view, name="team_settings"),
+    path("catalog/groups/new/", catalog_groups.save_group, name="group_create"),
+    path("catalog/groups/<int:pk>/", catalog_groups.save_group, name="group_edit"),
     path("manage/<kbslug:slug>/pin/", pin_views.kb_pin, name="kb_pin"),
     path("manage/connections/state/", kb_link_views.connections, name="kb_connections"),
     path("manage/<kbslug:slug>/", views.manage_detail, name="manage_detail"),
     path("manage/<kbslug:slug>/analysis/", feed_kb_views.analysis_page, name="kb_analysis"),
+    path("manage/<kbslug:slug>/analysis/original/", original_table_views.original, name="kb_original_table"),
     path("manage/<kbslug:slug>/analysis/data/", feed_kb_views.analysis_data, name="kb_analysis_data"),
     path("manage/<kbslug:slug>/feed-data/", feed_kb_views.feed_data, name="feed_kb_data"),
     path("manage/<kbslug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
     path("manage/<kbslug:slug>/tracker/", views.tracker_view, name="tracker"),
+    path("tracker/reference-sources/", tracker_reference_views.reference_options, name="tracker_reference_options"),
     path("manage/<kbslug:slug>/tracker/layout/", tracker_layout.preferences, name="tracker_layout"),
     path("manage/<kbslug:slug>/tracker/sheets/", tracker_sheet_views.sheets, name="tracker_sheets"),
     path("manage/<kbslug:slug>/tracker/delivery/", tracker_delivery_views.page, name="tracker_delivery"),
@@ -97,6 +101,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/rename/", views.kb_rename, name="kb_rename"),
     path("manage/<kbslug:slug>/documents/descriptions/", views.doc_descriptions_batch, name="doc_descriptions_batch"),
     path("manage/<kbslug:slug>/description/draft/", views.kb_description_draft, name="kb_description_draft"),
+    path("manage/<kbslug:slug>/doc/<uuid:doc_id>/availability/", views.doc_availability, name="doc_availability"),
     path("manage/<kbslug:slug>/doc/<uuid:doc_id>/desc/", views.doc_desc_update, name="doc_desc_update"),
     path("manage/<kbslug:slug>/doc/<uuid:doc_id>/page-embed/", views.doc_page_embed, name="doc_page_embed"),
     path("manage/<kbslug:slug>/doc/<uuid:doc_id>/spreadsheet-mode/", views.doc_spreadsheet_mode, name="doc_spreadsheet_mode"),

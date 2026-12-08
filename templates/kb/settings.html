@@ -36,7 +36,7 @@
       <div class="cfg-left">
         <div class="cfg-cat">LLM 大模型</div>
         <div class="cfg-model">{{ eff.llm.model|default:"（未配置）" }}
-          <span class="cfg-sub"><span>{{ eff.llm.base_url|default:"（无地址）" }}</span> · <span>温度</span> {{ eff.llm.temperature }}{% if eff.llm.vision %} · <span>视觉</span>{% endif %}{% if eff.llm.qa_enhance %} · <span>规划+核实</span>{% endif %}</span></div>
+          <span class="cfg-sub"><span>{{ eff.llm.base_url|default:"（无地址）" }}</span> · <span>温度</span> {{ eff.llm.temperature }} · <span>推理强度</span> {% if eff.llm.reasoning_effort %}<span translate="no">{{ eff.llm.reasoning_effort }}</span>{% else %}<span>模型默认</span>{% endif %}{% if eff.llm.vision %} · <span>视觉</span>{% endif %}{% if eff.llm.qa_enhance %} · <span>规划+核实</span>{% endif %}</span></div>
         <form method="post" class="cfg-remote-control" style="margin-top:12px">
           {% csrf_token %}
           <input type="hidden" name="action" value="llm_remote_toggle">
@@ -243,6 +243,7 @@ const CAT_FIELDS = {
       {name:'llm_api_key', label:'API Key', type:'password', key:['llm','api_key']},
       {name:'llm_model', label:'模型', type:'text', key:['llm','model']},
       {name:'llm_concurrency', label:'同时回答数', type:'number', step:'1', key:['llm','concurrency'], hint:'此服务可同时生成的回答数，超出的请求按顺序排队。'},
+      {name:'llm_reasoning_effort', label:'推理强度', type:'select', hint:'请选择当前模型支持的强度。'},
       {name:'llm_temperature', label:'温度', type:'number', step:'0.1', key:['llm','temperature']},
       {name:'llm_vision', label:'支持图片输入（视觉）', type:'checkbox', key:['llm','vision'],
         hint:'开启后，检索命中图片时把图片本体发给模型'},
@@ -307,6 +308,12 @@ function openEdit(cat, opts = {}){
   document.getElementById('cfgDialogFields').innerHTML = def.fields.map(f => {
     const v = f.key ? (eff[f.key[0]] || {})[f.key[1]] : '';
     const hint = f.hint ? ` title="${f.hint}"` : '';
+    if (f.type === 'select'){
+      const options = data.reasoning_efforts.map(value =>
+        `<option value="${value}"${value === data.configured_effort ? ' selected' : ''}>${value}</option>`).join('');
+      return `<div class="field"><label for="cfgReasoningEffort">${f.label}</label>
+        <select id="cfgReasoningEffort" name="${f.name}"${hint}><option value="">跟随部署配置</option>${options}</select></div>`;
+    }
     if (f.type === 'checkbox'){
       // switch 开关：整行可点，hint 挂在文字上（悬停可见，不占版面）
       return `<div class="field"><label class="sw fos-switch"><input name="${f.name}" type="checkbox" ${v ? 'checked' : ''}>
@@ -352,7 +359,7 @@ async function refreshPage(){
 }
 
 /* Toast 通知：委托 _base.html 的全局 fosToast（宿主/样式统一） */
-function toast(msg, ok = true){ window.fosToast((ok ? '✓ ' : '✗ ') + msg, ok ? 'ok' : 'err'); }
+function toast(msg, ok = true){ window.fosToast(msg, ok ? 'ok' : 'err'); }
 
 document.addEventListener('click', async (e) => {
   const editBtn = e.target.closest('[data-edit]');
@@ -405,9 +412,9 @@ document.addEventListener('click', async (e) => {
       catch (ex) { pending.textContent = (CAT_LABEL[target] || target) + '：请求失败 ' + ex; continue; }
       let html = '';
       for (const [k, v] of Object.entries(data.results || {})){
-        const color = v.ok === true ? 'var(--ok)' : 'var(--danger)';
+        const color = v.ok === null || v.warning ? 'var(--warn)' : v.ok ? 'var(--ok)' : 'var(--danger)';
         html += `<div style="padding:8px 0;border-bottom:1px solid var(--rule-soft)">
-          <span style="color:${color};font-weight:600">${(CAT_LABEL[k]||k.toUpperCase())} ${v.ok === true ? (v.warning ? '✓ 服务正常 · 索引待处理' : '✓ OK') : v.ok === null ? '△ 待确认' : '✗ 失败'}</span>
+          <span style="color:${color};font-weight:600">${(CAT_LABEL[k]||k.toUpperCase())} <span>${v.ok === true ? (v.warning ? '服务正常 · 索引待处理' : 'OK') : v.ok === null ? '待确认' : '失败'}</span></span>
           <span style="color:var(--mute);margin-left:8px">${v.status?('HTTP '+v.status):''}</span>
           <div style="color:var(--mute);margin-top:2px">${(v.detail||'').replace(/</g,'&lt;')}</div></div>`;
       }

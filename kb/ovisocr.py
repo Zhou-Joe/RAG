@@ -472,8 +472,8 @@ def pages_label(pages: list[int]) -> str:
 
 
 # Written where the page's text would be, so readers and retrieval both see that the page is missing.
-_FAILED_PAGE = ("> ⚠️ **本页 OCR 未完成，内容未能识别**（{reason}）。请查看原文第 {page} 页。\n"
-                "> OCR did not finish this page, so its content is missing. See page {page} of the original.")
+_FAILED_PAGE = ("**本页 OCR 未完成，内容未能识别**（{reason}）。请查看原文第 {page} 页。\n"
+                "OCR did not finish this page, so its content is missing. See page {page} of the original.")
 
 
 def parse_pdf(source: Path, backend: OvisBackend, *, max_side: int = 2400,

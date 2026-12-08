@@ -8,7 +8,7 @@
     <h1>{{ kb.name }} <span class="dept-badge">{% if maintenance %}维护记录{% else %}追踪表{% endif %}</span>{% if can_contribute %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
     {% if not can_manage and not can_contribute %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
   </div>
-  <div class="page-actions"><a class="btn outline" data-analysis-link data-library="{{ kb.slug }}" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>{% if digest_plan_id %}<a class="btn outline" href="{% url 'kb:digest_library_plan' digest_plan_id %}">跨库分析计划</a>{% endif %}{% if can_submit %}<a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}{% if is_document_feed or digest_plan_id %}?view=documents{% endif %}#uploadForm">提交新记录</a>{% endif %}
+  <div class="page-actions"><a class="btn outline" data-analysis-link data-library="{{ kb.slug }}" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>{% if digest_plan_id %}<a class="btn outline" href="{% url 'kb:digest_library_plan' digest_plan_id %}">跨库分析计划</a>{% if can_manage %}{% include "kb/_manage_digest_link.html" %}{% endif %}{% endif %}{% if can_submit %}<a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}{% if is_document_feed or digest_plan_id %}?view=documents{% endif %}#uploadForm">提交新记录</a>{% endif %}
     {% if can_manage %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a></div>
 </header>

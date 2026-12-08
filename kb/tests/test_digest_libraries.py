@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -65,7 +66,14 @@ class DigestLibrariesTests(TestCase):
         self.assertContains(self.client.get(url), '暂无运行记录')
         self.assertRedirects(self.client.get(reverse('kb:manage_detail', args=[target.slug])),
                              reverse('kb:tracker', args=[target.slug]), fetch_redirect_response=False)
-        self.assertContains(self.client.get(reverse('kb:tracker', args=[target.slug])), url)
+        tracker_page = self.client.get(reverse('kb:tracker', args=[target.slug]))
+        self.assertContains(tracker_page, url)
+        manage = reverse('kb:manage_detail', args=[target.slug]) + '?view=documents&amp;manage=1'
+        self.assertContains(tracker_page, manage)
+        self.assertContains(self.client.get(url), manage)
+        form = self.client.get(reverse('kb:manage_detail', args=[target.slug]), {'view':'documents','manage':'1'})
+        self.assertContains(form, 'data-open-management')
+        self.assertNotContains(form, 'name="access_level"')
         normal = reverse('kb:tracker_delivery', args=[target.slug])
         self.assertEqual(self.client.get(normal, {'plan': plan.pk}).status_code, 404)
         self.assertEqual(self.client.post(reverse('kb:tracker_delivery_delete', args=[target.slug, plan.pk])).status_code, 404)
@@ -101,7 +109,7 @@ class DigestLibrariesTests(TestCase):
         due = timezone.now()
         FeedReportPlan.objects.filter(pk=plan.pk).update(next_run_at=due)
         def extract(prompt, data, *, max_tokens, timeout):
-            self.assertEqual((max_tokens, timeout), (16384, 180))
+            self.assertEqual((max_tokens, timeout), (settings.DIGEST_MAX_OUTPUT_TOKENS, 180))
             self.assertIn(doc.md_content, data['document'])
             return {'rows': [{'values': dict(zip(DOC_FIELDS, ['A', '合同额', 9, '元'])), 'source_line': 1}]}
         def analyze(messages, *, structured_rows):

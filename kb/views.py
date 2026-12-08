@@ -613,7 +613,7 @@ def _record_upload_options(tracker):
     return render_to_string("kb/_record_upload_options.html", {"tracker": tracker, "upload_key": uuid.uuid4()})
 
 
-def _scope_docs(kb: KnowledgeBase,user=None):
+def _scope_docs(kb: KnowledgeBase,user=None, *, include_disabled=False):
     """文件夹 → 其下所有子文档库的文档（扁平）；文档库 → 自身文档。
 
     过滤用浏览范围（可读 ∪ 可写）：「通用」库对本部门外的账号只读，但文档列表
@@ -628,6 +628,8 @@ def _scope_docs(kb: KnowledgeBase,user=None):
     if user is not None:
         from . import access
         docs=docs.filter(access.visible_q(user,'kb__'))
+    if not include_disabled:
+        docs = docs.exclude(status=Document.Status.DISABLED)
     return docs.exclude(status=Document.Status.SUPERSEDED).exclude(kb__slug__startswith='syncitem-',status__in=['pending','ocr','indexing','failed'])
 
 
@@ -680,6 +682,10 @@ def doc_page_embed(request, slug, doc_id):
     if not kb_access.can_manage_kb(request.user, kb):
         raise Http404("知识库不存在")
     doc = get_object_or_404(Document.objects.select_for_update(), id=doc_id, kb__in=_scope_kb_ids(kb, request.user))
+    if not kb_access.can_manage_kb(request.user,doc.kb):
+        raise Http404
+    if doc.status == Document.Status.DISABLED:
+        return JsonResponse({"ok":False,"message":"请先重新启用文档。"}, status=409)
     enable = (request.POST.get("enable") or "").strip() == "1"
 
     if doc.file_type != "pdf":
@@ -886,6 +892,16 @@ def manage_list(request):
                         description=description, description_state=DescriptionState.MANUAL if description else DescriptionState.WAITING,
                         created_by=request.user, is_folder=True, **options, **scope,
                     )
+                    if group_id := request.POST.get("catalog_group"):
+                        from .models import KnowledgeBaseGroup
+                        if not group_id.isascii() or not group_id.isdigit() or len(group_id) > 18:
+                            raise ValueError("分组已更新，请重新打开后再编辑。")
+                        group = KnowledgeBaseGroup.objects.select_for_update().filter(user=request.user, pk=int(group_id)).first()
+                        if group is None:
+                            raise ValueError("分组已更新，请重新打开后再编辑。")
+                        group.libraries.add(kb_new)
+                        group.revision += 1
+                        group.save(update_fields=["revision"])
                     shared_error = _apply_shared_departments(request, kb_new)
                     if shared_error:
                         raise ValueError(shared_error)
@@ -894,6 +910,9 @@ def manage_list(request):
                         configure(kb_new, request.POST, request.user)
                     if fields or kb_new.table_query or kb_new.purpose == KnowledgeBase.Purpose.RECORDS:
                         new_tracker = KbTracker.objects.create(kb=kb_new, enabled=True, fields=fields, schema_version=1 if fields else 0)
+                        if kb_new.purpose == KnowledgeBase.Purpose.RECORDS and request.POST.get("tracker_references"):
+                            from .tracker_reference_config import from_form, save
+                            new_tracker = save(new_tracker, request.user, from_form(request.POST))
                 slug = kb_new.slug
                 ok, msg = True, "知识库已创建。"
                 if fields and request.POST.get("suggest_layout") == "1":
@@ -969,6 +988,8 @@ def manage_list(request):
     # 只能看的公共库（典型 = 其它部门看到的「通用」库）沉到页面底部一条弱化的列表，
     # 写入口一律不给（视图在写端点再卡一次 can_manage_kb）。
     _visible = kb_access.visible_kbs(request.user)
+    from .catalog_groups import group_context
+    grouping = group_context(request.user, request.GET.get("group", ""), _visible)
     _visible_pks = [kb.pk for kb in _visible]
     _uploadable = set(kb_access.uploadable_kbs(request.user).filter(pk__in=_visible_pks).values_list("pk", flat=True))
     from .models import KnowledgeBasePin
@@ -1016,13 +1037,12 @@ def manage_list(request):
     from .models import PersonalEntraConnection, StructuredDataset
     datasets = StructuredDataset.objects.filter(active=True).order_by("kind", "-created_at")
     datasets = datasets.filter(Q(kb__in=_visible_pks) | (Q(kb__isnull=True) if kb_access.is_manager(request.user) else Q(pk__in=[])))
-    # 部门池（用户 ∪ 知识库；新部门唯一入口 = 用户管理页），表单只能从中选
-    departments = kb_access.all_departments()
     from .library_setup import PURPOSE_HINTS
     return render(request, "kb/manage_list.html", {
         "personal_entra": PersonalEntraConnection.objects.filter(user=request.user).exists(),
         "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
         "kb_shared": [],
+        **grouping,
         "pinned_kbs": pinned_kbs,
         "can_cross_analyze": len(_visible_pks) >= 2,
         "available_count": len(kbs) + len(business_kbs),
@@ -1031,12 +1051,7 @@ def manage_list(request):
         "read_kbs": read_kbs,
         "datasets": datasets,
         "dataset_kinds": StructuredDataset.Kind.choices,
-        "departments": departments,
-        "my_departments": kb_access.manageable_departments(request.user),
-        "is_global_admin": kb_access.is_global_admin(request.user),
-        "my_department": kb_access.user_department(request.user),
-        "shared_manager": kb_access.is_manager(request.user),
-        "default_access_level": "individual" if not kb_access.is_manager(request.user) else "general" if kb_access.is_global_admin(request.user) or kb_access.user_department(request.user)=="通用" else "department",
+        **kb_access.access_form_fields(request.user),
     })
 
 
@@ -1129,13 +1144,14 @@ def manage_detail(request, slug):
         return response
 
     # ---------- GET：渲染 ----------
-    if (request.method == "GET" and request.GET.get("view") != "documents" and kb.category == "business"
-            and tracker and tracker.report_plans.filter(writes_tracker=True).exists()):
+    digest_plan_id = (tracker.report_plans.filter(writes_tracker=True, created_by=request.user)
+                      .values_list("pk", flat=True).first()) if tracker and kb.category == "business" else None
+    if request.method == "GET" and digest_plan_id and request.GET.get("view") != "documents":
         return redirect("kb:tracker", slug=kb.slug)
     engine = kb.engine_mode
     document_feed = engine == "documents"
     can_manage_contributors = kb_access.can_manage_contributors(request.user, kb)
-    if engine and not (document_feed and request.GET.get("view") == "documents"):
+    if engine and not ((digest_plan_id or document_feed) and request.GET.get("view") == "documents"):
         from .models import TrackerRow
         from .tracker_items import status_summary
         from .tracker_sheets import sheet_catalog
@@ -1157,11 +1173,9 @@ def manage_detail(request, slug):
             "tracker_enabled": bool(tracker and tracker.enabled), "tracker_designs": sheet_catalog(tracker, can_manage),
             "can_manage": can_manage,
             "can_manage_contributors": can_manage_contributors and (document_feed or kb.contributors.exists()),
-            "is_global_admin": kb_access.is_global_admin(request.user), "shared_manager": kb_access.is_manager(request.user),
-            "departments": kb_access.all_departments(), "my_departments": kb_access.manageable_departments(request.user),
-            "user_department": kb_access.user_department(request.user),
+            **kb_access.access_form_fields(request.user, kb),
         })
-    docs = _scope_docs(kb,request.user)
+    docs = _scope_docs(kb, request.user, include_disabled=can_manage)
     feed_owned_child_ids = _feed_owned_child_ids(kb, request.user)
     from .document_list import document_entries, entry_versions, list_needs_poll
     entries = document_entries(kb, docs)
@@ -1190,11 +1204,8 @@ def manage_detail(request, slug):
         "active_field_options": field_options(kb, tracker),
         "active_fields_all": kb.active_fields is None,
         "doc_list_count": len(entries),
-        "is_global_admin": kb_access.is_global_admin(request.user),
-        "shared_manager": kb_access.is_manager(request.user),
-        "can_manage": can_manage,
-        "departments":kb_access.all_departments(),
-        "my_departments":kb_access.manageable_departments(request.user),
+        "can_manage": can_manage, "digest_plan_id": digest_plan_id,
+        **kb_access.access_form_fields(request.user, kb),
     })
 
 
@@ -1356,15 +1367,21 @@ def kb_description_draft(request, slug):
 def doc_descriptions_batch(request, slug):
     from django.urls import reverse
     from . import access
-    from .descriptions import enqueue_missing_descriptions
+    from .descriptions import enqueue_all_descriptions, enqueue_missing_descriptions
 
     kb = get_object_or_404(KnowledgeBase, slug=slug)
     if not access.can_manage_kb(request.user, kb):
         raise Http404("知识库不存在")
-    documents = (_scope_docs(kb, request.user)
-                 .filter(access.managed_q(request.user, "kb__"), kb__feed_record__isnull=True)
-                 .exclude(kb__slug__startswith="syncitem-"))
-    count = enqueue_missing_descriptions(documents)
+    documents = _scope_docs(kb, request.user).filter(access.managed_q(request.user, "kb__"))
+    mode = request.POST.get("mode", "missing")
+    template = request.POST.get("template", "").strip()
+    if mode not in ("all", "missing") or len(template) > 1000:
+        return JsonResponse({"error":"描述模板最多 1000 个字符，请重新提交。"}, status=400)
+    if mode == "all":
+        count = enqueue_all_descriptions(documents, template)
+    else:
+        documents = documents.filter(kb__feed_record__isnull=True).exclude(kb__slug__startswith="syncitem-")
+        count = enqueue_missing_descriptions(documents)
     if count:
         if os.environ.get("FOS_INGESTION_WORKER", "1") == "1":
             from .ingestion import start
@@ -1373,6 +1390,23 @@ def doc_descriptions_batch(request, slug):
     else:
         messages.info(request, "没有需要新加入队列的文档。")
     return redirect(reverse("kb:manage_detail", args=[kb.slug]) + "?view=documents#documents")
+
+
+@login_required
+@require_POST
+def doc_availability(request, slug, doc_id):
+    from django.urls import reverse
+    from .document_controls import set_enabled
+    kb = get_object_or_404(KnowledgeBase, slug=slug)
+    mode = request.POST.get("mode")
+    if mode not in ("enable", "disable"):
+        return JsonResponse({"error":"请选择停用或重新启用。"}, status=400)
+    remote = request.POST.get("folder_file", "")
+    if remote and not re.fullmatch(r"[0-9a-f]{64}", remote):
+        raise Http404
+    name = set_enabled(request.user, kb, doc_id, mode == "enable", remote)
+    messages.success(request, f"已{'启用' if mode == 'enable' else '停用'}「{name}」。")
+    return redirect(reverse("kb:manage_detail", args=[slug]) + "?view=documents#documents")
 
 
 @login_required
@@ -1397,7 +1431,7 @@ def doc_desc_update(request, slug, doc_id):
     doc.description = (request.POST.get("description") or "").strip()[:200]
     from django.utils import timezone
     saved = Document.objects.filter(pk=doc.pk).update(description=doc.description,
-                        description_state=DescriptionState.MANUAL, description_requested_at=None, updated_at=timezone.now())
+                        description_state=DescriptionState.MANUAL, description_requested_at=None, description_template="", updated_at=timezone.now())
     if not saved:
         return JsonResponse({"ok": False, "message": "文档版本已更新，请刷新后重试。"}, status=409)
     return JsonResponse({"ok": True, "description": doc.description})
@@ -1579,7 +1613,8 @@ def _editable_tracker_rows(tracker, kb, user):
               | Q(feed__isnull=True, document__kb_id__in=document_ids)
               | Q(feed__isnull=True, document__isnull=True, item__isnull=True)
               | visible_items(_scope_docs(kb, user)))
-    return tracker.rows.filter(source)
+    from .tracker_items import active_record_rows
+    return active_record_rows(tracker.rows.filter(source))
 
 
 def _tracker_record_order(mapped):
@@ -1621,7 +1656,7 @@ def tracker_view(request, slug):
         tr = KbTracker.objects.filter(kb=kb, enabled=True).first()
         if tr is None:
             raise Http404("追踪表不存在")
-    docs_qs = Document.objects.filter(kb_id__in=_scope_kb_ids(kb,request.user))
+    docs_qs = Document.objects.filter(kb_id__in=_scope_kb_ids(kb,request.user)).exclude(status=Document.Status.DISABLED)
     displayed_fields = visible_fields(kb, tr)
     scoped_rows = _editable_tracker_rows(tr, kb, request.user)
     if kb.table_query and request.method == "GET" and not any(key in request.GET for key in ("xlsx", "record", "updates", "page", "per", "status")):
@@ -1955,16 +1990,18 @@ def _tracker_stamp(status, updated_at, display=None):
     return stamp if display is None else f'{stamp}/{display}'
 
 
-def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
+def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources, user):
     from .models import TrackerRow
     from .pdf_reports import source_link
 
+    from .tracker_evidence import field_links, registered_sources
+    records = list(records)
+    external = registered_sources(records,user)
     rows = []
     for r in records:
-        from .tracker_evidence import field_links
         members = {str(d.pk): d for d in r.item.documents.all()} if r.item_id else {}
-        old_links = field_links(r.field_sources, members, field_labels)
-        new_links = field_links(r.proposed_sources, members, field_labels)
+        old_links = field_links(r.field_sources, members, field_labels, external)
+        new_links = field_links(r.proposed_sources, members, field_labels, external)
         cells = [r.values.get(k, "") for k in field_labels]
         proposed = [r.proposed_values.get(k, "") for k in field_labels]
         # 卡片式字段 chip：标签+值成对，跳过空值；待确认行里与登记值不同的
@@ -2038,6 +2075,23 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     mapped = mapped_time(fields)
     ordered = filtered.annotate(display=Case(When(mapped, then=F('event_time_text')))).order_by(
         *_tracker_record_order(mapped))
+    from django.db.models import TextField, Value
+    from .table_order import order_cell
+    from .tracker_items import item_name_expression
+    from .tracker_query import TrackerText
+    from django.db.models.functions import Coalesce
+    sort = request.GET.get("sort", "")
+    descending = request.GET.get("desc") == "1"
+    if sort.startswith("field:") and sort[6:] in fields:
+        types = {f.get("label"): f.get("type", "") for f in tracker.fields if isinstance(f, dict)}
+        ordered = order_cell(ordered, sort[6:], descending, types.get(sort[6:], ""))
+    elif sort in ("title", "status", "time"):
+        expr = (Coalesce(item_name_expression(), TrackerText("标题", "values") if "标题" in fields else Value(None),
+                         F("external_id"), output_field=TextField()) if sort == "title" else
+                F("status") if sort == "status" else _tracker_record_order(mapped)[0].expression)
+        ordered = ordered.order_by(expr.desc(nulls_last=True) if descending else expr.asc(nulls_last=True), "pk")
+    elif sort:
+        raise Http404("请选择有效的排序字段。")
     paginator = Paginator(ordered.values_list('pk', 'status', 'updated_at', 'display'), per_page)
     page = paginator.get_page(request.GET.get("page"))
     states = list(page.object_list)
@@ -2055,7 +2109,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     has_upload_form = kb.category != "business" or not has_feeds or document_feed
     can_submit = tracker.enabled and (can_manage or can_contribute) and has_upload_form
     can_add_sources = can_manage and accepts_items(kb, tracker, has_feeds=has_feeds)
-    layout_fields = (ids, paginator.count, page.number, per_page, fields, tracker.schema_version,
+    layout_fields = (ids, paginator.count, page.number, per_page, fields, sort, descending, tracker.schema_version,
                      tracker.enabled, can_manage, can_contribute, can_add_sources, can_submit, show_analysis, selected, focus_id)
     layout_key = blake2s(repr(layout_fields).encode(), digest_size=12).hexdigest()
     state_key = blake2s(repr(versions).encode(), digest_size=12).hexdigest()
@@ -2083,7 +2137,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     records = (ordered.filter(pk__in=wanted).select_related("document", "item")
                .defer("document__md_content", "document__html_content")
                .prefetch_related(Prefetch("item__documents", queryset=sources)))
-    rows = _tracker_row_data(records, kb, tracker, fields, can_add_sources)
+    rows = _tracker_row_data(records, kb, tracker, fields, can_add_sources, request.user)
     done = scoped_rows.filter(status=TrackerRow.Status.DONE)
     completed = docs.filter(status=Document.Status.COMPLETED)
     done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)).values("id")
@@ -2094,6 +2148,14 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
                "missing_n": missing, "total_rows": paginator.count, "can_submit": can_submit,
                "status_counts": counts, "selected_status": selected, "focus_row": focus_id}
     if layout:
+        from urllib.parse import urlencode
+        base = _qs_without(request, "page", "updates", "cursor", "rows", "sort", "desc")
+        context["sortable_headers"] = [
+            {"label": label, "field": key.startswith("field:"), "css": css,
+             "order": ("descending" if descending else "ascending") if key == sort else "none",
+             "url": "?" + base + urlencode({"sort": key, "desc": int(key == sort and not descending)})}
+            for key, label, css in [("title", "记录", "c-doc"), ("status", "状态", "c-status"),
+                                    *((f"field:{f}", f, "c-field") for f in fields), ("time", "记录时间", "c-time")]]
         context.update(page_obj=page, paginator=paginator, page_numbers=_page_numbers(page),
                        per_page=per_page, per_page_choices=_TRACKER_PER_PAGE_CHOICES,
                        page_query=_qs_without(request, "page", "updates", "cursor", "rows"),
@@ -2176,7 +2238,7 @@ def doc_status_api(request, slug):
     if not kb_access.kb_accessible(request.user, kb):
         raise Http404("知识库不存在")
     feed_owned_child_ids = _feed_owned_child_ids(kb, request.user)
-    docs = _scope_docs(kb, request.user)
+    docs = _scope_docs(kb, request.user, include_disabled=kb_access.can_manage_kb(request.user, kb))
     if request.GET.get("listing") == "1":
         return _document_list_status(request, kb, docs, feed_owned_child_ids)
     docs = docs.defer("html_content")
@@ -2301,6 +2363,11 @@ def document_html(request, doc_id):
         from .ocr_geometry import layout_revision
         layout_version = layout_revision(doc.id, doc.file.path)
         html_body = annotate_document(doc, html_body, layout_version)
+    if doc.file_type == 'pdf' and 'OCR did not finish this page, so its content is missing.' in html_body:
+        html_body = html_body.replace('&gt; \u26a0\ufe0f <strong>本页 OCR 未完成，内容未能识别</strong>（',
+                                      '<strong>本页 OCR 未完成，内容未能识别</strong>（').replace(
+            '。 &gt; OCR did not finish this page, so its content is missing.',
+            '。 OCR did not finish this page, so its content is missing.')
     from .document_outline import document_index, reader_target
     index = document_index(doc) if html_body else {"nodes": [], "units": [], "revision": ""}
     target = reader_target(index, request.GET)
@@ -2637,7 +2704,10 @@ def _route_kb_by_question(message: str, user):
     if not text.strip():
         return None
     scores: list[tuple[int, object]] = []  # (score, kb)
-    for kb in KnowledgeBase.objects.filter(kb_access.kb_q(user)).prefetch_related("documents"):
+    from django.db.models import Prefetch
+    libraries = kb_access.model_source_libraries(KnowledgeBase.objects.filter(kb_access.kb_q(user)))
+    routing_files = Document.objects.filter(status=Document.Status.COMPLETED).only("kb_id", "original_name")
+    for kb in libraries.prefetch_related(Prefetch("documents", queryset=routing_files)):
         # 库名 + 管理员描述 + 文档名：描述常含主题关键词（如「NDT inspection
         # GB standard」）——纯中文库名对英文提问零命中，靠描述才能路由到正确文件夹
         names = [kb.name, kb.description or ""] + [d.original_name for d in kb.documents.all()]
@@ -3322,6 +3392,7 @@ _CONFIG_FIELDS = [
     ("llm_base_url", "llm_base_url", "text", "LLM_BASE_URL"),
     ("llm_api_key", "llm_api_key", "password", "LLM_API_KEY"),
     ("llm_model", "llm_model", "text", "LLM_MODEL"),
+    ("llm_reasoning_effort", "llm_reasoning_effort", "text", "LLM_REASONING_EFFORT"),
     ("llm_temperature", "llm_temperature", "float", "LLM_TEMPERATURE"),
     ("llm_concurrency", "llm_concurrency", "int", "LLM_MAX_CONCURRENT_ANSWERS"),
     ("llm_vision", "llm_vision", "bool", "LLM_VISION"),
@@ -3401,7 +3472,7 @@ def site_settings(request):
     """站点配置页：GET 渲染，POST 保存配置 / 保存为预设 / 加载预设 / 删除预设。"""
     from .config import get_config
     from . import ops_connection
-    from .models import ConfigPreset, PRESET_CATEGORIES
+    from .models import ConfigPreset, PRESET_CATEGORIES, REASONING_EFFORTS
     from django.conf import settings as dj_settings
 
     cfg = get_config()
@@ -3496,7 +3567,13 @@ def site_settings(request):
                 if is_ajax: return _json_response(False, msg)
                 messages.error(request, msg); return redirect("kb:settings")
             fields = PRESET_CATEGORIES[category]
-            _apply_form_to_cfg(cfg, request.POST, category)
+            try:
+                _apply_form_to_cfg(cfg, request.POST, category)
+            except (ValueError, TypeError) as exc:
+                if is_ajax:
+                    return _json_response(False, str(exc))
+                messages.error(request, str(exc))
+                return redirect("kb:settings")
             cfg.save()
             preset, created = ConfigPreset.objects.update_or_create(
                 name=name, category=category,
@@ -3596,6 +3673,8 @@ def site_settings(request):
         # 模板用 |json_script 渲染（XSS 安全，勿改回 |safe + json.dumps）
         "eff_payload": {
             "eff": eff,
+            "reasoning_efforts": REASONING_EFFORTS,
+            "configured_effort": cfg.llm_reasoning_effort,
             "active": {
                 "llm": cfg.active_preset_llm,
                 "embedding": cfg.active_preset_embedding,
@@ -3624,7 +3703,7 @@ def _apply_form_to_cfg(cfg, post, category: str = ""):
     指定 category 时只应用该分类的字段（弹窗按分类提交，未提交的其它分类
     保持原值不被清空）；不指定则应用全部字段（整表提交的旧路径）。
     """
-    from .config import normalize_openai_base_url
+    from .config import normalize_openai_base_url, validate_reasoning_effort
     from .models import PRESET_CATEGORIES
 
     allowed = set(PRESET_CATEGORIES[category]) if category in PRESET_CATEGORIES else None
@@ -3632,8 +3711,8 @@ def _apply_form_to_cfg(cfg, post, category: str = ""):
     for form_name, model_field, ftype, _env in _CONFIG_FIELDS:
         if allowed is not None and model_field not in allowed:
             continue
-        if model_field == "llm_concurrency" and form_name not in post:
-            continue  # Clients predating the concurrency setting.
+        if model_field in ("llm_concurrency", "llm_reasoning_effort") and form_name not in post:
+            continue  # Clients predating the field. An explicit empty value still resets it.
         if ftype == "bool":  # checkbox：勾选=任意真值，未勾选=缺省
             setattr(cfg, model_field, bool((post.get(form_name) or "").strip()))
             continue
@@ -3646,7 +3725,9 @@ def _apply_form_to_cfg(cfg, post, category: str = ""):
         elif ftype == "int":
             setattr(cfg, model_field, int(raw))
         else:
-            if model_field == "llm_base_url":
+            if model_field == "llm_reasoning_effort":
+                raw = validate_reasoning_effort(raw)
+            elif model_field == "llm_base_url":
                 raw = normalize_openai_base_url(raw)
             elif model_field == "embedding_base_url":
                 raw = normalize_openai_base_url(raw, ollama=True)
@@ -3682,12 +3763,13 @@ def settings_test(request):
             payload = {
                 "model": model,
                 "messages": [{"role": "user", "content": "只回复 OK"}],
-                "temperature": 0,
-                "max_tokens": 64,
                 "stream": False,
+                **cfg_mod.answer_extra_body(llm),
+                **cfg_mod.probe_completion_options(llm),
             }
+            if not llm.get("reasoning_effort"):
+                payload["temperature"] = 0
             cfg_mod.validate_answer_endpoint(llm)
-            payload.update(cfg_mod.answer_extra_body(llm))
             r = httpx.post(
                 base_url.rstrip("/") + "/chat/completions",
                 headers=_headers(api_key), json=payload, timeout=60, trust_env=False, follow_redirects=False,

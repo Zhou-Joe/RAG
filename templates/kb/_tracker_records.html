@@ -24,10 +24,7 @@
 <table class="trk-table" aria-label="追踪记录">
   <thead>
     <tr>
-      <th scope="col" class="c-doc">记录</th>
-      <th scope="col" class="c-status">状态</th>
-      {% for label in displayed_fields %}<th scope="col" class="c-field" translate="no">{{ label }}</th>{% endfor %}
-      <th scope="col" class="c-time">记录时间</th>
+      {% for header in sortable_headers %}<th scope="col" class="{{ header.css }}" aria-sort="{{ header.order }}"{% if header.field %} translate="no"{% endif %}><a class="kb-sort-link" href="{{ header.url }}">{{ header.label }}</a></th>{% endfor %}
     {% if can_manage %}<th scope="col" class="c-acts">操作</th>{% endif %}
     </tr>
   </thead>

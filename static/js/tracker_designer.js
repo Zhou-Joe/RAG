@@ -55,7 +55,8 @@
   const fieldOpts = () => [['', t('请选择')], ...names().map(n => [n,n])];
 
   const drawTable = window.TrackerViews.drawTable;
-  const projection = window.TrackerViews.controls(root, () => {page=colPage=1; loadGrid();});
+  let groupedSort='', groupedDesc=false;
+  const projection = window.TrackerViews.controls(root, () => {groupedSort='';page=colPage=1; loadGrid();});
   function drawTabs() {
     const nav = get('tabs'), archive = get('archive-list');
     nav.replaceChildren(); archive.replaceChildren();
@@ -73,7 +74,7 @@
   }
   function selectSheet(sheet, updateUrl=true) {
     clearTimeout(poll); liveVersion++; closeEditor(); msg('error');
-    active=sheet; page=colPage=1;
+    active=sheet; groupedSort='';page=colPage=1;
     view=sheet?.definition.view.kind==='detail'?'detail':'saved';
     if(get('new')) get('new').textContent=t(sheets.length?'新建设计':'设计追踪表');
     if(get('edit')) get('edit').hidden=!sheet;
@@ -120,7 +121,7 @@
     try {
       const params={sheet:active.id,page,column_page:colPage,detail:flat?'1':'0', ...projection.params(),
         q:get('search').value,field:get('filter').value,op:get('op').value,end:get('end').value,
-        sort:get('sort').value,desc:get('desc').checked?'1':'0',
+        sort:get('sort').value,desc:get('desc').checked?'1':'0',header_sort:groupedSort,header_desc:groupedDesc?'1':'0',
         feed:document.getElementById('feedKbFeed')?.value};
       const data=await api('data',params);
       if(id!==liveVersion) return;
@@ -129,7 +130,12 @@
       const filters={feed, q:field?'':q, field, value:field?q:'', match:field?op:'', end:op==='between'?end:'',
         type:op!=='contains' && ['date','number'].includes(type)?type:''};
       document.dispatchEvent(new CustomEvent('tracker:scope', {detail:{kind:'sheet',sheet:active.id,filters}}));
-      const g=data.grid; page=g.page; colPage=g.column_page; drawTable(get('result'),g);
+      const g=data.grid; page=g.page; colPage=g.column_page; drawTable(get('result'),g,{
+        key:flat?JSON.stringify(get('sort').value):groupedSort,desc:flat?get('desc').checked:groupedDesc,
+        select:key=>{if(typeof key==='string'){get('desc').checked=get('sort').value===key?!get('desc').checked:false;get('sort').value=key;}
+          else{const next=JSON.stringify(key);groupedDesc=groupedSort===next?!groupedDesc:false;groupedSort=next;}
+          page=1;loadGrid();}
+      });
       get('page').textContent=g.total+' '+t(flat?'条记录':'个分组')+' · '+page+' / '+g.pages;
       get('prev').disabled=page<=1; get('next').disabled=page>=g.pages;
       get('col-controls').hidden=g.column_pages<=1; get('col-page').textContent=colPage+' / '+g.column_pages;
@@ -298,7 +304,7 @@
   async function perform(action){
     if(get('controls').disabled)return;
     const generation=editorVersion, params=payload();
-    if(params.source==='documents'&&!selected.size&&!(editing&&action==='apply'))throw Error(t('请先选择参考文件。'));
+    if(params.source==='documents'&&!selected.size&&!document.querySelector('[data-tracker-references][data-has-external]')&&!(editing&&action==='apply'))throw Error(t('请先选择参考文件。'));
     if(action==='suggest'){
       params.instruction=get('instruction').value;
       if(draft){const current=readDraft();if(current.name&&current.grain&&current.fields.every(f=>f.label))params.current=current;}
@@ -358,7 +364,7 @@
   bind('file-prev',()=>{filePage--;return files();});bind('file-next',()=>{filePage++;return files();});
   get('file-find').oninput=()=>{clearTimeout(fileTimer);fileTimer=setTimeout(()=>{filePage=1;files();},200);};
   for(const b of root.querySelectorAll('[data-view]')) b.addEventListener('click',()=>{
-    view=b.dataset.view; projection.set(view); page=colPage=1; loadGrid();
+    view=b.dataset.view; groupedSort='';projection.set(view); page=colPage=1; loadGrid();
   });
   for(const [key,step] of [['prev',-1],['next',1]])bind(key,()=>{page+=step;return loadGrid();});
   for(const [key,step] of [['col-prev',-1],['col-next',1]])bind(key,()=>{colPage+=step;return loadGrid();});

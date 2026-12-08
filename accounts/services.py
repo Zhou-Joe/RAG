@@ -37,9 +37,11 @@ def _test(route):
         from kb.personal_embedding import embed
         embed(route, "embed_query", "Connection test")
     elif route.kind == "llm":
+        from kb.config import llm_settings, probe_completion_options
         from kb.personal_chat import request_completion
+        cfg = llm_settings(read_only=True)
         request_completion(route, {"messages": [{"role": "user", "content": "Reply OK."}],
-                                   "max_tokens": 64}, 15)
+                                   **probe_completion_options(cfg)}, 60 if cfg.get("reasoning_effort") else 15)
     else:
         from PIL import Image, ImageDraw
         from kb.ovisocr import MARKDOWN_TASK, OvisBackend, PageError

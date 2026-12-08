@@ -361,9 +361,12 @@ class _FolderSources:
             row_only=Case(When(row_documents_q(), then=True), default=Value(False), output_field=BooleanField())).only(
             "pk", "kb_id", "kb__slug", "kb__parent_id", "original_name", "status", "spreadsheet_revision")
         restricted_sheets = set()
+        suspended_names = {}
         for doc in docs.iterator(chunk_size=500):
             slug, name = doc.kb.slug, doc.original_name
-            if doc.row_only or doc.spreadsheet_revision and doc.status != Document.Status.COMPLETED:
+            if doc.status == Document.Status.DISABLED:
+                suspended_names.setdefault(slug, set()).add(name)
+            if doc.status == Document.Status.DISABLED or doc.row_only or doc.spreadsheet_revision and doc.status != Document.Status.COMPLETED:
                 restricted_sheets.add(slug)
                 continue
             self.ids[slug][name] = str(doc.pk)
@@ -378,7 +381,7 @@ class _FolderSources:
             elif slug in self.published and doc.pk == current and not deleted:
                 self.published[slug][name] = str(doc.pk)
         for slug in restricted_sheets:
-            self.manual[slug] = set(self.allowed_names(slug))
+            self.manual[slug] = set(self.allowed_names(slug)) - suspended_names.get(slug, set())
         self.graphs = set()
         if include_graph:
             self.graphs = set(GraphEntity.objects.filter(kb__slug__in=slugs).order_by()
@@ -446,7 +449,7 @@ def search(kb_slug: str, query: str, k: int | None = None,
         from .models import Document
         from .spreadsheet_rows import row_documents_q
         from django.db.models import Q
-        restricted = row_documents_q() | Q(spreadsheet_revision__gt=0) & ~Q(status=Document.Status.COMPLETED)
+        restricted = Q(status=Document.Status.DISABLED) | row_documents_q() | Q(spreadsheet_revision__gt=0) & ~Q(status=Document.Status.COMPLETED)
         if Document.objects.filter(restricted, kb__slug=kb_slug).exists():
             folder = _FolderSources([kb_slug])
     if folder is None:
@@ -626,6 +629,9 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
     if query_embedding is None:
         return []
     if folder is None:
+        from .models import Document
+        if Document.objects.filter(kb__slug__in=slugs, status=Document.Status.DISABLED).exists():
+            folder = _FolderSources(slugs, include_graph=False)
         slugs = _without_generated_feed_documents(slugs)
     order = {slug: i for i, slug in enumerate(slugs)}
     ranked: list[tuple[float, dict[str, Any]]] = []
@@ -692,7 +698,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
             name_to_id = {} if folder is not None else {
                 (d["kb__slug"], d["original_name"]): str(d["id"])
                 for d in Document.objects.filter(
-                    kb__slug__in=slugs).values("kb__slug", "original_name", "id")
+                    kb__slug__in=slugs).exclude(status=Document.Status.DISABLED).values("kb__slug", "original_name", "id")
             }
             for r in out:
                 r["doc_id"] = (folder.ids[r["kb_slug"]].get(r["source"], "") if folder is not None
@@ -719,7 +725,10 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     before reranking once. Optional image hits bypass the text reranker.
     """
     child_slugs = list(dict.fromkeys(child_slugs))
-    folder = _FolderSources(child_slugs) if len(child_slugs) > 1 or selected_documents else None
+    from .models import Document
+    scoped = (len(child_slugs) > 1 or selected_documents or
+              Document.objects.filter(kb__slug__in=child_slugs, status=Document.Status.DISABLED).exists())
+    folder = _FolderSources(child_slugs) if scoped else None
     child_slugs = ([s for s in child_slugs if folder.searchable(s)] if folder is not None
                    else _without_generated_feed_documents(child_slugs))
     k = k or retrieval_settings()["top_k"]
@@ -840,6 +849,12 @@ def fetch_doc(
     返回: [{"text","source","section"}, ...]，按入库顺序。
     """
     from .models import Document, FeedRecord
+    # Canonical chunks in older collections are identified by file name. In
+    # case two revisions share a name, never attribute disabled chunks to a live file.
+    suspended = set(Document.objects.filter(kb__slug=kb_slug, status=Document.Status.DISABLED)
+                    .values_list("original_name", flat=True))
+    if source in suspended:
+        return []
     generated = (FeedRecord.objects.select_related('document')
                  .filter(kb__slug=kb_slug,
                          feed__adapter_spec__ingest_mode='documents').first())
@@ -852,7 +867,8 @@ def fetch_doc(
         # Read the current saved Markdown directly for an explicit document
         # request, using bounded in-memory chunks for normal evidence selection.
         doc = generated.document
-        if not generated.deleted and doc is not None and doc.status == Document.Status.COMPLETED:
+        if (not generated.deleted and doc is not None and doc.status == Document.Status.COMPLETED
+                and doc.original_name not in suspended):
             markdown = doc.md_content or ''
             headings = list(re.finditer(r'(?m)^#{1,6}\s+(.+?)\s*$', markdown))
             sections = ([('', markdown[:headings[0].start()])] if headings and headings[0].start() else [])
@@ -904,7 +920,7 @@ def fetch_doc(
         if contains and contains not in text:
             continue
         m = meta or {}
-        if manual_sources is not None and m.get('source') not in manual_sources:
+        if m.get("source") in suspended or manual_sources is not None and m.get('source') not in manual_sources:
             continue
         out.append({
             "text": text,

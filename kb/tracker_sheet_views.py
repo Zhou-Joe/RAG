@@ -124,7 +124,7 @@ def apply_sheet(tracker, existing, data, spec, selected, docs):
         sheet = TrackerSheet.objects.create(tracker=tracker, definition=spec, auto_include=auto)
     if spec["source"] == "documents":
         current = docs if data.get("all_files") else docs.filter(pk__in=[d.pk for d in selected])
-        if not existing and not current.exists():
+        if not existing and not current.exists() and not (auto and any(tracker.reference_config.get(k) for k in ("documents","trackers"))):
             raise ValueError("请至少选择一份已完成入库的参考文件。")
         if changed:
             sheet.sources.update(status="pending", error="", updated_at=timezone.now())
@@ -210,25 +210,66 @@ def sheets(request, slug):
                 spec = definition(data.get("definition"), fields)
                 return apply_sheet(tracker, sheet, data, spec, selected, docs)
             source = data.get("source")
+            from .tracker_reference_tools import ReferenceSession, public_results
+            session = ReferenceSession(tracker) if tracker.reference_config else None
+            empty_design = bool(session and source == "documents" and not selected and
+                                (session.docs or session.tables))
+            def samples(split):
+                return ([],[]) if empty_design else sample_data(source,selected,tracker,user,fields,split)
+            def preview_with_references(spec, refs, rows, examples=None):
+                preview = sample_response(spec,refs,rows,examples)
+                if session and source == "documents":
+                    from .tracker_sheet_ingestion import enrich_entry
+                    local = {str(d.pk):d for d in selected}
+                    saved, sections = [], {}
+                    for row in preview["examples"]:
+                        doc = local[row["document"]]
+                        if (session.config["pdf_images"] and doc.file_type == "pdf"
+                                and (doc.split_pdf_reports or spec.get("split_pdf_reports"))):
+                            from .pdf_reports import report_sections
+                            if doc.pk not in sections:
+                                lines, bounds = report_sections(doc)
+                                sections[doc.pk] = [(b, " ".join(" ".join(line.text for line in
+                                    lines[b["start"]:b["stop"]]).split())) for b in bounds]
+                            needle = " ".join(row["quote"].split())
+                            matches = [b for b, body in sections[doc.pk] if needle and needle in body]
+                            if len(matches) != 1:
+                                # Repeated headings cannot identify which report an image belongs to.
+                                continue
+                            row = {**row, "report_source":matches[0]}
+                        saved.append(enrich_entry(session,doc,spec,row))
+                    preview.update(examples=saved, grid=preview_grid(spec,saved))
+                if session:
+                    session.check()
+                return preview
             if action == "preview":
                 spec = definition(data.get("definition"), fields)
                 if spec["source"] != source:
                     raise ValueError("参考来源与表格不一致。")
-                refs, rows = sample_data(source, selected, tracker, user, fields, spec.get("split_pdf_reports", False))
-                return JsonResponse(sample_response(spec, refs, rows))
+                refs, rows = samples(spec.get("split_pdf_reports", False))
+                return JsonResponse(preview_with_references(spec, refs, rows))
             split_reports = data.get("split_pdf_reports", False)
             if type(split_reports) is not bool or (split_reports and source != "documents"):
                 raise ValueError("按报告分别登记仅适用于来源文件。")
-            refs, rows = sample_data(source, selected, tracker, user, fields, split_reports)
+            refs, rows = samples(split_reports)
             instruction = text(data.get("instruction",""), 1500, required=False)
             current = definition(data["current"], fields) if data.get("current") else None
+            evidence = {}
+            if session:
+                evidence = {"reference_evidence":public_results(session.collect(
+                    {"task":"design a tracker","request":instruction,"local_examples":[
+                        {"name":r["name"],"text":r["text"][:650]} for r in refs]}, selected))}
+            from contextlib import nullcontext
+            from .personal_services import use_routes
+            def design(hint):
+                with (use_routes(session.routes) if session else nullcontext()):
+                    return suggest(source,refs,fields,hint,current,split_pdf_reports=split_reports,**evidence)
             try:
-                spec, samples = suggest(source, refs, fields, instruction, current, split_pdf_reports=split_reports)
-                return JsonResponse(sample_response(spec, refs, rows, samples))
+                spec, examples = design(instruction)
             except ValueError as exc:
-                correction = instruction + "\n请修正上次输出的格式或引文错误：" + str(exc)[:240]
-                spec, samples = suggest(source, refs, fields, correction, current, split_pdf_reports=split_reports)
-                return JsonResponse(sample_response(spec, refs, rows, samples))
+                correction = instruction + "\n请修正上次输出的格式错误：" + str(exc)[:240]
+                spec, examples = design(correction)
+            return JsonResponse(preview_with_references(spec, refs, rows, examples))
         raise ValueError("未知操作。")
     except (ValueError, TypeError, OverflowError) as exc:
         return JsonResponse({"error":str(exc)[:300]}, status=400)

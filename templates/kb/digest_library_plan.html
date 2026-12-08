@@ -8,7 +8,7 @@
     <h1 translate="no">{{ plan.tracker.kb.name }}</h1>
     <p class="page-desc">{% if plan.enabled %}<span>下次运行</span> <time>{{ plan.next_run_at|date:"Y-m-d H:i T" }}</time>{% else %}已暂停{% endif %}</p>
   </div><div class="page-actions"><a class="btn primary" href="{% url 'kb:tracker' plan.tracker.kb.slug %}">打开结果追踪表</a>
-    <a class="btn outline" href="{% url 'kb:graph' %}?focus={{ plan.tracker.kb.slug|urlencode }}">查看库间关联</a>
+    {% if can_manage_kb %}{% include "kb/_manage_digest_link.html" with kb=plan.tracker.kb %}{% endif %}
     <a class="btn outline" href="{% url 'kb:digest_design_edit' plan.pk %}">与 EnGenie 调整方案</a>
     <a class="btn outline" href="{% url 'kb:graph' %}?focus={{ plan.tracker.kb.slug|urlencode }}">查看来源关系</a></div></header>
   <section class="dg-panel">

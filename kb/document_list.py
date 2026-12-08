@@ -33,6 +33,10 @@ class DocumentEntry:
         return sum(doc.status == Document.Status.COMPLETED for doc in self.sources)
 
     @property
+    def disabled(self):
+        return sum(doc.status == Document.Status.DISABLED for doc in self.sources)
+
+    @property
     def failed(self):
         return sum(doc.status == Document.Status.FAILED for doc in self.sources)
 
@@ -69,6 +73,8 @@ def _add_tracker_descriptions(kb, scope, entries):
     # An item summary can describe every attachment. Use it only when all members are visible.
     rows = tracker.rows.filter(Q(document__in=scope, document__tracker_item__isnull=True) | visible_items(scope),
                                source_row__isnull=True, feed__isnull=True, report_number=0)
+    from .tracker_items import active_record_rows
+    rows = active_record_rows(rows)
     by_item = {entry.sources[0].tracker_item_id: entry for entry in entries.values()}
     for doc_id, item_id, state, *values in rows.order_by().values_list(
             "document_id", "item_id", "status", *(KeyTransform(label, "values") for label in labels)):

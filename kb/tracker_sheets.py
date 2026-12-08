@@ -169,12 +169,20 @@ def temporal_value(value, kind):
         return None
 
 
-def invoke(system, data, *, timeout=120, max_tokens=4096):
+def invoke(system, data, *, timeout=120, max_tokens=4096, images=()):
     from .agent import _get_llm
     from .config import llm_settings
-    model = _get_llm({**llm_settings(), "temperature": 0, "single_request_connections": True})
-    reply = model.bind(max_tokens=max_tokens, timeout=timeout).invoke(
-        [("system", system), ("user", json.dumps(data, ensure_ascii=False, allow_nan=False))])
+    cfg = llm_settings()
+    content = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    if images:
+        if not cfg["vision"]:
+            raise ValueError("回答模型未启用图片输入。")
+        content = [{"type":"text","text":content}]
+        for page, encoded in images:
+            content.extend([{"type":"text","text":f"PDF · {page}"},
+                            {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+encoded}}])
+    model = _get_llm({**cfg, "temperature": 0, "single_request_connections": True})
+    reply = model.bind(max_tokens=max_tokens, timeout=timeout).invoke([("system",system),("user",content)])
     content = reply.content
     if isinstance(content, list):
         content = " ".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
@@ -258,7 +266,7 @@ Provide a few REAL examples, covering selected references where possible. Do not
 Dates ISO YYYY-MM-DD, times HH:MM, numbers as numbers. Examples are a preview, not the final data."""
 
 
-def suggest(source, references, fields, instruction, current, *, split_pdf_reports=False):
+def suggest(source, references, fields, instruction, current, *, split_pdf_reports=False, reference_evidence=None):
     context = [{k:r[k] for k in ("id","name","text")} for r in references]
     report_files = [r["id"] for r in references if r.get("report_pdf")]
     prompt = DESIGN_PROMPT
@@ -267,7 +275,12 @@ def suggest(source, references, fields, instruction, current, *, split_pdf_repor
                    "Infer its repeated form from the OCR pages. One row is one complete report, including its "
                    "continuation pages. Choose report-level identifiers and fields. Examples must each refer "
                    "to one identifiable report. Skip cover pages, contents and repeated headers.")
+    if reference_evidence:
+        prompt += ("\nUse registration_references as read-only context for useful fields, matching identifiers and "
+                   "visual features. Examples and row identity belong only to local references. If they are empty "
+                   "return a proposed definition with examples: []. Never turn external evidence into a local row.")
     result = invoke(prompt, {"source": source, "references": context, "report_pdfs": report_files,
+                    **({"registration_references":reference_evidence} if reference_evidence else {}),
                     "visible_fields": fields if source == "records" else [], "request": instruction, "current": current})
     raw = result.get("definition")
     if not isinstance(raw, dict):

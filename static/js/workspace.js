@@ -63,7 +63,7 @@
       matches += count;
       const countBadge = section.querySelector('[data-match-count]');
       if (countBadge) countBadge.textContent = String(count);
-      section.hidden = !count && (active || section.id !== 'kbManualSection' || !!document.querySelector('#kbReadSection [data-permission]'));
+      section.hidden = !count && (active || (section.id !== 'kbGroupSection' && (section.id !== 'kbManualSection' || !!document.querySelector('#kbReadSection [data-permission]'))));
       const panel=section.querySelector('.kb-library-panel');
       if (panel && active && count) {
         if (!panel.hasAttribute('data-before-filter')) panel.dataset.beforeFilter=String(panel.open);

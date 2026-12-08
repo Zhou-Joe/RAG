@@ -89,6 +89,7 @@
       field: $('feedKbFilterField').value, value: $('feedKbFilterValue').value.trim(),
       from: $('feedKbFrom').value, to: $('feedKbTo').value,
     });
+    if (kind === 'rows' && state.sort) {q.set('sort',state.sort);q.set('desc',state.desc?'1':'0');}
     if (kind === 'rows' && statusNav) q.set('status', selectedStatus);
     return q;
   }
@@ -215,7 +216,13 @@
 
   function renderRowHead(columns) {
     const line = element('tr');
-    [trackerMode ? '文档' : '采集对象', ...columns, '记录时间'].forEach((label, index) => line.append(element('th', index > 0 && index <= columns.length ? 'notranslate' : '', label)));
+    [trackerMode ? '文档' : '采集对象', ...columns, '记录时间'].forEach((label, index) => {
+      const field = index > 0 && index <= columns.length, key = field ? 'field:'+label : index === 0 ? 'title' : 'time';
+      const th=element('th',field?'notranslate':'',label); th.scope='col'; line.append(th);
+      window.KBTableSort(th,field?label:(window.FOSI18n?.t(label)||label),state.sort===key,!!state.desc,()=>{
+        state.desc=state.sort===key?!state.desc:false;state.sort=key;loadRows();
+      });
+    });
     $('feedKbRowsHead').replaceChildren(line);
   }
 

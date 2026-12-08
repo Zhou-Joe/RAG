@@ -28,6 +28,10 @@ class TrackerUpdatesTests(TestCase):
         stable = TrackerRow.objects.create(tracker=self.tracker, document=self.doc("stable.txt"), status="done",
                                            values={"Reading": "Original value"})
         target = TrackerRow.objects.create(tracker=self.tracker, document=self.doc("running.txt"), status="pending")
+        page = self.client.get(self.url)
+        self.assertContains(page, '>待抽取</span>')
+        self.assertContains(page, '>已完成</span>')
+        self.assertNotContains(page, '⏳')
         params = self.snapshot()
         with patch("kb.views._tracker_row_data", side_effect=AssertionError("unchanged rows should not render")):
             first = self.client.get(self.url, params)
@@ -47,6 +51,7 @@ class TrackerUpdatesTests(TestCase):
             self.assertNotIn("records_html", same)
             self.assertIn('data-status="'+status+'"', same["rows_html"])
             self.assertNotIn("stable.txt", same["rows_html"])
+            self.assertNotRegex(same["rows_html"], "[✓✗◆⏳]")
             self.assertEqual(same["processing"], status == "running")
             if status == "proposed":
                 self.assertIn('trk-confirm', same["rows_html"])

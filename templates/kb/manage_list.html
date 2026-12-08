@@ -2,7 +2,7 @@
 {% block title %}知识库中心 · EnGenie{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=3">
-<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=20261207-2">
+<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=groups1">
 {% endblock %}
 {% block content %}
 <header class="page-head">
@@ -40,6 +40,7 @@
   </label>
 </div>
 </div>
+{% include "kb/_catalog_groups.html" %}
 <div class="empty" id="catalogNoMatch" role="status" hidden>没有匹配的知识库。</div>
 <script>
 (() => {
@@ -54,6 +55,12 @@
 })();
 </script>
 
+{% if active_group %}
+<section id="kbGroupSection" data-kb-category>
+  <div class="section-bar"><h2 translate="no">{{ active_group.name }}</h2><span class="count-chip" data-match-count>{{ group_libraries|length }}</span></div>
+  <div class="kb-list-grid">{% for kb in group_libraries %}{% include "kb/_manage_library_card.html" %}{% empty %}<p class="empty">这个分组里还没有可见的知识库。</p>{% endfor %}</div>
+</section>
+{% else %}
 <section id="kbFavoriteSection" data-kb-category {% if not pinned_kbs %}data-kb-empty="true" hidden{% endif %}>
   <div class="section-bar kb-favorite-bar">
     <div><h2>已置顶</h2><p>你置顶的知识库集中在这里，方便快速打开。</p></div>
@@ -64,10 +71,11 @@
   </div>
 </section>
 
+{% endif %}
 <dialog id="kbCreateDialog" class="fos-dialog kb-create" aria-labelledby="kbCreateTitle">
   <form id="kbCreateForm" method="post">
     {% csrf_token %}
-    <input type="hidden" name="action" value="create_kb">
+    <input type="hidden" name="action" value="create_kb">{% if active_group %}<input type="hidden" name="catalog_group" value="{{ active_group.pk }}">{% endif %}
     <h2 id="kbCreateTitle">新建知识库</h2>
     <fieldset id="kbPurposeStep">
       <legend>你要管理什么资料？</legend>
@@ -96,6 +104,7 @@
       <fieldset data-purposes="records" class="field">
         <label for="kbRecordFields">已有登记字段（可选）</label>
         <textarea id="kbRecordFields" name="record_fields" rows="2" aria-describedby="kbFieldHelp"></textarea>
+        {% include "kb/_tracker_references.html" with creating=True %}
         <small id="kbFieldHelp">可以先留空。上传材料后，在追踪表选择「设计追踪表」，让 EnGenie 参考原文件建表。</small>
       </fieldset>
       <div class="field"><label for="kbCreateDesc">描述（可选）</label>
@@ -114,6 +123,7 @@
   </form>
 </dialog>
 
+{% if not active_group %}
 <section id="kbManualSection" data-kb-category>
   <div class="section-bar">
     <div><h2>可管理与贡献的知识库</h2></div>
@@ -174,9 +184,10 @@
     {% endfor %}
   </ul>
 </section>
+{% endif %}
 {% endblock %}
 
-{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
+{% block scripts %}<script src="{% static 'js/kb_groups.js' %}" defer></script><script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
 <style>
 .kb-create{min-width:0;width:min(590px,94vw);max-height:90dvh;overflow:auto}
 .kb-create h2{font:600 23px/1.25 var(--fd);margin:24px 0 18px;color:var(--text)}
@@ -209,7 +220,8 @@ async function refreshLibrarySections(){
   const response = await fetch(location.href, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
   if (!response.ok) throw new Error('刷新知识库列表失败');
   const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-  for (const id of ['kbFavoriteSection', 'kbManualSection', 'kbBusinessSection', 'kbReadSection']) {
+  const ids = document.getElementById('kbGroupSection') ? ['kbGroupSection'] : ['kbFavoriteSection', 'kbManualSection', 'kbBusinessSection', 'kbReadSection'];
+  for (const id of ids) {
     const current = document.getElementById(id);
     const fresh = doc.getElementById(id);
     if (!current || !fresh) throw new Error('知识库列表不完整，请刷新页面');
@@ -217,6 +229,10 @@ async function refreshLibrarySections(){
     current.replaceWith(fresh);
     window.FOSI18n?.render(fresh);
   }
+  const picker=document.querySelector('.kb-group-choices'), choices=doc.querySelector('.kb-group-choices');
+  if(picker && choices) picker.replaceChildren(...choices.childNodes);
+  const revision=doc.querySelector('#kbGroupDialog [name=revision]')?.value;
+  if(revision)document.querySelectorAll('#kbGroupDialog [name=revision]').forEach(input=>{input.value=revision;});
   document.dispatchEvent(new CustomEvent('kb-libraries-changed'));
 }
 let kbPinPending = false;

@@ -1,0 +1,24 @@
+<nav class="kb-groups" aria-label="我的分组">
+  <span class="kb-groups-label">我的分组</span>
+  <a class="kb-group-tab" href="{% url 'kb:manage_list' %}"{% if not active_group %} aria-current="page"{% endif %}>全部</a>
+  {% for group in library_groups %}<a class="kb-group-tab" href="?group={{ group.pk }}"{% if active_group.pk == group.pk %} aria-current="page"{% endif %} translate="no">{{ group.name }}</a>{% endfor %}
+  <button type="button" class="btn sm ghost" data-group-open="new" aria-haspopup="dialog">新建分组</button>
+  {% if active_group %}<button type="button" class="btn sm outline" data-group-open="edit" aria-haspopup="dialog">编辑分组</button>{% endif %}
+</nav>
+<dialog id="kbGroupDialog" class="fos-dialog kb-group-dialog" aria-labelledby="kbGroupHeading">
+  <form method="post" action="{% url 'kb:group_create' %}" data-new="{% url 'kb:group_create' %}"{% if active_group %} data-edit="{% url 'kb:group_edit' active_group.pk %}" data-name="{{ active_group.name }}"{% endif %}>
+    {% csrf_token %}<input type="hidden" name="revision" value="{{ active_group.revision }}">
+    <h2 id="kbGroupHeading">我的分组</h2>
+    <div class="field"><label for="groupName">分组名称</label><input id="groupName" name="name" required maxlength="80"></div>
+    <div class="field"><label for="groupFind">选择知识库</label><input type="search" id="groupFind" placeholder="搜索知识库"></div>
+    <div class="kb-group-choices">{% for item in group_choices %}
+      <label><input type="checkbox" name="libraries" value="{{ item.pk }}"{% if item.pk in group_members %} data-member{% endif %}><span translate="no">{{ item.name }}</span></label>
+    {% endfor %}</div>
+    <p class="dialog-hint">分组仅自己可见，不改变知识库的访问权限。</p>
+    <div class="dialog-actions"><button type="button" class="btn sm danger" data-delete-group hidden>删除分组</button>
+      <button type="button" class="btn outline" data-close-group>取消</button><button class="btn primary" type="submit">保存</button></div>
+  </form>
+  {% if active_group %}<form data-group-delete-form method="post" action="{% url 'kb:group_edit' active_group.pk %}"
+      data-confirm="确定删除这个分组？其中的知识库会保留。" hidden>{% csrf_token %}
+    <input type="hidden" name="revision" value="{{ active_group.revision }}"><input type="hidden" name="action" value="delete"></form>{% endif %}
+</dialog>

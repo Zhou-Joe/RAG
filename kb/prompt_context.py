@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 
-from django.db.models import Case, Prefetch, QuerySet, Value, When, prefetch_related_objects
+from django.db.models import Case, Exists, OuterRef, Prefetch, Q, QuerySet, Value, When, prefetch_related_objects
 from django.db.models.functions import Greatest, Length, Lower, StrIndex
 
-from .models import Document
+from .models import DescriptionState, Document
 from .personal_memory import catalog_revisions, recall
 
 
@@ -40,7 +40,7 @@ def chat_instructions(scope=None, *, enhanced=False) -> str:
 选库时从账号目录取 kb_slug。仅在需要新资料时检索。同一文件夹内指定多份文件可合用父库和 document_ids；目录不完整时可请用户指明来源。
 文档问答用 kb_search 找候选，指定章节或完整表格可用 kb_fetch_doc 定位。kb_read_chunks 读取所需片段，回答前用 kb_select_evidence 一次选定各库实际采用的已读编号，补读后重选。预览和图注只供定位。按真实来源标注已有页码、表行；多个原版分别取证。找图优先 kb_image_search，描述视觉细节须确实收到图像本体。
 知识图谱表示知识库之间的关联。首次读到原文或查到追踪表记录会固定本会话的起点；kb_relationships 按起点方向显示一跳直接关联，可按需分页。可用类型、方向和备注说明哪些库相关、选择下一个库。连线本身不能证明业务事实；跨库结论要核对两边的原文或记录，共用标识还需核对字段和值。仍可独立查询范围内的其他库。
-记录、筛选或统计优先查目录的 current_sheet，tracker_lookup 默认使用当前设计表；字段未知才用 tracker_preview。按用户指定的对象、业务日期和范围过滤，在数据库用 metrics、group_by 聚合全量匹配记录。保留全历史请求；设计表的日期以 date_field 为准，区分业务时间与更新时间。样例、截断、分页或 all_files_ready=false 时说明实际覆盖范围。
+优先用 current_sheet 或 tracker_headers 的可见表头理解已提炼的信息，表头本身不是记录值。查询用 tracker_lookup，字段未列全时按 next_field_offset 用 tracker_preview 续查。按用户指定的对象、业务日期和范围过滤，在数据库用 metrics、group_by 聚合全量匹配记录。保留全历史请求；设计表的日期以 date_field 为准，区分业务时间与更新时间。样例、截断、分页或 all_files_ready=false 时说明实际覆盖范围。
 精确单值用卡片。台账可指定 card_field 或从结果用 tracker_show_value 选字段和行；原文数值选定后用 kb_show_value。简单查询的卡片和真实引用就是完整回答，正文只给该卡片的 [N]。比较、趋势和导出用 tracker_analyze，其他结构化视图用 tracker_visualize。尊重纯文字或只列表格的要求。导出只给工具返回的真实链接；已核对的 Markdown 表格可用 request_verified_export 生成 CSV。"""
     if not enhanced:
         prompt += ("\n结构化工具无法完成的自由分析才用 write_analysis，将有依据的数据作为字面量。"
@@ -74,7 +74,8 @@ def memory_prompt(notes: list[dict], complete: bool, total: int, previous_ids=()
             + MEMORY_START + _json({"complete": complete, "total": total, "memories": rows}) + MEMORY_END)
 
 
-def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question: str = "", *, row_scopes=()) -> str:
+def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question: str = "", *, row_scopes=(),
+                     selected_slug="", headers=None) -> str:
     """只接收已经按权限和本轮来源范围过滤的库；不读取正文或台账记录。"""
     from .descriptions import short_sentence
 
@@ -89,7 +90,17 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
             Case(When(slug_pos__gt=0, then=Length("slug")), default=0),
         )
         order.insert(0, match_length.desc())
+    if selected_slug:
+        libraries = libraries.alias(selected_priority=Case(When(slug=selected_slug, then=0), default=1))
+        order.insert(0, "selected_priority")
     batch = list(libraries.select_related("parent").order_by(*order)[:CATALOG_LIMIT])
+    # Older generated KB descriptions do not record which documents they used.
+    # Do not supply a potentially stale automatic summary after a source is disabled.
+    generated = [kb.pk for kb in batch if kb.description and kb.description_state == DescriptionState.DONE]
+    disabled = Document.objects.filter(status=Document.Status.DISABLED).filter(
+        Q(kb_id=OuterRef("pk")) | Q(kb__parent_id=OuterRef("pk")))
+    stale_descriptions = set(libraries.filter(pk__in=generated).filter(Exists(disabled))
+                             .values_list("pk", flat=True)) if generated else set()
     parent_ids = {kb.parent_id for kb in batch if kb.parent_id}
     allowed_parents = set(libraries.filter(pk__in=parent_ids).values_list("pk", flat=True))
     from .models import TrackerSheet
@@ -113,7 +124,18 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
                 row["current_sheet"]["date_field"] = date_field
             if not structured:
                 row["query_mode"] = "mixed"
-        if library.description and not structured:
+        if headers is not None and library.slug == selected_slug:
+            schema = headers.for_prompt(library)
+            if schema:
+                tables = schema["tables"]
+                if (len(tables) == 1 and tables[0]["source"] == "current_sheet"
+                        and tables[0]["kb_slug"] == library.slug):
+                    row["current_sheet"] = {k:v for k,v in tables[0].items() if k not in ("source","kb_slug")}
+                else:
+                    row["tracker_headers"] = schema
+                if not structured:
+                    row["query_mode"] = "mixed"
+        if library.description and not structured and library.pk not in stale_descriptions:
             row["description"] = short_sentence(library.description)[:180]
         size = len(_json(row)) + bool(rows)
         if used + size > CATALOG_CHARS:
@@ -125,12 +147,14 @@ def knowledge_prompt(libraries: QuerySet, structured_target: Callable, question:
 
     # Keep navigation available for every listed library before spending spare budget on its schema.
     for row in rows:
-        if "current_sheet" in row:
+        if "current_sheet" in row and "fields" not in row["current_sheet"]:
             definition = designed[row["kb_slug"]]
             fields = {field["label"]: field.get("type", "text") for field in definition["fields"]}
             extra = len(_json(fields)) + len(',"fields":')
             if used + extra <= CATALOG_CHARS:
                 row["current_sheet"]["fields"] = fields
+                if headers is not None:
+                    headers.seen.add(row["kb_slug"])
                 used += extra
     from .spreadsheet_rows import row_documents_q
     prefetch_related_objects([kb for kb, _ in document_libraries], Prefetch(
