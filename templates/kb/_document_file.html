@@ -16,7 +16,7 @@
       {% elif doc.status == 'failed' %}
         <span class="doc-badge badge-failed"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-x"></use></svg>失败</span> {{ doc.error_msg|truncatechars:80 }}
       {% elif doc.status == 'pending' %}
-        <span class="doc-badge badge-pending"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-clock"></use></svg>排队中</span>
+        <span class="doc-badge badge-pending"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-clock"></use></svg>排队中</span>{% if doc.waiting_reason %} <span translate="no">{{ doc.waiting_reason|truncatechars:110 }}</span>{% endif %}
       {% else %}
         <span class="spinner"></span> {{ doc.stage_detail|default:doc.get_status_display }}
       {% endif %}

@@ -1,7 +1,7 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}知识库中心 · EnGenie{% endblock %}
 {% block extra_head %}
-<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=2">
+<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=3">
 <link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=20261207-2">
 {% endblock %}
 {% block content %}
@@ -252,6 +252,6 @@ document.addEventListener('click', async (event) => {
   }
 });
 </script>
-<script defer src="{% static 'js/sharepoint.js' %}?v=20261206"></script>
+<script defer src="{% static 'js/sharepoint.js' %}?v=20261207"></script>
 <script src="{% static 'js/kb_create.js' %}?v=20261207-digest"></script>
 {% endblock %}

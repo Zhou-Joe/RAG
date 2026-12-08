@@ -12,6 +12,13 @@ class ServiceError extends Error {
 
 const {serverAddress} = require('./companion-core.js');
 
+// A distribution build can carry the team's site address so a new colleague starts at the sign-in page.
+// Anything unreadable or unusable leaves the address empty and the Settings form takes over.
+async function bundledServer(file) {
+  try { return serverAddress(JSON.parse(await fs.readFile(file,'utf8')).base); }
+  catch { return ''; }
+}
+
 function decode(status, body) {
   let data;
   try { data = JSON.parse(body); } catch {}
@@ -137,4 +144,4 @@ class Server {
     return result;
   }
 }
-module.exports = {Server, ServiceError, serverAddress, verifySource};
+module.exports = {Server, ServiceError, serverAddress, bundledServer, verifySource};

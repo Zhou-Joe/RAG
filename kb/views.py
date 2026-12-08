@@ -45,12 +45,241 @@ def _log_render_failure(what: str, exc: BaseException, **where) -> None:
                    type(exc).__name__, " ".join(str(exc).split()), exc_info=True)
 
 
+def _vector_counts(slug: str) -> dict:
+    """一个库（文件夹库连同各子库）在 Chroma 里各类向量各有多少条。只读。
+
+    直接只读打开各库自己的 sqlite 取向量 id（ingest- 文本块、img- 图片块、page- 整页块），不建
+    Chroma 客户端：上百个子库逐个开关客户端，会把检索正在用的那一套关掉。
+    """
+    import contextlib
+    import sqlite3
+    import time
+    from django.db.models import Count, Sum
+    from .models import ChunkProvenance
+
+    library = KnowledgeBase.objects.filter(slug=slug[:200]).first()
+    if library is None:
+        return {"ok": False, "error": "没有该知识库"}
+    libraries = [library] if not library.is_folder else list(
+        KnowledgeBase.objects.filter(parent=library, is_folder=False).order_by("slug"))
+    indexed = Document.objects.filter(kb__in=libraries, status=Document.Status.COMPLETED)
+    counts = {"text": 0, "image": 0, "page": 0}
+    figure_vectors: dict[str, int] = {}          # 文档 id → 这个文档有几条图片向量
+    started, without_store, unreadable = time.perf_counter(), 0, 0
+    for kb in libraries:
+        path = Path(settings.CHROMA_ROOT) / kb.slug / "chroma.sqlite3"
+        if not path.is_file():
+            without_store += 1
+            continue
+        try:
+            with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database:
+                ids = [str(row[0]) for row in database.execute("SELECT embedding_id FROM embeddings")]
+        except sqlite3.Error:
+            unreadable += 1
+            continue
+        image = sum(item.startswith("img-") for item in ids)
+        page = sum(item.startswith("page-") for item in ids)
+        counts["image"] += image
+        counts["page"] += page
+        counts["text"] += len(ids) - image - page
+        for item in ids:
+            if item.startswith("img-"):
+                owner = item[4:].rsplit("-", 1)[0]
+                figure_vectors[owner] = figure_vectors.get(owner, 0) + 1
+    # 识别时找到的每张插图在溯源表里有一行，嵌没嵌成都记；对照有向量的张数，少的就是嵌入失败被跳过的。
+    figures = {str(row["document"]): row["figures"] for row in ChunkProvenance.objects.filter(
+        chunk_id__startswith="img-", document__kb__in=libraries).values("document").annotate(figures=Count("pk"))}
+    behind = [key for key in figures if figures[key] > figure_vectors.get(key, 0)]
+    names = {str(key): document.original_name
+             for key, document in Document.objects.filter(pk__in=behind).in_bulk().items()}
+    return {"ok": True, "kb": library.slug, "libraries": len(libraries), "without_store": without_store,
+            "unreadable": unreadable, "documents": indexed.count(),
+            "recorded_chunks": indexed.aggregate(total=Sum("chunk_count"))["total"] or 0,
+            **counts, "total": sum(counts.values()), "figures": sum(figures.values()),
+            "short_of_vectors": [{"name": names[key], "figures": figures[key], "vectors": figure_vectors.get(key, 0)}
+                                 for key in behind if key in names][:8],
+            "ms": int((time.perf_counter() - started) * 1000)}
+
+
+_FIGURE_REF = re.compile(r"images/[0-9a-f]{32}(?:[0-9a-f]{32})?\.(?:jpg|jpeg|png|webp)", re.IGNORECASE)
+_LAYOUT_TYPES = {"equation", "header", "footer", "page_number"}
+
+
+def _pdf_facts(doc, figures: int, files: int, route: str, shape, unfinished: int, length: int) -> dict:
+    """一份文档的识别结果，加上它的 PDF 自己带不带位图、有没有文字层。"""
+    import contextlib
+
+    row = {"name": doc.original_name[:70], "type": doc.file_type, "status": doc.status,
+           "at": doc.created_at.date().isoformat(), "md_chars": length, "text_figures": figures,
+           "image_files": files, "route": route, "unfinished": unfinished,
+           "blocks": ", ".join(f"{kind} {number}" for kind, number in shape.most_common())}
+    if doc.file_type == "pdf" and doc.file:
+        from .pdf_pages import PdfPages
+
+        try:
+            with contextlib.closing(PdfPages(doc.file.path)) as pdf:
+                pages = min(len(pdf), 300)
+                row.update(pdf_pages=len(pdf), pages_with_bitmaps=sum(pdf.page_has_images(n) for n in range(pages)),
+                           text_layer_chars=sum(len(pdf.page_text(n)) for n in range(pages)))
+        except Exception as exc:
+            row["pdf_error"] = type(exc).__name__
+    return row
+
+
+def _ocr_documents(needle: str, sample) -> dict:
+    """哪些库的文档识别出了多少插图、当初走的是哪条识别路线。只读。
+
+    路线从版面条目的形状判断：版面任务会给页码、页眉页脚、公式这类条目；Markdown 任务只有文字、
+    表格，以及模型自己写了裁剪框的插图——模型没写的插图不会进 OCR 文本。
+    """
+    from collections import Counter
+    from . import provenance
+
+    needle = needle.strip()[:80]
+    if not needle:
+        return {"ok": False, "error": "请给出知识库的 slug 或名称里的词"}
+    try:
+        sample = max(0, min(20, int(sample)))
+    except (TypeError, ValueError):
+        sample = 5
+    found = list(KnowledgeBase.objects.filter(slug=needle)[:1])
+    if not found:
+        found = list(KnowledgeBase.objects.filter(Q(name__icontains=needle) | Q(slug__icontains=needle))
+                     .order_by("name")[:12])
+    identifiers = {library.pk for library in found}
+    pictures = Path(settings.DATA_DIR) / "doc_images"
+    libraries = []
+    for library in [item for item in found if item.parent_id not in identifiers][:8]:
+        inside = Q(kb=library) | Q(kb__parent=library)
+        totals, kinds, routes, statuses, types, shown = Counter(), Counter(), Counter(), Counter(), Counter(), []
+        documents = (Document.objects.filter(inside).order_by("created_at")[:600]
+                     .only("id", "original_name", "file_type", "status", "md_content", "created_at"))
+        for doc in documents:
+            text = doc.md_content or ""
+            blocks = provenance.load_content_list(doc.id)
+            blocks = [block for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
+            shape = Counter(str(block.get("type")) for block in blocks)
+            kinds.update(shape)
+            totals["md_chars"] += len(text)
+            totals["pages"] += 1 + max((block["page_idx"] for block in blocks if type(block.get("page_idx")) is int),
+                                       default=-1)
+            figures = len(_FIGURE_REF.findall(text))
+            totals["text_figures"] += figures
+            totals["docs_with_figures"] += figures > 0
+            folder = pictures / str(doc.id)
+            files = len(list(folder.iterdir())) if folder.is_dir() else 0
+            totals["image_files"] += files
+            totals["docs_with_files"] += files > 0
+            unfinished = sum(bool(block.get("ocr_failed")) for block in blocks)
+            totals["unfinished_pages"] += unfinished
+            route = "none"
+            if blocks:
+                route = ("layout" if set(shape) & _LAYOUT_TYPES or any("text_level" in block for block in blocks)
+                         else "markdown")
+            routes[route] += 1
+            types[doc.file_type or "?"] += 1
+            statuses[doc.status] += 1
+            if len(shown) < sample:
+                shown.append(_pdf_facts(doc, figures, files, route, shape, unfinished, len(text)))
+        libraries.append({"slug": library.slug, "name": library.name[:60], "count": sum(types.values()),
+                          "types": dict(types), "statuses": dict(statuses), "routes": dict(routes),
+                          **dict(totals), "blocks": dict(kinds), "documents": shown})
+    return {"ok": True, "needle": needle, "libraries": libraries}
+
+
+def _page_summary(task: str, result, image) -> dict:
+    """一种识别任务对这一页的结果：会截出几张插图、几个表格、多少字，以及开头一段文字。"""
+    from collections import Counter
+    from .ovisocr import MARKDOWN_TASK, PageError, markdown_page_content, page_content, structured_blocks
+
+    assets: dict = {}
+    if isinstance(result, PageError):
+        return {"error": str(result)[:200]}
+    try:
+        if task == MARKDOWN_TASK:
+            text, entries = markdown_page_content(result, image, 0, assets)
+            extra = {"tables": sum(entry.get("type") == "table" for entry in entries)}
+        else:
+            regions = structured_blocks(result)
+            text, entries = page_content(regions, image, 0, assets)
+            extra = {"tables": sum(entry.get("type") == "table" for entry in entries),
+                     "categories": dict(Counter(region["category"] for region in regions))}
+    except PageError as exc:
+        return {"error": str(exc)[:200]}
+    return {"figures": len(assets), "chars": len(text), "preview": " ".join(text.split())[:260], **extra}
+
+
+def _ocr_page(slug: str, name, page) -> dict:
+    """拿一个库的一份 PDF 的一页，用两种识别任务各跑一遍，比较插图和文字。
+
+    只调识别服务、不改任何文档；figures 是这一页按这条路线上库时会有的插图张数。
+    """
+    import contextlib
+    import io
+    import time
+    from urllib.parse import urlsplit
+    from PIL import Image
+    from .config import ocr_settings
+    from .ocr_client import _TRANSPORT
+    from .ovisocr import MARKDOWN_TASK, STRUCTURED_TASK, OvisBackend, _render_page
+    from .pdf_pages import PdfPages
+
+    library = KnowledgeBase.objects.filter(slug=slug[:200]).first()
+    if library is None:
+        return {"ok": False, "error": "没有该知识库"}
+    inside = Q(kb=library) | Q(kb__parent=library)
+    docs = [doc for doc in Document.objects.filter(inside, file_type="pdf")
+            .only("original_name", "file").order_by("created_at")[:600] if doc.file]
+    wanted = name.strip().lower()[:200] if isinstance(name, str) else ""
+    if wanted:
+        docs = [doc for doc in docs if doc.original_name.lower() == wanted] or [
+            doc for doc in docs if doc.original_name.lower().startswith(wanted)]
+    if not docs:
+        return {"ok": False, "error": "这个库里没有找到带源文件的 PDF"}
+    try:
+        page = max(1, int(page))
+    except (TypeError, ValueError):
+        page = 1
+    cfg = ocr_settings()
+    parts = urlsplit(cfg["api_base"] or "")
+    backend = OvisBackend(cfg["api_base"], cfg["model"], api_key=cfg["api_key"], timeout=240, transport=_TRANSPORT)
+    info = {"ok": True, "doc": docs[0].original_name[:80],
+            "service": f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc else ""}
+    try:
+        with contextlib.closing(PdfPages(docs[0].file.path)) as pdf:
+            page = min(page, len(pdf))
+            info["page"], info["of"] = page, len(pdf)
+            png = _render_page(pdf, page - 1, [], 2400)
+            backend.uses_items_api()             # 问服务提供哪些任务
+            info["tasks"] = list(backend.tasks)
+            with Image.open(io.BytesIO(png)) as rendered, rendered.convert("RGB") as image:
+                for task in (MARKDOWN_TASK, STRUCTURED_TASK):
+                    started = time.perf_counter()
+                    try:
+                        result = backend.batch_pages([png], task)[0] if task in backend.tasks else None
+                        info[task] = {"offered": False} if result is None else _page_summary(task, result, image)
+                    except Exception as exc:      # 服务故障或返回不合约定：报出来，另一种任务照跑
+                        text = re.sub(r"(sk-|Bearer\s+)[A-Za-z0-9_\-]{8,}", r"\1…", " ".join(str(exc).split()))
+                        info[task] = {"error": f"{type(exc).__name__}: {text[:200]}"}
+                    info[task]["seconds"] = round(time.perf_counter() - started, 1)
+    except Exception as exc:
+        info.update(ok=False, error=f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}")
+    finally:
+        backend.close()
+    return info
+
+
 @require_http_methods(["GET"])
 def queue_health(request):
     """入库队列体检（对外由平台网关的 Basic 挡着，应用侧免登录）：各阶段数量 + 现在在处理谁。
 
     pending 堆积表示队列线程未运行；解析进度可在 current.stage 中查看。
-    加 ?parser=1 可同时检查已配置的 OvisOCR3 API 与模型名称。
+    加 ?parser=1 可同时检查已配置的 OvisOCR3 API 与模型名称；
+    ?sharepoint=<slug> 用保存的凭据现场读一次目录；
+    ?search=<slug>（可带 &q=检索词）分段计时一次知识库检索；
+    ?vectors=<slug> 数这个库（文件夹库连同各子库）有多少条文本 / 图片 / 整页向量；
+    ?ocr=<slug 或名称里的词>（可带 &limit=N）看这个库的文档识别出了多少插图、走的哪条识别路线；
+    ?ocrpage=<slug>（带 &name=<文件名>&page=N）把这一页用两种识别任务各跑一遍作对比。
     """
     from django.utils import timezone
     from .models import Document
@@ -63,9 +292,293 @@ def queue_health(request):
         body["current"] = {"name": current.original_name, "status": current.status,
                            "stage": current.stage_detail,
                            "stage_age_s": int((timezone.now() - current.updated_at).total_seconds())}
+    # 最近一天处理失败的文档和真实报错：解析服务没通时，不用登录就能看到到底错在哪一步。
+    # error_msg 只有解析/入库的错误文案，不含密钥；名称和阶段信息与 current 同级，同由门口挡着。
+    import datetime
+    now = timezone.now()
+    failed = Document.objects.filter(status=Document.Status.FAILED, updated_at__gte=now - datetime.timedelta(hours=24))
+    body["failed_24h"] = failed.count()
+    body["last_failed"] = [
+        {"name": name, "type": file_type, "error": (error or "")[:300],
+         "age_s": int((now - updated).total_seconds())}
+           for name, file_type, error, updated in failed.order_by("-updated_at")
+            .values_list("original_name", "file_type", "error_msg", "updated_at")[:5]]
+    # OCR 服务连不上时，PDF 不再判失败，而是带着文件留在队列里等服务恢复（kb/ocr_queue.py）。等待的份数
+    # 来自数据库；「多久后再试」在队列进程的内存里，队列跑在另一个进程时这里是 0，属正常。
+    from .ocr_queue import retry_in, streak, waiting as ocr_waiting
+    held = Document.objects.filter(status=Document.Status.PENDING, file_type="pdf").order_by("created_at")
+    body["ocr_service"] = {"waiting": ocr_waiting(), "retry_in_s": retry_in(), "failures": streak(), "pdfs_waiting": held.count(),
+                   "pdfs": [{"name": name, "stage": (stage or "")[:90]}
+                            for name, stage in held.values_list("original_name", "stage_detail")[:8]]}
+    if request.GET.get("embedding"):
+        # 图片嵌入现场验证（&embedding=image）：拿一张 64×64 的色块走一遍应用自己的 embedding 客户端。
+        # 工作站共享的 EmbeddingGemma 服务只认单一键 {"image": ...}，格式不对时报 400、图片块被跳过，
+        # 页面上看不出来。报是否按单一键发送、向量维数、耗时和报错原文；密钥不回显。
+        import base64
+        import io
+        import re as regex
+        import time
+        from urllib.parse import urlsplit
+        info = {}
+        try:
+            from PIL import Image
+            from .pipeline import _embeddings
+            picture = io.BytesIO()
+            with Image.new("RGB", (64, 64), (200, 30, 30)) as canvas:
+                canvas.save(picture, format="PNG")
+            ef = _embeddings()
+            parts = urlsplit(ef._endpoint() if hasattr(ef, "_endpoint") else str(getattr(ef, "base_url", "") or ""))
+            info.update(client=type(ef).__name__, model=str(getattr(ef, "model", "") or ""),
+                        base=f"{parts.scheme}://{parts.hostname}:{parts.port}{parts.path}" if parts.hostname else "",
+                        single_key_images=bool(getattr(ef, "_single_key_images", lambda: False)()))
+            url = "data:image/png;base64," + base64.b64encode(picture.getvalue()).decode()
+            started = time.perf_counter()
+            vector = ef.embed_contents([[{"type": "image", "image": url}]])[0]
+            info.update(ok=True, dimensions=len(vector), s=round(time.perf_counter() - started, 2))
+        except Exception as exc:
+            text = regex.sub(r"sk-[A-Za-z0-9_\-]{8,}", "sk-…", str(exc))
+            info.update(ok=False, error=f"{type(exc).__name__}: {text}"[:300])
+        body["embedding_image"] = info
+    # 随部署下发的一次性维护任务（kb/maintenance.py）：做到哪了、结果如何。记录在数据目录里，
+    # 任务跑在单独的进程中也看得到。
+    from .maintenance import history as maintenance_history
+    body["maintenance"] = maintenance_history()
+    if slug := request.GET.get("vectors"):
+        # 向量清点：文本块 / 图片块 / 整页块各多少条，和文档上记的片段数、识别时找到的插图张数对照。
+        # 图片嵌入失败时入库不报错，只是悄悄少了图片向量，只能到这里数出来。
+        body["vector_counts"] = _vector_counts(slug)
+    if needle := request.GET.get("ocr"):
+        # 识别结果对照：每份文档的 OCR 文本里有几张插图、盘上有几个图片文件、版面条目都是什么类型、
+        # 走的哪条识别路线，PDF 自己带不带位图。回答「为什么这个库的 OCR 文本没有插图」。
+        body["ocr_documents"] = _ocr_documents(needle, request.GET.get("limit"))
+    if slug := request.GET.get("ocrpage"):
+        # 单页对比（&ocrpage=<库 slug>&name=<文件名>&page=N）：这一页用 Markdown 任务和版面任务各识别一遍，
+        # 报各会截出几张插图、几个表格、多少字和开头一段文字。只调识别服务，不改文档。
+        body["ocr_page"] = _ocr_page(slug, request.GET.get("name"), request.GET.get("page"))
+    # SharePoint 文件夹同步：每个源最近一轮同步的状态和真实报错。流连接被拒时不用登录就能看出
+    # 401 出在 Microsoft Entra 发令牌还是工作流拒绝。报错是我们的文案，不含凭据；
+    # URL 只报主机+工作流 GUID（标识符，不带签名），租户/应用 ID 是标识符不是密钥。
+    from urllib.parse import urlsplit
+    from .models import SharePointSource
+    from .sharepoint_client import FolderClient, unpack
+    def _flows(config):
+        out = []
+        for key in ("list_url", "content_url"):
+            url = config.get(key) or ""
+            if not url:
+                continue
+            parts = urlsplit(url)
+            tail = parts.path.split("/workflows/")[-1].split("/")[0] if "/workflows/" in parts.path else "?"
+            out.append(f"{parts.hostname}/{tail}")
+        return out
+    body["sharepoint"] = []
+    for source in (SharePointSource.objects.select_related("kb").prefetch_related("runs")
+                   .order_by("kb__name")[:8]):
+        run = source.runs.first()  # SharePointRun 默认排序 -started_at
+        row = {"kb": source.kb.name, "slug": source.kb.slug, "auth": source.auth_mode,
+               "enabled": source.enabled, "interval_min": source.interval_minutes,
+               "next": source.next_run_at.isoformat() if source.next_run_at else None,
+               "run": None, "flows": [], "tenant": "", "app": ""}
+        try:
+            config = unpack(source)
+            row["flows"] = _flows(config)
+            row["tenant"] = config.get("tenant_id", "")
+            row["app"] = config.get("client_id", "")
+            row["only"] = len(config.get("only") or [])
+            row["cap"] = config.get("cap") or 0
+        except Exception:
+            row["config_error"] = True
+        if run is not None:
+            row["run"] = {"status": run.status, "trigger": run.trigger, "error": (run.error or "")[:300],
+                          "age_s": int((now - (run.finished_at or run.started_at)).total_seconds())}
+        # 与知识库页「同步活动」同一组数：已入库、待完成入库，以及这一轮是否仍持有租约、是否还排在队里。
+        row.update(busy=bool(source.lease and source.lease_until and source.lease_until > now),
+                   queued=bool(source.requested),
+                   files_current=source.files.filter(current__isnull=False).count(),
+                   files_pending=source.files.filter(pending__isnull=False).count())
+        body["sharepoint"].append(row)
+    if (slug := request.GET.get("sharepoint")) and slug != "1":
+        # 现场连通测试：用该库保存的凭据当场跑一次目录读取。只报状态、报错和我们自己的错误文案，
+        # 由门口 Basic 挡着；这是排查「应用端 401 但别处 200」这类配对问题的唯一免登录手段。
+        # 个人 Entra 凭据只在 runtime_config 里合并进来，直接 unpack(source) 会误报「请填写凭据」。
+        # 逐页计时（&pages=N 最多读 N 页，&content=N 再读最多 N 个文件）：每页几秒、几行、是否还在返回
+        # nextCursor。「同步两小时一个文件没入库」靠它分清是目录停不下来，还是后面的文件读取慢。
+        import time
+        from .sharepoint_client import FolderError, folder_head
+        from .sharepoint_entra import runtime_config
+        source = SharePointSource.objects.filter(kb__slug=slug).first()
+        if source is None:
+            body["sharepoint_test"] = {"ok": False, "error": "没有该 SharePoint 知识库"}
+        else:
+            test, pages, cut = {}, [], False
+            try:
+                try:
+                    limit = max(1, min(50, int(request.GET.get("pages") or 3)))
+                except ValueError:
+                    limit = 3
+                client = FolderClient(runtime_config(source), source.auth_mode)
+                call = client._call
+
+                def timed(url, payload, size):
+                    """目录页记秒数、行数和有没有下一页；文件内容记秒数和字节数。"""
+                    nonlocal cut
+                    if payload.get("operation") != "content" and len(pages) >= limit:
+                        cut = True
+                        raise FolderError(f"目录超过 {limit} 页，诊断到此为止。")
+                    started = time.perf_counter()
+                    result = call(url, payload, size)
+                    seconds = round(time.perf_counter() - started, 1)
+                    if payload.get("operation") == "content":
+                        mime, data = result[0][:60], result[1]
+                        # 文件正文：记类型和开头几个字节，是 JSON 就记顶层键；「大小不符或类型有误」靠它
+                        # 对上工作流实际返回的样子。名称和清单里的大小由调用方先放进同一条记录。
+                        entry = test["files"][-1] if test.get("files") else {}
+                        entry.update(s=seconds, bytes=len(data), mime=mime, head=data[:16].hex(" "))
+                        if data[:128].lstrip()[:1] in (b"{", b"[", b'"') or "json" in mime.lower():
+                            try:
+                                envelope = json.loads(data)
+                            except (ValueError, UnicodeError):
+                                envelope = None
+                            if isinstance(envelope, dict):
+                                entry["json"] = {key: type(value).__name__ for key, value in list(envelope.items())[:8]}
+                                inner = envelope.get("$content")
+                                if isinstance(inner, dict):
+                                    entry["content_keys"] = {key: value if isinstance(value, str) and len(value) < 80
+                                                             else type(value).__name__ for key, value in list(inner.items())[:8]}
+                        test["content_s"], test["content_bytes"] = seconds, len(data)
+                    else:
+                        try:
+                            page = json.loads(result[1])
+                        except (ValueError, UnicodeError):
+                            page = None
+                        rows = page.get("value") if isinstance(page, dict) else page
+                        pages.append({"s": seconds, "rows": len(rows) if isinstance(rows, list) else None,
+                                      "more": bool(isinstance(page, dict) and page.get("nextCursor"))})
+                        # 清单返回了哪些列（只记列名）：少了版本标记那一列，下一轮就要重新读取每个已同步的文件
+                        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                            test.setdefault("row_keys", sorted(rows[0]))
+                    return result
+
+                client._call = timed
+                try:
+                    files = client.listing(source.provider, source.folder)
+                except FolderError:
+                    if not cut:
+                        raise
+                else:
+                    test.update(listed=len(files), sample=min((f.name for f in files.values()), default=""))
+                    # 没有版本标记（ETag / VersionNumber / Modified）的文件，下一轮得重新读取内容才知道它没变，
+                    # 轮数越多越慢。数量为 0 才是「已同步的直接跳过」。
+                    test["unstamped"] = sum(1 for f in files.values() if not f.version)
+                    if request.GET.get("tree"):
+                        # 目录结构（&tree=1）：按前两级文件夹计数（文件数 / 可入库数），并列出清单顺序
+                        # 最前的文件。「每轮最多同步 N 个」取的就是清单顺序在前的 N 个；路径筛选要填的
+                        # 也是这里的文件夹名。只报文件名和路径，由门口 Basic 挡着。
+                        heads = {}
+                        for file in files.values():
+                            entry = heads.setdefault(folder_head(file), [0, 0])
+                            entry[0] += 1
+                            entry[1] += file.supported
+                        test["folders"] = [[head, *entry] for head, entry in
+                                           sorted(heads.items(), key=lambda item: -item[1][0])[:80]]
+                        test["first"] = [file.path or file.name for file in files.values() if file.supported][:25]
+                    named = (request.GET.get("file") or "").strip().casefold()
+                    if named:
+                        # 指定文件的结构诊断（&file=<文件名或路径>）：入库报「文件没有可读取的文字或图片」时，看这个包里
+                        # 到底有什么——部件和大小、正文的命名空间和直接子节点、文字节点数、开头一段文字、读取器的结论。
+                        from .document_formats import describe_docx
+                        target = next((f for f in files.values() if named in (f.name.casefold(), f.path.casefold())), None)
+                        if target is None:
+                            test["file"] = {"error": "清单里没有这个文件"}
+                        else:
+                            data = client.content(target)
+                            test["file"] = {"name": target.name, "path": target.path, "size": target.size,
+                                            **(describe_docx(data) if target.name.lower().endswith(".docx") else {"bytes": len(data)})}
+                    supported = sorted((f for f in files.values() if f.supported), key=lambda f: f.name)
+                    test["supported"] = len(supported)
+                    count = request.GET.get("content")
+                    if supported and count:
+                        try:
+                            count = max(1, min(5, int(count)))
+                        except ValueError:
+                            count = 1
+                        failure = ""
+                        for file in supported[:count]:
+                            entry = {"name": file.name, "expected_size": file.size}
+                            test.setdefault("files", []).append(entry)
+                            try:
+                                client.content(file)
+                            except FolderError as exc:
+                                entry["error"] = failure = failure or str(exc)[:200]
+                        test["content_name"] = supported[0].name
+                        if failure:
+                            raise FolderError(failure)
+                test["ok"] = True
+            except ValueError as exc:
+                test.update(ok=False, error=str(exc)[:300])
+            test.update(cut=cut, pages=pages[:50])
+            body["sharepoint_test"] = test
+    if (slug := request.GET.get("search")) and slug != "1":
+        # 检索现场计时：打开向量库 → 嵌入查询 → Chroma 查询 → 关键词 → 重排，逐段报毫秒；
+        # 文件夹取第一个文档库。「检索知识库转了两分钟」能一眼看出慢在嵌入服务、Chroma
+        # 冷加载还是重排服务。asgi_sync_workers=1 表示整站在单线程排队（见 asgi_threads）。
+        # 只报模型名、库大小和毫秒，不报密钥；由门口 Basic 挡着。
+        import time
+        from asgiref.sync import SyncToAsync
+        from . import keyword_index
+        from . import rerank as rerank_mod
+        from .config import embedding_settings, rerank_settings
+        from .models import KnowledgeBase
+        from .retriever import kb_vectorstore
+        target = KnowledgeBase.objects.filter(slug=slug).first()
+        if target is not None and target.is_folder:
+            target = KnowledgeBase.objects.filter(parent=target, is_folder=False).order_by("name").first()
+        if target is None:
+            body["search_test"] = {"ok": False, "error": "没有该知识库（或文件夹里没有文档库）"}
+        else:
+            query = (request.GET.get("q") or "站台门").strip()[:100]
+            test = {"kb": target.slug, "query": query,
+                    "asgi_sync_workers": getattr(SyncToAsync.single_thread_executor, "_max_workers", 0)}
+            try:
+                t0 = time.perf_counter()
+                with kb_vectorstore(target.slug) as vs:
+                    test["open_ms"] = int((time.perf_counter() - t0) * 1000)
+                    t0 = time.perf_counter()
+                    test["chunks"] = vs._collection.count()
+                    emb = vs.embeddings.embed_query(query)
+                    test["embed_ms"] = int((time.perf_counter() - t0) * 1000)
+                    t0 = time.perf_counter()
+                    hits = vs._collection.query(query_embeddings=[emb], n_results=15,
+                                                include=["documents"]) or {}
+                    test["vector_ms"] = int((time.perf_counter() - t0) * 1000)
+                    test["vector_rows"] = len((hits.get("documents") or [[]])[0])
+                t0 = time.perf_counter()
+                test["keyword_rows"] = len(keyword_index.search(target.slug, query, limit=15))
+                test["keyword_ms"] = int((time.perf_counter() - t0) * 1000)
+                cfg = rerank_settings()
+                parts = urlsplit(cfg["base_url"] or "")
+                test["rerank"] = {"enabled": cfg["enabled"], "model": cfg["model"],
+                                  "base_host": parts.netloc}
+                if cfg["enabled"]:
+                    t0 = time.perf_counter()
+                    sanity = rerank_mod.sanity_check()
+                    test["rerank"]["sanity_ms"] = int((time.perf_counter() - t0) * 1000)
+                    test["rerank"]["sanity"] = {"ok": sanity["ok"], "detail": sanity["detail"][:160]}
+                test["embed_model"] = embedding_settings()["model"]
+                body["search_test"] = {"ok": True, **test}
+            except Exception as exc:
+                test["error"] = f"{type(exc).__name__}: {' '.join(str(exc).split())}"[:300]
+                body["search_test"] = {"ok": False, **test}
     if request.GET.get("parser") == "1":
+        from .config import ocr_settings
         from .ocr_client import probe
+        from urllib.parse import urlsplit
         body["parser"] = probe()
+        # 只报地址和模型名，不报密钥
+        ocr = ocr_settings()
+        parts = urlsplit(ocr["api_base"])
+        body["ocr"] = {"base": f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc else "",
+                       "model": ocr["model"]}
     return JsonResponse(body)
 
 
@@ -2887,6 +3400,7 @@ def eval_panel(request):
 def site_settings(request):
     """站点配置页：GET 渲染，POST 保存配置 / 保存为预设 / 加载预设 / 删除预设。"""
     from .config import get_config
+    from . import ops_connection
     from .models import ConfigPreset, PRESET_CATEGORIES
     from django.conf import settings as dj_settings
 
@@ -2959,6 +3473,14 @@ def site_settings(request):
             if is_ajax:
                 return _json_response(True, msg)
             messages.success(request, msg)
+            return redirect("kb:settings")
+
+        # ---- 运维数据工作台只读凭据：写入运行目录，不进 SiteConfig ----
+        if action == "ops_save":
+            ok, msg = ops_connection.apply_form(request.POST)
+            if is_ajax:
+                return _json_response(ok, msg)
+            (messages.success if ok else messages.error)(request, msg)
             return redirect("kb:settings")
 
         # ---- 保存为预设（按分类）：只存该分类的字段 ----
@@ -3068,6 +3590,8 @@ def site_settings(request):
         active_pid[_cat] = str(_p) if _p else ""
     return render(request, "kb/settings.html", {
         "eff": eff,
+        # 运维数据工作台连接状态（无密码值，只有「是否已配置」）。
+        "ops": ops_connection.status(),
         # 弹窗实时数据：生效值 + 每分类当前激活的配置名（编辑弹窗预填用）。
         # 模板用 |json_script 渲染（XSS 安全，勿改回 |safe + json.dumps）
         "eff_payload": {

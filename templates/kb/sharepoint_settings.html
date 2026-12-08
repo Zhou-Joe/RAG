@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}文件夹同步 · {{ kb.name }}{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=2">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=3">{% endblock %}
 {% block content %}
 <header class="page-head"><div class="page-head-main">
   <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
@@ -25,4 +25,4 @@
   </details></section>{% endif %}
 </div>
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=20261206"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=20261207"></script>{% endblock %}

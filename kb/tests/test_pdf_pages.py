@@ -15,7 +15,8 @@ from kb import pdf_pages
 from kb.pdf_pages import (
     PdfError, PdfPages, PdfPasswordError, _characters, _line_hits, _lines, render_page_jpeg, render_page_png,
 )
-from kb.tests.pdf_samples import build_pdf, encrypted_pdf
+from kb.ocr_geometry import label_fields
+from kb.tests.pdf_samples import build_pdf, encrypted_pdf, title_block_pdf
 
 CODE = 'SDLDWARMV0222'
 PATTERN = re.compile(r'(?<![A-Z0-9])' + CODE + r'(?![A-Z0-9])', re.I)
@@ -328,3 +329,55 @@ class FindTextTests(SimpleTestCase):
     def test_a_hit_at_the_very_start_of_the_page_text_is_found(self):
         (quote, _box), = self.find({'text': [(60, 60, CODE, 12)]})
         self.assertEqual(quote, CODE)
+
+
+class TextRunTests(SimpleTestCase):
+    def test_runs_keep_phrases_together_and_split_at_table_gaps_and_line_breaks(self):
+        texts = ['NEXT ASSEMBLY', 'REV', 'Notes 12']
+        with PdfPages(build_pdf([{'size': (600, 300), 'text': [(80, 100, texts[0], 12), (300, 100, texts[1], 12),
+                                                               (80, 130, texts[2], 12)]}])) as pdf:
+            runs = pdf.text_runs(0)
+            boxes = pdf.text_boxes(0, texts)
+        self.assertEqual([text for text, _box in runs], texts)
+        for run, box in zip(runs, boxes):  # 与 text_boxes / render() 同一坐标系（text_boxes 四周各宽 1pt）
+            self.assertTrue(all(abs(a - b) <= 3.5 for a, b in zip(run[1], box)), (run, box))  # 1pt = 1000/300
+        with PdfPages(build_pdf([{'fill': (1, 1, 1)}])) as scanned:
+            self.assertEqual(scanned.text_runs(0), [])
+
+
+class SavedFieldLabelTests(SimpleTestCase):
+    """CAD 图框：表单字段名是属性名（Approval、DWG_NO），图上印的是 REV、DWG NO.。"""
+    NAMES = ['DWG_NO：SDLTRON000000', 'Approval：0', 'DATE：06/09/1993', 'Qty1：12']
+
+    def test_a_field_whose_pdf_name_is_not_printed_gets_the_label_beside_it(self):
+        with PdfPages(title_block_pdf()) as pdf:
+            saved = pdf.saved_inputs(0)
+            self.assertEqual([entry['text'] for entry in saved], self.NAMES)
+            label_fields(pdf.text_runs(0), saved)
+        self.assertEqual([entry['text'] for entry in saved], [
+            'DWG NO.：SDLTRON000000（PDF 字段名 DWG_NO）', 'REV：0（PDF 字段名 Approval）',
+            'DATE：06/09/1993',  # 名字原样印在图上：不动
+            'NEXT ASSEMBLY：12（PDF 字段名 Qty1）'])
+
+    def test_without_a_text_layer_or_a_box_the_field_keeps_its_name(self):
+        with PdfPages(title_block_pdf()) as pdf:
+            saved, runs = pdf.saved_inputs(0), pdf.text_runs(0)
+        scanned = [dict(entry) for entry in saved]
+        label_fields([], scanned)  # 扫描件没有文字层，不猜
+        self.assertEqual([entry['text'] for entry in scanned], self.NAMES)
+        boxless = [dict(entry) for entry in saved]
+        for entry in boxless:
+            entry.pop('bbox')
+        label_fields(runs, boxless)
+        self.assertEqual([entry['text'] for entry in boxless], self.NAMES)
+
+    def test_the_label_is_taken_from_the_left_then_above_then_below_never_from_a_value(self):
+        def field():
+            return {'type': 'text', 'text': 'F：x', 'page_idx': 0, 'pdf_input': 'field', 'bbox': [100, 50, 300, 110]}
+        runs = [('LEFT', [0, 0, 50, 40]), ('x', [150, 60, 160, 90]), ('06/09', [0, 50, 90, 110]),
+                ('ABOVE', [100, 0, 150, 40]), ('BELOW', [100, 120, 150, 160])]
+        for expected in ('LEFT', 'ABOVE', 'BELOW'):
+            entry = field()
+            label_fields(runs, [entry])
+            self.assertEqual(entry['text'], f'{expected}：x（PDF 字段名 F）')
+            runs = [run for run in runs if run[0] != expected]

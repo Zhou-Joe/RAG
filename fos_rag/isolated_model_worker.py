@@ -5,6 +5,22 @@ import sys
 import httpx
 
 
+def merge_system_messages(messages):
+    """Chat templates such as Qwen's accept one system message, only first: merge all, in order, into a leading one."""
+    roles = ("system", "developer")
+    system = [message for message in messages if message.get("role") in roles]
+    if not system or (len(system) == 1 and messages[0] is system[0]):
+        return messages
+
+    def text(content):
+        if isinstance(content, list):
+            return "\n".join(part.get("text", "") for part in content if isinstance(part, dict) and part.get("type", "text") == "text")
+        return content or ""
+
+    merged = {"role": system[0]["role"], "content": "\n\n".join(text(message.get("content")) for message in system)}
+    return [merged, *(message for message in messages if message.get("role") not in roles)]
+
+
 def complete(value):
     config = value["config"]
     payload = {key: value for key, value in config.get("extra", {}).items()
@@ -12,7 +28,7 @@ def complete(value):
     payload.update(model=config["model"], messages=value["messages"], temperature=config["temperature"],
                    max_tokens=config["max_tokens"], stream=False)
     if config.get("language_instruction"):
-        payload["messages"] = [{"role": "system", "content": config["language_instruction"]}, *payload["messages"]]
+        payload["messages"] = merge_system_messages([{"role": "system", "content": config["language_instruction"]}, *payload["messages"]])
     try:
         with httpx.Client(timeout=httpx.Timeout(150, connect=5), trust_env=False, follow_redirects=False) as client:
             response = client.post(config["base_url"].rstrip("/") + "/chat/completions",

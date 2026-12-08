@@ -27,6 +27,23 @@ namespace EnGenie.Desktop
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
     }
 
+    // A distribution build carries the team's site in defaults.json next to the executable. It only
+    // fills in an address the profile does not have yet; a saved address or ENGENIE_SERVER wins.
+    internal static class Bundled
+    {
+        internal static string Server()
+        {
+            try
+            {
+                string file = Path.Combine(AppContext.BaseDirectory, "defaults.json");
+                if (!File.Exists(file)) return null;
+                string value = Json.Parse(File.ReadAllText(file, Encoding.UTF8))?.Text("base");
+                return string.IsNullOrEmpty(value) ? null : value;
+            }
+            catch (Exception) { return null; }
+        }
+    }
+
     internal sealed class LocalProfile
     {
         internal readonly string DirectoryPath, BrowserPath;

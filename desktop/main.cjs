@@ -3,7 +3,7 @@ const {app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImag
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
-const {Server, serverAddress} = require('./server.cjs');
+const {Server, serverAddress, bundledServer} = require('./server.cjs');
 const {Queue, activeStates} = require('./queue.cjs');
 const {panelSize} = require('./companion-core.js');
 const {ReportMonitor, registerWindowsNotifications} = require('./report-monitor.cjs');
@@ -475,13 +475,19 @@ async function start() {
   queue = new Queue(saved.jobs,save,notify);
   // Older profiles that implicitly used localhost retain their server and cookie partition.
   const legacyLocal = fs.existsSync(stateFile) && !Object.hasOwn(saved, 'base');
-  const initial = saved.base || process.env.ENGENIE_SERVER || (legacyLocal ? 'http://127.0.0.1:8000/' : '');
+  const fresh = !fs.existsSync(stateFile);
+  // A new colleague on a distribution build goes straight to the bundled team site; a saved address,
+  // a developer's ENGENIE_SERVER or an older profile keeps its own behaviour.
+  const bundled = fresh && !process.env.ENGENIE_SERVER && await bundledServer(path.join(__dirname,'defaults.json'));
+  const initial = saved.base || process.env.ENGENIE_SERVER || bundled || (legacyLocal ? 'http://127.0.0.1:8000/' : '');
   if (initial) {
     try { connect(serverAddress(initial)); }
     catch (err) { issue = err.message; }
   }
   if (!service) pane = 'settings';
-  if (!Object.hasOwn(saved, 'base')) { saved.base = legacyLocal ? service?.base || '' : ''; save(); }
+  else if (bundled) openChat();
+  // The bundled site becomes the profile's own address, so the next launch needs no defaults.json.
+  if (!Object.hasOwn(saved, 'base')) { saved.base = (legacyLocal || bundled) ? service?.base || '' : ''; save(); }
   if (!i18n.supports(saved.language)) {
     const [cookie] = service ? await service.session.cookies.get({url:service.base,name:'fos_language'}).catch(() => []) : [];
     saved.language = i18n.supports(cookie?.value) ? cookie.value : 'zh-hans';

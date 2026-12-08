@@ -70,6 +70,10 @@ def _recover_logged():
         from .descriptions import recover_descriptions
         recovered = recover_interrupted()
         recover_descriptions()
+        from .ocr_queue import reset
+        reset()
+        if requeue_ocr_outages():
+            logger.warning("OCR 服务曾断连，当时失败的文档退回队列重试")
         from .models import TrackerSheetSource
         TrackerSheetSource.objects.filter(status="running").update(status="pending", updated_at=timezone.now())
         if recovered:
@@ -84,6 +88,22 @@ def _recover_logged():
             run_extraction_async(doc_id, tracker_id)
     except Exception:
         logger.exception("重启恢复失败，直接开始处理队列")
+
+
+def requeue_ocr_outages():
+    """Documents that failed only because the OCR service was down go back in line; their files
+    are still on disk. A document the service kept refusing while others went through stays
+    failed, and feed documents keep to their own retry path."""
+    from django.db.models import Exists, OuterRef, Q
+    from .models import Document, FeedRecord
+    from .ocr_queue import DOC_PROBLEM, OUTAGE_MARKERS, WAITING
+    outage = Q()
+    for marker in OUTAGE_MARKERS:
+        outage |= Q(error_msg__contains=marker)
+    fed = FeedRecord.objects.filter(kb_id=OuterRef("kb_id"))
+    return (Document.objects.filter(status=Document.Status.FAILED).filter(outage)
+            .exclude(error_msg__contains=DOC_PROBLEM).exclude(kb__slug__startswith="syncitem-").exclude(Exists(fed))
+            .update(status=Document.Status.PENDING, error_msg="", stage_detail=WAITING, updated_at=timezone.now()))
 
 
 class _IndexLane:
@@ -116,10 +136,25 @@ def _claim_document(doc_id):
 
 
 def run_next(index_lane=None):
-    from .models import Document
+    from django.db.models import Q
+    from .models import Document, KnowledgeBase
+    from .ocr_queue import new_round, tried, waiting
     from .pipeline import process_document
-    doc = (Document.objects.filter(status=Document.Status.PENDING).only("pk", "tracker_item_id", "updated_at")
-           .order_by("created_at").first())
+    queued = (Document.objects.filter(status=Document.Status.PENDING)
+              .only("pk", "tracker_item_id", "updated_at", "file_type"))
+    # A PDF still waiting for its text needs the OCR service; anything else goes on without it.
+    needs_ocr = Q(file_type="pdf", md_content="") & ~Q(page_embed=True, kb__purpose=KnowledgeBase.Purpose.GALLERY)
+    seen, held = tried(), waiting()
+    if seen:   # Had its attempt this round: the next PDF in line goes before it comes again.
+        queued = queued.exclude(pk__in=seen)
+    if held:   # The service is down: PDFs keep their place and their file until it answers.
+        queued = queued.exclude(needs_ocr)
+    doc = queued.order_by("created_at").first()
+    if doc is None and seen and not held:
+        # Every waiting PDF had its turn this round: the first in line goes again, now.
+        new_round()
+        doc = Document.objects.filter(status=Document.Status.PENDING).only("pk", "tracker_item_id", "updated_at") \
+            .order_by("created_at").first()
     if doc is None:
         return False
     if index_lane is not None and not doc.tracker_item_id:

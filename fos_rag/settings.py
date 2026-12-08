@@ -23,14 +23,19 @@ load_dotenv(BASE_DIR / ".env")
 DATA_ROOT = Path(os.environ["FOS_DATA_DIR"]) if os.environ.get("FOS_DATA_DIR") else BASE_DIR
 DESKTOP_RELEASE_DIR = Path(os.environ.get("ENGENIE_DESKTOP_RELEASE_DIR") or (
     DATA_ROOT / "desktop-releases" if os.environ.get("FOS_DATA_DIR") else BASE_DIR / "desktop" / "release"))
+# 运维数据工作台的私有运行目录（.env.connections、停机快照、JDBC 环境）。容器只持久化
+# /data；本地不设 FOS_DATA_DIR 时保持原 BASE_DIR/.runtime/operations-workbench 约定。
+OPERATIONS_RUNTIME_DIR = Path(os.environ.get("OPERATIONS_RUNTIME_DIR") or (
+    DATA_ROOT / "operations-workbench" if os.environ.get("FOS_DATA_DIR")
+    else BASE_DIR / ".runtime" / "operations-workbench"))
 
 # 平台把应用挂在 /uc<NN>/ 下（Caddy 剥前缀后转发）；Django 生成 URL 时带上前缀。
 FORCE_SCRIPT_NAME = os.environ.get("APP_BASE_PATH") or None
 
 LLM_EXTRA_BODY = json.loads(os.environ.get("LLM_EXTRA_BODY", "{}"))
 LLM_MAX_CONCURRENT_ANSWERS = max(1, int(os.environ.get("LLM_MAX_CONCURRENT_ANSWERS", "2")))
-LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "8192"))
-DIGEST_MAX_OUTPUT_TOKENS = int(os.environ.get("DIGEST_MAX_OUTPUT_TOKENS", "16384"))
+LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "16384"))
+DIGEST_MAX_OUTPUT_TOKENS = int(os.environ.get("DIGEST_MAX_OUTPUT_TOKENS", "32768"))
 
 LOCAL_ONLY = os.environ.get("FOS_LOCAL_ONLY", "0").lower() in ("1", "true", "yes")
 if LOCAL_ONLY:

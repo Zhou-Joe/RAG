@@ -203,6 +203,60 @@ class PdfPages:
 
     @_pdfium_errors
     @_locked
+    def text_runs(self, number: int) -> list[tuple[str, list[float]]]:
+        """文字层里连续排在一起的一段文字及其框（坐标同 render()），按内容流顺序；扫描页返回空表。
+
+        同一基线上、间隔不超过一个字高的文字算一段（"NEXT ASSEMBLY" 是一段）；表格里两格之间
+        的大间隔分成两段。供表单字段找旁边印着的标签用。
+        """
+        page = self._page(number)
+        try:
+            textpage = page.get_textpage()
+            try:
+                crop, rotation, size = page.get_cropbox(), page.get_rotation(), page.get_size()
+                runs, chars, boxes = [], [], []
+
+                def flush():
+                    text = "".join(chars).strip()
+                    if text and boxes:
+                        box = _normalize((min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                          max(b[2] for b in boxes), max(b[3] for b in boxes)),
+                                         crop, rotation, size)
+                        if box:
+                            runs.append((text, box))
+                    chars.clear()
+                    boxes.clear()
+
+                previous = None
+                for index in range(textpage.count_chars()):
+                    char = chr(pdfium.raw.FPDFText_GetUnicode(textpage, index))
+                    box = textpage.get_charbox(index)
+                    if char.isspace():
+                        # PDFium 补的换行分段；空格留在段内，间隔只量字与字之间的距离
+                        if char != " ":
+                            flush()
+                            previous = None
+                        elif chars:
+                            chars.append(char)
+                        continue
+                    height = box[3] - box[1]
+                    if height <= 0:
+                        continue  # 没有框的字符不参与
+                    if previous and (box[0] - previous[2] > max(height, previous[3] - previous[1])
+                                     or abs(box[1] - previous[1]) > 0.5 * height):
+                        flush()
+                    chars.append(char)
+                    boxes.append(box)
+                    previous = box
+                flush()
+                return runs
+            finally:
+                textpage.close()
+        finally:
+            page.close()
+
+    @_pdfium_errors
+    @_locked
     def page_has_images(self, number: int) -> bool:
         """页面内容里直接画出的位图（不深入 Form XObject）。"""
         page = self._page(number)

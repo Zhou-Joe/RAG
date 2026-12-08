@@ -12,6 +12,7 @@ admin.site.login = admin_login_view
 from .interface_language import catalogue
 
 urlpatterns = [
+    path("desktop/releases/publish/", desktop_releases.publish, name="desktop_release_publish"),
     path("desktop/releases/latest/<str:target>/", desktop_releases.latest, name="desktop_release_latest"),
     path("desktop/releases/<str:version>/<str:target>/download/", desktop_releases.download, name="desktop_release_download"),
     path("desktop/releases/<str:version>/<str:target>/installer/", desktop_releases.download,
@@ -24,6 +25,8 @@ urlpatterns = [
     path("kb/", include("kb.urls")),
     path("dashboard/", include("dashboard.urls")),
     path("feedback/", include("feedback.urls")),
+    # 运维数据工作台：站点已恢复；仅员工或「运维数据工作台」组成员可打开与查询（见其 views.can_query）。
+    path("tools/operations/", include("operations_workbench.urls")),
     # 首页：简单导航
     path("", views.home, name="home"),
     # 设计原型（可移除）

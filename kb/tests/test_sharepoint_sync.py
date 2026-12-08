@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from kb import sharepoint_sync as sync
 from kb.models import Document, KbTracker, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, TrackerItem, TrackerRow
-from kb.sharepoint_client import FolderClient, FolderError, flow_url, form_config, pack, remote_file, unpack
+from kb.sharepoint_client import FolderClient, FolderError, flow_url, form_config, folder_head, only_files, pack, remote_file, run_cap, selection, unpack
 
 LIST = "https://sample.environment.api.powerplatform.com/powerautomate/automations/direct/workflows/abc/triggers/manual/paths/invoke?api-version=1"
 READ = LIST.replace("/abc/", "/def/")
@@ -95,6 +95,54 @@ class ClientTests(SimpleTestCase):
                     LIST.replace("/paths/invoke", "/admin"), LIST.replace("sample.", "x@sample.")):
             with self.subTest(url=url), self.assertRaises(FolderError):
                 flow_url(url)
+
+    def test_only_files_normalizes_and_validates_the_selection(self):
+        self.assertEqual(only_files("Keep.csv\n /Sub/Other.pdf \nkeep.CSV\n\n"), ["Keep.csv", "Sub/Other.pdf"])
+        self.assertEqual(only_files("", ["keep.csv"]), [])                      # 清空：恢复同步全部文件
+        self.assertEqual(only_files(None, ["keep.csv"]), ["keep.csv"])         # 没带这一栏：保留已存的
+        self.assertEqual(selection({"only": ["/A/b.pdf"]}), {"a/b.pdf"})
+        with self.assertRaises(FolderError):
+            only_files("bad\x1fname")
+        with self.assertRaises(FolderError):
+            only_files("\n".join(f"f{number}.pdf" for number in range(501)))
+
+    def test_run_cap_is_a_whole_number_or_nothing(self):
+        self.assertEqual(run_cap(" 20 "), 20)
+        self.assertEqual(run_cap("", 20), None)      # 清空：不限制
+        self.assertEqual(run_cap(None, 20), 20)      # 没带这一栏：保留已存的
+        for value in ("0", "501", "2.5", "abc", "２０", "-1"):
+            with self.subTest(value=value), self.assertRaises(FolderError):
+                run_cap(value)
+
+    def test_folder_head_is_the_first_two_levels_of_a_listed_file(self):
+        def head(path, name="terms.txt"):
+            return folder_head(remote_file({**ROW, "Path": path, "Name": name}, "onedrive"))
+        self.assertEqual(head("/Contracts/terms.txt"), "Contracts")
+        self.assertEqual(head("Site/GE&T/Standards/DS-001.pdf", "DS-001.pdf"), "Site/GE&T")
+        self.assertEqual(head("/Contracts"), "Contracts")            # 路径不含文件名：整个路径就是文件夹
+        self.assertEqual(head("terms.txt"), "(根目录)")
+        self.assertEqual(head(""), "(根目录)")
+
+    def test_bare_base64_text_is_the_file_body(self):
+        """工作流的「响应」直接回文件的 base64()（text/plain）时按正文解码：正文本身永远优先，
+        只有解出来正是这个文件（签名、大小都对）才采用；解出来不对、HTML 页面照旧报错。"""
+        binary = b"%PDF-1.7\nfixture\x00\xff"
+        file = remote_file({**ROW, "Name": "memo.pdf", "Size": len(binary)}, "onedrive")
+
+        def call(raw, mime="text/plain; charset=utf-8"):
+            with patch("kb.sharepoint_client.read_url", return_value=(200, {"content-type": mime}, raw)):
+                return FolderClient(CONFIG, "bearer").content(file)
+
+        wrapped = base64.b64encode(binary).decode()
+        self.assertEqual(call(base64.b64encode(binary) + b"\r\n"), binary)       # 末尾有换行
+        self.assertEqual(call("\n".join(wrapped[offset:offset + 4] for offset in range(0, len(wrapped), 4)).encode()), binary)
+        self.assertEqual(call(binary), binary)                                   # 原始文件字节照旧
+        with self.assertRaises(FolderError):
+            call(base64.b64encode(b"not a pdf at all"))                          # 解出来不是 PDF
+        with self.assertRaises(FolderError):
+            call(base64.b64encode(binary + b"x"))                                # 解出来大小对不上
+        with self.assertRaises(FolderError):
+            call(binary, mime="text/html")                                       # HTML 页面仍然拒绝
 
     def test_entra_default_reads_originals_from_both_workflow_layouts(self):
         ids = {"sp_tenant_id": str(uuid.uuid4()), "sp_client_id": str(uuid.uuid4())}
@@ -297,6 +345,118 @@ class SyncTests(TestCase):
         self.assertIn("403", run.error)
         self.assertNotIn("test-secret-marker", run.error)
         self.assertIsNotNone(item.current)
+
+    def test_ten_unreadable_files_in_a_row_stop_the_scan(self):
+        """目录读得到、每个文件的内容读取都失败（工作流对 content 请求回 502）时，连续 10 个就停下并说明原因，
+        不把两千个文件逐个试到天亮；中间读成功一个就重新计数。"""
+        good = b"Name,Time\nCastle,08:00\n"
+        rows = [{**ROW, "Id": f"f{number}", "Name": f"file{number:02}.csv", "Size": len(good) if number == 10 else 5}
+                for number in range(1, 16)]
+        run, http = self.scan(reply(rows), *([reply({}, 502)] * 10))
+        self.assertEqual((run.status, run.counts["failed"], run.counts["created"]), ("failed", 10, 0))
+        self.assertIn("连续 10 个文件读取失败", run.error)
+        self.assertIn("file01.csv", run.error)
+        self.assertEqual(http.call_count, 11)   # 一页目录 + 十次内容读取
+        self.assertFalse(SharePointFile.objects.filter(source=self.source).exists())
+        responses = [reply(rows), *([reply({}, 502)] * 9), reply(good), *([reply({}, 502)] * 5)]
+        SharePointSource.objects.filter(pk=self.source.pk).update(next_run_at=timezone.now())
+        with patch("kb.sharepoint_client.read_url", side_effect=responses) as http, self.captureOnCommitCallbacks(execute=True):
+            run = sync.execute(self.source.pk)
+        self.assertEqual((run.counts["failed"], run.counts["created"], http.call_count), (14, 1, len(responses)))
+
+    def test_oversized_files_do_not_count_toward_the_stop(self):
+        """超过同步上限的文件在本地就被拒绝、没有打扰工作流，连续再多也只是逐个跳过。"""
+        rows = [{**ROW, "Id": f"big{number}", "Name": f"big{number:02}.pdf", "Size": 60 * 1024 * 1024}
+                for number in range(1, 13)]
+        run, http = self.scan(reply(rows))
+        self.assertEqual((run.counts["failed"], http.call_count), (12, 1))
+        self.assertNotIn("连续", run.error)
+
+    def test_only_listed_files_are_downloaded(self):
+        """每行一个文件名指定范围：目录照读，只下载列出的文件，其余记为未选择；
+        已入库但没被选中的文件不会被镜像移除。"""
+        sheet, pdf = b"Name,Time\n", b"%PDF-1.7 fixture"
+        keep = {**ROW, "Id": "keep", "Name": "keep.csv", "Path": "/Contracts/keep.csv", "Size": len(sheet)}
+        other = {**ROW, "Id": "other", "Name": "other.pdf", "Path": "/Contracts/Sub/other.pdf", "Size": len(pdf)}
+        skip = {**ROW, "Id": "skip", "Name": "skip.csv", "Path": "/Contracts/skip.csv", "Size": len(sheet)}
+        self.source.connection = pack({**CONFIG, "only": ["Keep.CSV", "/Contracts/Sub/other.pdf"]})
+        self.source.save(update_fields=["connection"])
+        run, http = self.scan(reply([keep, other, skip]), reply(sheet), reply(pdf))
+        self.assertEqual((run.status, run.counts["created"], run.counts["unselected"]), ("done", 2, 1))
+        self.assertEqual(http.call_count, 3)   # 一页目录 + 两个选中的文件
+        page = reverse("kb:sharepoint_settings", args=[self.kb.slug])
+        form = {"action": "save", "sp_auth": "bearer", "sp_token": "test-only", "sp_start": "", "sp_only": ""}
+        self.client.post(page, form)            # 清空：恢复同步全部文件
+        self.source.refresh_from_db()
+        self.assertEqual(unpack(self.source).get("only", []), [])
+        run, _ = self.scan(reply([keep, other, skip]), reply(sheet))
+        self.assertEqual((run.counts["created"], run.counts["unchanged"]), (1, 2))
+        self.client.post(page, {**form, "sp_only": "Keep.CSV\n/Contracts/Sub/other.pdf\nkeep.csv"})
+        self.source.refresh_from_db()
+        self.assertEqual(unpack(self.source)["only"], ["Keep.CSV", "Contracts/Sub/other.pdf"])
+        self.assertContains(self.client.get(page), "Keep.CSV")
+        self.source.mirror_deletes = True
+        self.source.save(update_fields=["mirror_deletes"])
+        run, http = self.scan(reply([keep, other, skip]))
+        self.assertEqual((run.counts["unchanged"], run.counts["unselected"], run.counts["removed"], http.call_count), (2, 1, 0, 1))
+        self.assertEqual(self.source.files.count(), 3)
+
+    def test_each_run_downloads_at_most_the_cap(self):
+        """「每轮最多同步 N 个」：一轮按清单顺序只下载 N 个，运行照常记为完成并记下还剩多少留给下一轮；
+        下一轮接着下载接下来的 N 个。目录仍是完整读的，达到上限也不影响镜像移除。"""
+        good = b"Name,Time\nCastle,08:00\n"
+        rows = [{**ROW, "Id": f"f{number}", "Name": f"file{number:02}.csv", "Size": len(good)} for number in range(1, 9)]
+        page = reverse("kb:sharepoint_settings", args=[self.kb.slug])
+        form = {"action": "save", "sp_auth": "bearer", "sp_token": "test-only", "sp_start": ""}
+        for value in ("0", "abc", "501"):
+            rejected = self.client.post(page, {**form, "sp_cap": value}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertEqual(rejected.status_code, 400, value)
+        self.source.refresh_from_db()
+        self.assertNotIn("cap", unpack(self.source))
+        self.client.post(page, {**form, "sp_cap": "2"})
+        self.source.refresh_from_db()
+        self.assertEqual(unpack(self.source)["cap"], 2)
+        self.assertContains(self.client.get(page), 'name="sp_cap"')
+        run, http = self.scan(reply(rows), reply(good), reply(good))
+        self.assertEqual((run.status, run.counts["created"], run.counts["remaining"], http.call_count), ("done", 2, 6, 3))
+        run, http = self.scan(reply(rows), reply(good), reply(good))
+        self.assertEqual((run.counts["created"], run.counts["unchanged"], run.counts["remaining"], http.call_count), (2, 2, 4, 3))
+        for item in self.source.files.select_related("pending"):
+            self.index(item.pending)                   # 还在排队入库的文件不删：先入库完成
+        self.source.mirror_deletes = True
+        self.source.save(update_fields=["mirror_deletes"])
+        run, http = self.scan(reply([rows[0], *rows[4:]]), reply(good), reply(good))
+        # f2–f4 已不在清单里：目录读完了，本轮虽达到上限，镜像移除照常生效
+        self.assertEqual((run.status, run.counts["created"], run.counts["remaining"], run.counts["removed"], http.call_count),
+                         ("done", 2, 2, 3, 3))
+        self.assertEqual(self.source.files.count(), 3)
+        self.client.post(page, {**form, "sp_cap": ""})
+        self.source.refresh_from_db()
+        self.assertNotIn("cap", unpack(self.source))
+        run, http = self.scan(reply(rows), *([reply(good)] * 5))
+        self.assertEqual((run.counts["created"], run.counts.get("remaining", 0), http.call_count), (5, 0, 6))
+
+    def test_failed_reads_do_not_spend_the_cap(self):
+        """上限是「下载名额」：读失败的文件没有入库，不占名额。"""
+        good = b"Name,Time\nCastle,08:00\n"
+        rows = [{**ROW, "Id": f"f{number}", "Name": f"file{number:02}.csv", "Size": len(good)} for number in range(1, 5)]
+        self.source.connection = pack({**CONFIG, "cap": 2})
+        self.source.save(update_fields=["connection"])
+        run, http = self.scan(reply(rows), reply({}, 502), reply(good), reply(good))
+        self.assertEqual((run.status, run.counts["created"], run.counts["failed"], run.counts["remaining"], http.call_count),
+                         ("failed", 2, 1, 1, 4))
+
+    def test_preview_counts_only_the_selection_and_names_what_is_missing(self):
+        keep = {**ROW, "Id": "keep", "Name": "keep.csv", "Path": "/Contracts/keep.csv"}
+        skip = {**ROW, "Id": "skip", "Name": "skip.csv", "Path": "/Contracts/skip.csv"}
+        with patch("kb.sharepoint_client.read_url", side_effect=[reply([keep, skip]), reply(b"hello")]) as http:
+            response = self.client.post(reverse("kb:sharepoint_preview"),
+                                        {"sp_auth": "bearer", "sp_token": "test-only", "sp_list_url": LIST,
+                                         "sp_only": "keep.csv\nabsent.pdf"})
+        self.assertEqual(response.json(), {"listed": 1, "sample": "keep.csv", "missing": 1, "ok": True,
+                                           "message": "已验证文件内容。清单里找不到 1 个指定的文件：absent.pdf",
+                                           "first": ["Contracts/keep.csv"], "folders": [["Contracts", 1]]})
+        self.assertEqual(http.call_count, 2)
 
     def test_claim_recovery_pause_and_tenant_failure(self):
         expired = sync._claim(self.source.pk)

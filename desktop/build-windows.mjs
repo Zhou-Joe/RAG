@@ -1,9 +1,20 @@
 import {existsSync} from 'node:fs';
+import {writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
+import {createRequire} from 'node:module';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const {serverAddress} = createRequire(import.meta.url)('./server.cjs');
+
+// ENGENIE_SERVER pins the team's site into a distribution build: a new colleague starts at the
+// sign-in page instead of the Settings form. Electron reads the same defaults.json next to the
+// app on both platforms; a saved address or a developer's ENGENIE_SERVER still wins at run time.
+export async function writeBundledServer(out) {
+  if (process.env.ENGENIE_SERVER)
+    await writeFile(path.join(out,'defaults.json'),JSON.stringify({base:serverAddress(process.env.ENGENIE_SERVER)}));
+}
 
 async function sign(file) {
   const {sign} = await import('@electron/windows-sign');
@@ -19,7 +30,10 @@ export async function windowsInstaller(folder,publishing,version,signed) {
   const flag = win ? '/' : '-';
   const installer = path.join(publishing,'EnGenie-Setup.exe');
   if (signed) await sign(path.join(folder,'EnGenie.exe'));
-  execFileSync(compiler,[flag+'V2',flag+'DAPP_VERSION='+version,flag+'DPAYLOAD='+folder,flag+'DOUTPUT='+installer,
+  // The NSIS script copies "${PAYLOAD}" with File /r: a bare directory nests itself one level
+  // deep, so the glob travels in the define. Windows NSIS 3.04 only accepts a backslash glob
+  // ("dir/*" aborts with "no files found"); macOS makensis keeps the POSIX one.
+  execFileSync(compiler,[flag+'V2',flag+'DAPP_VERSION='+version,flag+'DPAYLOAD='+path.join(folder,'*'),flag+'DOUTPUT='+installer,
     flag+'DAPP_ICON='+path.join(root,'assets/companion.ico'),path.join(root,'windows-package.nsi')],{stdio:'inherit'});
   if (signed) await sign(installer);
   return installer;

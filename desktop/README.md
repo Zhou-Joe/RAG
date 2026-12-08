@@ -39,6 +39,8 @@ npm run build -- darwin-arm64 win32-x64
 
 在 Windows 上运行 `npm run build -- win32-x64`。默认产物位于 `desktop/release/<版本>/`。两个平台均可用 `ELECTRON_ZIP_DIR` 指向已下载的对应平台和架构的官方 Electron ZIP。Mac 开发包使用本地 ad-hoc 签名，Windows 开发包未作发布者签名。
 
+分发给同事的构建可设置 `ENGENIE_SERVER`（如 `http://<工作站>:8080/uc12/`）：两个平台的包都会内置站点地址（`defaults.json`），新同事首次启动直接打开登录页；已保存的地址和开发时的 `ENGENIE_SERVER` 仍然优先。
+
 ### 通过内网站点发布更新
 
 将 Windows 的 `EnGenie-<平台>.exe` 和同名 `.zip`、macOS 的 `.zip` 复制到站点的 `<发布根目录>/<版本>/`，最后复制各平台包含大小和 SHA-256 的同名 `.json`。例如 Windows x64 的三个文件可放在 `/data/desktop-releases/1.8.1/`。主页和客户端会自动读取每个平台最新的完整版本。

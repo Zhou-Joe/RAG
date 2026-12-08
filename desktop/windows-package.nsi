@@ -70,7 +70,7 @@ Section
   Delete "$staging"
   SetOutPath "$staging"
   IfErrors failed
-  File /r "${PAYLOAD}/*"
+  File /r "${PAYLOAD}"
   IfErrors failed
   FileOpen $0 "$staging\.engenie-desktop" w
   IfErrors failed

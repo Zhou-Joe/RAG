@@ -6,6 +6,9 @@
     <RootNamespace>EnGenie.Desktop</RootNamespace>
     <LangVersion>latest</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- Pin the RID so a Windows host stops adding its implicit one: the lock file then restores on macOS too. -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     <ApplicationIcon>../assets/companion.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>EnGenie</Product>

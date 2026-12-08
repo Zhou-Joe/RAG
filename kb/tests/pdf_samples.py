@@ -116,3 +116,25 @@ def filled_form_pdf():
     assert pdf.count(b"/V (OLDVALUE)") == 1
     # Keep byte offsets and the original appearance intact, as some form editors do.
     return pdf.replace(b"/V (OLDVALUE)", b"/V (FILLED42)")
+
+
+def title_block_pdf():
+    """A CAD-style title block: the form fields carry the CAD attribute names, not the printed labels."""
+    from io import BytesIO
+    from reportlab.pdfgen.canvas import Canvas
+
+    data = BytesIO()
+    page = Canvas(data, pagesize=(420, 300), pageCompression=0)
+    page.setFont("Helvetica", 16)
+    page.drawString(24, 265, "VENDOR DRAWINGS ONLY")
+    page.drawString(24, 215, "DWG NO.")
+    page.acroForm.textfield(name="DWG_NO", value="SDLTRON000000", x=24, y=175, width=200, height=26)
+    page.drawString(24, 150, "REV")
+    page.drawString(230, 150, "DATE")
+    page.acroForm.textfield(name="Approval", value="0", x=24, y=110, width=200, height=26)
+    page.acroForm.textfield(name="DATE", value="06/09/1993", x=230, y=110, width=160, height=26)
+    page.drawString(24, 60, "NEXT ASSEMBLY")
+    page.acroForm.textfield(name="Qty1", value="12", x=24, y=20, width=200, height=26)
+    page.showPage()
+    page.save()
+    return data.getvalue()

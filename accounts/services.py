@@ -42,7 +42,7 @@ def _test(route):
                                    "max_tokens": 64}, 15)
     else:
         from PIL import Image, ImageDraw
-        from kb.ovisocr import MARKDOWN_TASK, OvisBackend
+        from kb.ovisocr import MARKDOWN_TASK, OvisBackend, PageError
         image = Image.new("RGB", (160, 64), "white")
         ImageDraw.Draw(image).text((12, 20), "EnGenie OCR test", fill="black")
         backend = OvisBackend(route.base, route.model, api_key=route.key, timeout=20,
@@ -51,7 +51,9 @@ def _test(route):
             if backend.page_batch_size() > 1:
                 png = io.BytesIO()
                 image.save(png, "PNG")
-                if backend.batch_pages([png.getvalue()], MARKDOWN_TASK) is not None:
+                results = backend.batch_pages([png.getvalue()], MARKDOWN_TASK)
+                # A per-page PageError is not a successful test: fall through, recognize() raises it.
+                if results is not None and not isinstance(results[0], PageError):
                     return
             backend.recognize(image)
         finally:

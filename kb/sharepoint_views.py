@@ -10,7 +10,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from . import access, sharepoint_sync
 from .models import PersonalEntraConnection, SharePointSource
-from .sharepoint_client import FolderClient, FolderError, check_config, pack, unpack
+from .sharepoint_client import FolderClient, FolderError, check_config, folder_head, pack, unpack, selected, selection
 from .sharepoint_entra import connection_from_form, runtime_config
 
 
@@ -52,14 +52,30 @@ def preview(request, slug=None):
         fields, _, config = connection_from_form(request.POST, request.user, source)
         client = FolderClient(config, fields["auth_mode"])
         files = client.listing(fields["provider"], fields["folder"])
+        only = selection(config)
+        present = {file.name.casefold() for file in files.values()} | {file.path.casefold() for file in files.values()}
+        missing = [name for name in config.get("only") or [] if name.casefold() not in present]
+        files = {key: file for key, file in files.items() if selected(file, only)}
+        note = ""
+        if missing:
+            note = f"清单里找不到 {len(missing)} 个指定的文件：" + "、".join(missing[:3]) + ("…" if len(missing) > 3 else "")
         sample = next((file for file in files.values() if file.supported), None)
-        result = {"listed": len(files), "sample": sample.name if sample else ""}
+        result = {"listed": len(files), "sample": sample.name if sample else "", "missing": len(missing)}
+        # Which files come first and where they sit. Nobody can pick file names or a path from a
+        # listing they never see; the first names are in listing order, the order a limited run reads.
+        wanted = [file for file in files.values() if file.supported]
+        result["first"] = [file.path or file.name for file in wanted[:6]]
+        heads = {}
+        for file in wanted:
+            head = folder_head(file)
+            heads[head] = heads.get(head, 0) + 1
+        result["folders"] = sorted(heads.items(), key=lambda item: -item[1])[:8]
         if sample:
             try:
                 client.content(sample)
             except FolderError as exc:
-                return JsonResponse({**result, "ok": False, "message": str(exc)}, status=400)
-        return JsonResponse({**result, "ok": True, "message": "已验证文件内容。" if sample else "目录可读，暂无可供验证的支持格式文件。"})
+                return JsonResponse({**result, "ok": False, "message": str(exc) + note}, status=400)
+        return JsonResponse({**result, "ok": True, "message": ("已验证文件内容。" if sample else "目录可读，暂无可供验证的支持格式文件。") + note})
     except ValueError as exc:
         return JsonResponse({"ok": False, "message": str(exc)}, status=400)
 
@@ -131,7 +147,8 @@ def settings(request, slug):
         config = unpack(source)
         context.update(layout=config.get("layout", "single"), tenant=config.get("tenant_id", ""),
                        app_id=config.get("client_id", ""), has_list=bool(config.get("list_url")),
-                       has_content=bool(config.get("content_url")), has_secret=bool(config.get("secret")))
+                       has_content=bool(config.get("content_url")), has_secret=bool(config.get("secret")),
+                       only="\n".join(config.get("only") or []), cap=config.get("cap") or "")
     except FolderError as exc:
         messages.error(request, str(exc))
     return render(request, "kb/sharepoint_settings.html", context)

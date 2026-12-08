@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {Queue} = require('../queue.cjs');
-const {serverAddress} = require('../server.cjs');
+const {serverAddress,bundledServer} = require('../server.cjs');
 const account = {user:'123',libraries:[{slug:'manual',name:'Manual'}]};
 const base = 'http://127.0.0.1:8000/uc12/';
 test('a confirmed combined PDF retains its option on restart and sends it only for that file',async t => {
@@ -71,6 +71,18 @@ test('lost acknowledgement and restart recover using the same server receipt',as
 test('base paths are retained and credentials or executable URL schemes are rejected',() => {
   assert.equal(serverAddress('https://example.test/uc12'), 'https://example.test/uc12/');
   for (const url of ['file:///a','https://user:secret@example.test/','javascript:alert(1)']) assert.throws(()=>serverAddress(url));
+});
+test('a bundled site address is normalised and anything unusable falls back to Settings',async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'engenie-defaults-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const file = path.join(dir,'defaults.json');
+  assert.equal(await bundledServer(path.join(dir,'missing.json')),'');
+  for (const value of ['{','{"base":""}','[]','{"base":"javascript:alert(1)}}','{"base":"https://user:secret@example.test/"}']) {
+    await fs.promises.writeFile(file,value); assert.equal(await bundledServer(file),'',value);
+  }
+  await fs.promises.writeFile(file,'{"base":"http://10.0.0.5:8080/uc12"}');
+  assert.equal(await bundledServer(file),'http://10.0.0.5:8080/uc12/');
 });
 
 test('grouped sources use one durable receipt across a lost acknowledgement',async () => {

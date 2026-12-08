@@ -1,4 +1,5 @@
 """Application upload → configured OCR → real Chroma/keyword/citation storage."""
+import gc
 import io
 import json
 from pathlib import Path
@@ -37,6 +38,8 @@ class OvisIngestionTests(TestCase):
                                     CHROMA_ROOT=self.root / 'chroma')
         settings.enable()
         self.addCleanup(settings.disable)
+        # Windows 不让删还开着的文件：Chroma 的句柄要等垃圾回收才放，先回收再清临时目录（清理按倒序执行）
+        self.addCleanup(gc.collect)
         from kb import keyword_index
         # Each case uses its own keyword database.
         patcher = patch.object(keyword_index, '_SCHEMA_READY', False)
@@ -77,6 +80,8 @@ class OvisIngestionTests(TestCase):
 
     def test_upload_index_view_and_evidence_preserve_ocr_regions(self):
         def handler(request):
+            if request.url.path == '/v1/ocr/prompts':
+                return httpx.Response(404)
             self.assertEqual(request.url.path, '/v1/chat/completions')
             self.assertEqual(request.headers['authorization'], 'Bearer test-key')
             self.assertEqual(json.loads(request.content)['model'], 'company-ovis')
@@ -149,6 +154,81 @@ class OvisIngestionTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page['Content-Type'], 'image/png')
 
+    def test_hosted_service_batches_index_with_original_page_evidence(self):
+        """平台托管的 OvisOCR3（MinerU-compatible）：地址带 /v1、应答 /v1/models，但没有 chat/completions。
+        连接测试只看模型列表时显示通过，入库却每份 PDF 第 1 页就 404——生产上真实发生过。"""
+        def handler(request):
+            if request.url.path == '/v1/ocr/prompts':
+                return httpx.Response(200, json={'prompts': ['document_markdown'], 'max_batch_pages': 5})
+            self.assertEqual(request.url.path, '/v1/ocr/batch')
+            self.assertEqual(request.headers['authorization'], 'Bearer test-key')
+            self.assertEqual(len(json.loads(request.content)['items']), 1)
+            return httpx.Response(200, json={'pages_total': 1, 'pages_ok': 1, 'results': [{
+                'index': 0, 'source': 'item0', 'status': 'ok', 'truncated': False,
+                'markdown': '# Pump manual\n\nInspect the pressure gauge daily.'}]})
+        self.process(handler)
+        self.assertEqual(self.doc.status, Document.Status.COMPLETED, self.doc.error_msg)
+        self.assertIn('Inspect the pressure gauge daily', self.doc.md_content)
+        chunk = ChunkProvenance.objects.filter(document=self.doc).first()
+        self.assertIsNotNone(chunk)
+        preview = self.client.get(reverse('kb:evidence_preview', args=[chunk.chunk_id])).json()
+        self.assertEqual(preview['source_pages'], [0])
+
+    def test_page_that_stays_unusable_is_marked_and_the_document_is_still_indexed(self):
+        """一页的输出被服务截断（单页上限 16384 token，图纸页会顶满）：其余页照常入库，
+        这一页在正文和阶段说明里标出来，文档状态是完成而不是失败。"""
+        from django.core.files.base import ContentFile
+        from kb.provenance import load_content_list
+        from kb.tests.test_ocr_client import pdf_bytes
+        self.doc.file.save('drawing.pdf', ContentFile(pdf_bytes(2)))
+        calls = []
+        def handler(request):
+            if request.url.path == '/v1/ocr/prompts':
+                return httpx.Response(200, json={'prompts': ['document_markdown'], 'max_batch_pages': 5})
+            calls.append(len(json.loads(request.content)['items']))
+            if len(calls) > 1:  # 第 2 页，以及它单独重试的那一次
+                return httpx.Response(200, json={'results': [{'status': 'ok', 'markdown': None, 'truncated': True}]})
+            return httpx.Response(200, json={'results': [{'status': 'ok', 'truncated': False,
+                                                          'markdown': '# Drawing\n\nNotes of page 1.'}]})
+        self.process(handler)
+        self.assertEqual(self.doc.status, Document.Status.COMPLETED, self.doc.error_msg)
+        self.assertEqual(calls, [1, 1, 1])
+        self.assertIn('Notes of page 1', self.doc.md_content)
+        self.assertNotIn('Notes of page 2', self.doc.md_content)
+        self.assertIn('本页 OCR 未完成', self.doc.md_content)
+        self.assertIn('第 2 页 OCR 未完成', self.doc.stage_detail)
+        self.assertTrue(self.doc.stage_detail.startswith('已完成 · '))
+        marked = [block for block in load_content_list(self.doc.id) if block.get('ocr_failed')]
+        self.assertEqual([block['page_idx'] for block in marked], [1])
+        self.assertIsNotNone(ChunkProvenance.objects.filter(document=self.doc).first())
+        # 文档列表轮询到的状态：完成，并且带着未完成页码
+        response = self.client.get(reverse('kb:doc_status', args=[self.folder.slug]))
+        self.assertEqual(response.status_code, 200)
+        row = next(row for row in response.json()['docs'] if row['id'] == str(self.doc.id))
+        self.assertEqual((row['status'], row['error']), (Document.Status.COMPLETED, ''))
+        self.assertIn('第 2 页 OCR 未完成', row['stage_detail'])
+
+    def test_title_block_fields_are_named_after_the_printed_labels(self):
+        """CAD 图框：字段名是属性名（Approval），图上印的是 REV——正文里是 REV：0，字段名留在括号里。"""
+        from django.core.files.base import ContentFile
+        from kb.tests.pdf_samples import title_block_pdf
+        self.doc.file.save('title.pdf', ContentFile(title_block_pdf()))
+        config = SiteConfig.get()
+        config.ocr_api_base = 'http://ocr.test'
+        config.save()
+
+        def handler(request):
+            if request.url.path == '/tasks':
+                return httpx.Response(200, json={'tasks': ['document_markdown']})
+            return httpx.Response(200, json={'texts': [
+                'VENDOR DRAWINGS ONLY\n\nDWG NO.\n\nREV\n\nDATE\n\nNEXT ASSEMBLY']})
+
+        self.process(handler)
+        self.assertEqual(self.doc.status, Document.Status.COMPLETED, self.doc.error_msg)
+        for value in ('REV：0（PDF 字段名 Approval）', 'DWG NO.：SDLTRON000000', 'DATE：06/09/1993'):
+            self.assertIn(value, self.doc.md_content)
+        self.assertNotIn('Approval：0', self.doc.md_content)
+
     def test_saved_form_values_and_popup_comments_reach_search_citations_and_tracker(self):
         from django.core.files.base import ContentFile
         from kb.models import KbTracker
@@ -189,7 +269,9 @@ class OvisIngestionTests(TestCase):
         import sqlite3
         with sqlite3.connect(self.root / "data" / "keyword.db") as database:
             keywords = "\n".join(row[0] for row in database.execute("SELECT text FROM chunk"))
-        for value in ("Contract ID：FILLED42", "Region：West", "Approved：Yes", "续约须在九月底前确认", "Review clause 4"):
+        # 图上印的标签是 Reference，字段名（tooltip）Contract ID 留在括号里
+        for value in ("Reference：FILLED42（PDF 字段名 Contract ID）", "Region：West", "Approved：Yes",
+                      "续约须在九月底前确认", "Review clause 4"):
             for text in (self.doc.md_content, self.doc.html_content, indexed, keywords):
                 self.assertIn(value, text)
         self.assertNotIn("OLDVALUE", self.doc.md_content)

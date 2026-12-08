@@ -40,6 +40,7 @@
       <small translate="no">v{{ package.version }} · {{ package.installer.size|default:package.size|filesizeformat }}</small>
       <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg></a>
   {% endfor %}</div>{% else %}<p>此站点尚未发布桌面安装包。</p>{% endif %}
+  {% if user.is_staff or user.is_superuser %}<a class="btn sm outline" href="{% url 'desktop_release_publish' %}">发布安装包</a>{% endif %}
 </section>
 
 <nav class="home-tiles" aria-label="模块入口">

@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '../../templates/kb/manage_detail.html'), 'utf8');
+// 行尾先归一成 \n：Windows 工作副本是 CRLF，按 '\n}\n' 这类边界切片会截错位置
+const html = fs.readFileSync(path.join(__dirname, '../../templates/kb/manage_detail.html'), 'utf8').replace(/\r\n/g, '\n');
 const start = html.indexOf('const UPLOAD_RETRY_GAP_MS');
 const end = html.indexOf('\n}\n', html.indexOf('schedulePoll(1200);', start));
 const source = html.slice(start, end).replace(/\{%[^%]*%\}/g, '');

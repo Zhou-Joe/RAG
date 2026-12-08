@@ -152,7 +152,9 @@ namespace EnGenie.Desktop
                 case "start":
                     var raw = profile.Read(); var state = raw == null ? null : Json.Parse(raw);
                     position.Restore(state);
-                    return new { profile = state, version = App.Version, target = DockPosition.Target, server = Environment.GetEnvironmentVariable("ENGENIE_SERVER") };
+                    string address = Environment.GetEnvironmentVariable("ENGENIE_SERVER") ?? Bundled.Server();
+                    return new { profile = state, version = App.Version, target = DockPosition.Target, server = address,
+                        bundled = address != null && Environment.GetEnvironmentVariable("ENGENIE_SERVER") == null };
                 case "save": profile.Save(data.Text("json")); return null;
                 case "layout": position.Resize((int)data.Number("width"), (int)data.Number("height")); return null;
                 case "dragStart": case "dragMove": case "dragEnd": position.Drag(method); return null;

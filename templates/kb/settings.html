@@ -157,6 +157,42 @@
   </div>
 </div>
 
+<!-- ============ 运维数据工作台连接（整页仅站点管理员可打开） ============ -->
+<div class="fos-tag">
+  <div class="th">运维数据工作台<span class="stamp">/tools/operations/ 只读凭据 · 保存即生效</span></div>
+  <div class="tb">
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="ops_save">
+      <div class="cfg-note" style="margin-bottom:12px">Splunk 与 Maximo 的只读账号。密码只写入服务器上的私有运行目录，页面不回显；密码框留空表示保持不变。</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:0 28px">
+        <div style="margin-bottom:14px">
+          <div class="cfg-cat" style="margin-bottom:8px">Splunk 日志
+            <span class="state-pill {% if ops.splunk.configured %}on{% endif %}">{% if ops.splunk.configured %}已配置{% else %}未配置{% endif %}</span>
+          </div>
+          <div class="field"><label>服务器地址</label><input name="splunk_host" type="text" maxlength="255" autocomplete="off" value="{{ ops.splunk.host }}" placeholder="如 splunk.internal"></div>
+          <div class="field"><label>端口</label><input name="splunk_port" type="text" inputmode="numeric" maxlength="5" autocomplete="off" value="{{ ops.splunk.port }}" placeholder="如 8089"></div>
+          <div class="field"><label>只读账号</label><input name="splunk_user" type="text" maxlength="120" autocomplete="off" value="{{ ops.splunk.user }}"></div>
+          <div class="field"><label>密码</label><input name="splunk_password" type="password" maxlength="255" autocomplete="new-password" placeholder="{% if ops.splunk.password %}已保存 · 留空保持不变{% else %}首次填写必填{% endif %}"></div>
+          <div class="field"><label>证书指纹 SHA-256（可选）</label><input name="splunk_fingerprint" type="text" maxlength="80" autocomplete="off" value="{{ ops.splunk.fingerprint }}" placeholder="出厂证书不受系统 CA 信任时固定；留空保持不变"></div>
+          <label class="sw fos-switch"><input name="splunk_cert_clear" type="checkbox"><span class="fos-switch-track" aria-hidden="true"></span><span class="sw-txt">清除已固定的证书指纹</span></label>
+        </div>
+        <div style="margin-bottom:14px">
+          <div class="cfg-cat" style="margin-bottom:8px">Maximo／停机 Oracle
+            <span class="state-pill {% if ops.oracle.configured %}on{% endif %}">{% if ops.oracle.configured %}已配置{% else %}未配置{% endif %}</span>
+          </div>
+          <div class="field"><label>只读账号</label><input name="oracle_user" type="text" maxlength="120" autocomplete="off" value="{{ ops.oracle.user }}"></div>
+          <div class="field"><label>密码</label><input name="oracle_password" type="password" maxlength="255" autocomplete="new-password" placeholder="{% if ops.oracle.password %}已保存 · 留空保持不变{% else %}首次填写必填{% endif %}"></div>
+          <div class="field"><label>主机（可选覆盖）</label><input name="oracle_host" type="text" maxlength="255" autocomplete="off" value="{{ ops.oracle.host }}" placeholder="留空使用出厂默认"></div>
+          <div class="field"><label>端口（可选覆盖）</label><input name="oracle_port" type="text" inputmode="numeric" maxlength="5" autocomplete="off" value="{{ ops.oracle.port }}" placeholder="出厂默认 1541"></div>
+          <div class="field"><label>服务名（可选覆盖）</label><input name="oracle_service" type="text" maxlength="120" autocomplete="off" value="{{ ops.oracle.service }}" placeholder="留空使用出厂默认"></div>
+        </div>
+      </div>
+      <button type="submit" class="btn primary">保存连接配置</button>
+    </form>
+  </div>
+</div>
+
 <!-- ============ 测试结果区 ============ -->
 <div class="fos-tag" id="testPanel" hidden>
   <div class="th warn">连接测试<span class="stamp">已保存配置</span></div>

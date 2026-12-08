@@ -18,11 +18,13 @@ from . import access
 from .db_retry import retry_on_db_lock
 from .models import DescriptionState
 from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, KbTracker, TrackerRow
-from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable
+from .sharepoint_client import MAX_FILE, FolderClient, FolderError, WorkflowUnavailable, selected, selection
 from .sharepoint_entra import runtime_config
 
 logger = logging.getLogger(__name__)
 LEASE_TIME = timedelta(minutes=5)
+# Files in a row that fail to read before a scan gives up on the workflow.
+STOP_AFTER_FAILURES = 10
 _interactive_slots = BoundedSemaphore(2)
 BUSY = (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING)
 
@@ -274,7 +276,7 @@ def execute(source_id):
     run = _claim(source_id)
     if run is None:
         return None
-    counts = dict.fromkeys(("created", "updated", "unchanged", "retried", "waiting", "skipped", "excluded", "removed", "failed"), 0)
+    counts = dict.fromkeys(("created", "updated", "unchanged", "retried", "waiting", "skipped", "unselected", "excluded", "removed", "failed"), 0)
     error = ""
     try:
         source = run.source
@@ -282,6 +284,9 @@ def execute(source_id):
             raise FolderError("知识库所有者已失去管理权限，请检查账号状态。")
         client = FolderClient(runtime_config(source), source.auth_mode)
         renew_at = source.lease_until - 2 * LEASE_TIME / 3
+        only = selection(client.config)
+        cap = client.config.get("cap")
+        cap = cap if type(cap) is int and cap > 0 else 0
 
         def checkpoint():
             nonlocal renew_at
@@ -291,14 +296,31 @@ def execute(source_id):
                 renew_at = now + LEASE_TIME / 3
 
         files = client.listing(source.provider, source.folder, checkpoint)
-        versions = {key: (current, version, pending, excluded) for key, current, version, pending, excluded in
-                    source.files.values_list("remote_id", "current_id", "current_version", "pending_id", "excluded_name")}
-        for file in files.values():
+        versions = {key: (current, version, pending, staged, excluded) for key, current, version, pending, staged, excluded in
+                    source.files.values_list("remote_id", "current_id", "current_version", "pending_id", "pending_version",
+                                             "excluded_name")}
+
+        def outstanding(file):
+            """Left for a later run: in scope, not excluded and no copy of this version staged or indexed.
+            Mirrors the checks the loop makes before it reads a file."""
+            current, version, pending, staged, excluded = versions.get(file.key, (None, "", None, "", ""))
+            return (file.supported and selected(file, only) and not excluded
+                    and not (current and not pending and file.version and file.version == version)
+                    and not (pending and file.version and file.version == staged))
+
+        streak, first_failure = 0, ""
+        order = list(files.values())
+        for index, file in enumerate(order):
             if not file.supported:
                 counts["skipped"] += 1
                 continue
+            # The listing is still read in full; only the chosen files are downloaded. A file that
+            # drops out of the selection keeps its synced copy: it was seen, not removed remotely.
+            if not selected(file, only):
+                counts["unselected"] += 1
+                continue
             checkpoint()
-            current, version, pending, excluded = versions.get(file.key, (None, "", None, ""))
+            current, version, pending, _, excluded = versions.get(file.key, (None, "", None, "", ""))
             if excluded:
                 counts["excluded"] += 1
                 continue
@@ -307,6 +329,7 @@ def execute(source_id):
                 continue
             try:
                 counts[_stage(run, client, file, has_pending=bool(pending))] += 1
+                streak, first_failure = 0, ""
             except FolderError as exc:
                 counts["failed"] += 1
                 if not error:
@@ -315,6 +338,20 @@ def execute(source_id):
                 # Access failures apply to the endpoint, so avoid hammering the tenant.
                 if isinstance(exc, WorkflowUnavailable):
                     break
+                # Ten unreadable files in a row means the content path itself is broken: a workflow
+                # that lists the library but fails every read. Stop with the cause instead of spending
+                # hours on the remaining files. A file rejected locally for its size never reached it.
+                if file.size is None or file.size <= MAX_FILE:
+                    streak, first_failure = streak + 1, first_failure or f"{file.name} · {exc}"
+                    if streak >= STOP_AFTER_FAILURES:
+                        error = f"连续 {streak} 个文件读取失败，已停止本轮：{first_failure}"
+                        break
+            # A limit is a budget for downloads, taken in listing order; a file that failed to read
+            # has not been imported, so it spends none of it. The rest wait for the next run. The
+            # listing was read in full, so mirror removal below still compares against every file.
+            if cap and counts["created"] + counts["updated"] >= cap:
+                counts["remaining"] = sum(1 for later in order[index + 1:] if outstanding(later))
+                break
         if source.mirror_deletes and not error:
             _remove_missing(run, set(files), counts)
     except FolderError as exc:

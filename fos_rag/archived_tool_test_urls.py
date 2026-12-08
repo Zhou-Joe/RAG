@@ -5,6 +5,5 @@ from .urls import urlpatterns as site_urls
 
 urlpatterns = [
     *site_urls,
-    path("tools/operations/", include("operations_workbench.urls")),
     path("tools/", include("vehicle_tracker.urls")),
 ]

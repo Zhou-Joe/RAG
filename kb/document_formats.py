@@ -220,6 +220,50 @@ def _read_docx(raw):
         return _checked_text('\n\n'.join(block for block in blocks if block.strip())), images
 
 
+def describe_docx(raw):
+    """What a DOCX package holds, for a file that yielded no text: parts with sizes, the namespace
+    and the direct children of the body, text nodes, and what the reader above makes of it."""
+    import io
+    from collections import Counter
+    out = {'bytes': len(raw)}
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            members = archive.infolist()
+            names = {item.filename for item in members}
+            out['parts'] = len(members)
+            out['largest'] = [[item.filename, item.file_size] for item in sorted(members, key=lambda item: -item.file_size)[:25]]
+            out['kinds'] = sorted(kind for kind, part in (('word', 'word/document.xml'), ('excel', 'xl/workbook.xml'),
+                                                          ('powerpoint', 'ppt/presentation.xml')) if part in names)
+            out['media'] = dict(Counter(Path(name).suffix.lower() for name in names if name.startswith('word/media/')))
+            if 'word/document.xml' not in names:
+                return out
+            document = ET.fromstring(archive.read('word/document.xml'))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+        out['error'] = f'{type(exc).__name__}: {exc}'[:200]
+        return out
+
+    def local(tag):
+        return tag.rsplit('}', 1)[-1]
+
+    tags = Counter(local(node.tag) for node in document.iter() if isinstance(node.tag, str))
+    root = document.tag[:document.tag.find('}')] if document.tag.startswith('{') else ''
+    out['namespace'] = ('strict' if 'purl.oclc.org' in root else 'transitional') if root else 'none'
+    body = document.find(W + 'body')
+    out['body'] = 'missing' if body is None else dict(Counter(local(child.tag) for child in body))
+    # By local name, so text in the Strict namespace is counted too.
+    texts = [node.text or '' for node in document.iter() if isinstance(node.tag, str) and local(node.tag) == 't']
+    out['text_nodes'], out['text_chars'] = len(texts), sum(len(text) for text in texts)
+    out['sample'] = ''.join(texts).strip()[:200]
+    out['tags'] = {name: tags[name] for name in (
+        'p', 'tbl', 'sdt', 'customXml', 't', 'delText', 'instrText', 'drawing', 'pict', 'object', 'altChunk',
+        'AlternateContent', 'txbxContent', 'blip', 'imagedata') if tags.get(name)}
+    try:
+        out['reader'] = f'{len(_read_docx(raw)[0])} characters read'
+    except ValueError as exc:
+        out['reader'] = str(exc)
+    return out
+
+
 def _read_msg(raw):
     import io
     import olefile

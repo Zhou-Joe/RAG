@@ -4,6 +4,7 @@ from difflib import SequenceMatcher
 import html
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -84,6 +85,53 @@ def fill_pdf_boxes(pdf, page_index, blocks):
     for block, box, label in zip(missing, boxes, labels, strict=True):
         if box and counts[label] == 1:
             block["bbox"] = box
+
+
+def _printed_label(field, runs):
+    """The label printed for a form field: on its line to the left, else just above, else just below."""
+    height = field[3] - field[1]
+    classes = [], [], []
+    for text, box in runs:
+        horizontal = max(field[0] - box[2], box[0] - field[2], 0)
+        vertical = max(field[1] - box[3], box[1] - field[3], 0)
+        if not horizontal and not vertical:
+            continue  # the field's own visible value
+        overlap = min(field[2], box[2]) - max(field[0], box[0])
+        stacked = vertical <= height * 2 and overlap >= 0.5 * min(box[2] - box[0], field[2] - field[0])
+        if box[2] <= field[0] + height / 2 and vertical <= height / 2 and horizontal <= height * 4:
+            classes[0].append((math.hypot(horizontal, vertical), text))
+        elif stacked and box[3] <= field[1] + height / 2:
+            classes[1].append((vertical, text))
+        elif stacked and box[1] >= field[3] - height / 2:
+            classes[2].append((vertical, text))
+    for candidates in classes:
+        if candidates:
+            return min(candidates)[1]
+    return ""
+
+
+def label_fields(runs, entries):
+    """Name a saved form field after the label printed beside it when the PDF's own name for the
+    field is printed nowhere on the page.
+
+    CAD title blocks call their fields "Approval", "DWG_NO", … while the sheet says REV, DWG NO.
+    A field is left alone when its name is printed as it stands. The PDF name stays in brackets,
+    so searches and tracker fields that use it still match.
+    Only the text layer is trusted here: a scanned page keeps its field names.
+    """
+    printed = {_signature(text) for text, _ in runs}
+    labels = [(text, box) for text, box in runs
+              if len(text) <= 40 and any(c.isalpha() for c in text) and not any(c.isdigit() for c in text)]
+    for entry in entries:
+        if entry.get("pdf_input") != "field" or not valid_bbox(entry.get("bbox")):
+            continue
+        name, colon, value = entry["text"].partition("：")
+        key = _signature(name)
+        if not colon or len(key) >= 2 and key in printed:
+            continue
+        label = _printed_label(entry["bbox"], labels)
+        if label:
+            entry["text"] = f"{label}：{value}（PDF 字段名 {name}）"
 
 
 def _signature(text):

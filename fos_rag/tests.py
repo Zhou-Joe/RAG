@@ -50,11 +50,16 @@ class IsolatedModelEncodingTests(SimpleTestCase):
 
 
 class SiteNavigationTests(SimpleTestCase):
+    def test_operations_workbench_is_mounted_again(self):
+        from django.urls import resolve
+
+        self.assertEqual(resolve('/tools/operations/').url_name, 'index')
+        self.assertEqual(resolve('/tools/operations/api/query/').url_name, 'query')
+
     def test_archived_tools_have_no_public_routes(self):
         from django.urls import Resolver404, resolve
 
         for url in (
-            '/tools/operations/', '/tools/operations/api/query/',
             '/tools/equipment-models/', '/tools/equipment-models/api/catalog/',
             '/tools/equipment-models/sdmt/', '/tools/vehicle-tracker', '/tools/vehicle-tracker/',
             '/tools/vehicle-tracker/api/ai/analyze',
@@ -69,9 +74,9 @@ class SiteNavigationTests(SimpleTestCase):
         self.assertIn('class="fos-sidebar"', page)
         self.assertIn('id="navToggle"', page)
         self.assertIn('data-rag-chat-open', page)
-        for entry in ('/kb/manage/', '/kb/search/', '/kb/graph/', '/kb/settings/'):
+        for entry in ('/kb/manage/', '/kb/search/', '/kb/graph/', '/kb/settings/', '/tools/operations/'):
             self.assertIn(f'href="{entry}"', page)
-        for entry in ('id="siteMenu"', '/tools/operations/', '/tools/equipment-models/', '/tools/vehicle-tracker'):
+        for entry in ('id="siteMenu"', '/tools/equipment-models/', '/tools/vehicle-tracker'):
             self.assertNotIn(entry, page)
         embedded = render_to_string('kb/_base.html', {'chat_embedded': True})
         self.assertNotIn('class="fos-sidebar"', embedded)

@@ -131,6 +131,29 @@ class DocumentFormatTests(SimpleTestCase):
             with self.assertRaisesMessage(ValueError, '解压内容过大'):
                 self.parse(docx_payload('<w:p/>'), 'docx')
 
+    def test_describe_docx_says_why_a_file_has_no_text(self):
+        from kb.document_formats import describe_docx
+        plain = describe_docx(docx_payload('<w:p><w:r><w:t>设备报告</w:t></w:r></w:p>', {'word/media/pic.emf': b'x'}))
+        self.assertEqual((plain['namespace'], plain['body'], plain['text_chars'], plain['kinds'], plain['media']),
+                         ('transitional', {'p': 1}, 4, ['word'], {'.emf': 1}))
+        self.assertTrue(plain['reader'].endswith('characters read'), plain['reader'])
+        # 正文整段包在内容控件（w:sdt）里：文字在，读取器只看 body 的直接子节点，所以报「没有可读取的文字」。
+        wrapped = describe_docx(docx_payload(
+            '<w:sdt><w:sdtContent><w:p><w:r><w:t>设备报告</w:t></w:r></w:p></w:sdtContent></w:sdt><w:sectPr/>'))
+        self.assertEqual((wrapped['body'], wrapped['text_nodes'], wrapped['tags']['sdt']), ({'sdt': 1, 'sectPr': 1}, 1, 1))
+        self.assertEqual(wrapped['sample'], '设备报告')
+        self.assertIn('没有可读取的文字或图片', wrapped['reader'])
+        # Strict Open XML（另一个命名空间）：同样有文字，读取器找不到 body。
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('word/document.xml',
+                '<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body>'
+                '<w:p><w:r><w:t>设备报告</w:t></w:r></w:p></w:body></w:document>')
+        strict = describe_docx(buffer.getvalue())
+        self.assertEqual((strict['namespace'], strict['body'], strict['text_chars']), ('strict', 'missing', 4))
+        self.assertEqual(strict['reader'], 'DOCX 缺少正文。')
+        self.assertTrue(describe_docx(b'not a document')['error'].startswith('BadZipFile'))
+
     def test_eml_preserves_decoded_headers_body_and_attachment_names(self):
         message = EmailMessage()
         message['Subject'] = '每日运营报告'

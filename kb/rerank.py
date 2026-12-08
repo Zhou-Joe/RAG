@@ -20,6 +20,9 @@ from .config import rerank_settings
 
 logger = logging.getLogger(__name__)
 
+# 共享 CPU 重排模型串行排队，长输入需数十秒：读超时须 ≥120s
+_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
+
 _MODEL_FIELD_ERROR = re.compile(
     r"""(?:unknown|unexpected|unrecognized|unsupported)\s+(?:field|argument|parameter|key)\s*[:=]?\s*['"]?model\b"""
     r"""|\bmodel\b['"]?\s+(?:(?:field|parameter)\s+)?(?:is |was )?(?:not allowed|not permitted|unexpected)"""
@@ -69,10 +72,10 @@ def rerank(query: str, documents: list[str], top_n: int | None = None) -> list[d
     try:
         url = (cfg["base_url"].rstrip("/") if cfg["base_url"].rstrip("/").endswith("/rerank") else cfg["base_url"].rstrip("/") + "/rerank")
         headers = {"Authorization": f"Bearer {cfg['api_key'] or os.environ.get('AIGAME_KEY', '') or 'local-no-key'}"}
-        r = httpx.post(url, json=payload, headers=headers, timeout=20)
+        r = httpx.post(url, json=payload, headers=headers, timeout=_TIMEOUT)
         if _rejects_model_field(r):
             # 部分服务（如平台共享 Cohere 形态）拒收未知 model 字段：去掉重试一次
-            r = httpx.post(url, json={k: v for k, v in payload.items() if k != "model"}, headers=headers, timeout=20)
+            r = httpx.post(url, json={k: v for k, v in payload.items() if k != "model"}, headers=headers, timeout=_TIMEOUT)
         r.raise_for_status()
         results = (r.json() or {}).get("results") or []
         # 缺 index 的条目视为协议错误直接丢弃（默认绑到第 0 篇会产生重复项）

@@ -263,6 +263,9 @@ function createWindowsCompanion(host,core,i18n,messages) {
     version = initial.version; target = initial.target;
     if (!i18n.supports(saved.language)) saved.language = 'zh-hans';
     queue = new core.Queue(saved.jobs,save,notify);
+    // A new colleague on a distribution build lands on the bundled site's sign-in page; a developer's
+    // ENGENIE_SERVER or an older profile keeps the dock quiet.
+    const first = initial.bundled && !initial.profile;
     const base = saved.base || initial.server || (initial.profile && !Object.hasOwn(saved,'base') ? 'http://127.0.0.1:8000/' : '');
     if (!Object.hasOwn(saved,'base')) saved.base = '';
     if (base) {
@@ -270,6 +273,7 @@ function createWindowsCompanion(host,core,i18n,messages) {
       catch (err) { issue = err.message; }
     }
     if (!site) pane = 'settings';
+    else if (first) { save(); await open('chat'); }
     else if (batches.size && !signedOut()) pane = 'bubble';
     await host.call('language',{language:saved.language});
     notify();

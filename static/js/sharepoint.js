@@ -59,7 +59,16 @@
         const parts = [];
         if (Number.isInteger(data.listed)) parts.push(t('目录文件数') + ' ' + data.listed);
         if (data.sample) parts.push(data.sample);
-        result.textContent = [...parts, t(data.message)].join(' · ');
+        // The listing itself is the only place file names and folders can be seen before a sync.
+        const english = window.FOSI18n?.language === 'en';
+        const lines = [[...parts, t(data.message)].join(' · ')];
+        if (Array.isArray(data.first) && data.first.length) {
+          lines.push(t('清单最前') + (english ? ': ' : '：') + data.first.join(english ? ', ' : '、'));
+        }
+        if (Array.isArray(data.folders) && data.folders.length) {
+          lines.push(t('文件夹') + (english ? ': ' : '：') + data.folders.map(([name, count]) => name + ' (' + count + ')').join(' · '));
+        }
+        result.textContent = lines.join('\n');
       } catch {
         if (version === revision) {
           result.dataset.error = '1';

@@ -205,8 +205,8 @@ html[data-theme="dark"] .ops-assistant { background: #010614; }
   #ops-ai-size { display: none; }
 }
 @media (max-width: 1080px) {
-  /* The compact shell has a sticky top bar with space beside its wordmark. */
-  .ops-ai-launcher { top: 6px; right: max(16px, env(safe-area-inset-right)); bottom: auto; min-height: 48px; padding: 5px 12px; box-shadow: 0 2px 8px #15284510; }
+  /* 窄屏同样是右下角的浮动按钮，与全站 EnGenie 启动器一致，只是紧凑一些。 */
+  .ops-ai-launcher { right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); min-height: 48px; padding: 5px 12px; box-shadow: 0 2px 8px #15284510; }
   .ops-ai-launcher .genie-photo { width: 30px; height: 30px; }
   .ops-ai-launcher-arrow { display: none; }
 }

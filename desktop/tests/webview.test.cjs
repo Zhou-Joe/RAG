@@ -8,15 +8,15 @@ const base = 'https://office.example/engenie/';
 const user = {user:'7',username:'staff',csrf:'test',libraries:[{slug:'reports',name:'Reports',split_pdf_reports:true}]};
 const pdf = {path:'C:\\Reports\\daily.pdf',name:'daily.pdf',size:80,mtime:1710000000000};
 
-function start(profile = null) {
+function start(profile = null,host = {}) {
   const actions = [];
   let event, stored = structuredClone(profile), release, identity = user;
-  const host = {
+  const calls = {
     onEvent(fn) { event = fn; },
     async call(method,data,files) {
       actions.push({method,data:structuredClone(data)});
       switch (method) {
-        case 'start': return {profile:stored,version:'1.7.0',target:'win32-x64'};
+        case 'start': return {profile:stored,version:'1.7.0',target:'win32-x64',...host};
         case 'save': stored = JSON.parse(data.json); break;
         case 'connect': return {session:'connected',identity:'website'};
         case 'signOut': return true;
@@ -28,7 +28,7 @@ function start(profile = null) {
       }
     }
   };
-  const app = createWindowsCompanion(host,core,i18n,{});
+  const app = createWindowsCompanion(calls,core,i18n,{});
   return {app,actions,state:() => app.command('state'),event:(...args) => event(...args),
     profile:() => stored,update:r => release=r,account:u => identity=u};
 }
@@ -103,4 +103,24 @@ test('WebView2 sign-out survives restart and resumes drafts only for the origina
   await restarted.app.command('chat');
   await restarted.event('siteLoaded',{session:'connected',login:false});
   assert.equal((await restarted.state()).jobs[0].name,pdf.name);
+});
+
+test('WebView2 takes a new colleague on a distribution build straight to the bundled sign-in page', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const opened = client => client.actions.filter(a => a.method === 'open').map(a => a.data.kind);
+  const fresh = start(null,{server:base,bundled:true});
+  assert.equal((await fresh.state()).base,base);
+  assert.deepEqual(opened(fresh),['chat']);                                    // no Settings form, no avatar hunting
+  await new Promise(setImmediate);
+  assert.equal(fresh.profile().base,base);                                     // the bundled site becomes the profile's own
+  const again = start(fresh.profile());
+  await again.state();
+  assert.deepEqual(opened(again),[]);                                          // later launches open nothing on their own
+  assert.equal(again.actions.find(a => a.method === 'connect').data.base,base);
+  const developer = start(null,{server:base});                                 // ENGENIE_SERVER at run time is not a distribution
+  assert.equal((await developer.state()).base,base);
+  assert.deepEqual(opened(developer),[]);
+  const upgraded = start({jobs:[]},{server:base,bundled:true});                // an older profile without an address
+  assert.equal((await upgraded.state()).base,base);
+  assert.deepEqual(opened(upgraded),[]);
 });

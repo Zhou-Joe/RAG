@@ -283,6 +283,13 @@ class Document(models.Model):
                 and self.kb.purpose == KnowledgeBase.Purpose.GALLERY)
 
     @property
+    def waiting_reason(self):
+        """Why a queued document is being held back; empty while it only waits for its turn."""
+        from .ocr_queue import WAITING
+        detail = self.stage_detail or ""
+        return detail if self.status == self.Status.PENDING and detail.startswith(WAITING) else ""
+
+    @property
     def gallery_preview_url(self):
         from django.urls import reverse
         import re

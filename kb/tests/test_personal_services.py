@@ -36,7 +36,7 @@ def inference_server(name):
             self.wfile.write(encoded)
 
         def do_GET(self):
-            self.reply({'tasks': ['document_markdown', 'document_structured']})
+            self.reply({'tasks': ['document_markdown']})
 
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))

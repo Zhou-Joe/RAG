@@ -3,6 +3,7 @@ import json
 from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
 from django.conf import settings
 from django.utils import timezone
+from .isolated_model_worker import merge_system_messages
 
 
 def clock_context(timezone_name=None):
@@ -14,6 +15,6 @@ def clock_context(timezone_name=None):
 
 
 def with_runtime_clock(messages,*,role='system'):
-    """Append trusted clock context at the request boundary, preserving cached prefixes."""
+    """Add trusted clock context at the request boundary, merged into the single leading system message."""
     stamp={'role':role,'content':'EnGenie runtime clock（服务器提供，覆盖历史中的当前时间）：\n'+json.dumps(clock_context(),ensure_ascii=False)}
-    return [*messages,stamp]
+    return merge_system_messages([*messages,stamp])

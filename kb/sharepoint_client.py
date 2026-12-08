@@ -67,6 +67,59 @@ def folder_path(value):
     return "/".join(p for p in value.split("/") if p)
 
 
+MAX_SELECTION = 500
+
+
+def only_files(value, previous=()):
+    """Chosen file names or full paths, one per line; nothing chosen means every listed file."""
+    if value is None:  # A post without the field keeps what was saved.
+        return list(previous)
+    chosen, seen = [], set()
+    for line in value.splitlines():
+        name = line.strip().replace("\\", "/").strip("/")
+        if not name:
+            continue
+        if len(name) > 500 or any(ord(c) < 32 for c in name):
+            raise FolderError("指定的文件名过长或含有无效字符。")
+        if name.casefold() not in seen:
+            seen.add(name.casefold())
+            chosen.append(name)
+    if len(chosen) > MAX_SELECTION:
+        raise FolderError(f"一次最多指定 {MAX_SELECTION} 个文件，请改用路径筛选。")
+    return chosen
+
+
+def selection(config):
+    """The saved selection as case-folded lookup keys; empty when every listed file is wanted."""
+    return {name.replace("\\", "/").strip("/").casefold() for name in config.get("only") or []}
+
+
+def selected(file, only):
+    return not only or file.name.casefold() in only or file.path.casefold() in only
+
+
+MAX_RUN_FILES = 500
+
+
+def run_cap(value, previous=None):
+    """How many files one run may download; nothing means every file that changed."""
+    if value is None:  # A post without the field keeps what was saved.
+        return previous
+    text = value.strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"[0-9]{1,3}", text) or not 1 <= int(text) <= MAX_RUN_FILES:
+        raise FolderError(f"每轮最多同步的文件数请填 1 到 {MAX_RUN_FILES} 的整数，或留空。")
+    return int(text)
+
+
+def folder_head(file):
+    """The first two folder levels of a listed file: what a person needs to choose a path filter."""
+    path, name = file.path, file.name.casefold()
+    trail = path[:len(path) - len(file.name)] if path.casefold().endswith(name) else path
+    return "/".join(trail.strip("/").split("/")[:2]) or "(根目录)"
+
+
 def application_ids(tenant, client):
     try:
         return {key: str(uuid.UUID(value.strip())) if value.strip() else ""
@@ -102,6 +155,11 @@ def form_config(post, source=None, *, personal_entra=False):
         if key == "content_url" and layout == "single":
             value = ""
         config[key] = flow_url(value) if value else ""
+    # A library that never chose files or a limit keeps its stored configuration exactly as before.
+    if chosen := only_files(post.get("sp_only"), old.get("only", [])):
+        config["only"] = chosen
+    if cap := run_cap(post.get("sp_cap"), old.get("cap")):
+        config["cap"] = cap
     if mode == "application" and not personal_entra:
         previous = old if source and source.auth_mode == mode else {}
         config.update(application_ids(post.get("sp_tenant_id", previous.get("tenant_id", "")),
@@ -172,6 +230,30 @@ class RemoteFile:
 
 def _hash(*values):
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
+
+
+def _usable(file, mime, raw):
+    """The body is the file itself: right type and size, with the right signature for Office and PDF files."""
+    ext = PurePosixPath(file.name).suffix.lower()
+    signatures = {".docx": b"PK", ".xlsx": b"PK", ".xlsm": b"PK", ".png": b"\x89PNG\r\n\x1a\n",
+                  ".jpg": b"\xff\xd8", ".jpeg": b"\xff\xd8"}
+    return bool(raw) and len(raw) <= MAX_FILE and "text/html" not in mime and (
+        ext not in signatures or raw.startswith(signatures[ext])) and (
+        ext != ".pdf" or b"%PDF-" in raw[:1024]) and (file.size is None or len(raw) == file.size)
+
+
+def _base64_text(raw):
+    """A Response action that returns the file's base64() sends bare base64 as text/plain."""
+    try:
+        text = "".join(raw.decode("ascii").split())
+    except UnicodeDecodeError:
+        return None
+    if len(text) % 4 or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", text):
+        return None
+    try:
+        return base64.b64decode(text, validate=True)
+    except (ValueError, binascii.Error):
+        return None
 
 
 def remote_file(row, provider, source_scope=""):
@@ -307,12 +389,10 @@ class FolderClient:
                   or isinstance(envelope, list) and any(isinstance(row, dict) and
                         ("{Identifier}" in row or "Id" in row) for row in envelope)):
                 raise FolderError("已读到目录，内容工作流仍需返回「获取文件内容」的正文。")
-        ext = PurePosixPath(file.name).suffix.lower()
-        signatures = {".docx": b"PK", ".xlsx": b"PK", ".xlsm": b"PK", ".png": b"\x89PNG\r\n\x1a\n",
-                      ".jpg": b"\xff\xd8", ".jpeg": b"\xff\xd8"}
-        if (not raw or len(raw) > MAX_FILE or "text/html" in mime
-                or (ext in signatures and not raw.startswith(signatures[ext]))
-                or (ext == ".pdf" and b"%PDF-" not in raw[:1024])
-                or (file.size is not None and len(raw) != file.size)):
-            raise FolderError("文件为空、大小不符或响应类型有误，请检查内容工作流。")
+        if not _usable(file, mime, raw):
+            # The body itself always wins; a base64 decode is only taken when it holds the right file.
+            decoded = _base64_text(raw)
+            if decoded is None or not _usable(file, mime, decoded):
+                raise FolderError("文件为空、大小不符或响应类型有误，请检查内容工作流。")
+            raw = decoded
         return raw

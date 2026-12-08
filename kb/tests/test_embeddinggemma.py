@@ -12,6 +12,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from langchain_core.documents import Document as Chunk
 
+from kb import pipeline
 from kb.models import ChunkProvenance, Document, KnowledgeBase, SiteConfig
 from kb.pipeline import (
     EmbeddingGemmaEmbeddings, WeMMEmbeddings, _embed_input_version,
@@ -237,6 +238,113 @@ class GemmaServiceProtocolTests(SimpleTestCase):
         self.assertEqual(client._embed_raw([{"image_b64": "QUJD"}]), [[1.0]])
         self.assertEqual(client.client.create.call_args.kwargs["input"],
                          [{"image_base64": "QUJD"}])
+
+
+class Refused(Exception):
+    """What the client raises for a 400: the status rides on the error."""
+    status_code = 400
+
+
+GATE = {"model": "embeddinggemma-2", "base_url": "http://gate.internal:18086/v1", "dimensions": 768, "api_key": ""}
+BARE = base64.b64encode(b"image").decode()
+
+
+class LlamaGateProtocolTests(SimpleTestCase):
+    """工作站共享的 EmbeddingGemma 服务（llama-gate）：图片只认单一键 {"image": <裸 base64>}。"""
+
+    def setUp(self):
+        pipeline._LLAMA_GATE_ENDPOINTS.clear()
+        self.addCleanup(pipeline._LLAMA_GATE_ENDPOINTS.clear)
+        environment = patch.dict(os.environ, {"AIGAME_GEMMA_EMBED_BASE": GATE["base_url"]})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def gate_client(self, **options):
+        client = openai_gemma_vision_class()(
+            model=GATE["model"], dimensions=GATE["dimensions"], api_key="local-no-key",
+            base_url=options.get("base_url", GATE["base_url"]), check_embedding_ctx_length=False,
+            chunk_size=options.get("chunk_size", 4), request_timeout=180, max_retries=0)
+        client.client = MagicMock()
+        return client
+
+    @staticmethod
+    def reply(vectors):
+        return MagicMock(data=[MagicMock(embedding=vector) for vector in vectors])
+
+    def test_configured_endpoint_gets_the_image_alone_under_its_one_key(self):
+        client = self.gate_client()
+        client.client.create.return_value = self.reply([[1.0]])
+        parts = [{"type": "text", "text": "diagram"}, {"type": "image", "image": IMAGE}]
+        self.assertEqual(client.embed_contents([parts]), [[1.0]])
+        self.assertEqual(client.client.create.call_args.kwargs["input"], [{"image": BARE}])   # 文字进不了这条向量
+        self.assertEqual(client.embed_contents([[{"type": "text", "text": "caption"}]]), [[1.0]])
+        self.assertEqual(client.client.create.call_args.kwargs["input"], [{"text": "caption"}])
+
+    def test_every_way_of_naming_an_image_takes_the_one_key(self):
+        client = self.gate_client()
+        client.client.create.side_effect = lambda **kwargs: self.reply([[1.0]] * len(kwargs["input"]))
+        sent = [{"image_b64": "data:image/png;base64,QUJD"}, {"image_base64": "QUJD"}, {"image": "QUJD"}]
+        self.assertEqual(client._embed_raw(sent), [[1.0]] * 3)
+        self.assertEqual(client.client.create.call_args.kwargs["input"], [{"image": "QUJD"}] * 3)
+
+    def test_media_batches_are_capped_at_eight(self):
+        client = self.gate_client(chunk_size=32)
+        client.client.create.side_effect = lambda **kwargs: self.reply([[1.0]] * len(kwargs["input"]))
+        self.assertEqual(len(client.embed_contents([[{"type": "image", "image": IMAGE}]] * 20)), 20)
+        self.assertEqual([len(c.kwargs["input"]) for c in client.client.create.call_args_list], [8, 8, 4])
+        client.client.create.reset_mock()
+        self.assertEqual(len(client._embed_raw([{"text": "passage"}] * 20)), 20)
+        self.assertEqual([len(c.kwargs["input"]) for c in client.client.create.call_args_list], [20])   # 文本批次不变
+
+    def test_a_refusal_that_names_the_image_key_teaches_the_endpoint(self):
+        client = self.gate_client(base_url="http://elsewhere.internal:18086/v1/")   # 不是环境变量指明的那个
+        self.assertFalse(client._single_key_images())
+        parts = [{"type": "text", "text": "diagram"}, {"type": "image", "image": IMAGE}]
+        client.client.create.side_effect = [
+            Refused('Error code: 400 - input items must be {"image": "<base64>"} or {"text": "..."}'),
+            self.reply([[1.0]])]
+        self.assertEqual(client.embed_contents([parts]), [[1.0]])
+        first, again = [c.kwargs["input"] for c in client.client.create.call_args_list]
+        self.assertEqual(first, [{"text": "diagram", "image_base64": BARE}])   # 先按融合条目发
+        self.assertEqual(again, [{"image": BARE}])                            # 被拒后按它的写法重发一次
+        self.assertEqual(pipeline._LLAMA_GATE_ENDPOINTS, {"http://elsewhere.internal:18086/v1"})
+        client.client.create.reset_mock()
+        client.client.create.side_effect = None
+        client.client.create.return_value = self.reply([[1.0]])
+        client.embed_contents([parts])
+        self.assertEqual(client.client.create.call_count, 1)                  # 之后直接按它的写法发
+        self.assertEqual(client.client.create.call_args.kwargs["input"], [{"image": BARE}])
+
+    def test_other_failures_are_not_taken_for_that_refusal(self):
+        class Down(Refused):
+            status_code = 500
+        client = self.gate_client(base_url="http://other.internal/v1")
+        parts = [{"type": "text", "text": "diagram"}, {"type": "image", "image": IMAGE}]
+        for error, inputs in ((Refused('Error code: 400 - {"error":{"message":"invalid image"}}'), [parts]),
+                              (Down('input items must be {"image": "<base64>"}'), [parts]),
+                              (Refused('input items must be {"image": "<base64>"}'),
+                               [[{"type": "text", "text": "only text"}]])):
+            with self.subTest(error=type(error).__name__, inputs=inputs):
+                client.client.create.reset_mock()
+                client.client.create.side_effect = error
+                with self.assertRaises(type(error)):
+                    client.embed_contents(inputs)
+                self.assertEqual(client.client.create.call_count, 1)
+        self.assertEqual(pipeline._LLAMA_GATE_ENDPOINTS, set())
+
+    def test_illustration_chunk_is_embedded_as_the_image_and_keeps_its_text(self):
+        client = self.gate_client()
+        client.client.create.return_value = self.reply([[1.0, 2.0]])
+        vs = MagicMock()
+        chunk = Chunk(page_content="bearing diagram", metadata={"source": "manual.pdf", "image": "a.jpg"})
+        with tempfile.TemporaryDirectory() as root, patch("kb.pipeline._embeddings", return_value=client):
+            image = Path(root) / "a.jpg"
+            image.write_bytes(b"jpeg")
+            self.assertEqual(_index_image_chunks(vs, [(chunk, image)], "gemma-service", "manual.pdf"), 1)
+        self.assertEqual(client.client.create.call_count, 1)                  # 一次成，不走降级
+        self.assertEqual(client.client.create.call_args.kwargs["input"],
+                         [{"image": base64.b64encode(b"jpeg").decode()}])
+        self.assertEqual(vs._collection.add.call_args.kwargs["documents"], ["bearing diagram"])
 
 
 class GemmaServiceImageIndexTests(TestCase):

@@ -493,6 +493,24 @@ class EmbeddingGemmaEmbeddings(WeMMEmbeddings):
 # 形态。服务端未开多模态时该请求报错，由 _index_image_chunks 降级为跳过图片块。
 _OPENAI_VISION_CLASS: type | None = None
 _OPENAI_VISION_LOCK = threading.Lock()
+# 工作站共享的 EmbeddingGemma 2 服务（llama-gate，docker-compose 里的 EMBEDDING_BASE_URL，
+# 即 AIGAME_GEMMA_EMBED_BASE，:18086/v1）只认一种图片条目：单一键 {"image": <裸 base64>}。
+# 图文同条的 {"text": ..., "image_base64": ...} 和 image_base64 这个键名都被 400 拒绝。
+# 是不是这种服务，由环境变量指明，或从那次 400 的措辞里认出。
+_LLAMA_GATE_ENDPOINTS: set[str] = set()
+# A pydantic model keeps no plain class attribute, so the names live here.
+_IMAGE_ITEM_KEYS = ("image", "image_b64", "image_base64")
+
+
+def _llama_gate(base_url: str) -> bool:
+    base = (base_url or "").rstrip("/")
+    configured = os.environ.get("AIGAME_GEMMA_EMBED_BASE", "").rstrip("/")
+    return bool(base) and (bool(configured) and base == configured or base in _LLAMA_GATE_ENDPOINTS)
+
+
+def _names_image_key(exc: BaseException) -> bool:
+    """A 400 whose wording names the single image key: the service refused the item's shape."""
+    return getattr(exc, "status_code", None) == 400 and '{"image":' in str(exc)
 
 
 def openai_gemma_vision_class() -> type:
@@ -511,6 +529,22 @@ def openai_gemma_vision_class() -> type:
                 def _batch(self) -> int:
                     return max(1, min(32, int(self.chunk_size or 4)))
 
+                def _endpoint(self) -> str:
+                    base = self.openai_api_base or str(getattr(self.root_client, "base_url", "") or "")
+                    return base.rstrip("/")
+
+                @classmethod
+                def _is_image(cls, item: dict) -> bool:
+                    return any(isinstance(item.get(key), str) for key in _IMAGE_ITEM_KEYS)
+
+                def _single_key_images(self) -> bool:
+                    """This endpoint reads an image only as the item {"image": <bare base64>}."""
+                    return _llama_gate(self._endpoint())
+
+                def _media_batch(self) -> int:
+                    # An image costs far more than a passage: media requests stay small.
+                    return max(1, min(8, self._batch()))
+
                 def _create(self, items: list[dict]) -> list[list[float]]:
                     kwargs: dict[str, Any] = {"model": self.model, "input": items}
                     if self.dimensions:
@@ -523,11 +557,32 @@ def openai_gemma_vision_class() -> type:
                             f"端点：{self.openai_api_base}")
                     return vecs
 
+                @classmethod
+                def _its_way(cls, item: dict) -> dict:
+                    """The item as llama-gate reads it: the image alone under its one key."""
+                    for key in _IMAGE_ITEM_KEYS:
+                        if isinstance(item.get(key), str):
+                            return {"image": cls._bare_b64(item[key])}
+                    return item
+
+                def _request(self, items: list[dict]) -> list[list[float]]:
+                    try:
+                        return self._create(items)
+                    except Exception as exc:
+                        # The refusal names the one key it reads: remember the endpoint and send the
+                        # images that way, this time and from then on.
+                        if (self._single_key_images() or not _names_image_key(exc)
+                                or not any(self._is_image(item) for item in items)):
+                            raise
+                    _LLAMA_GATE_ENDPOINTS.add(self._endpoint())
+                    return self._create([self._its_way(item) for item in items])
+
                 def _create_batched(self, items: list[dict]) -> list[list[float]]:
                     out: list[list[float]] = []
-                    n = self._batch()
+                    media = any(self._is_image(item) for item in items)
+                    n = self._media_batch() if media else self._batch()
                     for i in range(0, len(items), n):
-                        out.extend(self._create(items[i:i + n]))
+                        out.extend(self._request(items[i:i + n]))
                     return out
 
                 @staticmethod
@@ -536,14 +591,14 @@ def openai_gemma_vision_class() -> type:
                     return value.split(",", 1)[-1] if value.startswith("data:") else value
 
                 def _embed_raw(self, items: list[dict]) -> list[list[float]]:
-                    """兼容 WeMM 原生条目写法（image_b64 / image → image_base64）。"""
-                    alias = {"image_b64": "image_base64", "image": "image_base64"}
+                    """兼容 WeMM 原生条目写法（image_b64 / image / image_base64）。"""
+                    image_key = "image" if self._single_key_images() else "image_base64"
                     normalized: list[dict[str, Any]] = []
                     for item in items:
                         out: dict[str, Any] = {}
                         for k, v in item.items():
-                            key = alias.get(k, k)
-                            if key == "image_base64" and isinstance(v, str):
+                            key = image_key if k in _IMAGE_ITEM_KEYS else k
+                            if key == image_key and isinstance(v, str):
                                 v = self._bare_b64(v)
                             out[key] = v
                         normalized.append(out)
@@ -553,8 +608,10 @@ def openai_gemma_vision_class() -> type:
                     """图文交错 content → 服务端融合条目（每条目一张图）。
 
                     与 WeMMEmbeddings.embed_contents 同签名，故图片块/整页块索引
-                    无需区分两种服务；文本按出现顺序拼接。
+                    无需区分两种服务；文本按出现顺序拼接。llama-gate 只把图片单独作为
+                    一个条目来读，旁边的文字进不了这条向量（仍随块写进检索库）。
                     """
+                    single = self._single_key_images()
                     items: list[dict[str, Any]] = []
                     for parts in inputs:
                         texts: list[str] = []
@@ -569,7 +626,11 @@ def openai_gemma_vision_class() -> type:
                                 raise ValueError(f"该 embedding 服务不支持内容类型：{ptype}")
                         if len(images) > 1:
                             raise ValueError("EmbeddingGemma 服务每个条目只接受一张图片")
-                        item: dict[str, Any] = {"text": "\n".join(t for t in texts if t)}
+                        text = "\n".join(t for t in texts if t)
+                        if single and images:
+                            items.append({"image": self._bare_b64(images[0])})
+                            continue
+                        item: dict[str, Any] = {"text": text}
                         if images:
                             item["image_base64"] = self._bare_b64(images[0])
                         items.append(item)
@@ -1317,6 +1378,9 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
             doc.stage_detail = "开始 OCR…" if doc.file_type == "pdf" else "正在读取文件…"
             _save_stage(doc, "status", "stage_detail")
             md, images, content_list = run_ocr_with_images(file_path, doc.file_type, on_progress=update_stage)
+            if doc.file_type == "pdf":
+                from .ocr_queue import succeeded
+                succeeded(doc.pk)
             # 在模型调用前保存版面数据，嵌入失败后仍可恢复原文定位。
             from .provenance import persist_content_list
             persist_content_list(doc.id, content_list)
@@ -1342,7 +1406,13 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
             work = partial(_finish_document, doc, md, content_list, started, parsed)
             index_lane.submit(scoped_worker(work))
     except Exception as exc:
-        if not isinstance(exc, SpreadsheetModeChanged):
+        outage = None
+        if doc is not None and doc.file_type == "pdf" and isinstance(exc, RuntimeError):
+            from .ovisocr import ServiceUnavailable
+            outage = exc if isinstance(exc, ServiceUnavailable) else None
+        if outage is not None:
+            _ocr_waiting(doc, outage)
+        elif not isinstance(exc, SpreadsheetModeChanged):
             _document_failed(doc_id, exc, doc.spreadsheet_revision if doc and doc.is_spreadsheet else None)
         from .sharepoint_sync import clean_interrupted_revision
         clean_interrupted_revision(doc)
@@ -1363,6 +1433,22 @@ def _document_failed(doc_id, exc, spreadsheet_revision=None):
             source_failed(doc)
 
 
+@retry_on_db_lock(base_delay=0.05)
+def _ocr_waiting(doc, exc):
+    """The OCR service did not answer. The file stays on disk and the document keeps its place in
+    the queue; the worker offers PDFs again when its next attempt is due."""
+    from .models import Document
+    from .ocr_queue import BLAME_LIMIT, DOC_PROBLEM, WAITING, failed, forget
+    if failed(doc.pk):
+        doc.status, doc.error_msg = Document.Status.PENDING, str(exc)[:2000]
+        doc.stage_detail = WAITING
+        _save_stage(doc, "status", "stage_detail", "error_msg")
+        return
+    # Other PDFs went through since this one last failed: the service works, this file does not.
+    forget(doc.pk)
+    _document_failed(doc.pk, RuntimeError(f"{DOC_PROBLEM}，这份文件重试 {BLAME_LIMIT} 次仍未成功：{exc}"))
+
+
 def _finish_document(doc, md, content_list, started, parsed):
     from .models import Document
     doc_id = doc.pk
@@ -1381,9 +1467,16 @@ def _finish_document(doc, md, content_list, started, parsed):
         except Exception:
             logging.getLogger(__name__).exception("章节目录暂未生成，读取时重建 doc=%s", doc_id)
 
-        # 阶段 3: 完成
+        # 阶段 3: 完成。个别页 OCR 未完成的文档照常入库，正文里已标注，这里点出页码。
+        from .ovisocr import pages_label
+        unfinished = [block["page_idx"] + 1 for block in content_list or []
+                      if isinstance(block, dict) and block.get("ocr_failed")]
         doc.status = Document.Status.COMPLETED
         doc.stage_detail = f"已完成 · {n_chunks} 个片段"
+        if unfinished:
+            doc.stage_detail += f" · 第 {pages_label(unfinished)} 页 OCR 未完成"
+            logging.getLogger(__name__).warning(
+                "doc=%s 有 %d 页 OCR 未完成，已标注后入库：%s", doc_id, len(unfinished), unfinished[:50])
         if not _publish_document(doc, "status", "stage_detail", "chunk_count"):
             return
 

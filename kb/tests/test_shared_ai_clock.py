@@ -14,16 +14,18 @@ class SharedClockTests(SimpleTestCase):
         history=[{'role':'system','content':'Instructions'},{'role':'user','content':'Document date: 2005-01-01'}]
         with patch('fos_rag.ai_clock.timezone.now',return_value=datetime(2026,11,7,16,1,tzinfo=timezone.utc)):
             request=with_runtime_clock(history)
-        self.assertEqual(len(history),2);self.assertEqual(request[:-1],history)
-        self.assertIn('2026-11-08',request[-1]['content']);self.assertIn('+08:00',request[-1]['content'])
-        self.assertIn('Asia/Shanghai',request[-1]['content']);self.assertIn('2005-01-01',request[1]['content'])
+        self.assertEqual(len(history),2);self.assertEqual(len(request),2);self.assertEqual(request[1],history[1])
+        self.assertEqual(request[0]['role'],'system');self.assertTrue(request[0]['content'].startswith('Instructions\n\n'))
+        self.assertIn('2026-11-08',request[0]['content']);self.assertIn('+08:00',request[0]['content'])
+        self.assertIn('Asia/Shanghai',request[0]['content']);self.assertIn('2005-01-01',request[1]['content'])
 
     def test_clock_refresh_does_not_accumulate_messages_or_rewrite_cached_context(self):
         history=[{'role':'user','content':'What time is it?'}]
         with patch('fos_rag.ai_clock.timezone.now',return_value=datetime(2026,11,7,15,59,tzinfo=timezone.utc)):first=with_runtime_clock(history)
         with patch('fos_rag.ai_clock.timezone.now',return_value=datetime(2026,11,7,16,1,tzinfo=timezone.utc)):second=with_runtime_clock(history)
         self.assertEqual(len(first),2);self.assertEqual(len(second),2);self.assertEqual(len(history),1)
-        self.assertIn('2026-11-07',first[-1]['content']);self.assertIn('2026-11-08',second[-1]['content'])
+        self.assertIn('2026-11-07',first[0]['content']);self.assertIn('2026-11-08',second[0]['content'])
+        self.assertEqual(first[1],history[0])
 
     def test_langchain_request_boundary_refreshes_both_system_and_developer_models(self):
         from kb.clocked_chat import ClockedChatOpenAI
@@ -33,10 +35,12 @@ class SharedClockTests(SimpleTestCase):
             messages=[SystemMessage(content='Known context'),HumanMessage(content='Today?')]
             with patch('fos_rag.ai_clock.timezone.now',return_value=datetime(2026,11,7,12,tzinfo=timezone.utc)):
                 payload=model._get_request_payload(messages)
-            self.assertEqual(len(messages),2);self.assertEqual(len(payload['messages']),4)
-            self.assertEqual(payload['messages'][-1]['role'],role)
-            self.assertIn('2026-11-07',payload['messages'][-1]['content'])
-            self.assertEqual(payload['messages'][2]['content'],'Today?')
+            # One leading system/developer message: language, context, then clock.
+            self.assertEqual(len(messages),2);self.assertEqual(len(payload['messages']),2)
+            self.assertEqual(payload['messages'][0]['role'],role)
+            self.assertIn('2026-11-07',payload['messages'][0]['content'])
+            self.assertIn('Known context',payload['messages'][0]['content'])
+            self.assertEqual(payload['messages'][1]['content'],'Today?')
             self.assertIn('interface language',payload['messages'][0]['content'])
 
     def test_vehicle_and_operations_isolated_requests_receive_the_same_clock(self):
@@ -46,5 +50,6 @@ class SharedClockTests(SimpleTestCase):
         with patch('fos_rag.ai_clock.timezone.now',return_value=datetime(2026,11,7,12,tzinfo=timezone.utc)),patch('fos_rag.isolated_model.subprocess.run',return_value=response) as worker:
             self.assertEqual(call_model({},history),'Answer')
         sent=json.loads(worker.call_args.kwargs['input'])['messages']
-        self.assertEqual(sent[:-1],history);self.assertEqual(len(history),2)
-        self.assertIn('2026-11-07',sent[-1]['content']);self.assertIn('Asia/Shanghai',sent[-1]['content'])
+        self.assertEqual(len(sent),2);self.assertEqual(sent[1],history[1]);self.assertEqual(len(history),2)
+        self.assertTrue(sent[0]['content'].startswith('Module instructions\n\n'))
+        self.assertIn('2026-11-07',sent[0]['content']);self.assertIn('Asia/Shanghai',sent[0]['content'])

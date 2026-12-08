@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-import {windowsInstaller, wrapInstaller} from './build-windows.mjs';
+import {windowsInstaller, wrapInstaller, writeBundledServer} from './build-windows.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const signed = process.argv.includes('--signed');
@@ -44,7 +44,7 @@ try {
   await copyFile(path.join(root,'assets/menu-icons.png'),path.join(stage,'assets/menu-icons.png'));
   await cp(path.join(root,'assets/motions'),path.join(stage,'assets/motions'),{recursive:true});
   await writeFile(path.join(stage,'package.json'),JSON.stringify({name:meta.name,productName:meta.productName,version:meta.version,main:meta.main}));
-
+  await writeBundledServer(stage);
   for (const target of targets) {
     const [platform,arch] = target.split('-');
     const basename = 'EnGenie-' + target;

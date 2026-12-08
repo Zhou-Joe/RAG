@@ -1,0 +1,24 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}发布桌面安装包 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/desktop_publish.css' %}?v=1">{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-main">
+  <h1>发布桌面安装包</h1>
+  <p class="page-desc">上传 <code translate="no">npm run build</code> 产出的 <code translate="no">EnGenie-&lt;平台&gt;.zip</code> 和同名 <code translate="no">.json</code>；Windows 1.7.1 起再加 <code translate="no">.exe</code>。服务端核对每个文件的大小和 SHA-256 后发布，主页的下载按钮和客户端的「检查更新」随即读到新版本。</p>
+</div></header>
+{% if published %}<p class="publish-result ok" role="status">已发布 <b translate="no">{{ published.label }} v{{ published.version }}</b>。<a href="{{ published.installer.url|default:published.url }}">下载验证</a></p>{% endif %}
+{% if error %}<p class="publish-result error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" enctype="multipart/form-data" class="publish-form">
+  {% csrf_token %}
+  <label>ZIP 安装包<input type="file" name="archive" accept=".zip" required></label>
+  <label>EXE 安装程序（清单带 installer 段时必填）<input type="file" name="installer" accept=".exe"></label>
+  <label>JSON 清单<input type="file" name="manifest" accept=".json" required></label>
+  <button class="btn primary" type="submit">发布</button>
+  <p class="page-desc">文件都在 <code translate="no">desktop/release/&lt;版本&gt;/</code>，单个文件不超过 {{ max_mb }} MB。发布同一版本会替换旧包；上传期间请勿关闭页面。</p>
+</form>
+<h2>当前已发布</h2>
+<ul class="publish-list">
+  {% for package in packages %}<li><a href="{{ package.url }}">{{ package.label }}</a><span translate="no">v{{ package.version }} · {{ package.size|filesizeformat }} · SHA-256 {{ package.sha256|slice:":12" }}…</span></li>
+  {% empty %}<li class="empty">尚未发布任何安装包，主页此时显示「此站点尚未发布桌面安装包」。</li>{% endfor %}
+</ul>
+{% endblock %}
