@@ -78,3 +78,26 @@ class TrackerTraceTests(TestCase):
         self.assertEqual((steps[1]["tool"], steps[1]["source"], steps[1]["query"]), ("search", "R", "Code"))
         self.assertEqual(steps[3]["tool"], "read")
         self.assertEqual(steps[4]["reply"], {"done": True, "updates": []})
+
+    def test_rows_interrupted_by_a_restart_are_released_at_once(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from kb.tracker import recover_interrupted_rows
+        from kb.tracker_items import resume_ready_items
+        item = TrackerItem.objects.create(tracker=self.tracker, name="Pump B")
+        self.doc("note.txt", "Code P28", file_type="txt", tracker_item=item)
+        grouped = TrackerRow.objects.create(tracker=self.tracker, item=item, status="running")
+        single = TrackerRow.objects.create(tracker=self.tracker, document=self.doc("单份.pdf", "x"), status="running")
+        fresh = TrackerRow.objects.create(tracker=self.tracker, document=self.doc("新.pdf", "y"), status="running")
+        TrackerRow.objects.filter(pk__in=[grouped.pk, single.pk]).update(updated_at=timezone.now() - timedelta(minutes=5))
+        with patch("kb.tracker.run_extraction_async") as run:
+            recover_interrupted_rows()
+            resume_ready_items()
+        grouped.refresh_from_db()
+        single.refresh_from_db()
+        fresh.refresh_from_db()
+        self.assertEqual([grouped.status, single.status, single.error, fresh.status],
+                         ["pending", "failed", "进程重启导致抽取中断，请重试", "running"])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [grouped.item.documents.first().pk])
+        rows = {row["id"]: row["status"] for row in self.client.get("/health/queue/?trace=1").json()["trace_rows"]}
+        self.assertEqual((rows[grouped.pk], rows[single.pk], rows[fresh.pk]), ("pending", "failed", "running"))

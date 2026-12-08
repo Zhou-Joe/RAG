@@ -137,6 +137,19 @@ def _llm_invoke(prompt: str) -> str:
 _LLM_SEMAPHORE = threading.Semaphore(2)
 
 
+def recover_interrupted_rows() -> None:
+    """服务启动时调用：还标着 running 的行，线程已随上一次退出被杀。合并记录退回待抽取并马上重跑，
+    其余行标成失败，可立即重试；刚认领不到一分钟的行不动。"""
+    from datetime import timedelta
+    from django.utils import timezone
+    from .models import TrackerRow
+    running = TrackerRow.objects.filter(status=TrackerRow.Status.RUNNING,
+                                        updated_at__lt=timezone.now() - timedelta(seconds=60)).exclude(document__split_pdf_reports=True)
+    running.filter(item__isnull=True).update(status=TrackerRow.Status.FAILED, error="进程重启导致抽取中断，请重试",
+                                             updated_at=timezone.now())
+    running.filter(item__isnull=False).update(status=TrackerRow.Status.PENDING, updated_at=timezone.now())
+
+
 def run_extraction(doc_id, tracker_id=None) -> bool:
     from .personal_services import document_routes, has_scope, snapshot, use_routes
     from .models import Document

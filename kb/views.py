@@ -349,6 +349,13 @@ def queue_health(request):
         from . import trace as extraction_trace
         wanted = request.GET["trace"]
         body["trace"] = extraction_trace.summary(int(wanted) if wanted.isdigit() else 20)
+        # 正在抽取、等待抽取和最近失败的追踪表行：重试有没有被执行到，从这里看。
+        from .models import TrackerRow as _TraceRow
+        body["trace_rows"] = [
+            {"id": pk, "kb": slug, "status": status, "updated_at": updated, "error": (error or "")[:160]}
+            for pk, slug, status, updated, error in _TraceRow.objects.filter(
+                status__in=[_TraceRow.Status.RUNNING, _TraceRow.Status.FAILED, _TraceRow.Status.PENDING]
+            ).order_by("-updated_at").values_list("pk", "tracker__kb__slug", "status", "updated_at", "error")[:15]]
     if slug := request.GET.get("vectors"):
         # 向量清点：文本块 / 图片块 / 整页块各多少条，和文档上记的片段数、识别时找到的插图张数对照。
         # 图片嵌入失败时入库不报错，只是悄悄少了图片向量，只能到这里数出来。

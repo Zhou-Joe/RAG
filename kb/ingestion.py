@@ -70,6 +70,8 @@ def _recover_logged():
         from .descriptions import recover_descriptions
         recovered = recover_interrupted()
         recover_descriptions()
+        from .tracker import recover_interrupted_rows
+        recover_interrupted_rows()   # 抽取线程随上一次退出被杀：合并记录退回待抽取，下面 resume_ready_items 会重跑
         from .ocr_queue import reset
         reset()
         if requeue_ocr_outages():
