@@ -18,10 +18,10 @@
       <button type="button" class="btn sm ghost" data-ref-more hidden>更多结果</button>
     </div>
     <label class="tr-rule">整体参考规则（可选）<textarea data-ref-instruction rows="2" maxlength="1000" placeholder="例如，先匹配设备编号，再按维修日期汇总"></textarea></label>
-    <label><input type="checkbox" data-ref-pdf> 同时核对本库 PDF 原页图片</label>
-    <small>可用于核对 OCR 漏掉的印章、签字和勾选项。需要支持图片的模型。</small>
+    <label><input type="checkbox" data-ref-pdf> 允许按需核对 PDF 原页</label>
+    <small>登记时可查看本条记录或所选参考文档的原页，核对印章、签字和勾选项。需要支持图片的模型。</small>
     {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}<div><button type="button" data-ref-save class="btn sm outline" disabled>保存登记参考</button> <small data-ref-dirty hidden>有未保存的更改。保存后，设计与登记才会使用这些参考。</small></div>{% endif %}
     <small role="status" data-ref-notice></small>
   </div>
 </details>
-<script src="{% static 'js/tracker_references.js' %}?v=2" defer></script>
+<script src="{% static 'js/tracker_references.js' %}?v=3" defer></script>

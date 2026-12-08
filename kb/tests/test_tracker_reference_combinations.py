@@ -8,7 +8,8 @@ from django.urls import reverse
 from kb.models import Document, KbTracker, KnowledgeBase, TrackerRow
 from kb.tracker_reference_config import MAX_SOURCES, normalize, replace_document, save
 from kb.tracker_reference_queries import LibrarySource
-from kb.tracker_reference_tools import DIRECT_CHARS, DIRECT_TOTAL, ReferenceSession, TOOLS, UPDATE
+from kb.tracker_reference_tools import DIRECT_CHARS, DIRECT_TOTAL, ReferenceSession, TOOLS
+from kb.tracker_record_research import extract_record
 
 
 class ReferenceCombinationTests(TestCase):
@@ -48,28 +49,31 @@ class ReferenceCombinationTests(TestCase):
         TrackerRow.objects.create(tracker=self.repair_table,status="done",values={"Asset":"A"})
         aggregate = {"tool":"query_tracker","source":"L1","worksheet":"Inventory",
                      "filters":[{"field":"Asset","value":"A"}],"metrics":[{"op":"sum","field":"Amount","as":"amount"}]}
+        local = self.doc(self.target,"pump.txt","pump A",file_type="txt")
         def evaluate(expected):
-            seen = []
+            turns = []
             def model(system,data,**kwargs):
                 self.assertNotIn("DO_NOT_PASS_THE_WORKBOOK",json.dumps(data))
-                if system==UPDATE:
-                    self.assertEqual(data["evidence"][0]["usage"],"Interpret the policy")
-                    self.assertEqual(data["evidence"][1]["result"]["groups"][0]["metrics"]["amount"],expected)
-                    self.assertEqual(data["evidence"][2]["result"]["groups"][0]["metrics"]["count"],1)
-                    return {"updates":[{"field":"Result","value":expected,"evidence":["E1","E2","E3"]}]}
-                self.assertEqual(system,TOOLS)
-                if not seen:
-                    self.assertEqual(data["results"][0]["result"]["text"],self.manual.md_content)
-                    self.assertEqual(data["still_required"],["L1","T1"])
-                    self.assertNotIn("read_document",data["sources"]["L1"]["tools"])
-                    seen.append(True)
-                    return {"calls":[aggregate,{"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"A"}],
-                                                 "metrics":[{"op":"count"}]}]}
-                return {"done":True}
-            with patch("kb.tracker_reference_tools.invoke",side_effect=model):
-                values,refs = ReferenceSession(tracker).enrich(tracker.fields,{},"pump A",[])
+                turns.append(1)
+                if len(turns)==1:
+                    self.assertNotIn(self.manual.md_content,str(data))
+                    self.assertEqual(data["sources"]["D1"]["use"],"Interpret the policy")
+                    self.assertEqual(data["sources"]["L1"]["mode"],"tables")
+                    return {"calls":[{"tool":"search","source":"D1","query":"pump A"}]}
+                if len(turns)==2:
+                    hit = data["results"][-1]["result"]["candidates"][0]["id"]
+                    return {"calls":[{"tool":"read","source":"D1","ids":[hit]},aggregate,
+                                  {"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"A"}],
+                                   "metrics":[{"op":"count"}]}]}
+                agg,count = [n["result"] for n in data["results"] if n.get("tool")=="query_tracker"]
+                self.assertEqual(agg["result"]["groups"][0]["metrics"]["amount"],expected)
+                self.assertEqual(count["result"]["groups"][0]["metrics"]["count"],1)
+                return {"done":True,"updates":[{"field":"Result","value":expected,"evidence":["E2",agg["id"],count["id"]],
+                                                "quotes":{"E2":"policy 27"}}]}
+            with patch("kb.tracker_record_research.invoke",side_effect=model):
+                values,refs = extract_record(tracker,None,local,tracker.fields,seed="pump A")
             self.assertEqual(values["Result"],expected)
-            self.assertEqual([r["kind"] for r in refs["Result"]],["document","library","tracker"])
+            self.assertEqual([r["kind"] for r in refs["Result"]],["passage","library","tracker"])
             self.assertEqual(refs["Result"][1]["query"]["dataset"],"worksheets")
         evaluate(4)
         self.workbook("second.xlsx",6)

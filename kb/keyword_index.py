@@ -106,6 +106,29 @@ def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, stri
             raise
 
 
+def adjacent_chunks(kb_slug, source, chunk_id, direction, *, anchor_text=""):
+    """Read only immediate indexed neighbours of an exact chunk within one known, unambiguous source."""
+    if direction not in ("prev","next","both"):
+        raise ValueError("相邻方向无效。")
+    with _LOCK, contextlib.closing(_conn()) as conn:
+        matches = conn.execute("SELECT rowid FROM chunk WHERE kb_slug=? AND source=? AND chunk_id=? LIMIT 2",
+                               (kb_slug,source,chunk_id)).fetchall() if chunk_id else []
+        # Older indexes may lack chunk IDs. An exact, unique text anchor in this file is also safe.
+        if not matches and anchor_text:
+            matches = conn.execute("SELECT rowid FROM chunk WHERE kb_slug=? AND source=? AND substr(text,1,2400)=? LIMIT 2",
+                                   (kb_slug,source,anchor_text[:2400])).fetchall()
+        if len(matches)!=1: return []
+        anchor = matches[0]
+        result = []
+        for side,comparison,order in (("prev","<","DESC"),("next",">","ASC")):
+            if direction not in (side,"both"): continue
+            row = conn.execute(f"SELECT chunk_id, section, substr(text,1,2400) FROM chunk WHERE kb_slug=? AND source=? "
+                               f"AND rowid{comparison}? ORDER BY rowid {order} LIMIT 1",
+                               (kb_slug,source,anchor[0])).fetchone()
+            if row: result.append({"chunk_id":row[0],"section":row[1],"text":row[2]})
+        return result
+
+
 def get_chunks(kb_slug: str, source: str) -> list[dict]:
     """取某文档在某库下的全部切片，按入库顺序（≈文档顺序）返回。
 

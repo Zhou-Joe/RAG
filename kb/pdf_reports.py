@@ -149,6 +149,13 @@ def report_sections(doc, *, progress=None):
     return lines, sections
 
 
+def shared_boundary_pages(lines, section):
+    """A page shared with another report cannot be used as whole-page visual evidence."""
+    first, stop = section["start"], section["stop"]
+    return {lines[a].page for a,b in ((first-1,first),(stop-1,stop))
+            if 0 <= a < b < len(lines) and lines[a].page == lines[b].page}
+
+
 def section_ref(index, lines, first, stop):
     line = lines[first]
     quote = line.text[:160]

@@ -6,7 +6,7 @@ from django.db.models.functions import Greatest, Length, Lower, StrIndex, Substr
 
 from . import access
 from .active_fields import visible_fields
-from .models import Document, KbTracker
+from .models import Document, KbTracker, KnowledgeBase
 from .spreadsheet_rows import row_documents_q
 from .tracker_items import visible_items
 from .tracker_query import TrackerQuery, encode
@@ -101,8 +101,8 @@ def schema_page(fields, sheets=(), *, call=None, budget=950):
 
 class DocumentQuery(TrackerQuery):
     """Both archived rows and current design entries must come from the selected document set."""
-    def __init__(self, owner, library, members, documents, *, worksheets=False):
-        super().__init__(lambda kb: kb.pk == library.pk and access.kb_accessible(owner,kb), source_libraries=members)
+    def __init__(self, owner, library, members, documents, *, worksheets=False, record_scope=False):
+        super().__init__(lambda kb: kb.pk == library.pk and (record_scope or access.kb_accessible(owner,kb)), source_libraries=members)
         self.documents = documents
         self.worksheets = worksheets
         self._headers = None
@@ -193,10 +193,21 @@ class TableSource:
 
 
 class LibrarySource:
-    def __init__(self, owner, target, library):
+    def __init__(self, owner, target, library, *, record_item=None, record_document=None):
         self.owner, self.library = owner, library
-        self.members = source_libraries(owner,target,library)
-        self.documents = permitted_docs(Document.objects.filter(kb__in=self.members))
+        self.record_scope = record_item is not None or record_document is not None
+        if self.record_scope:
+            if (access.root_kb(target).pk != library.pk or
+                (record_item is not None and record_item.tracker.kb_id != target.pk) or
+                (record_document is not None and access.root_kb(record_document.kb).pk != library.pk)):
+                raise ValueError(UNAVAILABLE)
+            self.members = KnowledgeBase.objects.filter(Q(pk=library.pk) | Q(parent_id=library.pk))
+            if owner: self.members = self.members.filter(access.kb_q(owner))
+            docs = record_item.documents.all() if record_item is not None else Document.objects.filter(pk=record_document.pk)
+        else:
+            self.members = source_libraries(owner,target,library)
+            docs = Document.objects.all()
+        self.documents = permitted_docs(docs.filter(kb__in=self.members))
         self._tables = {}
 
     def has_workbooks(self):
@@ -254,7 +265,7 @@ class LibrarySource:
             table = tables.get(pk)
             if table is None or (not table.enabled and not rows_first): continue
             chosen = docs.filter(row_documents_q()) if rows_first else docs
-            service = DocumentQuery(self.owner,table.kb,self.members,chosen,worksheets=bool(rows_first))
+            service = DocumentQuery(self.owner,table.kb,self.members,chosen,worksheets=bool(rows_first),record_scope=self.record_scope)
             if rows_first:
                 if table.rows.filter(document__in=chosen,source_row__isnull=False,status="done").exists():
                     found = TableSource(service,table,worksheets=True)

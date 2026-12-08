@@ -119,7 +119,7 @@ class GroupedRecordTests(TestCase):
         self.assertTrue(self.upload(['application.txt', 'approval.txt']).json()['ok'])
         row = self.tr.rows.get()
         first, second = row.item.documents.order_by('created_at')
-        with patch('kb.tracker._llm_invoke') as model:
+        with patch('kb.tracker_record_research.extract_record') as model:
             self.complete(first, 'Part A submitted')
             self.assertFalse(run_extraction(first.pk))
             self.complete(second, 'Part B approved')
@@ -138,11 +138,11 @@ class GroupedRecordTests(TestCase):
         self.tr.refresh_from_db()
         with patch('kb.tracker.threading.Thread'):
             self.assertEqual(backfill_async(self.tr), 1)
-        with patch('kb.tracker._llm_invoke', return_value='{"Status":"Approved"}') as model:
+        with patch('kb.tracker_record_research.extract_record', return_value=({"Status":"Approved"},{})) as model:
             self.assertTrue(run_extraction(first.pk))
             model.assert_called_once()
-            for evidence in ('Part A submitted', 'Part B approved'):
-                self.assertIn(evidence, model.call_args.args[0])
+            self.assertEqual(model.call_args.args[1].item_id, row.item_id)
+            self.assertEqual(model.call_args.args[3], self.tr.fields)
         row.refresh_from_db()
         self.assertEqual(row.values, {'Status': 'Approved'})
         self.assertEqual(self.tr.rows.count(), 1)
@@ -181,7 +181,7 @@ class GroupedRecordTests(TestCase):
         row = self.tr.rows.get()
         docs = list(row.item.documents.order_by('created_at'))
         self.assertEqual(len(docs), 3)
-        with patch('kb.tracker._llm_invoke', return_value='{"材质":"Q355","强度":"470 MPa"}') as llm:
+        with patch('kb.tracker_record_research.extract_record', return_value=({"材质":"Q355","强度":"470 MPa"},{})) as llm:
             self.complete(docs[0], '材料为 Q355')
             self.assertFalse(run_extraction(docs[0].pk))
             llm.assert_not_called()
@@ -189,11 +189,9 @@ class GroupedRecordTests(TestCase):
             self.complete(docs[2], '合格证编号 C-88')
             self.assertTrue(run_extraction(docs[2].pk))
             self.assertFalse(run_extraction(docs[1].pk))
-            prompt = llm.call_args.args[0]
-            self.assertIn(f'知识库「{self.kb.name}」', prompt)
-            self.assertIn(f'记录「{row.item.name}」', prompt)
-            for label in names + ['Q355','470 MPa','C-88']:
-                self.assertIn(label, prompt)
+            self.assertEqual(llm.call_args.kwargs["name"],row.item.name)
+            self.assertEqual(llm.call_args.args[1].item_id,row.item_id)
+            self.assertCountEqual(llm.call_args.args[1].item.documents.values_list("original_name",flat=True),names)
             llm.assert_called_once()
         result = self.client.get(self.data,{'q':'B-17'}).json()
         self.assertEqual(result['total_matched'], 1)
@@ -220,7 +218,7 @@ class GroupedRecordTests(TestCase):
         self.assertEqual(doc.tracker_item_id, row.item_id)
         added = row.item.documents.exclude(pk=doc.pk).get()
         self.complete(added, '强度 470')
-        with patch('kb.tracker._llm_invoke',return_value='{"材质":"Q355","强度":"470"}'):
+        with patch('kb.tracker_record_research.extract_record',return_value=({"材质":"Q355","强度":"470"},{})):
             self.assertTrue(run_extraction(added.pk))
         row.refresh_from_db()
         self.assertEqual(row.status,'proposed')
@@ -249,7 +247,7 @@ class GroupedRecordTests(TestCase):
         self.assertTrue(self.upload(['additional.txt'], record_mode='append', target_row=row.pk).json()['ok'])
         added = row.item.documents.get(original_name='additional.txt')
         self.complete(added, 'extra material')
-        with patch('kb.tracker._llm_invoke') as llm:
+        with patch('kb.tracker_record_research.extract_record') as llm:
             self.assertFalse(run_extraction(added.pk))
             row.refresh_from_db()
             self.assertEqual(row.status, 'failed')
@@ -257,7 +255,7 @@ class GroupedRecordTests(TestCase):
             self.assertFalse(run_extraction(first.pk))
             llm.assert_not_called()
         self.complete(second,'certificate')
-        with patch('kb.tracker._llm_invoke',return_value='{}'):
+        with patch('kb.tracker_record_research.extract_record',return_value=({},{})):
             self.assertTrue(run_extraction(second.pk))
         with patch('kb.tracker.run_extraction_async'), self.captureOnCommitCallbacks(execute=True):
             second.delete()
@@ -272,10 +270,10 @@ class GroupedRecordTests(TestCase):
         row = self.tr.rows.get()
         doc = row.item.documents.get()
         self.complete(doc, 'first')
-        def change_sources(prompt):
+        def change_sources(*args,**kwargs):
             self.upload(['second.txt'],record_mode='append',target_row=row.pk)
-            return '{"材质":"old"}'
-        with patch('kb.tracker._llm_invoke',side_effect=change_sources):
+            return {"材质":"old"},{}
+        with patch('kb.tracker_record_research.extract_record',side_effect=change_sources):
             self.assertFalse(run_extraction(doc.pk))
         row.refresh_from_db()
         self.assertEqual((row.status,row.values),('pending',{}))
@@ -299,7 +297,7 @@ class GroupedRecordTests(TestCase):
         with patch('kb.tracker.threading.Thread') as worker:
             self.assertEqual(backfill_async(self.tr), 1)
             worker.return_value.start.assert_called_once()
-        with patch('kb.tracker._llm_invoke', return_value='{}'):
+        with patch('kb.tracker_record_research.extract_record', return_value=({},{})):
             self.assertTrue(run_extraction(first.pk))
         self.assertEqual(self.tr.rows.get().item.documents.count(), 2)
 

@@ -16,7 +16,8 @@ from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRo
 from kb.provenance import persist_content_list
 from kb.publication import validate_sources, visible_citations
 from kb.tracker import run_extraction
-from kb.tracker_evidence import extract_cells, select_passages
+from kb.tracker_record_research import Research
+from kb.tracker_record_sources import RecordSources
 
 
 def bookmarked_pdf():
@@ -176,22 +177,29 @@ class TrackerPageEvidenceTests(TestCase):
         persist_content_list(self.long.pk, [{"page_idx": i, "type":"text", "text":t} for i, t in enumerate(texts)])
         self.client.force_login(self.owner)
 
-    def replies(self, prompt):
-        if "passages 是" in prompt:
-            return '{"passages":["D2.18","unknown"]}'
-        self.assertIn("Lot A-91", prompt)
-        self.assertIn("Result: MIDDLE-PASS", prompt)
-        return json.dumps({"cells":[{"field":"Lot","value":"A-91","sources":[{"id":"D1.1","quote":"Lot A-91"}]},
-                    {"field":"Result","value":"MIDDLE-PASS","sources":[{"id":"D2.18","quote":"Result: MIDDLE-PASS"}]}]})
+    def replies(self, system, data, **kwargs):
+        if not data["results"]:
+            self.assertNotIn("MIDDLE-PASS",str(data))
+            return {"calls":[{"tool":"search","source":"R","query":"Lot"},{"tool":"search","source":"R","query":"MIDDLE-PASS"}]}
+        tool = data["results"][-1]["tool"]
+        if tool=="search":
+            ids = [r["result"]["candidates"][0]["id"] for r in data["results"] if r.get("tool")=="search"]
+            return {"calls":[{"tool":"read","source":"R","ids":ids}]}
+        evidence = data["results"][-1]["result"]
+        cells = []
+        for label,value,quote in [("Lot","A-91","Lot A-91"),("Result","MIDDLE-PASS","Result: MIDDLE-PASS")]:
+            eid = next(e["id"] for e in evidence if quote in e["text"])
+            cells.append({"field":label,"value":value,"evidence":[eid],"quotes":{eid:quote}})
+        return {"done":True,"updates":cells}
 
     def test_long_group_middle_page_links_and_manual_review(self):
-        with patch("kb.tracker._llm_invoke", side_effect=self.replies) as llm:
+        with patch("kb.tracker_record_research.invoke", side_effect=self.replies) as llm:
             self.assertTrue(run_extraction(self.short.pk))
-            self.assertEqual(llm.call_count, 2)
+            self.assertEqual(llm.call_count, 3)
         row = self.tracker.rows.get()
         self.assertEqual(row.values, {"Lot":"A-91", "Result":"MIDDLE-PASS"})
         self.assertEqual(row.field_sources["Result"][0]["page"], 18)
-        self.assertIsNone(row.field_sources["Lot"][0]["page"])
+        self.assertIsNone(row.field_sources["Lot"][0].get("page"))
         url = reverse("kb:tracker", args=[self.kb.slug])
         self.assertContains(self.client.get(url), "Report.pdf · P18")
         payload = self.client.get(reverse("kb:tracker_kb_data", args=[self.kb.slug]),
@@ -203,7 +211,7 @@ class TrackerPageEvidenceTests(TestCase):
         self.assertIsNone(row.field_sources["Result"])
         row.status = "pending"
         row.save(update_fields=["status"])
-        with patch("kb.tracker._llm_invoke", side_effect=self.replies):
+        with patch("kb.tracker_record_research.invoke", side_effect=self.replies):
             self.assertTrue(run_extraction(self.short.pk))
         row.refresh_from_db()
         self.assertEqual((row.values["Result"], row.status), ("Reviewed", "proposed"))
@@ -212,24 +220,33 @@ class TrackerPageEvidenceTests(TestCase):
         row.refresh_from_db()
         self.assertEqual((row.field_sources["Result"][0]["page"], row.values["Result"]), (18, "MIDDLE-PASS"))
 
-    def test_failed_routing_keeps_middle_evidence_and_rejects_unseen_sources(self):
-        def unavailable(_):
-            raise ValueError("Offline")
-        selected = select_passages(self.item, self.tracker.fields, 24000, unavailable)
-        self.assertLessEqual(sum(len(p.render()) for p in selected.values()), 24000)
-        self.assertIn("D2.18", selected)
-        with self.assertRaisesRegex(ValueError, "缺少可核对"):
-            extract_cells({"cells":[{"field":"Lot","value":""},{"field":"Result","value":"fabricated","sources":[{"id":"D9.1","quote":"unseen"}]}]},
-                          self.tracker.fields, selected, {})
+    def research(self):
+        row = TrackerRow.objects.create(tracker=self.tracker,item=self.item)
+        research = Research(RecordSources(self.tracker,row,self.short),self.short)
+        research.field_rules = {"Lot":"","Result":""}
+        return research
 
-    def test_conflicting_sources_and_incomplete_fields(self):
+    def test_without_vectors_middle_evidence_remains_searchable_and_unseen_ids_are_rejected(self):
+        r = self.research()
+        result = r.tool({"tool":"search","source":"R","query":"MIDDLE-PASS"})
+        candidate = result["candidates"][0]
+        self.assertEqual(candidate["document"],str(self.long.pk))
+        self.assertIn("MIDDLE-PASS",r.tool({"tool":"read","source":"R","ids":[candidate["id"]]})[0]["text"])
+        with self.assertRaisesRegex(ValueError,"已读证据"):
+            r.accept([{"field":"Result","value":"fabricated","evidence":["E999"]}],self.tracker.fields,{})
+
+    def test_conflicting_sources_and_unsubstantiated_updates(self):
         other = Document.objects.create(kb=self.kb, tracker_item=self.item, original_name="Revision.txt",
                                         md_content="Lot B-44", status="completed")
-        selected = select_passages(self.item, self.tracker.fields, 24000, lambda prompt: {})
-        _, sources = extract_cells({"cells":[
-            {"field":"Lot","value":"Certificate A-91 / Revision B-44","sources":[
-                {"id":"D1.1","quote":"Lot A-91"}, {"id":"D3.1","quote":"Lot B-44"}]},
-            {"field":"Result","value":""}]}, self.tracker.fields, selected, {})
-        self.assertEqual([s["doc_id"] for s in sources["Lot"]], [str(self.short.pk), str(other.pk)])
-        with self.assertRaisesRegex(ValueError, "不完整"):
-            extract_cells({"cells":[{"field":"Lot","value":"A-91"}]}, self.tracker.fields, selected, {})
+        r = self.research()
+        ids,quotes = [],{}
+        for doc,quote in [(self.short,"Lot A-91"),(other,"Lot B-44")]:
+            candidate = r.tool({"tool":"search","source":"R","document":str(doc.pk),"query":quote})["candidates"][0]
+            eid = r.tool({"tool":"read","source":"R","ids":[candidate["id"]]})[0]["id"]
+            ids.append(eid)
+            quotes[eid] = quote
+        _,sources = r.accept([{"field":"Lot","value":"Certificate A-91 / Revision B-44","evidence":ids,"quotes":quotes}],
+                             self.tracker.fields,{})
+        self.assertEqual([s["doc_id"] for s in sources["Lot"]],[str(self.short.pk),str(other.pk)])
+        with self.assertRaisesRegex(ValueError,"原文"):
+            r.accept([{"field":"Lot","value":"A-91","evidence":[ids[0]],"quotes":{ids[0]:"unseen quote"}}],self.tracker.fields,{})

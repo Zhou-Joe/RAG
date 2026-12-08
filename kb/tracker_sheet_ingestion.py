@@ -56,13 +56,14 @@ def extract_part(spec, name, context, body):
 
 def extracted(doc, spec):
     if doc.file_type == "pdf" and (doc.split_pdf_reports or spec.get("split_pdf_reports")):
-        from .pdf_reports import extract_report, report_sections
+        from .pdf_reports import extract_report, report_sections, shared_boundary_pages
         from .tracker_sheets import field_value
         lines, sections = report_sections(doc)
         for section in sections:
             report = extract_report(lines[section["start"]:section["stop"]], spec["fields"], spec["grain"])
             values = {f["label"]: field_value(report["values"][f["label"]], f["type"]) for f in spec["fields"]}
-            yield {"values": values, "quote": report["quote"], "report_source": section}
+            yield {"values": values, "quote": report["quote"], "report_source": section,
+                   "_lines":lines[section["start"]:section["stop"]], "_shared":shared_boundary_pages(lines,section)}
         return
     if doc.is_spreadsheet:
         for name, records in workbook_tables(doc):
@@ -95,10 +96,14 @@ def extracted(doc, spec):
         yield from extract_part(spec, doc.original_name, body[:600] if part != body else "", part)
 
 
-def enrich_entry(session, doc, spec, entry):
+def enrich_entry(sources, doc, spec, entry, *, lines=None, shared=()):
+    from .tracker_record_research import Research
     from .tracker_sheets import field_value
-    values, refs = session.enrich(spec["fields"],entry["values"],entry["quote"],[doc],
-        name=doc.original_name, report=entry.get("report_source"), instruction=spec["grain"])
+    from .personal_services import use_routes
+    with use_routes(sources.routes):
+        research = Research(sources,doc,report=entry.get("report_source"),lines=lines,shared_pages=shared)
+        values, refs = research.run(spec["fields"],entry["values"],name=doc.original_name,
+                                    instruction=spec["grain"],seed=entry["quote"])
     return {**entry, "values":{f["label"]:field_value(values.get(f["label"]),f["type"]) for f in spec["fields"]},
             "reference_sources":refs}
 
@@ -121,11 +126,12 @@ def transfer(old, new):
 
 @retry_on_db_lock()
 @transaction.atomic
-def publish(source, started, spool):
+def publish(source, started, spool, *, record_sources=None):
     active = TrackerSheetSource.objects.filter(pk=source.pk, status="running", updated_at=started,
         document__status="completed", sheet__tracker__enabled=True, sheet__revision=source.sheet.revision)
     from .tracker_reference_config import assert_current
     assert_current(source.sheet.tracker, lock=True)
+    if record_sources is not None: record_sources.check()
     if not active.update(status="ready", error="", updated_at=timezone.now()):
         TrackerSheetSource.objects.filter(pk=source.pk, status="running", updated_at=started).update(
             status="pending", updated_at=timezone.now())
@@ -152,14 +158,15 @@ def run_next():
             raise ValueError("当前资料的字段可见范围已改变。")
         from .personal_services import document_routes, use_routes
         with use_routes(document_routes(source.document_id)), tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as spool:
-            from .tracker_reference_tools import ReferenceSession
+            from .tracker_record_sources import RecordSources
             tracker = source.sheet.tracker
-            session = ReferenceSession(tracker) if tracker.reference_config else None
+            sources = RecordSources(tracker,None,source.document) if tracker.reference_config else None
             for entry in extracted(source.document, source.sheet.definition):
-                if session:
-                    entry = enrich_entry(session,source.document,source.sheet.definition,entry)
+                lines, shared = entry.pop("_lines",None), entry.pop("_shared",())
+                if sources:
+                    entry = enrich_entry(sources,source.document,source.sheet.definition,entry,lines=lines,shared=shared)
                 spool.write(json.dumps(entry, ensure_ascii=False, allow_nan=False) + "\n")
-            publish(source, started, spool)
+            publish(source, started, spool, record_sources=sources)
     except Exception as exc:
         TrackerSheetSource.objects.filter(pk=source.pk, status="running", updated_at=started).update(
             status="failed", error=str(exc)[:300], updated_at=timezone.now())

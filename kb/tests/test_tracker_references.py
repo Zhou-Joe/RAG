@@ -6,7 +6,8 @@ from django.test import TestCase
 from kb.kb_links import graph_state
 from kb.models import Document, KbTracker, KnowledgeBase, KnowledgeBaseLink, TrackerRow
 from kb.tracker_reference_config import save
-from kb.tracker_reference_tools import ReferenceSession, TOOLS, UPDATE, VISION
+from kb.tracker_reference_tools import ReferenceSession, TOOLS, VISION
+from kb.tracker_record_research import extract_record
 
 
 class TrackerReferenceTests(TestCase):
@@ -24,26 +25,28 @@ class TrackerReferenceTests(TestCase):
         for code, value in (("P27",3),("P27",4),("P28",100)):
             TrackerRow.objects.create(tracker=self.table,status="done",values={"Asset":code,"Amount":value})
         self.tracker = save(self.tracker,self.user,{"documents":[str(self.doc.pk)],"trackers":[str(self.source.pk)]})
-        looked_up = []
-        def model(system, data, **kwargs):
-            if system == UPDATE:
-                self.assertEqual(float(data["evidence"][1]["result"]["groups"][0]["metrics"]["total"]),7)
-                return {"updates":[{"field":"Total","value":7,"evidence":["E1","E2"]}]}
-            self.assertEqual(system,TOOLS)
-            if not data["results"]:
-                looked_up.append("document")
-                return {"calls":[{"tool":"read_document","source":"D1","query":"pump A"}]}
-            if len(data["results"]) == 1:
-                self.assertIn("P27", data["results"][0]["result"]["text"])
-                looked_up.append("aggregate")
+        local = Document.objects.create(kb=self.library,status="completed",original_name="inspection.txt",md_content="pump A")
+        flow = []
+        def model(system,data,**kwargs):
+            flow.append(1)
+            if len(flow)==1:
+                self.assertNotIn(self.doc.md_content,str(data))
+                return {"calls":[{"tool":"search","source":"D1","query":"pump A"}]}
+            if len(flow)==2:
+                hit = data["results"][-1]["result"]["candidates"][0]["id"]
+                return {"calls":[{"tool":"read","source":"D1","ids":[hit]}]}
+            if len(flow)==3:
+                self.assertIn("P27",str(data["results"][-1]["result"]))
                 return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"P27"}],
                                   "metrics":[{"op":"sum","field":"Amount","as":"total"}]}]}
-            return {"done":True}
-        with patch("kb.tracker_reference_tools.invoke",side_effect=model):
-            values, refs = ReferenceSession(self.tracker).enrich(self.tracker.fields,{},"pump A",[])
-        self.assertEqual(looked_up,["document","aggregate"])
+            total = data["results"][-1]["result"]
+            self.assertEqual(float(total["result"]["groups"][0]["metrics"]["total"]),7)
+            return {"done":True,"updates":[{"field":"Total","value":7,"evidence":["E2",total["id"]],
+                                            "quotes":{"E2":"P27"}}]}
+        with patch("kb.tracker_record_research.invoke",side_effect=model):
+            values,refs = extract_record(self.tracker,None,local,self.tracker.fields,seed="pump A")
         self.assertEqual(values,{"Total":7})
-        self.assertEqual([r["kind"] for r in refs["Total"]],["document","tracker"])
+        self.assertEqual([r["kind"] for r in refs["Total"]],["passage","tracker"])
         self.assertEqual(self.tracker.rows.count(),0)
 
     def test_graph_relation_is_independent_of_manual_link(self):

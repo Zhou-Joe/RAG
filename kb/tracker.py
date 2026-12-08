@@ -53,7 +53,7 @@ _LLM_TIMEOUT = 600  # 本地 LLM（LM Studio）prefill 慢，超时给足
 
 def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
                             instruction: str = "",
-                            prior_values: dict | None = None, *, sourced: bool = False) -> str:
+                            prior_values: dict | None = None) -> str:
     """构建抽取提示词（模块函数，便于单测）。
 
     prior_values：该文档此前已登记的旧值（重试时传入）。LLM 被要求
@@ -81,8 +81,6 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
                 "支持不同值时才改动，不确定时一律沿用旧值。\n")
     if instruction.strip():
         tpl += f"5. 补充要求：{instruction.strip()}\n"
-    if sourced:
-        return tpl + "\n所选原文片段：\n" + md_content
     tpl += f"""
 
 只输出 JSON，形如：{json.dumps({f["label"]: "" for f in fields}, ensure_ascii=False)}
@@ -207,7 +205,7 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
 def _extract_pdf_collection(doc, tracker):
     from django.utils import timezone
     from .models import Document, KbTracker, TrackerRow
-    from .pdf_reports import report_sections
+    from .pdf_reports import report_sections, shared_boundary_pages
 
     rows = tracker.rows.filter(document=doc)
     with transaction.atomic():
@@ -265,13 +263,14 @@ def _extract_pdf_collection(doc, tracker):
                 _mark_extraction_failed(pending.filter(pk=row.pk), exc)
                 continue
             pending.filter(pk=row.pk, report_source=row.report_source).update(report_source=source)
+        row.report_source = source
         part = lines[source["start"]:source["stop"]]
-        if _extract_row(doc, tracker, tracker.pk, report=row, lines=part):
+        if _extract_row(doc, tracker, tracker.pk, report=row, lines=part, shared_pages=shared_boundary_pages(lines, source)):
             succeeded = True
     return succeeded
 
 
-def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None):
+def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pages=()):
     from .models import Document, FeedRecord, KbTracker, TrackerRow
     from django.utils import timezone as _tz
     with transaction.atomic():
@@ -315,37 +314,19 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None):
     prior = dict(row.values) if row.values else None
 
     try:
-        name, instruction = doc.kb.name, tracker.instruction
-        field_sources = {}
-        material = ""
-        if report is not None:
+        field_sources, before_save = {}, []
+        if doc.tracker_item_id or tracker.reference_config:
+            from .tracker_record_research import extract_record
+            data, field_sources = extract_record(tracker,row,doc,tracker.fields,prior,
+                name=row.record_name,instruction=tracker.instruction,started=started,
+                report=report.report_source if report else None,lines=lines,shared_pages=shared_pages,
+                before_save=before_save)
+        elif report is not None:
             from .pdf_reports import extract_report
-            data = extract_report(lines, tracker.fields, instruction, prior)["values"]
-            if tracker.reference_config:
-                material = "\n".join(line.text for line in lines)
-        elif doc.tracker_item_id:
-            from .tracker_evidence import extract_cells, extraction_instructions, select_passages
-            item = doc.tracker_item
-            selected = select_passages(item, tracker.fields, _MAX_CONTENT_CHARS,
-                                       lambda request: parse_llm_json(_llm_invoke(request)))
-            content = material = "".join(p.render() for p in selected.values())
-            instruction += " " + extraction_instructions(item.name)
-            prompt = build_extraction_prompt(tracker.kb.name, tracker.fields, content, instruction, prior, sourced=True)
-            if not selected and tracker.reference_config.get("pdf_images"):
-                data = {}
-            else:
-                data, field_sources = extract_cells(parse_llm_json(_llm_invoke(prompt)), tracker.fields, selected, prior)
+            data = extract_report(lines,tracker.fields,tracker.instruction,prior)["values"]
         else:
-            material = doc.md_content or ""
-            prompt = build_extraction_prompt(name, tracker.fields, material, instruction, prior)
-            data = parse_llm_json(_llm_invoke(prompt)) if material or not tracker.reference_config.get("pdf_images") else {}
-        if tracker.reference_config:
-            from .tracker_reference_tools import ReferenceSession
-            local = list(doc.tracker_item.documents.select_related("kb__parent")) if doc.tracker_item_id else [doc]
-            data, refs = ReferenceSession(tracker).enrich(tracker.fields, data, material, local,
-                report=report.report_source if report else None, name=row.record_name,
-                instruction=tracker.instruction)
-            field_sources.update(refs)
+            prompt = build_extraction_prompt(doc.kb.name,tracker.fields,doc.md_content or "",tracker.instruction,prior)
+            data = parse_llm_json(_llm_invoke(prompt))
         values = {}
         for f in tracker.fields:
             v = data.get(f["label"])
@@ -383,6 +364,7 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None):
                 else:
                     active.delete()
                 return False
+            for check in before_save: check()
             # A retained manual correction has no machine-attributed source. Preserve
             # that distinction across retries, even if a model repeats the same value.
             for key, value in values.items():

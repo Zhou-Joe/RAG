@@ -219,25 +219,31 @@ def sheets(request, slug):
             def preview_with_references(spec, refs, rows, examples=None):
                 preview = sample_response(spec,refs,rows,examples)
                 if session and source == "documents":
+                    from .tracker_record_sources import RecordSources
                     from .tracker_sheet_ingestion import enrich_entry
                     local = {str(d.pk):d for d in selected}
-                    saved, sections = [], {}
+                    saved, sections, scopes = [], {}, {}
                     for row in preview["examples"]:
                         doc = local[row["document"]]
-                        if (session.config["pdf_images"] and doc.file_type == "pdf"
-                                and (doc.split_pdf_reports or spec.get("split_pdf_reports"))):
-                            from .pdf_reports import report_sections
+                        part,shared = None,()
+                        if doc.file_type=="pdf" and (doc.split_pdf_reports or spec.get("split_pdf_reports")):
+                            from .pdf_reports import report_sections, shared_boundary_pages
                             if doc.pk not in sections:
-                                lines, bounds = report_sections(doc)
-                                sections[doc.pk] = [(b, " ".join(" ".join(line.text for line in
-                                    lines[b["start"]:b["stop"]]).split())) for b in bounds]
+                                lines,bounds = report_sections(doc)
+                                sections[doc.pk] = (lines,[(b," ".join(" ".join(line.text for line in
+                                    lines[b["start"]:b["stop"]]).split())) for b in bounds])
+                            lines,available = sections[doc.pk]
                             needle = " ".join(row["quote"].split())
-                            matches = [b for b, body in sections[doc.pk] if needle and needle in body]
-                            if len(matches) != 1:
-                                # Repeated headings cannot identify which report an image belongs to.
+                            matches = [b for b,body in available if needle and needle in body]
+                            if len(matches)!=1:
+                                # Repeated headings cannot identify the report for a scoped lookup.
                                 continue
-                            row = {**row, "report_source":matches[0]}
-                        saved.append(enrich_entry(session,doc,spec,row))
+                            bound = matches[0]
+                            row = {**row,"report_source":bound}
+                            part,shared = lines[bound["start"]:bound["stop"]],shared_boundary_pages(lines,bound)
+                        if doc.pk not in scopes: scopes[doc.pk] = RecordSources(tracker,None,doc)
+                        saved.append(enrich_entry(scopes[doc.pk],doc,spec,row,lines=part,shared=shared))
+                    for scope in scopes.values(): scope.check()
                     preview.update(examples=saved, grid=preview_grid(spec,saved))
                 if session:
                     session.check()

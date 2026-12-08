@@ -71,7 +71,7 @@
           const field=node('label',t('查阅方式'),'tr-mode');
           const select=node('select'), opts=kind==='libraries' ?
             [['auto','按需检索正文和表格'],['tables','仅查询表格'],['text','仅检索正文']] :
-            [['auto','按需查阅'],['tables','仅查询表格'],...(details?.direct_allowed||direct ? [['direct','直接带入正文']] : [])];
+            [['auto','按需查阅'],['tables','仅查询表格'],...(details?.direct_allowed||direct ? [['direct','优先查阅正文']] : [])];
           for(const [value,label] of opts){const o=node('option',t(label));o.value=value;select.append(o);}
           select.value=kind==='libraries' ? config.library_modes[id]||'auto' : direct ? 'direct' : config.table_documents.includes(id) ? 'tables' : 'auto';
           select.disabled=!ready||busy;field.append(select);controls.append(field);
@@ -93,7 +93,7 @@
           opt.append(ch,document.createTextNode(t('仅在需要时使用')));controls.append(opt);
         }
         card.append(controls);
-        if(direct) card.append(node('small',t('每份最多直接带入 6,000 个字符，多份合计 12,000 个字符。其余正文可按需补读。')));
+        if(direct) card.append(node('small',t('登记字段时按需查找相关片段。设计表结构时会提供有限的正文节选。')));
         if(kind==='documents' && details?.spreadsheet) card.append(node('small',t('电子表格优先查询匹配行或汇总结果。')));
         if(kind==='libraries') card.append(node('small',t('自动包含以后入库且有权查阅的文档。')));
         const use=node('label',t('这项参考的用途'),'tr-rule'), input=node('input');input.type='text';input.maxLength=500;

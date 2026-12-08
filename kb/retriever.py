@@ -676,6 +676,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
                 }
                 if isinstance(m.get("page"), int):
                     item["page_block"] = True  # 整页视觉块（视觉文档模式）
+                    item["page_index"] = m["page"]
                 ranked.append((distance, item))
         except Exception:
             logging.getLogger(__name__).warning(
@@ -717,7 +718,8 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
 @config_read_scope()
 def search_folder(child_slugs: list[str], query: str, k: int | None = None,
                   include_images: bool = False,
-                  graph_scope_slugs: list[str] | None = None, *, selected_documents=None) -> list[dict[str, Any]]:
+                  graph_scope_slugs: list[str] | None = None, *, selected_documents=None, include_graph=True,
+                  rerank_enabled=True) -> list[dict[str, Any]]:
     """Embed once and search the authorized documents across child libraries.
 
     Ready siblings share a folder vector query. Children with missing or stale
@@ -726,9 +728,11 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     """
     child_slugs = list(dict.fromkeys(child_slugs))
     from .models import Document
-    scoped = (len(child_slugs) > 1 or selected_documents or
+    scoped = (not include_graph or len(child_slugs) > 1 or selected_documents or
               Document.objects.filter(kb__slug__in=child_slugs, status=Document.Status.DISABLED).exists())
-    folder = _FolderSources(child_slugs) if scoped else None
+    folder = None
+    if scoped:
+        folder = _FolderSources(child_slugs) if include_graph else _FolderSources(child_slugs,include_graph=False)
     child_slugs = ([s for s in child_slugs if folder.searchable(s)] if folder is not None
                    else _without_generated_feed_documents(child_slugs))
     k = k or retrieval_settings()["top_k"]
@@ -781,8 +785,9 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
             fused[key]["score"] = (fused[key].get("score", 0) or 0) + (r.get("score", 0) or 0)
         else:
             fused[key] = r
-    _merge_graph(fused, list(dict.fromkeys(child_slugs + (graph_scope_slugs or []))),
-                 child_slugs, query, max(k * 3, 15))
+    if include_graph:
+        _merge_graph(fused, list(dict.fromkeys(child_slugs + (graph_scope_slugs or []))),
+                     child_slugs, query, max(k * 3, 15))
     if folder is not None and folder.manual:
         fused = {key: r for key, r in fused.items() if r["kb_slug"] not in folder.manual
                  or r.get("source") in folder.manual[r["kb_slug"]]}
@@ -794,7 +799,7 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     # ---- 全局单次精排（失败/未启用降级融合序）----
     from . import rerank as rerank_mod
     rr_cfg = rerank_mod.rerank_settings()
-    if rr_cfg["enabled"] and len(results) > 1:
+    if rerank_enabled and rr_cfg["enabled"] and len(results) > 1:
         candidates = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:max(k * 2, 8)]
         with stage("rerank"):
             rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
