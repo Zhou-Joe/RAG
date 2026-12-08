@@ -307,6 +307,31 @@ class RecordResearchTests(TestCase):
         self.assertEqual(rooms[1:],[max(6000,room//2) for room in rooms[:-1]])
         self.assertLessEqual(rooms[-1],8000)
 
+    def test_table_fields_come_with_the_task_and_describing_is_cut_short(self):
+        table = KbTracker.objects.create(kb=self.other,enabled=True,fields=[{"label":"Asset"},{"label":"Drawing Number"}])
+        self.configure(trackers=[str(self.other.pk)])
+        seen = []
+        def model(system,data,**kwargs):
+            state = json.loads(system.split("\nState: ")[1])
+            seen.append(state)
+            if len(seen)==1:
+                task = json.loads(data[0]["content"])
+                # The schema is in the task, and the way to the rows is a filter on the field named for a number.
+                self.assertEqual(task["sources"]["T1"]["table"],
+                                 {"dataset":"tracker","fields_count":2,"fields":["Asset","Drawing Number"],
+                                  "worksheets_count":0,"worksheets":[]})
+                self.assertEqual(state["consult"]["T1"]["call"],
+                                 {"source":"T1","filters":[{"field":"Drawing Number","op":"contains","value":"Pump A"}]})
+                return {"calls":[{"tool":"describe_table","source":"T1","query":letter} for letter in "abcde"]}
+            back = returned(data)
+            errors = [n.get("error") for n in back if n.get("tool")=="describe_table"]
+            self.assertEqual((len(errors),errors[:4],errors[4].startswith("describe_table 已用过多次"),"query_tracker" in errors[4]),
+                             (5,[None]*4,True,True))
+            return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Drawing Number","value":"Pump A"}]}]} \
+                   if len(seen)==2 else {"done":True,"updates":[]}
+        with patch("kb.tracker_record_research.invoke",side_effect=model):
+            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A"),({},{}))
+
     def test_a_model_service_that_fails_on_its_own_side_is_asked_once_more(self):
         import httpx
         from openai import APIConnectionError

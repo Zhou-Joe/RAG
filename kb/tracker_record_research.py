@@ -27,7 +27,8 @@ table queries, text allows prose; auto allows both. Tools:
 list_files {source,query?,offset?,pdf_only?} lists a few names. search {source,query,document?} finds chunks by meaning
 or keywords. read {source,ids:["C1"],offset?} reads selected hits and issues evidence IDs. neighbors {source,id:"C1",
 direction:"prev|next|both"} locates adjoining chunks in the same document; then read. Try a different query on a miss.
-describe_table {source,document?,dataset?,worksheet?,table?,query?,field_offset?} shows schema, never rows. query_tracker
+The task lists each table source's fields and worksheets under "table". describe_table
+{source,document?,dataset?,worksheet?,table?,query?,field_offset?} shows more of the schema, never rows. query_tracker
 {source,document?,dataset?,table?,worksheet?,filters:[{field,op,value}],columns?,order_by?,metrics:[{op,field?,as}],
 group_by:[{field}],limit?} filters or aggregates in the database. Dataset worksheets / embedded / tracker; for a
 document table use its ID from describe_table. Filters eq,contains,in,between,gt,gte,lt,lte; metrics count,sum,avg,min,max,
@@ -102,6 +103,10 @@ def _decision(reply):
         return reply
     saving = [call for call in reply if call.get("tool") == "save_record"]
     return {"done": True, "updates": saving[0].get("updates")} if saving else {"calls": reply}
+
+
+_IDENTIFIER = re.compile(r"number|no\.?$|编号|图号|代码|代号|code|document|drawing|图样|件号|型号|serial|part|^id$|标识", re.I)
+_FILE = re.compile(r"\.(pdf|docx?|xlsx?|xlsm|pptx?|txt|csv|jpe?g|png|tiff?|msg|eml)$", re.I)
 
 
 class TooLong(Exception):
@@ -212,6 +217,8 @@ class Research:
         self.done = {}           # A repeated call is answered with what it returned before
         self.ratio = None        # The closest ratio of bytes to tokens the service has counted so far
         self.allowed = None      # The room the service still took after it called a request too long
+        self.described = {}       # Per source, how often its schema was asked for
+        self.identifier = "<identifier of this record>"   # What a table is filtered by to find this record
         self.notice = ""         # Said once in the state when a reply had nothing runnable
         self.last_error = ""      # Why the last save_record was refused
 
@@ -292,7 +299,14 @@ class Research:
         if name in ("describe_table","query_tracker"):
             if self.report and key=="R": raise ValueError("合订报告只能查询本报告范围内的文字或原页。")
             table,ref = s.table_for(call,local=key=="R")
-            if name=="describe_table": return table.describe(call)
+            if name=="describe_table":
+                # The fields come with the task and the first descriptions show the rest. A model that keeps
+                # describing instead of asking for rows is told where the rows come from.
+                self.described[key] = self.described.get(key,0)+1
+                if self.described[key]>4:
+                    raise ValueError("describe_table 已用过多次，它只列字段、不查行。字段见任务里的 sources；取行请用 query_tracker："
+                                     +json.dumps(self.consult([key])[key]["call"],ensure_ascii=False)+"。")
+                return table.describe(call)
             result,args = table.lookup(call)
             if len(encode(result).encode())>1950: raise ValueError("表格结果过大，请减少返回列、分组或明细行数。")
             positive = bool(result.get("rows") or result.get("groups") or result.get("total_matched"))
@@ -416,6 +430,15 @@ class Research:
         for info in catalog.values():
             info["name"] = info["name"][:65]
             if len(info.get("use",""))>65: info["use"] = info["use"][:64]+"…"
+        if name and not _FILE.search(name): self.identifier = name[:80]
+        for key, info in catalog.items():
+            # The fields and worksheets of a table source come with the task, so no round goes to describe_table.
+            table = self.table_of(key)
+            if table is None: continue
+            try: schema = table.describe(initial_budget=1500)
+            except (ValueError,KeyError,TypeError,AttributeError): continue
+            info["table"] = {k: schema[k] for k in ("dataset","fields_count","fields","next_field_offset",
+                                                   "worksheets_count","worksheets","next_sheet_offset") if k in schema}
         # The first batch opens with what was read for the model: a designed-sheet seed, then the start of the
         # record's documents. What a later batch reads is already in the conversation.
         given = self.preload() if not self.log else []
@@ -628,18 +651,27 @@ class Research:
             if self.hints[key]: out[key] = self.hints[key]
         return out
 
-    def _consult(self, key):
+    def table_of(self, key):
+        """The table a source can be asked about, when it has one: a text-only source and a combined report's own
+        attachments have none."""
         scope = self.sources.scopes[key]
-        table = None
-        if ((key!="R" or scope.mode in ("tables","tracker")) and scope.mode!="text" and not (self.report and key=="R")):
-            try: table,_ = scope.table_for({},local=key=="R")
-            except (ValueError,KeyError,TypeError,AttributeError): table = None
+        if not ((key!="R" or scope.mode in ("tables","tracker")) and scope.mode!="text" and not (self.report and key=="R")):
+            return None
+        try: table,_ = scope.table_for({},local=key=="R")
+        except (ValueError,KeyError,TypeError,AttributeError): return None
+        return table
+
+    def _consult(self, key):
+        """For a table, a filter by this record's name on the field named for a number, a code or a drawing; for
+        text, a search. Left to find the way alone, the model repeats the one call it knows."""
+        table = self.table_of(key)
         if table is not None:
             try: fields = table.describe({}).get("fields") or []
             except (ValueError,KeyError,TypeError,AttributeError): fields = []
             if fields:
+                field = next((f for f in fields if _IDENTIFIER.search(f)),fields[0])
                 return {"tool":"query_tracker","fields":fields[:12],
-                        "call":{"source":key,"filters":[{"field":fields[0],"op":"contains","value":"<identifier of this record>"}]}}
+                        "call":{"source":key,"filters":[{"field":field,"op":"contains","value":self.identifier}]}}
             return {"tool":"query_tracker","call":{"source":key,"metrics":[{"op":"count"}]}}
         return {"tool":"search","call":{"source":key,"query":"<keywords>"}}
 
