@@ -32,9 +32,10 @@ or list_evidence {source?,query?,offset?} and recall {ids:["E1"]} for earlier ev
 [{"field":"exact label","value":"...","evidence":["E1"],"quotes":{"E1":"exact short text"}}]. Cite only actual read evidence; passage citations require exact
 supporting quotes. Cite every source of conflicting values and identify the discrepancy. Use visual evidence for marks.
 Keep correct prior values. Omit unsupported fields or unchanged values. No invented values, files, IDs or references."""
-REQUEST_TOKENS = 8192
+REQUEST_TOKENS = 49152
 OUTPUT_TOKENS = 1400
-# An intentionally conservative input budget for local models; UTF-8 bytes bound byte-level token counts.
+# Room for the whole research so far: with too little, the model loses what it already looked up and repeats itself.
+# UTF-8 bytes bound byte-level token counts.
 INPUT_BYTES = REQUEST_TOKENS - OUTPUT_TOKENS - 160
 _VISUAL = re.compile(r"印章|公章|盖章|盖印|有章|无章|签章|签名|签字|签署笔迹|手写|勾选|勾号|stamp|seal\b|signature|checkbox|check.?mark",re.I)
 _MARKS = (re.compile(r"印章|公章|盖章|盖印|签章|有章|无章|stamp|seal\b",re.I),
@@ -135,6 +136,7 @@ class Research:
         self.local_found = False
         self.used_calls = 0
         self.max_calls = 0
+        self.done_calls = set()
 
     def add(self, key, body, ref, *, positive=True):
         sig = (key,encode(body),encode(ref))
@@ -286,7 +288,7 @@ class Research:
             doc = self.search.local_doc
             self.add("R",{"text":str(seed)[:400],"name":name[:100]},{"kind":"passage","doc_id":doc})
         groups = [fields[n:n+5] for n in range(0,len(fields),5)]
-        self.max_calls = min(240,60+2*len(self.sources.required)+8*len(groups))
+        self.max_calls = min(800,200+2*len(self.sources.required)+8*len(groups))
         changes,refs = {},{}
         for group in groups:
             updated,links = self.fill(group,values,name)
@@ -343,7 +345,7 @@ class Research:
         for info in catalog.values():
             info["name"] = info["name"][:65]
             if len(info.get("use",""))>65: info["use"] = info["use"][:64]+"…"
-        max_rounds = 30
+        max_rounds = 100
         for turn in range(max_rounds):
             self.sources.check()
             last = turn+1==max_rounds or self.used_calls>=self.max_calls
@@ -394,8 +396,15 @@ class Research:
             self.sources.check()
             for c in calls:
                 step = {"tool":str(c.get("tool")),"source":str(c.get("source")),"query":str(c.get("query") or c.get("ids") or "")[:160]}
+                # The same lookup again only costs a turn: the model is told so and pointed onward.
+                flat = flat_call(c)
+                signature = (json.dumps(flat,sort_keys=True,ensure_ascii=False,default=str)
+                             if isinstance(flat,dict) and flat.get("tool") not in ("recall","list_evidence","rules") else None)
                 try:
+                    if signature and signature in self.done_calls:
+                        raise ValueError("这个调用和刚才的完全一样，结果还在上面。请用 read 读候选片段，换一个查询，或调 save_record 完成。")
                     result = self.tool(c)
+                    if signature: self.done_calls.add(signature)
                     items = result if isinstance(result,list) else [result]
                     summary = [i.get("id") for i in items if isinstance(i,dict) and i.get("id")]
                     if isinstance(result,dict) and "candidates" in result:
@@ -403,13 +412,13 @@ class Research:
                     if isinstance(result,dict) and "files" in result: summary.extend(x["id"] for x in result["files"])
                     nav.append({"tool":c["tool"],"source":c.get("source"),**({"query":c["query"][:80]} if isinstance(c.get("query"),str) else {}),
                                 "result":result,"summary":summary})
-                    trace.event("tool",**step,found=summary)
+                    trace.event("tool",**step,call=c,found=summary,result=json.dumps(result,ensure_ascii=False)[:6000])
                 except (PdfError,OSError):
                     nav.append({"error":"无法读取所选 PDF 原件，未核实的视觉字段请留空。"})
-                    trace.event("tool",**step,error="无法读取所选 PDF 原件")
+                    trace.event("tool",**step,call=c,error="无法读取所选 PDF 原件")
                 except (ValueError,KeyError,TypeError,OverflowError) as e:
                     nav.append({"error":str(e)[:180]})
-                    trace.event("tool",**step,error=str(e)[:180])
+                    trace.event("tool",**step,call=c,error=str(e)[:180])
             nav = nav[-24:]
         raise ValueError("本条记录在限定查询次数内仍未完成，未写入结果。可细化字段提示或参考规则后重试。")
 

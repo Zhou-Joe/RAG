@@ -9,7 +9,7 @@ import time
 _LOCK = threading.Lock()
 _RUNS: dict[int, dict] = {}   # run id → run, oldest first
 _KEEP = 60                    # runs
-_EVENTS = 800                 # steps per run
+_EVENTS = 2500                # steps per run
 _HEAD, _TAIL = 700, 300       # characters of a reply that are kept
 _LOCAL = threading.local()
 _next = 0
