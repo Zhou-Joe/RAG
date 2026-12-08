@@ -89,6 +89,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/feed-data/", feed_kb_views.feed_data, name="feed_kb_data"),
     path("manage/<kbslug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
     path("manage/<kbslug:slug>/tracker/", views.tracker_view, name="tracker"),
+    path("manage/<kbslug:slug>/tracker/trace/", views.tracker_trace, name="tracker_trace"),
     path("tracker/reference-sources/", tracker_reference_views.reference_options, name="tracker_reference_options"),
     path("manage/<kbslug:slug>/tracker/layout/", tracker_layout.preferences, name="tracker_layout"),
     path("manage/<kbslug:slug>/tracker/sheets/", tracker_sheet_views.sheets, name="tracker_sheets"),

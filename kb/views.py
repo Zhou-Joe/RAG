@@ -343,6 +343,12 @@ def queue_health(request):
     # 任务跑在单独的进程中也看得到。
     from .maintenance import history as maintenance_history
     body["maintenance"] = maintenance_history()
+    if request.GET.get("trace"):
+        # 追踪表抽取监控（&trace=1，或 &trace=N 看最近 N 次）：每次抽取的每一次模型调用（耗时、结束原因、
+        # token、返回的开头和结尾）、每一次工具调用和最后的报错。只存在进程内存里，重启即清空。
+        from . import trace as extraction_trace
+        wanted = request.GET["trace"]
+        body["trace"] = extraction_trace.summary(int(wanted) if wanted.isdigit() else 20)
     if slug := request.GET.get("vectors"):
         # 向量清点：文本块 / 图片块 / 整页块各多少条，和文档上记的片段数、识别时找到的插图张数对照。
         # 图片嵌入失败时入库不报错，只是悄悄少了图片向量，只能到这里数出来。
@@ -1625,6 +1631,23 @@ def _tracker_record_order(mapped):
 
 @_is_manager
 @login_required
+@login_required
+def tracker_trace(request, slug):
+    """追踪表抽取的监控数据：最近几次抽取里每一次模型调用、工具调用和结束原因。只读，只给能管理这个库的人。"""
+    from . import access, trace
+    from .models import KbTracker
+    tracker = get_object_or_404(KbTracker.objects.select_related("kb"), kb__slug=slug)
+    if not access.kb_accessible(request.user, tracker.kb) or not access.can_manage_kb(request.user, tracker.kb):
+        return JsonResponse({"ok": False, "message": "此追踪表为只读，不能查看监控。"}, status=403)
+    try:
+        limit = max(1, min(60, int(request.GET.get("limit") or 20)))
+    except ValueError:
+        limit = 20
+    response = JsonResponse({"ok": True, "runs": [run for run in trace.summary(limit) if run.get("tracker") == tracker.pk]})
+    response["Cache-Control"] = "no-store"
+    return response
+
+
 def tracker_view(request, slug):
     """知识库追踪表：文档入库后由 AI 按自定义字段抽取关键信息登记，供追溯。
 

@@ -1,0 +1,80 @@
+"""The monitor: every tracker extraction keeps its model calls, its tool calls and how it ended, for the page and the queue check."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from django.urls import reverse
+
+from kb import trace
+from kb.document_search import index_if_missing
+from kb.models import Document, KbTracker, KnowledgeBase, SiteConfig, TrackerItem, TrackerRow
+from kb.tests.test_personal_services import inference_server
+from kb.tracker import run_extraction
+
+
+class TrackerTraceTests(TestCase):
+    def setUp(self):
+        trace.clear()
+        self.enterContext(override_settings(DATA_DIR=Path(self.enterContext(TemporaryDirectory())), MEDIA_ROOT=self.enterContext(TemporaryDirectory())))
+        self.owner = get_user_model().objects.create_user("trace-owner", is_staff=True)
+        self.reader = get_user_model().objects.create_user("trace-reader")
+        self.kb = KnowledgeBase.objects.create(name="定检库", slug="trace-lib", visibility="individual", created_by=self.owner)
+        self.tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "设备编号"}])
+        self.client.force_login(self.owner)
+        self.url = reverse("kb:tracker_trace", args=[self.kb.slug])
+
+    def tearDown(self):
+        trace.clear()
+
+    def doc(self, name, body, **kwargs):
+        document = Document.objects.create(kb=self.kb, original_name=name, md_content=body, status="completed",
+                                           file_type=kwargs.pop("file_type", "pdf"), **kwargs)
+        index_if_missing(document.pk, "default")
+        return document
+
+    def test_model_call_keeps_the_reply_and_the_run_keeps_the_error(self):
+        reply = '{"设备编号":"SDLSPDRTP0003"}'
+        with inference_server(reply) as endpoint:
+            SiteConfig.objects.create(llm_base_url=endpoint.base + "/v1", llm_model="trace-test")
+            self.assertTrue(run_extraction(self.doc("定检报告.pdf", "设备 SDLSPDRTP0003 合格").pk))
+        done = self.client.get(self.url).json()["runs"][0]
+        self.assertEqual((done["name"], done["error"], done["model_calls"], done["tool_calls"]), ("定检报告.pdf", "", 1, 0))
+        self.assertIsNotNone(done["finished"])
+        step = done["events"][0]
+        self.assertEqual((step["kind"], step["label"], step["finish"], step["reply"]["head"]), ("model", "抽取字段", "stop", reply))
+        self.assertEqual(step["tokens"], {})   # the test service reports no usage
+
+        with patch("kb.tracker._llm_invoke", return_value="这句话里没有 JSON"):
+            self.assertFalse(run_extraction(self.doc("焊接记录.pdf", "Code P27").pk))
+        failed = self.client.get(self.url).json()["runs"][0]
+        self.assertEqual((failed["name"], failed["error"], failed["model_calls"]), ("焊接记录.pdf", "输出中没有 JSON 对象", 0))
+        self.assertGreaterEqual(failed["seconds"], 0)
+        # The queue check behind the door shows the same runs; a reader of the library gets none.
+        self.assertEqual(self.client.get("/health/queue/?trace=1").json()["trace"][0]["error"], "输出中没有 JSON 对象")
+        self.client.force_login(self.reader)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+
+    def test_record_research_keeps_each_turn_and_each_tool_call(self):
+        item = TrackerItem.objects.create(tracker=self.tracker, name="Pump A")
+        self.doc("note.txt", "Code P27", file_type="txt", tracker_item=item)
+        TrackerRow.objects.create(tracker=self.tracker, item=item)
+        turns = []
+
+        def model(system, data, **kwargs):
+            turns.append(data)
+            if len(turns) == 1:
+                return {"calls": [{"source": "R", "tool": "search", "query": "Code"}]}
+            if len(turns) == 2:
+                hit = data["results"][-1]["result"]["candidates"][0]["id"]
+                return {"calls": [{"source": "R", "tool": "read", "ids": [hit]}]}
+            return {"done": True, "updates": []}
+
+        with patch("kb.retriever.search_folder", return_value=[]), patch("kb.tracker_record_research.invoke", side_effect=model):
+            self.assertTrue(run_extraction(Document.objects.get(tracker_item=item).pk))
+        steps = self.client.get(self.url).json()["runs"][0]["events"]
+        self.assertEqual([step["kind"] for step in steps], ["turn", "tool", "turn", "tool", "turn"])
+        self.assertEqual((steps[1]["tool"], steps[1]["source"], steps[1]["query"]), ("search", "R", "Code"))
+        self.assertEqual(steps[3]["tool"], "read")
+        self.assertEqual(steps[4]["reply"], {"done": True, "updates": []})

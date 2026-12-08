@@ -172,14 +172,16 @@ def temporal_value(value, kind):
         return None
 
 
-def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=()):
+def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), label=""):
     """One JSON reply. A thinking model spends the output budget on reasoning first, so a caller that
     names no budget of its own asks for the tracker budget and waits as long as the extraction does."""
+    from . import trace
     from .agent import _get_llm
     from .config import llm_settings
     cfg = llm_settings()
     budget = settings.TRACKER_MAX_OUTPUT_TOKENS if max_tokens is None else max_tokens
-    content = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    content = raw
     if images:
         if not cfg["vision"]:
             raise ValueError("回答模型未启用图片输入。")
@@ -190,9 +192,11 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=()):
     model = _get_llm({**cfg, "temperature": 0, "single_request_connections": True})
     if budget == NO_LIMIT:   # No limit of our own: the service decides how long a reply may run.
         model.max_tokens = None
-        reply = model.bind(timeout=timeout).invoke([("system",system),("user",content)])
+        send = lambda: model.bind(timeout=timeout).invoke([("system",system),("user",content)])
     else:
-        reply = model.bind(max_tokens=budget, timeout=timeout).invoke([("system",system),("user",content)])
+        send = lambda: model.bind(max_tokens=budget, timeout=timeout).invoke([("system",system),("user",content)])
+    reply = trace.model(send, label=label or system[:24], request_bytes=len(system.encode())+len(raw.encode()),
+                        max_tokens=budget, timeout=timeout, images=len(images))
     content = reply.content
     if isinstance(content, list):
         content = " ".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))

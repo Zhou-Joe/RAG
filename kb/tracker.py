@@ -128,7 +128,9 @@ def _llm_invoke(prompt: str) -> str:
             # 思考型模型的思考也计入输出。不设上限时用服务默认值，材料一多思考就把额度用光，正文为空。
             max_tokens=settings.TRACKER_MAX_OUTPUT_TOKENS,
         )
-        resp = llm.invoke(prompt)
+        from . import trace
+        resp = trace.model(lambda: llm.invoke(prompt), label="挑选原文片段" if prompt.startswith("请为同一条记录") else "抽取字段",
+                           request_bytes=len(prompt.encode()), max_tokens=settings.TRACKER_MAX_OUTPUT_TOKENS, timeout=_LLM_TIMEOUT)
         return getattr(resp, "content", "") or ""
 
 
@@ -312,6 +314,9 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         claimed = pending.update(status=TrackerRow.Status.RUNNING, error="", updated_at=started)
         if not claimed:
             return False
+    from . import trace
+    trace.start("抽取字段", row.record_name or doc.original_name, row=row.pk, tracker=tracker.pk, kb=doc.kb_id,
+                document=doc.pk, item=doc.tracker_item_id, report=report.pk if report is not None else None)
     active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, updated_at=started, **identity)
     # 重试场景：把旧值带进提示词（保旧优先），差异走人工确认
     prior = dict(row.values) if row.values else None
@@ -388,8 +393,11 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
                 error="", updated_at=_tz.now())
             return bool(n)
 
-        return save_result()
+        result = save_result()
+        trace.finish()
+        return result
     except Exception as e:  # noqa: BLE001 —— 失败要落到行上可见可重试
+        trace.finish(str(e))
         _mark_extraction_failed(active, e)
         log.warning("追踪表抽取失败 doc=%s tracker=%s: %s",
                     doc.pk, tracker.id, str(e)[:160])

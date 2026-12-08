@@ -3,6 +3,7 @@ import json
 import re
 
 from .pdf_pages import PdfError
+from . import trace
 from .personal_services import use_routes
 from .tracker_query import encode
 from .tracker_record_pages import RecordPages
@@ -50,7 +51,8 @@ def bounded_invoke(system, data, *, max_tokens=None, **kwargs):
     # No output limit of our own: a thinking model spends tokens on reasoning before the JSON.
     # OUTPUT_TOKENS only reserves room inside the input bound.
     with RECORD_MODEL_SLOT, _LLM_SEMAPHORE:
-        return invoke(system,data,max_tokens=NO_LIMIT if max_tokens is None else max_tokens,**kwargs)
+        return invoke(system,data,max_tokens=NO_LIMIT if max_tokens is None else max_tokens,
+                      label=kwargs.pop("label","记录取证"),**kwargs)
 
 
 class Research:
@@ -307,6 +309,7 @@ class Research:
                         req["results"].insert(0,entry)
                         if size()>INPUT_BYTES: req["results"].pop(0)
             reply = bounded_invoke(SYSTEM,req)
+            trace.event("turn",turn=turn+1,reply=reply)
             if reply.get("done") is True:
                 try:
                     if req["required"]: raise ValueError("仍需实际查阅来源 "+",".join(req["required"]))
@@ -323,6 +326,7 @@ class Research:
             self.used_calls += len(calls)
             self.sources.check()
             for c in calls:
+                step = {"tool":str(c.get("tool")),"source":str(c.get("source")),"query":str(c.get("query") or c.get("ids") or "")[:160]}
                 try:
                     result = self.tool(c)
                     items = result if isinstance(result,list) else [result]
@@ -332,10 +336,13 @@ class Research:
                     if isinstance(result,dict) and "files" in result: summary.extend(x["id"] for x in result["files"])
                     nav.append({"tool":c["tool"],"source":c.get("source"),**({"query":c["query"][:80]} if isinstance(c.get("query"),str) else {}),
                                 "result":result,"summary":summary})
+                    trace.event("tool",**step,found=summary)
                 except (PdfError,OSError):
                     nav.append({"error":"无法读取所选 PDF 原件，未核实的视觉字段请留空。"})
+                    trace.event("tool",**step,error="无法读取所选 PDF 原件")
                 except (ValueError,KeyError,TypeError,OverflowError) as e:
                     nav.append({"error":str(e)[:180]})
+                    trace.event("tool",**step,error=str(e)[:180])
             nav = nav[-24:]
         raise ValueError("本条记录在限定查询次数内仍未完成，未写入结果。可细化字段提示或参考规则后重试。")
 
