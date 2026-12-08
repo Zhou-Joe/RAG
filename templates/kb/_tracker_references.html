@@ -1,21 +1,27 @@
 {% load static %}
-<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}">
-<details class="tracker-refs" data-tracker-references data-url="{% url 'kb:tracker_reference_options' %}" {% if creating %}data-create{% else %}data-target="{{ kb.slug }}"{% if tracker.reference_config.documents or tracker.reference_config.trackers %} data-has-external{% endif %}{% endif %}>
+<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}?v=2">
+<details class="tracker-refs" data-tracker-references data-url="{% url 'kb:tracker_reference_options' %}" {% if creating %}data-create{% else %}data-target="{{ kb.slug }}"{% if tracker.reference_config.documents or tracker.reference_config.trackers or tracker.reference_config.libraries %} data-has-external{% endif %}{% endif %}>
   <summary>登记参考资料与 PDF 原页</summary>
   <div class="tr-body">
-    <p>登记每条记录时，EnGenie 可以读取指定文档，或按当前记录的条件筛选、汇总其他追踪表。</p>
-    <div class="tr-chips" data-ref-chips aria-live="polite"></div>
-    <div class="tr-picker"><span data-ref-library-name hidden translate="no"></span>
-      <button type="button" class="btn sm ghost" data-ref-back hidden>更换知识库</button>
+    <p>可以从同一个或多个知识库添加参考。为每项选择查阅方式，并说明它用来填写哪些字段。</p>
+    <div data-ref-chips class="tr-sources"></div>
+    <small data-ref-count></small>
+    <div class="tr-picker">
+      <strong data-ref-library-name hidden translate="no"></strong>
+      <button type="button" class="btn sm ghost" data-ref-back hidden>继续选择其他知识库</button>
+      <div data-ref-scope-actions hidden class="tr-actions">
+        <button type="button" class="btn sm outline" data-ref-add-library>添加此库的全部文档</button>
+        <button type="button" class="btn sm outline" data-ref-add-table hidden>添加此库的追踪表</button>
+      </div>
       <input type="search" data-ref-query placeholder="搜索参考知识库" aria-label="搜索参考来源" maxlength="160">
-      <button type="button" class="btn sm outline" data-ref-add-table hidden>添加此库的追踪表</button>
-      <div data-ref-options class="tr-options"></div><button type="button" class="btn sm ghost" data-ref-more hidden>更多结果</button>
+      <div data-ref-options class="tr-options"></div>
+      <button type="button" class="btn sm ghost" data-ref-more hidden>更多结果</button>
     </div>
-    <label class="tr-rule">参考规则（可选）<textarea data-ref-instruction rows="2" maxlength="1000" placeholder="例如，按设备编号查询最近一次检修日期"></textarea></label>
+    <label class="tr-rule">整体参考规则（可选）<textarea data-ref-instruction rows="2" maxlength="1000" placeholder="例如，先匹配设备编号，再按维修日期汇总"></textarea></label>
     <label><input type="checkbox" data-ref-pdf> 同时核对本库 PDF 原页图片</label>
     <small>可用于核对 OCR 漏掉的印章、签字和勾选项。需要支持图片的模型。</small>
-    {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}<div><button type="button" data-ref-save class="btn sm outline" disabled>保存登记参考</button></div>{% endif %}
+    {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}<div><button type="button" data-ref-save class="btn sm outline" disabled>保存登记参考</button> <small data-ref-dirty hidden>有未保存的更改。保存后，设计与登记才会使用这些参考。</small></div>{% endif %}
     <small role="status" data-ref-notice></small>
   </div>
 </details>
-<script src="{% static 'js/tracker_references.js' %}" defer></script>
+<script src="{% static 'js/tracker_references.js' %}?v=2" defer></script>

@@ -230,7 +230,7 @@ def registered_sources(records, user):
     from .models import Document
     from .tracker_sheets import permitted_docs
     from uuid import UUID
-    docs, tables = set(), set()
+    docs, tables, libraries = set(), set(), set()
     for row in records:
         for saved in (row.field_sources, row.proposed_sources):
             for entries in (saved or {}).values():
@@ -240,6 +240,8 @@ def registered_sources(records, user):
                     try:
                         if ref.get("kind") == "tracker":
                             tables.add(UUID(ref["library"]))
+                        elif ref.get("kind") == "library":
+                            libraries.add(UUID(ref["library"]))
                         else:
                             docs.add(UUID(ref["doc_id"]))
                     except (KeyError, TypeError, ValueError, AttributeError):
@@ -253,6 +255,9 @@ def registered_sources(records, user):
         allowed.update((str(pk), (name, reverse("kb:kb_analysis", args=[slug])))
                        for pk, name, slug in access.accessible_kbs(user).filter(pk__in=tables, tracker__enabled=True)
                        .values_list("pk", "name", "slug"))
+    if libraries:
+        allowed.update((("library",str(pk)), (name,reverse("kb:manage_detail", args=[slug])))
+                       for pk,name,slug in access.accessible_kbs(user).filter(pk__in=libraries).values_list("pk","name","slug"))
     return allowed
 
 
@@ -265,7 +270,9 @@ def field_links(saved, members, labels, registered=None):
             if not isinstance(ref, dict):
                 continue
             if ref.get("reference"):
-                source = (registered or {}).get(ref.get("library") or ref.get("doc_id"))
+                identifier = (("library",ref.get("library")) if ref.get("kind") == "library" else
+                              ref.get("library") or ref.get("doc_id"))
+                source = (registered or {}).get(identifier)
                 if source:
                     name, url = source
                     page = ref.get("page") if ref.get("kind") == "pdf_page" else None

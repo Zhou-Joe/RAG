@@ -12,17 +12,33 @@ from django.views.decorators.http import require_http_methods
 
 from . import access
 from .models import Document, KbTracker, KnowledgeBase
-from .tracker_reference_config import STALE, compatible, normalize, save, source_libraries
+from .spreadsheet_rows import SPREADSHEET_TYPES
+from .tracker_reference_config import MAX_SOURCES, STALE, compatible, normalize, save, source_libraries
 from .tracker_sheets import permitted_docs
 
 
 def selection(tracker, user):
     config = normalize(tracker.reference_config)
     docs = permitted_docs(Document.objects.filter(access.kb_q(user, "kb__"), pk__in=config.get("documents", []))).select_related("kb__parent").defer("md_content", "html_content")
-    tables = access.accessible_kbs(user).filter(pk__in=config.get("trackers", []))
-    names = {str(doc.pk): doc.original_name for doc in docs if compatible(user, tracker.kb, doc.kb)}
-    names.update({str(lib.pk):lib.name for lib in tables if compatible(user, tracker.kb, lib)})
-    return {"config":config, "names":names, "version":tracker.reference_version}
+    docs = docs.annotate(has_body=~Q(md_content=""))
+    roots = access.accessible_kbs(user).filter(pk__in=[*config.get("trackers",[]),*config.get("libraries",[])])
+    detail = {}
+    for doc in docs:
+        if compatible(user,tracker.kb,doc.kb):
+            detail[f"document:{doc.pk}"] = {"name":doc.original_name, "library":access.root_kb(doc.kb).name,
+                                             "spreadsheet":doc.is_spreadsheet, "direct_allowed":not doc.is_spreadsheet and doc.has_body}
+    enabled = set(str(k) for k in KbTracker.objects.filter(kb__in=roots,enabled=True).values_list("kb_id",flat=True))
+    for lib in roots:
+        if not compatible(user,tracker.kb,lib): continue
+        pk = str(lib.pk)
+        if pk in config.get("libraries",[]): detail[f"library:{pk}"] = {"name":lib.name}
+        if pk in config.get("trackers",[]) and pk in enabled: detail[f"tracker:{pk}"] = {"name":lib.name}
+    return {"config":config,"sources":detail,"names":{k.split(":",1)[1]:v["name"] for k,v in detail.items()},
+            "limits":limits(),"version":tracker.reference_version}
+
+
+def limits():
+    return {"sources":MAX_SOURCES}
 
 
 @login_required
@@ -58,12 +74,14 @@ def reference_options(request):
             scope = (source_libraries(user, target, lib) if target else KnowledgeBase.objects.filter(
                 access.kb_q(user)).filter(Q(pk=lib.pk)|Q(parent=lib)))
             items = permitted_docs(Document.objects.filter(kb__in=scope, original_name__icontains=term)).order_by("original_name","pk")
-            page = Paginator(items.values("pk", "original_name"), 24).get_page(request.GET.get("page"))
-            return JsonResponse({"items":[{"id":str(d["pk"]), "name":d["original_name"]} for d in page],
+            page = Paginator(items.annotate(has_body=~Q(md_content="")).values("pk","original_name","file_type","has_body"), 24).get_page(request.GET.get("page"))
+            return JsonResponse({"items":[{"id":str(d["pk"]), "name":d["original_name"],
+                                           "spreadsheet":d["file_type"] in SPREADSHEET_TYPES,
+                                           "direct_allowed":d["file_type"] not in SPREADSHEET_TYPES and d["has_body"]} for d in page],
                                  "next":page.next_page_number() if page.has_next() else None,
-                                 "has_tracker":KbTracker.objects.filter(kb=lib, enabled=True).exists()})
+                                 "limits":limits(),"has_tracker":KbTracker.objects.filter(kb=lib, enabled=True).exists()})
         page = Paginator(roots.filter(name__icontains=term).prefetch_related("shared_departments"), 24).get_page(request.GET.get("page"))
-        return JsonResponse({"items":[{"id":str(lib.pk), "name":lib.name} for lib in page
+        return JsonResponse({"limits":limits(),"items":[{"id":str(lib.pk), "name":lib.name} for lib in page
                                        if not target or compatible(user,target,lib)],
                              "next":page.next_page_number() if page.has_next() else None})
     except (TypeError, ValueError) as exc:

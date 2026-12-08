@@ -266,7 +266,7 @@ Provide a few REAL examples, covering selected references where possible. Do not
 Dates ISO YYYY-MM-DD, times HH:MM, numbers as numbers. Examples are a preview, not the final data."""
 
 
-def suggest(source, references, fields, instruction, current, *, split_pdf_reports=False, reference_evidence=None):
+def suggest(source, references, fields, instruction, current, *, split_pdf_reports=False, reference_evidence=None, reference_instruction=""):
     context = [{k:r[k] for k in ("id","name","text")} for r in references]
     report_files = [r["id"] for r in references if r.get("report_pdf")]
     prompt = DESIGN_PROMPT
@@ -280,7 +280,7 @@ def suggest(source, references, fields, instruction, current, *, split_pdf_repor
                    "visual features. Examples and row identity belong only to local references. If they are empty "
                    "return a proposed definition with examples: []. Never turn external evidence into a local row.")
     result = invoke(prompt, {"source": source, "references": context, "report_pdfs": report_files,
-                    **({"registration_references":reference_evidence} if reference_evidence else {}),
+                    **({"registration_references":reference_evidence, "registration_rule":reference_instruction} if reference_evidence else {}),
                     "visible_fields": fields if source == "records" else [], "request": instruction, "current": current})
     raw = result.get("definition")
     if not isinstance(raw, dict):

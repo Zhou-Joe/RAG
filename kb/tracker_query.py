@@ -188,6 +188,9 @@ class TrackerQuery:
                 tables = tables.filter(Q(kb__parent=kb) | Q(kb_id=kb.parent_id))
         return [table for table in tables if self.allowed(table.kb)]
 
+    def lookup_fields(self, table):
+        return visible_fields(table.kb, table)
+
     def _rows(self, tables):
         from .models import Document
         from .tracker_items import active_record_rows
@@ -366,8 +369,9 @@ class TrackerQuery:
         if status not in ('done', 'proposed', 'pending', 'running', 'failed', 'all'):
             raise ValueError('status 无效，默认 done，仅检索已完成记录。')
         tables = self.tables(kb_slug)
-        table_fields = {table.pk: set(visible_fields(table.kb, table)) for table in tables}
-        labels = list(dict.fromkeys(label for table in tables for label in visible_fields(table.kb, table)))
+        declared = {table.pk: self.lookup_fields(table) for table in tables}
+        table_fields = {key:set(names) for key,names in declared.items()}
+        labels = list(dict.fromkeys(label for names in declared.values() for label in names))
         if not tables:
             raise ValueError('范围内没有追踪表，请先调用 tracker_preview。')
         from .tracker_items import item_name_expression

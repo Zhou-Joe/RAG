@@ -124,7 +124,7 @@ def apply_sheet(tracker, existing, data, spec, selected, docs):
         sheet = TrackerSheet.objects.create(tracker=tracker, definition=spec, auto_include=auto)
     if spec["source"] == "documents":
         current = docs if data.get("all_files") else docs.filter(pk__in=[d.pk for d in selected])
-        if not existing and not current.exists() and not (auto and any(tracker.reference_config.get(k) for k in ("documents","trackers"))):
+        if not existing and not current.exists() and not (auto and any(tracker.reference_config.get(k) for k in ("documents","trackers","libraries"))):
             raise ValueError("请至少选择一份已完成入库的参考文件。")
         if changed:
             sheet.sources.update(status="pending", error="", updated_at=timezone.now())
@@ -213,7 +213,7 @@ def sheets(request, slug):
             from .tracker_reference_tools import ReferenceSession, public_results
             session = ReferenceSession(tracker) if tracker.reference_config else None
             empty_design = bool(session and source == "documents" and not selected and
-                                (session.docs or session.tables))
+                                (session.docs or session.tables or session.libraries))
             def samples(split):
                 return ([],[]) if empty_design else sample_data(source,selected,tracker,user,fields,split)
             def preview_with_references(spec, refs, rows, examples=None):
@@ -256,9 +256,9 @@ def sheets(request, slug):
             current = definition(data["current"], fields) if data.get("current") else None
             evidence = {}
             if session:
-                evidence = {"reference_evidence":public_results(session.collect(
+                evidence = {"reference_instruction":session.config["instruction"],"reference_evidence":public_results(session.collect(
                     {"task":"design a tracker","request":instruction,"local_examples":[
-                        {"name":r["name"],"text":r["text"][:650]} for r in refs]}, selected))}
+                        {"name":r["name"],"text":r["text"][:650]} for r in refs]}, selected, design=True))}
             from contextlib import nullcontext
             from .personal_services import use_routes
             def design(hint):

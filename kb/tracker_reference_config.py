@@ -9,8 +9,8 @@ from . import access
 from .models import DEPARTMENT_GENERAL, Document, KbTracker, KnowledgeBase, TrackerReferenceLink
 from .tracker_sheets import permitted_docs
 
-MAX_DOCS = 6
-MAX_TABLES = 4
+MAX_SOURCES = 16
+MAX_NOTE = 500
 UNAVAILABLE = "参考来源已不可用或其可见范围比结果库更小，请调整登记参考设置。"
 STALE = "登记参考设置已更改，请重新运行。"
 
@@ -33,11 +33,37 @@ def normalize(raw):
     instruction = raw.get("instruction", "")
     if not isinstance(instruction, str) or len(instruction) > 1000:
         raise ValueError("参考规则最多 1000 个字符。")
-    docs, tables = ids(raw, "documents", MAX_DOCS), ids(raw, "trackers", MAX_TABLES)
-    if not (docs or tables or raw.get("pdf_images")):
+    docs, tables = ids(raw, "documents", MAX_SOURCES), ids(raw, "trackers", MAX_SOURCES)
+    libraries = ids(raw, "libraries", MAX_SOURCES)
+    if len(docs) + len(tables) + len(libraries) > MAX_SOURCES:
+        raise ValueError(f"每张追踪表最多可添加 {MAX_SOURCES} 项参考资料。")
+    direct = ids(raw, "direct_documents", MAX_SOURCES)
+    table_docs = ids(raw, "table_documents", MAX_SOURCES)
+    if not (set(direct) | set(table_docs)) <= set(docs) or set(direct) & set(table_docs):
+        raise ValueError("请为每份已选文档选择一种参考方式。")
+    modes = raw.get("library_modes", {})
+    if not isinstance(modes, dict) or any(k not in libraries or v not in ("auto","tables","text") for k,v in modes.items()):
+        raise ValueError("整库文档的查阅方式无效。")
+    modes = {k:v for k,v in modes.items() if v != "auto"}
+    handles = {f"{kind}:{key}" for kind, keys in (("document", docs), ("tracker", tables), ("library", libraries))
+               for key in keys}
+    optional = raw.get("optional_sources", [])
+    if not isinstance(optional,list) or len(optional)>len(handles) or any(not isinstance(k,str) or k not in handles for k in optional):
+        raise ValueError("按需使用的来源必须已经选入。")
+    optional = list(dict.fromkeys(k for k in optional if k not in {f"document:{v}" for v in direct}))
+    notes = raw.get("source_notes", {})
+    if not isinstance(notes, dict) or any(k not in handles or not isinstance(v, str) or len(v) > MAX_NOTE
+                                           for k, v in notes.items()):
+        raise ValueError("每个已选来源的用途最多 500 个字符。")
+    notes = {k:v.strip() for k,v in notes.items() if v.strip()}
+    if not (handles or raw.get("pdf_images")):
         return {}
     return {"documents": docs, "trackers": tables, "pdf_images": raw.get("pdf_images", False),
-            "instruction": instruction.strip()}
+            "instruction": instruction.strip(), **({"libraries": libraries} if libraries else {}),
+            **({"direct_documents": direct} if direct else {}),
+            **({"table_documents": table_docs} if table_docs else {}),
+            **({"optional_sources": optional} if optional else {}),
+            **({"library_modes": modes} if modes else {}), **({"source_notes": notes} if notes else {})}
 
 
 def from_form(post):
@@ -99,11 +125,16 @@ def resolve(user, target, config):
     tables = KbTracker.objects.filter(enabled=True, kb__parent__isnull=True, kb_id__in=config["trackers"]).select_related("kb")
     docs = {str(doc.pk): doc for doc in docs.values()}
     tables = {str(table.kb_id): table for table in tables}
-    if set(docs) != set(config["documents"]) or set(tables) != set(config["trackers"]):
+    ids = config.get("libraries", [])
+    libraries = {str(k.pk): k for k in access.accessible_kbs(user).filter(pk__in=ids).select_related("created_by")}
+    if set(libraries) != set(ids) or set(docs) != set(config["documents"]) or set(tables) != set(config["trackers"]):
         raise ValueError(UNAVAILABLE)
     if any(not compatible(user, target, item.kb) for item in (*docs.values(), *tables.values())):
         raise ValueError(UNAVAILABLE)
-    return [docs[key] for key in config["documents"]], [tables[key] for key in config["trackers"]]
+    if any(not compatible(user, target, library) for library in libraries.values()):
+        raise ValueError(UNAVAILABLE)
+    return ([docs[key] for key in config["documents"]], [tables[key] for key in config["trackers"]],
+            [libraries[key] for key in ids])
 
 
 @transaction.atomic
@@ -114,28 +145,31 @@ def save(tracker, user, raw, *, version=None):
         raise ValueError("没有管理此追踪表的权限。")
     if version is not None and version != live.reference_version:
         raise ValueError(STALE)
-    docs, tables = resolve(user, live.kb, config) if config else ([], [])
+    docs, tables, libraries = resolve(user, live.kb, config) if config else ([], [], [])
+    if any(str(d.pk) in config.get("direct_documents", []) and d.is_spreadsheet for d in docs):
+        raise ValueError("电子表格请按需查询，不能直接带入全文。")
+    if Document.objects.filter(pk__in=config.get("direct_documents", []), md_content="").exists():
+        raise ValueError("这份文档还没有可直接带入的正文。")
     if config == live.reference_config and (not config or live.reference_user_id == user.pk):
         return live
     live.reference_config, live.reference_user = config, user if config else None
     live.reference_version += 1
     live.schema_version += 1
     live.save(update_fields=["reference_config","reference_user","reference_version","schema_version","updated_at"])
-    roots = {access.root_kb(x.kb).pk for x in [*docs, *tables]}
+    roots = {kb.pk for kb in libraries} | {access.root_kb(x.kb).pk for x in [*docs, *tables]}
     live.reference_links.exclude(library_id__in=roots).delete()
     TrackerReferenceLink.objects.bulk_create([TrackerReferenceLink(tracker=live, library_id=pk) for pk in roots],
                                              ignore_conflicts=True)
     return live
 
 
-def assert_current(tracker, *, lock=False):
+def assert_current(tracker, *, lock=False, include_sources=False):
     qs = KbTracker.objects.select_for_update(of=("self",)) if lock else KbTracker.objects.all()
     live = qs.select_related("reference_user", "kb__parent").get(pk=tracker.pk)
     if not live.enabled or live.reference_version != tracker.reference_version:
         raise ValueError(STALE)
-    if live.reference_config:
-        resolve(live.reference_user, live.kb, live.reference_config)
-    return live
+    sources = resolve(live.reference_user, live.kb, live.reference_config) if live.reference_config else ([],[],[])
+    return (live,sources) if include_sources else live
 
 
 def replace_document(old, replacement):
@@ -144,7 +178,20 @@ def replace_document(old, replacement):
     for tracker in KbTracker.objects.select_for_update(of=("self",)).filter(reference_links__library=root).order_by("pk"):
         ids = tracker.reference_config.get("documents", [])
         if str(old.pk) in ids:
-            tracker.reference_config = {**tracker.reference_config, "documents":[
-                str(replacement.pk) if key == str(old.pk) else key for key in ids]}
+            raw = dict(tracker.reference_config)
+            for key in ("documents", "direct_documents", "table_documents"):
+                if key in raw:
+                    raw[key] = list(dict.fromkeys(str(replacement.pk) if v == str(old.pk) else v for v in raw[key]))
+            if replacement.is_spreadsheet and str(replacement.pk) in raw.get("direct_documents", ()):
+                raw["direct_documents"].remove(str(replacement.pk))
+                raw["table_documents"] = list(dict.fromkeys([*raw.get("table_documents", []), str(replacement.pk)]))
+            if "optional_sources" in raw:
+                raw["optional_sources"] = list(dict.fromkeys(f"document:{replacement.pk}" if key == f"document:{old.pk}" else key
+                                                            for key in raw["optional_sources"]))
+            notes = dict(raw.get("source_notes", {}))
+            if old_note := notes.pop(f"document:{old.pk}", None):
+                notes[f"document:{replacement.pk}"] = old_note
+                raw["source_notes"] = notes
+            tracker.reference_config = raw
             tracker.reference_version += 1
             tracker.save(update_fields=["reference_config", "reference_version", "updated_at"])
