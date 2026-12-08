@@ -1,4 +1,4 @@
-"""Record extraction should find, read and cite evidence without preloading the attachments."""
+"""Record extraction gives the start of every document up front, then finds, reads and cites evidence for the rest."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -48,7 +48,7 @@ class RecordResearchTests(TestCase):
         self.tr = save(self.tr,self.owner,config)
         return self.tr
 
-    def test_group_and_selected_external_doc_read_only_on_demand_with_neighbours(self):
+    def test_group_and_selected_external_doc_are_given_up_front_then_read_with_neighbours(self):
         self.configure(documents=[str(self.policy.pk)],direct_documents=[str(self.policy.pk)])
         self.one.chunk_count = 1
         self.one.save(update_fields=["chunk_count"])
@@ -66,8 +66,12 @@ class RecordResearchTests(TestCase):
             step = len(turns)
             turns.append(raw)
             if step==0:
-                for body in (self.one.md_content,self.two.md_content,self.policy.md_content,"P27"):
-                    self.assertNotIn(body,raw)
+                # Every document of the record and every selected one is given up front, each with its evidence ID.
+                self.assertEqual(json.loads(data[0]["content"])["given"],
+                                 [{"id":"E1","source":"R","name":"note.txt","text":self.two.md_content},
+                                  {"id":"E2","source":"R","name":"report.txt","text":self.one.md_content},
+                                  {"id":"E3","source":"D1","name":"policy.txt","text":self.policy.md_content}])
+                self.assertNotIn("SECRET",raw)
                 return {"calls":[{"source":"R","tool":"search","query":"Code"}]}
             if step==1:
                 self.assertEqual([m["role"] for m in data],["user","assistant","tool"])
@@ -196,7 +200,6 @@ class RecordResearchTests(TestCase):
 
     def test_exhaustion_never_writes_a_partial_record_or_retries_with_full_ocr(self):
         def model(system,data,**kwargs):
-            self.assertNotIn(self.one.md_content,str(data))
             return {"done":True,"updates":[{"field":"Level","value":"guessed","evidence":["bogus"]}]}
         with patch("kb.tracker_record_research.invoke",side_effect=model), patch("kb.tracker._llm_invoke") as fallback:
             self.assertFalse(run_extraction(self.one.pk))
@@ -210,7 +213,6 @@ class RecordResearchTests(TestCase):
         r.log = [("task","{}"),("round",calls,[['{"files":[{"id":"d1"}]}','{"shortened":true,"ids":["d1"]}',False],
                                                      ['{"error":"无效的 offset。"}',None,False]])]
         self.assertTrue(r.shorten())    # a return that issued identifiers gives way to them; an error has nothing to give up
-        self.assertFalse(r.shorten())
         sent = []
         with patch("kb.tracker_record_research.bounded_invoke",side_effect=lambda system,data,**kwargs:sent.append(data)):
             r.ask({})
@@ -220,6 +222,28 @@ class RecordResearchTests(TestCase):
         self.assertEqual(json.loads(sent[0][3]["content"]),{"error":"无效的 offset。"})
         self.assertEqual(returned(sent[0]),[{"tool":"list_files","source":"R","result":{"shortened":True,"ids":["d1"]}},
                                              {"tool":"list_files","source":"R","offset":"x","error":"无效的 offset。"}])
+
+        # With every return reduced, the oldest round leaves the conversation; last, the documents given up front
+        # keep their IDs and lose their text.
+        self.assertTrue(r.shorten())
+        self.assertEqual(r.history(),[{"role":"user","content":"{}"}])
+        self.assertFalse(r.shorten())   # a task that carries no document text stays as it is
+        r.tasks[:] = [{}]   # as fill keeps them: one task beside each request for fields
+        given = [{"id":"E1","text":"page one"},{"id":"E2","text":"page two"}]
+        r.log.append(("task",json.dumps({"fields":[{"label":"Level"}],"given":given})))
+        r.tasks.append({"fields":[{"label":"Level"}],"given":given})
+        self.assertTrue(r.shorten())
+        self.assertEqual(r.tasks[-1],{"fields":[{"label":"Level"}],"given":[{"id":"E1"},{"id":"E2","text":"page two"}]})
+        self.assertTrue(r.shorten())
+        self.assertEqual((json.loads(r.log[-1][1]),r.tasks[-1])[0],{"fields":[{"label":"Level"}],"given":[{"id":"E1"},{"id":"E2"}]})
+        self.assertFalse(r.shorten())
+        # A recall gives way to the IDs it brought back; rules and errors have nothing to give up.
+        r.evidence["E1"] = ("R",{"text":"page one"},{"reference":True})
+        r.rules = ""
+        state = {"required":[]}
+        self.assertEqual(r.perform({"tool":"recall","ids":["E1"]},state,[{"label":"Level"}],{})[0][1:],
+                         ['{"shortened": true, "ids": ["E1"]}',False])
+        self.assertIsNone(r.perform({"tool":"rules","offset":0},state,[{"label":"Level"}],{})[0][1])
 
     def test_saving_before_a_required_table_was_read_says_how_to_read_it(self):
         table = KbTracker.objects.create(kb=self.other,enabled=True,fields=[{"label":"Asset"},{"label":"Amount"}])
@@ -278,4 +302,78 @@ class RecordResearchTests(TestCase):
         with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded):
             values,_ = Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A")
         self.assertEqual(values,{})
-        self.assertEqual(rooms,[INPUT_BYTES,INPUT_BYTES//2,INPUT_BYTES//4,6000])
+        # The first request goes by the bytes; each time the service calls one too long, the next gets half the room.
+        self.assertEqual(rooms[0],INPUT_BYTES)
+        self.assertEqual(rooms[1:],[max(6000,room//2) for room in rooms[:-1]])
+        self.assertLessEqual(rooms[-1],8000)
+
+    def test_a_model_service_that_fails_on_its_own_side_is_asked_once_more(self):
+        import httpx
+        from openai import APIConnectionError
+        calls = []
+        def bounded(system,data,**kwargs):
+            calls.append(1)
+            if len(calls)==1: raise APIConnectionError(request=httpx.Request("POST","http://model/v1"))
+            return {"done":True,"updates":[]}
+        with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded), patch("kb.tracker_record_research.time.sleep") as pause:
+            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A"),({},{}))
+        self.assertEqual((len(calls),pause.call_count),(2,1))
+
+    def test_the_room_is_what_the_service_counts_in_tokens(self):
+        from kb.tracker_record_research import REQUEST_TOKENS, SHARE
+        seen, sent = [], []
+        def bounded(system,data,**kwargs):
+            seen.append(kwargs["input_bytes"])
+            sent.append(Research.size(system,data))
+            kwargs["usage"].update(prompt_tokens=1000)   # the service counts a thousand tokens for what it was sent
+            return {"calls":[{"tool":"list_files","source":"R"}]} if len(seen)==1 else {"done":True,"updates":[]}
+        with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded):
+            Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A")
+        # The first request goes by the bytes; once counted, the room is the bytes of the window's share at that ratio.
+        self.assertEqual(seen,[INPUT_BYTES,int(SHARE*REQUEST_TOKENS*(sent[0]/1000))])
+
+    def test_short_documents_are_given_whole_and_long_ones_by_their_first_pages(self):
+        from kb.tracker_record_research import PRELOAD_PAGES
+        long_doc = self.doc(self.kb,"long.pdf","irrelevant once pages are read",file_type="pdf",tracker_item=self.item)
+        pages = [(n,[(f"page {n} of the long report",None,None)]) for n in range(1,9)]
+        def inputs(doc, blocks):   # the pages of a PDF as the outline reads them
+            return (pages,[]) if doc.pk==long_doc.pk else ([(None,[(doc.md_content,None,None)])],[])
+        with patch("kb.document_outline._inputs",side_effect=inputs):
+            r = Research(RecordSources(self.tr,self.row,self.one),self.one)
+            given = r.preload()
+        # The first page of every document comes before the second of any; nothing after the fifth.
+        self.assertEqual([(entry["name"],entry.get("page"),entry["text"]) for entry in given],
+                         [("long.pdf",1,"page 1 of the long report"),("note.txt",None,self.two.md_content),
+                          ("report.txt",None,self.one.md_content)]
+                         +[("long.pdf",n,f"page {n} of the long report") for n in range(2,PRELOAD_PAGES+1)])
+        self.assertEqual([entry["id"] for entry in given],[f"E{n}" for n in range(1,PRELOAD_PAGES+3)])
+        self.assertEqual((given[0]["pages"],"pages" in given[1],given[0]["source"]), (8,False,"R"))
+        self.assertEqual((given[0]["id"] in r.evidence,r.covered>= {"R"}),(True,True))
+        self.assertNotIn("SECRET",json.dumps(given,ensure_ascii=False))   # nothing from outside the record
+
+    def test_a_long_page_is_cut_and_said_to_continue(self):
+        from kb.tracker_record_research import PAGE_CHARS
+        self.doc(self.kb,"wide.txt","字"*(PAGE_CHARS+50),tracker_item=self.item)
+        given = Research(RecordSources(self.tr,self.row,self.one),self.one).preload()
+        cut = next(entry for entry in given if entry["name"]=="wide.txt")
+        self.assertEqual((cut["text"],cut.get("more")),("字"*PAGE_CHARS,True))
+        self.assertNotIn("more",next(entry for entry in given if entry["name"]=="report.txt"))
+
+    def test_a_long_research_shows_it_is_alive_and_its_result_is_still_saved(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        real, later, claimed = timezone.now, [timedelta(0)], []
+        def model(system,data,**kwargs):
+            claimed.append(TrackerRow.objects.get(pk=self.row.pk).updated_at)
+            if len(claimed)==1:
+                later[0] = timedelta(minutes=5)   # the next round begins five minutes on
+                return {"calls":[{"source":"R","tool":"list_files"}]}
+            return {"done":True,"updates":[]}
+        with patch("kb.tracker_record_sources.timezone",SimpleNamespace(now=lambda:real()+later[0])):
+            with patch("kb.tracker_record_research.invoke",side_effect=model):
+                self.assertTrue(run_extraction(self.one.pk))
+        # The claim was refreshed for the page's count of twenty minutes, and the write that compares the row with
+        # the claim still found it: the result is saved.
+        self.assertGreater(claimed[1],claimed[0])
+        self.row.refresh_from_db()
+        self.assertEqual((self.row.status,self.row.values,self.row.error),("done",{"Level":""},""))

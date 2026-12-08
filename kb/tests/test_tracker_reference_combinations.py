@@ -57,7 +57,7 @@ class ReferenceCombinationTests(TestCase):
                 back = returned(data)
                 turns.append(1)
                 if len(turns)==1:
-                    self.assertNotIn(self.manual.md_content,str(data))
+                    self.assertIn(self.manual.md_content,str(data))   # the selected document is given up front
                     task = json.loads(data[0]["content"])
                     self.assertEqual(task["sources"]["D1"]["use"],"Interpret the policy")
                     self.assertEqual(task["sources"]["L1"]["mode"],"tables")
@@ -70,8 +70,9 @@ class ReferenceCombinationTests(TestCase):
                 agg,count = [n["result"] for n in back if n.get("tool")=="query_tracker"]
                 self.assertEqual(agg["result"]["groups"][0]["metrics"]["amount"],expected)
                 self.assertEqual(count["result"]["groups"][0]["metrics"]["count"],1)
-                return {"done":True,"updates":[{"field":"Result","value":expected,"evidence":["E2",agg["id"],count["id"]],
-                                                "quotes":{"E2":"policy 27"}}]}
+                read = next(n for n in back if n.get("tool")=="read")["result"][0]["id"]   # the policy passage it read
+                return {"done":True,"updates":[{"field":"Result","value":expected,"evidence":[read,agg["id"],count["id"]],
+                                                "quotes":{read:"policy 27"}}]}
             with patch("kb.tracker_record_research.invoke",side_effect=model):
                 values,refs = extract_record(tracker,None,local,tracker.fields,seed="pump A")
             self.assertEqual(values["Result"],expected)

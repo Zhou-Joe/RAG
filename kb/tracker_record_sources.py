@@ -82,12 +82,14 @@ class Scope:
 
 
 class RecordSources:
-    def __init__(self, tracker, row, doc, *, started=None):
+    def __init__(self, tracker, row, doc, *, started=None, keep_alive=None):
         self.cutoff = timezone.now()
+        self.beaten = self.cutoff   # When the research last showed that it is alive
         self.doc = doc
         self.tracker, resolved = assert_current(tracker,include_sources=True)
         self.schema = tracker.schema_version
         self.row, self.started = row, started
+        self.keep_alive = keep_alive   # Tells the extraction the research is alive; None leaves the row alone
         self.config = self.tracker.reference_config or {}
         self.routes = load_routes(self.tracker.reference_user_id) if self.config else snapshot()
         self.owner, target = self.tracker.reference_user, self.tracker.kb
@@ -171,6 +173,16 @@ class RecordSources:
                 scope.track(scope.consulted)
             if scope.table_state is not None and scope.table_visibility()!=scope.table_state:
                 raise ValueError("查询表的范围或资料已变化，请重新登记。")
+
+    def beat(self):
+        """Show every two minutes or so that the research is alive: a page counts a row running for twenty minutes
+        as killed by a restart. The extraction owns the row and compares every write with its claim, so it is told
+        and the research follows."""
+        from datetime import timedelta
+        now = timezone.now()
+        if not self.keep_alive or now-self.beaten<timedelta(minutes=2): return
+        self.beaten = now
+        self.started = self.keep_alive() or self.started
 
     def list_files(self, scope, call):
         offset = call.get("offset",0)

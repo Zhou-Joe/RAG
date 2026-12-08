@@ -1,6 +1,8 @@
 """Tool-driven field registration for grouped attachments and records with configured references."""
 import json
+import os
 import re
+import time
 
 from .pdf_pages import PdfError
 from . import trace
@@ -17,6 +19,9 @@ Start with R to establish the identity, then search priority documents and match
 one row of a larger document: never substitute another row. Consult each required source; optional ones only as needed.
 State names under "required" the sources not yet consulted and under "consult" the call that reads each: make that call.
 The conversation keeps every call you made and what it returned; a return reduced to "shortened" lists IDs to read or recall again.
+Documents are given up front under "given", each page with its evidence ID: quote them directly. A page marked "more"
+continues, and "pages" counts the document: use the tools for what is not given, for tables and other sources,
+and for marks that need the original page.
 Call tools to batch independent lookups; every source tool requires "source". Modes tables/tracker allow
 table queries, text allows prose; auto allows both. Tools:
 list_files {source,query?,offset?,pdf_only?} lists a few names. search {source,query,document?} finds chunks by meaning
@@ -34,11 +39,18 @@ or list_evidence {source?,query?,offset?} and recall {ids:["E1"]} for earlier ev
 [{"field":"exact label","value":"...","evidence":["E1"],"quotes":{"E1":"exact short text"}}]. Cite only actual read evidence; passage citations require exact
 supporting quotes. Cite every source of conflicting values and identify the discrepancy. Use visual evidence for marks.
 Keep correct prior values. Omit unsupported fields or unchanged values. No invented values, files, IDs or references."""
-REQUEST_TOKENS = 49152
+# What the model's window takes in one request. A thinking model spends part of it on every round, so a request
+# keeps to SHARE of it; the service's own token count of each request sets how many bytes that is.
+REQUEST_TOKENS = int(os.environ.get("TRACKER_INPUT_TOKENS", "204800"))
 OUTPUT_TOKENS = 1400
-# Room for the whole research so far: with too little, the model loses what it already looked up and repeats itself.
-# UTF-8 bytes bound byte-level token counts.
+SHARE = 0.85
+# Room for the whole research so far, in bytes, until the service has counted tokens: with too little, the model
+# loses what it already looked up and repeats itself.
 INPUT_BYTES = REQUEST_TOKENS - OUTPUT_TOKENS - 160
+# Documents are read for the model before it asks: those with fewer than PRELOAD_PAGES pages whole, a longer one by
+# its first pages; a page is given up to PAGE_CHARS, all of them up to PRELOAD_BYTES, leaving the first request room.
+PRELOAD_PAGES, PAGE_CHARS = 5, 3000
+PRELOAD_BYTES = max(0, min(150000, INPUT_BYTES - 50000))
 _VISUAL = re.compile(r"印章|公章|盖章|盖印|有章|无章|签章|签名|签字|签署笔迹|手写|勾选|勾号|stamp|seal\b|signature|checkbox|check.?mark",re.I)
 _MARKS = (re.compile(r"印章|公章|盖章|盖印|签章|有章|无章|stamp|seal\b",re.I),
           re.compile(r"签名|签字|签署笔迹|签章|signature|signed\b",re.I),
@@ -101,6 +113,12 @@ class NoConversation(Exception):
 
 
 _TOO_LONG = re.compile(r"context|too long|exceed|maximum", re.I)
+
+
+def service_fault(error):
+    """The model service itself failed: it hung, crashed or could not be reached."""
+    from openai import APIConnectionError, APIStatusError, APITimeoutError
+    return isinstance(error,(APIConnectionError,APITimeoutError)) or (isinstance(error,APIStatusError) and error.status_code>=500)
 
 
 def _calls(reply):
@@ -192,6 +210,8 @@ class Research:
         self.room = INPUT_BYTES  # What the service takes in one request; halved when it calls one too long
         self.hints = {}          # Per source, the call that consults it
         self.done = {}           # A repeated call is answered with what it returned before
+        self.ratio = None        # The closest ratio of bytes to tokens the service has counted so far
+        self.allowed = None      # The room the service still took after it called a request too long
         self.notice = ""         # Said once in the state when a reply had nothing runnable
         self.last_error = ""      # Why the last save_record was refused
 
@@ -396,22 +416,23 @@ class Research:
         for info in catalog.values():
             info["name"] = info["name"][:65]
             if len(info.get("use",""))>65: info["use"] = info["use"][:64]+"…"
-        # A designed-sheet seed is already scoped to THIS record. A new ordinary record starts with no excerpts at all.
-        known = list(self.evidence)[-4:] if not self.log else []
+        # The first batch opens with what was read for the model: a designed-sheet seed, then the start of the
+        # record's documents. What a later batch reads is already in the conversation.
+        given = self.preload() if not self.log else []
         task = {"record":name[:130],"fields":[{"label":f["label"],"hint":self.preview(self.field_rules[f["label"]],130),
                     **({"prior":str(values[f["label"]])[:120]} if values.get(f["label"]) not in ("",None) else {})} for f in fields],
                 "rules":self.preview(self.rules,400),"sources":catalog,"vision":self.pages.enabled,
-                **({"known_evidence":[{"id":eid,"source":self.evidence[eid][0],"text":str(self.evidence[eid][1].get("text") or "")[:400]}
-                                      for eid in known]} if known else {})}
+                **({"given":given} if given else {})}
         self.log.append(("task",json.dumps(task,ensure_ascii=False)))
         self.tasks.append(task)
         max_rounds = 100
         for turn in range(max_rounds):
             self.sources.check()
+            self.sources.beat()
             last = turn+1==max_rounds or self.used_calls>=self.max_calls
             pending = sorted(self.sources.required-self.covered)
             state = {"required":pending,"consult":self.consult(pending),"final_turn":last,"calls_left":self.max_calls-self.used_calls,
-                     "evidence_ids":list(self.evidence)[-40:],"evidence_count":len(self.evidence)}
+                     "evidence_ids":list(self.evidence)[-120:],"evidence_count":len(self.evidence)}
             if self.notice:
                 state["notice"], self.notice = self.notice, ""
             try:
@@ -421,7 +442,6 @@ class Research:
                 self.plain = True
                 reply = self.ask(state)
             except TooLong as error:
-                self.room = max(6000,self.room//2)
                 trace.event("tool",tool="请求过长",source="",query="",error=str(error)[:300])
                 continue
             calls = _calls(reply)
@@ -448,13 +468,70 @@ class Research:
         raise ValueError("本条记录在限定查询次数内仍未完成，未写入结果。可细化字段提示或参考规则后重试。")
 
     def ask(self, state):
-        """One round. The request is the whole conversation, so the model keeps every call it made and what came back;
-        the oldest returns give way to the identifiers they issued only once the request would not fit."""
+        """One round. The request carries the whole research so far, so the model keeps every call it made and what
+        came back; the oldest returns give way to the identifiers they issued only once the request would not fit.
+        A model service that fails on its own side is asked once more."""
         system = SYSTEM+"\nState: "+json.dumps(state,ensure_ascii=False)
         data = self.plain_request() if self.plain else self.history()
-        while len(system.encode())+len(json.dumps(data,ensure_ascii=False).encode())>self.room and self.shorten():
+        while self.size(system,data)>self.room and self.shorten():
             data = self.plain_request() if self.plain else self.history()
-        return bounded_invoke(system,data,input_bytes=self.room)
+        for attempt in (1, 2):
+            usage = {}
+            try:
+                reply = bounded_invoke(system,data,input_bytes=self.room,usage=usage)
+            except TooLong:
+                self.allowed = self.room = max(6000,self.room//2)
+                raise
+            except Exception as error:
+                if attempt>1 or not service_fault(error): raise
+                trace.event("tool",tool="模型服务故障，重试",source="",query="",error=str(error)[:300])
+                time.sleep(3)
+                continue
+            self.measure(self.size(system,data),usage.get("prompt_tokens"))
+            return reply
+
+    @staticmethod
+    def size(system, data):
+        return len(system.encode())+len(json.dumps(data,ensure_ascii=False).encode())
+
+    def measure(self, sent, tokens):
+        """The service counted the tokens of a request. From now on the room is as many bytes as SHARE of the window
+        holds at the closest ratio of bytes to tokens seen, so that a request never nears the window."""
+        if not tokens: return
+        self.ratio = sent/tokens if self.ratio is None else min(self.ratio,sent/tokens)
+        room = int(SHARE*REQUEST_TOKENS*self.ratio)
+        self.room = min(room,self.allowed) if self.allowed is not None else room
+
+    def preload(self):
+        """Read for the model what it would otherwise look up first: the start of every document of the record and
+        of the selected documents. One with fewer than PRELOAD_PAGES pages is given whole, a longer one by its first
+        pages, the first page of every document before the second of any. Each page is evidence with its ID, ready
+        to cite. Nothing from outside the record is given, and a combined report keeps to its own lines."""
+        from .document_outline import _inputs
+        from .provenance import load_content_list
+        given = [{"id":eid,"source":self.evidence[eid][0],"text":str(self.evidence[eid][1].get("text") or "")[:400]}
+                 for eid in list(self.evidence)[-4:]]
+        spent, pages, more = sum(len(entry["text"].encode()) for entry in given), [], []
+        if not self.report:
+            for key, scope in self.sources.scopes.items():
+                if key[0] not in "RD" or scope.mode in ("tables","tracker"): continue
+                try: docs = sorted(scope.documents().defer("html_content"),key=lambda doc:(doc.original_name,str(doc.pk)))
+                except ValueError: continue
+                for doc in docs:
+                    try: found,_ = _inputs(doc,load_content_list(doc.pk))
+                    except (OSError,ValueError,TypeError,KeyError,PdfError): continue
+                    pages.extend((number,key,doc,page,len(found),"\n".join(text for text,_,_ in rows).strip())
+                                 for number,(page,rows) in enumerate(found[:PRELOAD_PAGES]))
+            for _, key, doc, page, count, text in sorted(pages,key=lambda item:item[0]):
+                cut, text = len(text)>PAGE_CHARS, text[:PAGE_CHARS]
+                size = len(text.encode())
+                if not text or spent+size>PRELOAD_BYTES: continue
+                spent += size
+                eid = self.add(key,{"text":text,"name":doc.original_name[:100]},
+                               {"kind":"passage","doc_id":str(doc.pk),**({"page":page} if page else {})})["id"]
+                more.append({"id":eid,"source":key,"name":doc.original_name[:100],
+                             **({"page":page,"pages":count} if page else {}),"text":text,**({"more":True} if cut else {})})
+        return given+more
 
     def history(self):
         """The research so far the way a chat keeps it: each batch of fields asked for, then each round of the model's
@@ -475,13 +552,31 @@ class Research:
         return {**self.tasks[-1],"earlier_fields":[task["fields"] for task in self.tasks[:-1]],"results":returned(self.history())}
 
     def shorten(self):
-        """Make room: the oldest return still shown in full is reduced to the identifiers it issued."""
+        """Make room: the oldest return still shown in full is reduced to the identifiers it issued; once every
+        return is, the oldest round of calls leaves the conversation; last, the documents given up front keep their
+        IDs and lose their text. Evidence itself stays, by the IDs the state lists."""
         for entry in self.log:
             if entry[0]!="round": continue
             for returned in entry[2]:
                 if not returned[2] and returned[1] is not None:
                     returned[2] = True
                     return True
+        for position, entry in enumerate(self.log):
+            if entry[0]=="round":
+                del self.log[position]
+                return True
+        seen = 0
+        for position, entry in enumerate(self.log):
+            if entry[0]!="task": continue
+            try: task = json.loads(entry[1])
+            except ValueError: continue
+            if not isinstance(task,dict): continue
+            for given in task.get("given",[]):
+                if not isinstance(given,dict) or given.pop("text",None) is None: continue
+                self.log[position] = ("task",json.dumps(task,ensure_ascii=False))
+                if seen<len(self.tasks): self.tasks[seen] = task
+                return True
+            seen += 1
         return False
 
     def perform(self, flat, state, fields, values):
@@ -510,9 +605,13 @@ class Research:
             summary = [i["id"] for i in items if isinstance(i,dict) and i.get("id")]
             if isinstance(result,dict) and "candidates" in result: summary.extend(x["id"] for x in result["candidates"])
             if isinstance(result,dict) and "files" in result: summary.extend(x["id"] for x in result["files"])
+            if isinstance(result,dict) and "items" in result: summary.extend(x["id"] for x in result["items"])
             trace.event("tool",**step,call=flat,found=summary,**({} if signature is not None and signature in self.done else {"result":full[:6000]}))
             if signature is not None: self.done[signature] = full
-            brief = json.dumps({"shortened":True,"ids":summary},ensure_ascii=False) if signature is not None else None
+            # Whatever can be asked for again by its identifiers gives way to them: read, recall and list_evidence
+            # alike. Rules stay, and so do errors: there is nothing they could give up.
+            brief = (json.dumps({"shortened":True,"ids":summary},ensure_ascii=False)
+                     if signature is not None or (isinstance(flat,dict) and flat.get("tool") in ("recall","list_evidence")) else None)
             return [full,brief,False],None
         except (PdfError,OSError):
             message = "无法读取所选 PDF 原件，未核实的视觉字段请留空。"
@@ -546,8 +645,8 @@ class Research:
 
 
 def extract_record(tracker,row,doc,fields,values=None,*,name="",instruction="",report=None,lines=None,started=None,
-                   shared_pages=(),seed="",before_save=None):
-    sources = RecordSources(tracker,row,doc,started=started)
+                   shared_pages=(),seed="",before_save=None,keep_alive=None):
+    sources = RecordSources(tracker,row,doc,started=started,keep_alive=keep_alive)
     research = Research(sources,doc,report=report,lines=lines,shared_pages=shared_pages)
     with use_routes(sources.routes):
         result = research.run(fields,dict(values or {}),name=name,instruction=instruction,seed=seed)

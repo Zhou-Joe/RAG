@@ -133,3 +133,31 @@ class TrackerTraceTests(TestCase):
                 script.write_text(block, encoding="utf-8")
                 checked = subprocess.run([node, "--check", str(script)], capture_output=True, text=True, encoding="utf-8")
                 self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_a_row_failed_by_the_model_service_or_the_budget_runs_again_at_startup(self):
+        import httpx
+        from openai import APIConnectionError
+        from kb.tracker import SERVICE_ERROR, recover_interrupted_rows
+        from kb.tracker_items import resume_ready_items
+        with patch("kb.tracker._llm_invoke", side_effect=APIConnectionError(request=httpx.Request("POST", "http://model/v1"))):
+            self.assertFalse(run_extraction(self.doc("单份.pdf", "x").pk))
+        single = TrackerRow.objects.get(document__original_name="单份.pdf")
+        self.assertTrue(single.error.startswith(SERVICE_ERROR))   # the service's doing, not the document's
+        item = TrackerItem.objects.create(tracker=self.tracker, name="Pump C")
+        self.doc("note.txt", "Code P29", file_type="txt", tracker_item=item)
+        grouped = TrackerRow.objects.create(tracker=self.tracker, item=item, status="failed",
+                                            error="Error code: 500 - device wait timed out")
+        tight = TrackerRow.objects.create(tracker=self.tracker, document=self.doc("太长.pdf", "z"), status="failed",
+                                          error="登记请求超出本次上下文预算，未发送给模型。")
+        other = TrackerRow.objects.create(tracker=self.tracker, document=self.doc("另一份.pdf", "y"), status="failed",
+                                          error="输出中没有 JSON 对象")
+        with patch("kb.tracker.run_extraction_async") as run:
+            recover_interrupted_rows()
+            resume_ready_items()
+        for row in (single, grouped, tight, other):
+            row.refresh_from_db()
+        self.assertEqual([row.status for row in (single, grouped, tight, other)], ["pending", "pending", "pending", "failed"])
+        self.assertEqual((single.error, other.error), ("", "输出中没有 JSON 对象"))
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [single.document_id, tight.document_id, grouped.item.documents.first().pk])
+        self.assertEqual(run.call_args_list[0].args, (single.document_id, self.tracker.pk))

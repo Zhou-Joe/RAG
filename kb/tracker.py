@@ -139,15 +139,26 @@ _LLM_SEMAPHORE = threading.Semaphore(2)
 
 def recover_interrupted_rows() -> None:
     """服务启动时调用：还标着 running 的行，线程已随上一次退出被杀。合并记录退回待抽取并马上重跑，
-    其余行标成失败，可立即重试；刚认领不到一分钟的行不动。"""
+    其余行标成失败，可立即重试；刚认领不到一分钟的行不动。模型服务故障或请求预算造成的失败也退回重跑：
+    那不是资料的问题。"""
     from datetime import timedelta
+    from django.db.models import Q
     from django.utils import timezone
     from .models import TrackerRow
+    now = timezone.now()
     running = TrackerRow.objects.filter(status=TrackerRow.Status.RUNNING,
-                                        updated_at__lt=timezone.now() - timedelta(seconds=60)).exclude(document__split_pdf_reports=True)
+                                        updated_at__lt=now - timedelta(seconds=60)).exclude(document__split_pdf_reports=True)
     running.filter(item__isnull=True).update(status=TrackerRow.Status.FAILED, error="进程重启导致抽取中断，请重试",
-                                             updated_at=timezone.now())
-    running.filter(item__isnull=False).update(status=TrackerRow.Status.PENDING, updated_at=timezone.now())
+                                             updated_at=now)
+    running.filter(item__isnull=False).update(status=TrackerRow.Status.PENDING, updated_at=now)
+    down = (TrackerRow.objects.filter(status=TrackerRow.Status.FAILED, updated_at__gte=now - timedelta(hours=6))
+            .exclude(document__split_pdf_reports=True)
+            .filter(Q(error__startswith=SERVICE_ERROR) | Q(error__contains="device wait timed out")
+                    | Q(error__contains="超出本次上下文预算")))
+    singles = list(down.filter(item__isnull=True).order_by("pk").values_list("document_id", "tracker_id"))
+    down.update(status=TrackerRow.Status.PENDING, error="", updated_at=now)
+    for doc_id, tracker_id in singles:
+        run_extraction_async(doc_id, tracker_id)
 
 
 def run_extraction(doc_id, tracker_id=None) -> bool:
@@ -163,14 +174,16 @@ def run_extraction(doc_id, tracker_id=None) -> bool:
         return _run_extraction(doc_id, tracker_id)
 
 
+SERVICE_ERROR = "模型服务故障，稍后重试即可："
 _retry_tracker_write = retry_on_db_lock(base_delay=0.1, message="追踪表写入繁忙，请重试此记录。")
 
 
 @_retry_tracker_write
-def _mark_extraction_failed(rows, error):
+def _mark_extraction_failed(rows, error, service=False):
     from django.utils import timezone
     from .models import TrackerRow
-    rows.update(status=TrackerRow.Status.FAILED, error=str(error)[:280], updated_at=timezone.now())
+    rows.update(status=TrackerRow.Status.FAILED, error=(SERVICE_ERROR if service else "")+str(error)[:280],
+                updated_at=timezone.now())
 
 
 def _extraction_allowed(doc, record):
@@ -331,6 +344,17 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
     trace.start("抽取字段", row.record_name or doc.original_name, row=row.pk, tracker=tracker.pk, kb=doc.kb_id,
                 document=doc.pk, item=doc.tracker_item_id, report=report.pk if report is not None else None)
     active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, updated_at=started, **identity)
+
+    def keep_alive():
+        """The research shows it is alive every few minutes: refresh this claim, since a page counts a row running
+        for twenty minutes as killed by a restart, and every later write compares the row with the claim."""
+        nonlocal started, active
+        started = _tz.now()
+        if not active.update(updated_at=started):
+            raise ValueError("记录已更新，请重新登记。")
+        active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, updated_at=started, **identity)
+        return started
+
     # 重试场景：把旧值带进提示词（保旧优先），差异走人工确认
     prior = dict(row.values) if row.values else None
 
@@ -341,7 +365,7 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
             data, field_sources = extract_record(tracker,row,doc,tracker.fields,prior,
                 name=row.record_name,instruction=tracker.instruction,started=started,
                 report=report.report_source if report else None,lines=lines,shared_pages=shared_pages,
-                before_save=before_save)
+                before_save=before_save,keep_alive=keep_alive)
         elif report is not None:
             from .pdf_reports import extract_report
             data = extract_report(lines,tracker.fields,tracker.instruction,prior)["values"]
@@ -411,7 +435,8 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         return result
     except Exception as e:  # noqa: BLE001 —— 失败要落到行上可见可重试
         trace.finish(str(e))
-        _mark_extraction_failed(active, e)
+        from .tracker_record_research import service_fault
+        _mark_extraction_failed(active, e, service=service_fault(e))
         log.warning("追踪表抽取失败 doc=%s tracker=%s: %s",
                     doc.pk, tracker.id, str(e)[:160])
         return False
