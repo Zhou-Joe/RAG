@@ -1,5 +1,6 @@
-"""The record research offers the model real tools and finishes when it calls save_record.
+"""The record research offers the model real tools and finishes when it calls save_record; the rounds form one conversation.
 A model that writes a call its own way (arguments nested under args or arguments, "name" for "tool") is read the same."""
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -81,3 +82,22 @@ class ToolCallShapeTests(TestCase):
             self.assertEqual(research.bounded_invoke(SYSTEM, {"a": 1}), {"calls": [{"tool": "search", "source": "R", "query": "P27"}]})
             research.bounded_invoke(SYSTEM, {"a": 1})
         self.assertEqual([bool(tools) for tools in calls], [True, False, False])
+
+    def test_a_conversation_is_sent_as_tool_calls_and_what_each_returned(self):
+        """The research grows as a chat does: the model's calls and the returns stay in the request the service receives."""
+        from kb.models import SiteConfig
+        from kb.tests.test_personal_services import inference_server
+        conversation = [{"role": "user", "content": '{"record": "Pump A"}'},
+                        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "name": "search", "args": {"source": "R", "query": "P27"}}]},
+                        {"role": "tool", "tool_call_id": "call_1", "content": '{"candidates": [{"id": "C1"}]}'}]
+        with inference_server("no JSON in this reply") as server:
+            SiteConfig.objects.create(llm_base_url=server.base + "/v1", llm_model="wire-test")
+            self.assertEqual(invoke(SYSTEM, conversation, tools=TOOLS, max_tokens=NO_LIMIT), [])
+        sent = server.calls[-1][2]["messages"]
+        self.assertEqual([message["role"] for message in sent], ["system", "user", "assistant", "tool"])
+        self.assertEqual(sent[1]["content"], conversation[0]["content"])
+        self.assertIn(sent[2]["content"], ("", None))
+        call = sent[2]["tool_calls"][0]
+        self.assertEqual((call["id"], call["type"], call["function"]["name"]), ("call_1", "function", "search"))
+        self.assertEqual(json.loads(call["function"]["arguments"]), {"source": "R", "query": "P27"})
+        self.assertEqual(sent[3], {"role": "tool", "tool_call_id": "call_1", "content": conversation[2]["content"]})

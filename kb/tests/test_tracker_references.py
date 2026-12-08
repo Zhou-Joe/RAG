@@ -7,7 +7,7 @@ from kb.kb_links import graph_state
 from kb.models import Document, KbTracker, KnowledgeBase, KnowledgeBaseLink, TrackerRow
 from kb.tracker_reference_config import save
 from kb.tracker_reference_tools import ReferenceSession, TOOLS, VISION
-from kb.tracker_record_research import extract_record
+from kb.tracker_record_research import extract_record, returned
 
 
 class TrackerReferenceTests(TestCase):
@@ -29,17 +29,18 @@ class TrackerReferenceTests(TestCase):
         flow = []
         def model(system,data,**kwargs):
             flow.append(1)
+            back = returned(data)
             if len(flow)==1:
                 self.assertNotIn(self.doc.md_content,str(data))
                 return {"calls":[{"tool":"search","source":"D1","query":"pump A"}]}
             if len(flow)==2:
-                hit = data["results"][-1]["result"]["candidates"][0]["id"]
+                hit = back[-1]["result"]["candidates"][0]["id"]
                 return {"calls":[{"tool":"read","source":"D1","ids":[hit]}]}
             if len(flow)==3:
-                self.assertIn("P27",str(data["results"][-1]["result"]))
+                self.assertIn("P27",str(back[-1]["result"]))
                 return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"P27"}],
                                   "metrics":[{"op":"sum","field":"Amount","as":"total"}]}]}
-            total = data["results"][-1]["result"]
+            total = back[-1]["result"]
             self.assertEqual(float(total["result"]["groups"][0]["metrics"]["total"]),7)
             return {"done":True,"updates":[{"field":"Total","value":7,"evidence":["E2",total["id"]],
                                             "quotes":{"E2":"P27"}}]}

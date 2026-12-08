@@ -305,8 +305,11 @@ document.addEventListener('click', async event => {
       + (step.error ? '' : (step.reply && step.reply.chars) ? '' : '<div>模型没有返回文字，只有工具调用</div>') + '</details>';
   }
   function turn_line(step, key, open, t0){
-    const calls = (step.reply && step.reply.calls) || [], updates = (step.reply && step.reply.updates) || [];
-    const meta = '开始后 ' + (step.t - t0).toFixed(1) + ' 秒 · ' + (step.reply && step.reply.done ? '要求写入 ' + updates.length + ' 个字段' : '要求调用 ' + calls.length + ' 个工具');
+    // 每轮模型的决定是一串工具调用；其中调「写入追踪表」的那一轮单独标出。
+    const calls = Array.isArray(step.reply) ? step.reply : (step.reply && step.reply.calls) || [], updates = (step.reply && step.reply.updates) || [];
+    const saving = calls.filter(call => call && call.tool === 'save_record').length;
+    const meta = '开始后 ' + (step.t - t0).toFixed(1) + ' 秒 · ' + (step.reply && step.reply.done ? '要求写入 ' + updates.length + ' 个字段'
+      : '要求调用 ' + (calls.length - saving) + ' 个工具' + (saving ? '，并写入追踪表' : ''));
     return open_tag('turn', open, key) + '<summary><span class="trk-mon-mark"></span>模型的决定<span class="trk-mon-meta">' + meta + '</span></summary><pre>' + pretty(step.reply) + '</pre></details>';
   }
   function tool_line(step, key, open, t0){

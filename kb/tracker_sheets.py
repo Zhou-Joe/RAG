@@ -175,7 +175,8 @@ def temporal_value(value, kind):
 def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), tools=(), label=""):
     """One reply from the model: with tools, the calls it made, each flat; otherwise the JSON it wrote.
     A thinking model spends the output budget on reasoning first, so a caller that names no budget of its own
-    asks for the tracker budget and waits as long as the extraction does."""
+    asks for the tracker budget and waits as long as the extraction does.
+    data is the request; a list is a conversation, the messages of its earlier turns, sent after the system message."""
     from . import trace
     from .agent import _get_llm
     from .config import llm_settings
@@ -183,6 +184,8 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
     budget = settings.TRACKER_MAX_OUTPUT_TOKENS if max_tokens is None else max_tokens
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False)
     content = raw
+    # A conversation: each earlier turn as the service takes it, a model's calls followed by what each returned.
+    messages = [("system", system), *data] if isinstance(data, list) else [("system", system), ("user", content)]
     if images:
         if not cfg["vision"]:
             raise ValueError("回答模型未启用图片输入。")
@@ -195,7 +198,7 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
                **({"tools": list(tools), "tool_choice": "required"} if tools else {})}
     if budget == NO_LIMIT:   # No limit of our own: the service decides how long a reply may run.
         model.max_tokens = None
-    reply = trace.model(lambda: model.bind(**options).invoke([("system",system),("user",content)]),
+    reply = trace.model(lambda: model.bind(**options).invoke(messages),
                         label=label or system[:24], request_bytes=len(system.encode())+len(raw.encode()),
                         max_tokens=budget, timeout=timeout, images=len(images))
     made = [call for call in (getattr(reply,"tool_calls",None) or []) if isinstance(call,dict) and isinstance(call.get("name"),str)]

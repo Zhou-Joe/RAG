@@ -12,6 +12,7 @@ from kb.document_search import index_if_missing
 from kb.models import Document, KbTracker, KnowledgeBase, SiteConfig, TrackerItem, TrackerRow
 from kb.tests.test_personal_services import inference_server
 from kb.tracker import run_extraction
+from kb.tracker_record_research import returned
 
 
 class TrackerTraceTests(TestCase):
@@ -67,17 +68,18 @@ class TrackerTraceTests(TestCase):
             if len(turns) == 1:
                 return {"calls": [{"source": "R", "tool": "search", "query": "Code"}]}
             if len(turns) == 2:
-                hit = data["results"][-1]["result"]["candidates"][0]["id"]
+                hit = returned(data)[-1]["result"]["candidates"][0]["id"]
                 return {"calls": [{"source": "R", "tool": "read", "ids": [hit]}]}
             return {"done": True, "updates": []}
 
         with patch("kb.retriever.search_folder", return_value=[]), patch("kb.tracker_record_research.invoke", side_effect=model):
             self.assertTrue(run_extraction(Document.objects.get(tracker_item=item).pk))
         steps = self.client.get(self.url).json()["runs"][0]["events"]
-        self.assertEqual([step["kind"] for step in steps], ["turn", "tool", "turn", "tool", "turn"])
+        self.assertEqual([step["kind"] for step in steps], ["turn", "tool", "turn", "tool", "turn", "tool"])
         self.assertEqual((steps[1]["tool"], steps[1]["source"], steps[1]["query"]), ("search", "R", "Code"))
         self.assertEqual(steps[3]["tool"], "read")
-        self.assertEqual(steps[4]["reply"], {"done": True, "updates": []})
+        self.assertEqual(steps[4]["reply"], [{"tool": "save_record", "updates": []}])
+        self.assertEqual((steps[5]["tool"], steps[5]["found"]), ("save_record", []))
 
     def test_rows_interrupted_by_a_restart_are_released_at_once(self):
         from datetime import timedelta

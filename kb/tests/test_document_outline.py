@@ -16,7 +16,7 @@ from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRo
 from kb.provenance import persist_content_list
 from kb.publication import validate_sources, visible_citations
 from kb.tracker import run_extraction
-from kb.tracker_record_research import Research
+from kb.tracker_record_research import Research, returned
 from kb.tracker_record_sources import RecordSources
 
 
@@ -178,14 +178,15 @@ class TrackerPageEvidenceTests(TestCase):
         self.client.force_login(self.owner)
 
     def replies(self, system, data, **kwargs):
-        if not data["results"]:
+        back = returned(data)
+        if not back:
             self.assertNotIn("MIDDLE-PASS",str(data))
             return {"calls":[{"tool":"search","source":"R","query":"Lot"},{"tool":"search","source":"R","query":"MIDDLE-PASS"}]}
-        tool = data["results"][-1]["tool"]
+        tool = back[-1]["tool"]
         if tool=="search":
-            ids = [r["result"]["candidates"][0]["id"] for r in data["results"] if r.get("tool")=="search"]
+            ids = [r["result"]["candidates"][0]["id"] for r in back if r.get("tool")=="search"]
             return {"calls":[{"tool":"read","source":"R","ids":ids}]}
-        evidence = data["results"][-1]["result"]
+        evidence = back[-1]["result"]
         cells = []
         for label,value,quote in [("Lot","A-91","Lot A-91"),("Result","MIDDLE-PASS","Result: MIDDLE-PASS")]:
             eid = next(e["id"] for e in evidence if quote in e["text"])

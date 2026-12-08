@@ -9,7 +9,7 @@ from kb.models import Document, KbTracker, KnowledgeBase, TrackerRow
 from kb.tracker_reference_config import MAX_SOURCES, normalize, replace_document, save
 from kb.tracker_reference_queries import LibrarySource
 from kb.tracker_reference_tools import DIRECT_CHARS, DIRECT_TOTAL, ReferenceSession, TOOLS
-from kb.tracker_record_research import extract_record
+from kb.tracker_record_research import extract_record, returned
 
 
 class ReferenceCombinationTests(TestCase):
@@ -54,18 +54,20 @@ class ReferenceCombinationTests(TestCase):
             turns = []
             def model(system,data,**kwargs):
                 self.assertNotIn("DO_NOT_PASS_THE_WORKBOOK",json.dumps(data))
+                back = returned(data)
                 turns.append(1)
                 if len(turns)==1:
                     self.assertNotIn(self.manual.md_content,str(data))
-                    self.assertEqual(data["sources"]["D1"]["use"],"Interpret the policy")
-                    self.assertEqual(data["sources"]["L1"]["mode"],"tables")
+                    task = json.loads(data[0]["content"])
+                    self.assertEqual(task["sources"]["D1"]["use"],"Interpret the policy")
+                    self.assertEqual(task["sources"]["L1"]["mode"],"tables")
                     return {"calls":[{"tool":"search","source":"D1","query":"pump A"}]}
                 if len(turns)==2:
-                    hit = data["results"][-1]["result"]["candidates"][0]["id"]
+                    hit = back[-1]["result"]["candidates"][0]["id"]
                     return {"calls":[{"tool":"read","source":"D1","ids":[hit]},aggregate,
                                   {"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"A"}],
                                    "metrics":[{"op":"count"}]}]}
-                agg,count = [n["result"] for n in data["results"] if n.get("tool")=="query_tracker"]
+                agg,count = [n["result"] for n in back if n.get("tool")=="query_tracker"]
                 self.assertEqual(agg["result"]["groups"][0]["metrics"]["amount"],expected)
                 self.assertEqual(count["result"]["groups"][0]["metrics"]["count"],1)
                 return {"done":True,"updates":[{"field":"Result","value":expected,"evidence":["E2",agg["id"],count["id"]],

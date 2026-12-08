@@ -14,7 +14,7 @@ from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRo
 from kb.pdf_reports import Line
 from kb.tracker import run_extraction
 from kb.tracker_record_pages import RecordPages, VISION
-from kb.tracker_record_research import INPUT_BYTES, Research, SYSTEM
+from kb.tracker_record_research import INPUT_BYTES, NoConversation, Research, SYSTEM, TooLong, extract_record, returned
 from kb.tracker_record_search import Hit, RecordSearch
 from kb.tracker_record_sources import RecordSources
 from kb.tracker_reference_config import save
@@ -56,7 +56,8 @@ class RecordResearchTests(TestCase):
         self.loose.save(update_fields=["chunk_count"])
         turns = []
         def model(system,data,**kwargs):
-            self.assertEqual(system,SYSTEM)
+            self.assertEqual(system.split("\nState: ")[0],SYSTEM)
+            back = returned(data)
             self.assertNotIn("images",kwargs)
             self.assertEqual(kwargs["max_tokens"],NO_LIMIT)
             raw = json.dumps(data,ensure_ascii=False)
@@ -69,18 +70,21 @@ class RecordResearchTests(TestCase):
                     self.assertNotIn(body,raw)
                 return {"calls":[{"source":"R","tool":"search","query":"Code"}]}
             if step==1:
-                key = data["results"][-1]["result"]["candidates"][0]["id"]
+                self.assertEqual([m["role"] for m in data],["user","assistant","tool"])
+                key = back[-1]["result"]["candidates"][0]["id"]
                 return {"calls":[{"source":"R","tool":"read","ids":[key]}]}
             if step==2:
                 self.assertIn("Code P27",raw)
                 return {"calls":[{"source":"D1","tool":"search","query":"P27"}]}
             if step==3:
-                key = data["results"][-1]["result"]["candidates"][0]["id"]
+                self.assertEqual(len(back),3)   # every earlier round is still in the conversation
+                key = back[-1]["result"]["candidates"][0]["id"]
                 return {"calls":[{"source":"D1","tool":"neighbors","id":key,"direction":"next"}]}
             if step==4:
-                key = data["results"][-1]["result"]["candidates"][0]["id"]
+                key = back[-1]["result"]["candidates"][0]["id"]
                 return {"calls":[{"source":"D1","tool":"read","ids":[key]}]}
-            eid = data["results"][-1]["result"][0]["id"]
+            eid = back[-1]["result"][0]["id"]
+            self.assertEqual([m["role"] for m in data][-2:],["assistant","tool"])
             return {"done":True,"updates":[{"field":"Level","value":"High","evidence":[eid],"quotes":{eid:"High"}}]}
         with patch("kb.retriever.search_folder",return_value=[]) as retrieve, patch("kb.tracker_record_research.invoke",side_effect=model):
             self.assertTrue(run_extraction(self.one.pk))
@@ -199,3 +203,79 @@ class RecordResearchTests(TestCase):
             fallback.assert_not_called()
         self.row.refresh_from_db()
         self.assertEqual((self.row.status,self.row.values),("failed",{}))
+
+    def test_the_conversation_keeps_every_round_and_gives_up_the_oldest_returns_only_to_fit(self):
+        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
+        calls = [{"id":"call_1","name":"list_files","args":{"source":"R"}},{"id":"call_2","name":"list_files","args":{"source":"R","offset":"x"}}]
+        r.log = [("task","{}"),("round",calls,[['{"files":[{"id":"d1"}]}','{"shortened":true,"ids":["d1"]}',False],
+                                                     ['{"error":"无效的 offset。"}',None,False]])]
+        self.assertTrue(r.shorten())    # a return that issued identifiers gives way to them; an error has nothing to give up
+        self.assertFalse(r.shorten())
+        sent = []
+        with patch("kb.tracker_record_research.bounded_invoke",side_effect=lambda system,data,**kwargs:sent.append(data)):
+            r.ask({})
+        self.assertEqual([m["role"] for m in sent[0]],["user","assistant","tool","tool"])
+        self.assertEqual(sent[0][1]["tool_calls"],calls)
+        self.assertEqual(json.loads(sent[0][2]["content"]),{"shortened":True,"ids":["d1"]})
+        self.assertEqual(json.loads(sent[0][3]["content"]),{"error":"无效的 offset。"})
+        self.assertEqual(returned(sent[0]),[{"tool":"list_files","source":"R","result":{"shortened":True,"ids":["d1"]}},
+                                             {"tool":"list_files","source":"R","offset":"x","error":"无效的 offset。"}])
+
+    def test_saving_before_a_required_table_was_read_says_how_to_read_it(self):
+        table = KbTracker.objects.create(kb=self.other,enabled=True,fields=[{"label":"Asset"},{"label":"Amount"}])
+        for code,amount in (("P27",3),("P27",4),("P28",100)):
+            TrackerRow.objects.create(tracker=table,status="done",values={"Asset":code,"Amount":amount})
+        self.configure(trackers=[str(self.other.pk)])
+        local = self.doc(self.kb,"pump.txt","pump A",file_type="txt")
+        seen = []
+        def model(system,data,**kwargs):
+            state = json.loads(system.split("\nState: ")[1])
+            seen.append(state)
+            back = returned(data)
+            how = 'T1（用 query_tracker：{"source": "T1", "filters": [{"field": "Asset", "op": "contains", "value": "<identifier of this record>"}]}）'
+            if len(seen)==1:
+                self.assertEqual(state["required"],["T1"])
+                self.assertEqual(state["consult"],{"T1":{"tool":"query_tracker","fields":["Asset","Amount"],
+                    "call":{"source":"T1","filters":[{"field":"Asset","op":"contains","value":"<identifier of this record>"}]}}})
+                return {"done":True,"updates":[{"field":"Level","value":7,"evidence":["E1"]}]}
+            if len(seen)==2:
+                self.assertEqual(back[-1]["error"],"仍需实际查阅来源 "+how)
+                return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"P27"}],
+                                  "metrics":[{"op":"sum","field":"Amount","as":"total"}]}]}
+            self.assertEqual(state["required"],[])
+            self.assertEqual(back[-1]["result"]["result"]["groups"][0]["metrics"]["total"],7)
+            return {"done":True,"updates":[{"field":"Level","value":7,"evidence":["E1",back[-1]["result"]["id"]],"quotes":{"E1":"pump A"}}]}
+        with patch("kb.tracker_record_research.invoke",side_effect=model):
+            values,refs = extract_record(self.tr,None,local,self.tr.fields,seed="pump A")
+        self.assertEqual(values,{"Level":7})
+        self.assertEqual([r["kind"] for r in refs["Level"]],["passage","tracker"])
+
+    def test_a_service_that_takes_no_conversation_gets_one_request_with_every_return(self):
+        seen = []
+        def bounded(system,data,**kwargs):
+            seen.append(data)
+            if isinstance(data,list):
+                if len(data)>1: raise NoConversation("assistant tool_calls are not supported")
+                return {"calls":[{"tool":"search","source":"R","query":"Code"}]}
+            results = data["results"]
+            if not any(n.get("tool")=="read" for n in results):
+                return {"calls":[{"tool":"read","source":"R","ids":[results[0]["result"]["candidates"][0]["id"]]}]}
+            return {"done":True,"updates":[]}
+        with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded), patch("kb.retriever.search_folder",return_value=[]):
+            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed=""),({},{}))
+        self.assertEqual([m["role"] for m in seen[0]],["user"])
+        self.assertEqual([m["role"] for m in seen[1]],["user","assistant","tool"])
+        self.assertEqual(seen[2]["fields"][0]["label"],"Level")
+        self.assertEqual([n["tool"] for n in seen[2]["results"]],["search"])
+        self.assertEqual([n["tool"] for n in seen[3]["results"]],["search","read"])
+
+    def test_a_request_the_service_calls_too_long_is_sent_again_with_less_room(self):
+        rooms = []
+        def bounded(system,data,**kwargs):
+            rooms.append(kwargs["input_bytes"])
+            if kwargs["input_bytes"]>8000: raise TooLong("maximum context length")
+            return {"done":True,"updates":[]}
+        with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded):
+            values,_ = Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A")
+        self.assertEqual(values,{})
+        self.assertEqual(rooms,[INPUT_BYTES,INPUT_BYTES//2,INPUT_BYTES//4,6000])
