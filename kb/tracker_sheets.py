@@ -172,9 +172,10 @@ def temporal_value(value, kind):
         return None
 
 
-def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), label=""):
-    """One JSON reply. A thinking model spends the output budget on reasoning first, so a caller that
-    names no budget of its own asks for the tracker budget and waits as long as the extraction does."""
+def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), tools=(), label=""):
+    """One reply from the model: with tools, the calls it made, each flat; otherwise the JSON it wrote.
+    A thinking model spends the output budget on reasoning first, so a caller that names no budget of its own
+    asks for the tracker budget and waits as long as the extraction does."""
     from . import trace
     from .agent import _get_llm
     from .config import llm_settings
@@ -190,13 +191,20 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), la
             content.extend([{"type":"text","text":f"PDF · {page}"},
                             {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+encoded}}])
     model = _get_llm({**cfg, "temperature": 0, "single_request_connections": True})
+    options = {"timeout": timeout, **({"max_tokens": budget} if budget != NO_LIMIT else {}),
+               **({"tools": list(tools), "tool_choice": "required"} if tools else {})}
     if budget == NO_LIMIT:   # No limit of our own: the service decides how long a reply may run.
         model.max_tokens = None
-        send = lambda: model.bind(timeout=timeout).invoke([("system",system),("user",content)])
-    else:
-        send = lambda: model.bind(max_tokens=budget, timeout=timeout).invoke([("system",system),("user",content)])
-    reply = trace.model(send, label=label or system[:24], request_bytes=len(system.encode())+len(raw.encode()),
+    reply = trace.model(lambda: model.bind(**options).invoke([("system",system),("user",content)]),
+                        label=label or system[:24], request_bytes=len(system.encode())+len(raw.encode()),
                         max_tokens=budget, timeout=timeout, images=len(images))
+    made = [call for call in (getattr(reply,"tool_calls",None) or []) if isinstance(call,dict) and isinstance(call.get("name"),str)]
+    made = [{**(call.get("args") if isinstance(call.get("args"),dict) else {}),"tool":call["name"]} for call in made]
+    if tools:
+        return made
+    if made:
+        # A model that answers in its own tool-call format although none were offered: the service moves that out of the content.
+        return {"calls": made}
     content = reply.content
     if isinstance(content, list):
         content = " ".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))

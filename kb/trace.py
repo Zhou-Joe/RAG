@@ -78,6 +78,7 @@ def model(call, *, label: str, request_bytes: int, max_tokens, timeout, images: 
     reasoning = extra.get("reasoning_content") or extra.get("reasoning") or ""
     event("model", **step, seconds=round(time.monotonic() - started, 1), finish=meta.get("finish_reason"),
           tokens={key: usage.get(key) for key in ("prompt_tokens", "completion_tokens", "total_tokens") if key in usage},
+          tools=[str(call.get("name")) for call in (getattr(reply, "tool_calls", None) or []) if isinstance(call, dict)],
           reasoning=_head_tail(reasoning if isinstance(reasoning, str) else str(reasoning)),
           reply=_head_tail(_text(getattr(reply, "content", None))))
     return reply

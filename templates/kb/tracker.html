@@ -282,7 +282,8 @@ document.addEventListener('click', async event => {
     if (step.kind === 'model'){
       const tokens = step.tokens && step.tokens.completion_tokens != null ? ' · token 输入 ' + shown(step.tokens.prompt_tokens) + ' / 输出 ' + step.tokens.completion_tokens : '';
       const info = esc(step.label) + ' · ' + step.seconds + 's · ' + at + ' · 请求 ' + step.request_bytes + ' 字节' + (step.images ? ' · 图片 ' + step.images : '')
-        + ' · 输出上限 ' + (step.max_tokens ? step.max_tokens + ' token' : '不设') + (step.finish ? ' · 结束原因 ' + esc(step.finish) : '') + tokens + failed;
+        + ' · 输出上限 ' + (step.max_tokens ? step.max_tokens + ' token' : '不设') + (step.finish ? ' · 结束原因 ' + esc(step.finish) : '') + tokens
+        + (step.tools && step.tools.length ? ' · 模型自带格式的工具调用 ' + esc(step.tools.join('、')) : '') + failed;
       return '<details class="trk-mon-step is-model' + (step.error ? ' is-error' : '') + '" data-key="' + key + '"' + (open.has(key) ? ' open' : '') + '><summary>模型调用 · ' + info
         + (step.reasoning && step.reasoning.chars ? ' · 思考 ' + step.reasoning.chars + ' 字' : '') + '</summary>'
         + (step.reasoning && step.reasoning.chars ? '<div>思考的开头</div><pre>' + esc(step.reasoning.head) + '</pre>' : '')
