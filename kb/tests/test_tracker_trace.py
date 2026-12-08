@@ -101,3 +101,33 @@ class TrackerTraceTests(TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list], [grouped.item.documents.first().pk])
         rows = {row["id"]: row["status"] for row in self.client.get("/health/queue/?trace=1").json()["trace_rows"]}
         self.assertEqual((rows[grouped.pk], rows[single.pk], rows[fresh.pk]), ("pending", "failed", "running"))
+
+    def test_tracker_page_keeps_its_style_block_closed_and_its_scripts_loaded(self):
+        """监控窗口的样式、对话框和脚本各在其位。样式块不闭合时，浏览器把它后面的脚本全当成样式文字，
+        追踪表页面的重试、删除、全选都没了反应。"""
+        import re
+        import shutil
+        import subprocess
+        from html.parser import HTMLParser
+        page = self.client.get(reverse("kb:tracker", args=[self.kb.slug])).content.decode()
+        self.assertEqual(page.count("<style>"), page.count("</style>"))
+        tags = []
+
+        class Tags(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                tags.append((tag, dict(attrs)))
+
+        Tags().feed(page)
+        sources = [attrs.get("src", "") for tag, attrs in tags if tag == "script"]
+        for name in ("tracker_record_editor.js", "tracker_live.js", "tracker_review.js"):
+            self.assertTrue(any(name in src for src in sources), name)
+        self.assertTrue({"trkMonitor", "trkMonitorBtn", "trkMonitorRuns", "trkMonitorEvents"} <= {attrs.get("id") for _, attrs in tags})
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("没有 node，页面脚本不做语法检查")
+        with TemporaryDirectory() as folder:
+            for number, block in enumerate(re.findall(r"<script>(.*?)</script>", page, flags=re.S)):
+                script = Path(folder) / f"block{number}.js"
+                script.write_text(block, encoding="utf-8")
+                checked = subprocess.run([node, "--check", str(script)], capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(checked.returncode, 0, checked.stderr)
