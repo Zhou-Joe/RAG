@@ -174,7 +174,7 @@ def temporal_value(value, kind):
 
 
 def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), tools=(), label="", usage=None,
-           streamed=False):
+           streamed=False, session_id=None):
     """One reply from the model: with tools, the calls it made, each flat; otherwise the JSON it wrote.
     A thinking model spends the output budget on reasoning first, so a caller that names no budget of its own
     asks for the tracker budget and waits as long as the extraction does.
@@ -189,7 +189,6 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False)
     content = raw
     # A conversation: each earlier turn as the service takes it, a model's calls followed by what each returned.
-    messages = [("system", system), *data] if isinstance(data, list) else [("system", system), ("user", content)]
     if images:
         if not cfg["vision"]:
             raise ValueError("回答模型未启用图片输入。")
@@ -197,8 +196,11 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
         for page, encoded in images:
             content.extend([{"type":"text","text":f"PDF · {page}"},
                             {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+encoded}}])
-    model = _get_llm({**cfg, "temperature": 0, "single_request_connections": True})
+    messages = [("system", system), *data] if isinstance(data, list) else [("system", system), ("user", content)]
+    model = _get_llm({**cfg, "temperature": 0, "single_request_connections": True,
+                      **({"clock_in_record_state":True} if session_id else {})})
     options = {"timeout": timeout, **({"max_tokens": budget} if budget != NO_LIMIT else {}),
+               **({"extra_headers": {"X-Session-Id": session_id}} if session_id else {}),
                **({"tools": list(tools), "tool_choice": "required"} if tools else {})}
     if budget == NO_LIMIT:   # No limit of our own: the service decides how long a reply may run.
         model.max_tokens = None
@@ -221,13 +223,14 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
             except ValueError: args = {}
             if names.get(index): calls.append({"name":names[index],"args":args if isinstance(args,dict) else {}})
         return SimpleNamespace(content=whole.content, response_metadata=whole.response_metadata,
+                               usage_metadata=getattr(whole,"usage_metadata",None),
                                additional_kwargs=whole.additional_kwargs, tool_calls=calls)
 
     reply = trace.model(streamed_reply if streamed else (lambda: bound.invoke(messages)),
                         label=label or system[:24], request_bytes=len(system.encode())+len(raw.encode()),
                         max_tokens=budget, timeout=timeout, images=len(images))
     if usage is not None:
-        counted = (getattr(reply,"response_metadata",None) or {}).get("token_usage") or {}
+        counted = trace.token_usage(reply)
         usage.update({key: counted[key] for key in ("prompt_tokens","completion_tokens") if key in counted})
     if streamed and (getattr(reply,"response_metadata",None) or {}).get("finish_reason")=="length":
         # A thinking model's reasoning counts against the output limit: a reply the limit cut short is no decision.

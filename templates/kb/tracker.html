@@ -9,7 +9,7 @@
     {% if not can_manage and not can_contribute %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
   </div>
   <div class="page-actions"><a class="btn outline" data-analysis-link data-library="{{ kb.slug }}" href="{% url 'kb:kb_analysis' kb.slug %}">数据分析</a>{% if digest_plan_id %}<a class="btn outline" href="{% url 'kb:digest_library_plan' digest_plan_id %}">跨库分析计划</a>{% if can_manage %}{% include "kb/_manage_digest_link.html" %}{% endif %}{% endif %}{% if can_submit %}<a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}{% if is_document_feed or digest_plan_id %}?view=documents{% endif %}#uploadForm">提交新记录</a>{% endif %}
-    {% if can_manage %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a><button type="button" class="btn outline" id="trkMonitorBtn" title="查看抽取字段时每一次模型调用和工具调用">AI 调用监控</button>{% endif %}
+    {% if can_manage %}<a class="btn outline" href="{% url 'kb:tracker_delivery' kb.slug %}">投递计划</a><a class="btn outline" id="trkMonitorBtn" href="{% url 'kb:tracker_history' kb.slug %}">AI 调用历史</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a></div>
 </header>
 
@@ -107,57 +107,10 @@
 .trk-field label input[type=checkbox]{margin-right:6px;vertical-align:-2px}
 .trk-field textarea{width:100%;resize:vertical}
 @media(max-width:780px){.trk-grid{grid-template-columns:1fr}}
-/* AI 调用监控：左边最近几次抽取，右边选中的那次按轮次列出模型调用、模型的决定、工具调用的参数和返回内容。 */
-#trkMonitor{width:min(1280px,94vw);height:min(86vh,900px);padding:0;border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface);color:var(--text)}
-#trkMonitor::backdrop{background:rgba(0,0,0,.45)}
-.trk-mon-head{display:flex;align-items:center;gap:14px;padding:10px 14px;border-bottom:1px solid var(--rule);font-size:13px}
-.trk-mon-head strong{margin-right:auto}
-.trk-mon-state{color:var(--mute);font:500 12px var(--fm)}
-.trk-mon-body{display:grid;grid-template-columns:minmax(300px,34%) 1fr;height:calc(100% - 47px)}
-.trk-mon-runs{overflow:auto;border-right:1px solid var(--rule)}
-.trk-mon-table{width:100%;border-collapse:collapse;font-size:12px}
-.trk-mon-table th{position:sticky;top:0;background:var(--surface-2);color:var(--dim);font:600 11px var(--fd);text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule)}
-.trk-mon-table td{padding:7px 10px;border-bottom:1px solid var(--rule-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
-.trk-mon-table tr.is-cur td{background:var(--brand-soft)}
-.trk-mon-table tr.is-failed td:nth-child(2){color:var(--danger)}
-.trk-mon-events{overflow:auto;padding:10px 14px;font:500 12px/1.6 var(--fm)}
-.trk-mon-run{margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--rule)}
-.trk-mon-round{margin-bottom:12px}
-.trk-mon-round-head{font-weight:600;padding:2px 0 6px}
-.trk-mon-line{margin-bottom:6px;border-left:3px solid var(--rule);padding-left:10px}
-.trk-mon-line.is-model{border-color:var(--brand)}
-.trk-mon-line.is-turn{border-color:var(--dim)}
-.trk-mon-line.is-tool{border-color:var(--warn)}
-.trk-mon-line.is-error{border-color:var(--danger)}
-.trk-mon-line summary{cursor:pointer;white-space:pre-wrap;word-break:break-word}
-.trk-mon-mark{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px}
-.trk-mon-meta{color:var(--mute);font-size:11px;margin-left:8px}
-.trk-mon-err{color:var(--danger)}
-.trk-mon-line code{font:500 12px var(--fm)}
-.trk-mon-line pre{margin:6px 0 0;padding:8px 10px;background:var(--paper);border:1px solid var(--rule-soft);border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;font:500 12px/1.55 var(--fm)}
-@media(max-width:780px){.trk-mon-body{grid-template-columns:1fr}.trk-mon-runs{max-height:32%;border-right:0;border-bottom:1px solid var(--rule)}}
 </style>
 {% include "kb/_tracker_confirm.html" %}
 {% include "kb/_tracker_record_editor.html" %}
-{% if can_manage %}
-<dialog id="trkMonitor" data-url="{% url 'kb:tracker_trace' kb.slug %}">
-  <div class="trk-mon-head">
-    <strong>AI 调用监控</strong>
-    <span id="trkMonitorState"></span>
-    <label><input type="checkbox" id="trkMonitorLive" checked> 自动刷新</label>
-    <button type="button" class="btn sm outline" id="trkMonitorClose">关闭</button>
-  </div>
-  <div class="trk-mon-body">
-    <div class="trk-mon-runs">
-      <table class="trk-mon-table">
-        <thead><tr><th>记录</th><th>状态</th><th>耗时</th><th>模型</th><th>工具</th></tr></thead>
-        <tbody id="trkMonitorRuns"></tbody>
-      </table>
-    </div>
-    <div class="trk-mon-events" id="trkMonitorEvents"></div>
-  </div>
-</dialog>
-{% endif %}
+
 {% load static %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>
 <script src="{% static 'js/tracker_live.js' %}?v=3" defer></script>
 <script src="{% static 'js/tracker_review.js' %}?v=2-field-sources" defer></script>
@@ -273,106 +226,4 @@ document.addEventListener('click', async event => {
 });
 </script>
 
-{% if can_manage %}
-<script>
-/* AI 调用监控：一轮一轮地看抽取字段的模型调用、工具调用及其返回内容；窗口打开期间每 2 秒刷新。 */
-(function(){
-  const dialog = document.getElementById('trkMonitor');
-  if (!dialog) return;
-  const url = dialog.dataset.url, runsBox = document.getElementById('trkMonitorRuns'), feed = document.getElementById('trkMonitorEvents');
-  const state = document.getElementById('trkMonitorState'), live = document.getElementById('trkMonitorLive');
-  let runs = [], selected = null, timer = null, busy = false;
-  const clock = s => new Date(s * 1000).toLocaleTimeString('zh-CN', {hour12: false});
-  const esc = value => String(value ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-  const pretty = value => esc(JSON.stringify(value, null, 1));
-  const shown = value => value == null || value === '' ? '—' : esc(value);
-  function short(value){
-    const text = JSON.stringify(value) || '';
-    return '<code>' + esc(text.length > 150 ? text.slice(0, 148) + '…' : text) + '</code>';
-  }
-  function open_tag(kind, open, key, error){
-    return '<details class="trk-mon-line is-' + kind + (error ? ' is-error' : '') + '" data-key="' + key + '"' + (open.has(key) ? ' open' : '') + '>';
-  }
-  function model_line(step, key, open, t0){
-    const tokens = step.tokens && step.tokens.completion_tokens != null ? ' · token 输入 ' + shown(step.tokens.prompt_tokens) + ' / 输出 ' + step.tokens.completion_tokens : '';
-    const meta = step.seconds + ' 秒 · 开始后 ' + (step.t - t0).toFixed(1) + ' 秒 · 请求 ' + step.request_bytes + ' 字节 · 输出上限 '
-      + (step.max_tokens ? step.max_tokens + ' token' : '不设') + (step.finish ? ' · 结束原因 ' + esc(step.finish) : '') + tokens
-      + (step.tools && step.tools.length ? ' · 调用 ' + esc(step.tools.join('、')) : '');
-    return open_tag('model', open, key, step.error) + '<summary><span class="trk-mon-mark"></span>模型调用<span class="trk-mon-meta">' + meta + '</span>'
-      + (step.error ? '<span class="trk-mon-err">' + esc(step.error) + '</span>' : '') + '</summary>'
-      + (step.reasoning && step.reasoning.chars ? '<div>思考的开头（' + step.reasoning.chars + ' 字）</div><pre>' + esc(step.reasoning.head) + '</pre>' : '')
-      + (step.reply && step.reply.chars ? '<div>返回的文字（' + step.reply.chars + ' 字）</div><pre>' + esc(step.reply.head) + (step.reply.tail ? '\n……\n' + esc(step.reply.tail) : '') + '</pre>' : '')
-      + (step.error ? '' : (step.reply && step.reply.chars) ? '' : '<div>模型没有返回文字，只有工具调用</div>') + '</details>';
-  }
-  function turn_line(step, key, open, t0){
-    // 每轮模型的决定是一串工具调用；其中调「写入追踪表」的那一轮单独标出。
-    const calls = Array.isArray(step.reply) ? step.reply : (step.reply && step.reply.calls) || [], updates = (step.reply && step.reply.updates) || [];
-    const saving = calls.filter(call => call && call.tool === 'save_record').length;
-    const meta = '开始后 ' + (step.t - t0).toFixed(1) + ' 秒 · ' + (step.reply && step.reply.done ? '要求写入 ' + updates.length + ' 个字段'
-      : '要求调用 ' + (calls.length - saving) + ' 个工具' + (saving ? '，并写入追踪表' : ''));
-    return open_tag('turn', open, key) + '<summary><span class="trk-mon-mark"></span>模型的决定<span class="trk-mon-meta">' + meta + '</span></summary><pre>' + pretty(step.reply) + '</pre></details>';
-  }
-  function tool_line(step, key, open, t0){
-    const args = {};
-    for (const [name, value] of Object.entries(step.call || {})) if (value !== undefined && value !== null && value !== '') args[name] = value;
-    return open_tag('tool', open, key, step.error) + '<summary><span class="trk-mon-mark"></span>调用 <b>' + shown(step.tool) + '</b> ' + short(args)
-      + '<span class="trk-mon-meta">开始后 ' + (step.t - t0).toFixed(1) + ' 秒' + (step.error ? '' : ' · 返回 ' + (step.result || '').length + ' 字') + '</span>'
-      + (step.error ? '<span class="trk-mon-err">' + esc(step.error) + '</span>' : '') + '</summary>'
-      + '<div>参数</div><pre>' + pretty(step.call) + '</pre>' + (step.result ? '<div>返回内容</div><pre>' + esc(step.result) + '</pre>' : '') + '</details>';
-  }
-  function feed_html(run){
-    const t0 = run.events.length ? run.events[0].t : run.started;
-    const open = new Set([...feed.querySelectorAll('details[open]')].map(node => node.dataset.key));
-    const rounds = [];
-    run.events.forEach((step, index) => {
-      if (step.kind === 'model' || !rounds.length) rounds.push([]);
-      rounds[rounds.length - 1].push({step, index});
-    });
-    return '<div class="trk-mon-run"><b>#' + run.id + ' ' + esc(run.name) + '</b> · 开始 ' + clock(run.started) + ' · ' + (run.finished ? '结束 ' + clock(run.finished) : '进行中')
-      + ' · ' + run.seconds + ' 秒 · 模型调用 ' + run.model_calls + ' 次 · 工具调用 ' + run.tool_calls + ' 次'
-      + (run.error ? '<div class="trk-mon-err">报错：' + esc(run.error) + '</div>' : run.finished ? '<div>已完成，没有报错</div>' : '') + '</div>'
-      + rounds.map((entries, n) => '<section class="trk-mon-round"><div class="trk-mon-round-head">第 ' + (n + 1) + ' 轮<span class="trk-mon-meta">' + clock(entries[0].step.t) + ' · 开始后 '
-        + (entries[0].step.t - t0).toFixed(1) + ' 秒</span></div>' + entries.map(({step, index}) => {
-          const key = run.id + '-' + index;
-          return step.kind === 'model' ? model_line(step, key, open, t0) : step.kind === 'turn' ? turn_line(step, key, open, t0)
-            : step.kind === 'tool' ? tool_line(step, key, open, t0) : '<div class="trk-mon-line">' + esc(JSON.stringify(step)) + '</div>';
-        }).join('') + '</section>').join('');
-  }
-  function render(){
-    runsBox.innerHTML = runs.map(run => '<tr data-run="' + run.id + '" class="' + (run.id === selected ? 'is-cur ' : '') + (run.error ? 'is-failed' : '') + '" title="' + esc(run.name) + '"><td>'
-      + esc(run.name) + '</td><td>' + (run.finished ? (run.error ? '失败' : '完成') : '进行中') + '</td><td>' + run.seconds + 's</td><td>' + run.model_calls + '</td><td>' + run.tool_calls + '</td></tr>').join('')
-      || '<tr><td colspan="5" style="color:var(--mute)">还没有记录。记录只在进程内存里，容器重启后清空。</td></tr>';
-    const run = runs.find(item => item.id === selected);
-    const top = feed.scrollTop;
-    feed.innerHTML = run ? feed_html(run) : '';
-    feed.scrollTop = top;
-  }
-  async function load(){
-    if (busy) return;
-    busy = true;
-    try {
-      const response = await fetch(url, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
-      const data = await response.json();
-      runs = data.runs || [];
-      if (!runs.some(run => run.id === selected)) selected = runs.length ? runs[0].id : null;
-      state.textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12: false});
-    } catch (ex) { state.textContent = '读取失败：' + ex; }
-    busy = false;
-    render();
-  }
-  function schedule(){
-    clearInterval(timer);
-    if (dialog.open && live.checked) timer = setInterval(load, 2000);
-  }
-  document.getElementById('trkMonitorBtn').addEventListener('click', async () => { dialog.showModal(); await load(); schedule(); });
-  document.getElementById('trkMonitorClose').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', schedule);
-  live.addEventListener('change', schedule);
-  runsBox.addEventListener('click', event => {
-    const row = event.target.closest('tr[data-run]');
-    if (row){ selected = Number(row.dataset.run); render(); }
-  });
-})();
-</script>
-{% endif %}
 {% endblock %}

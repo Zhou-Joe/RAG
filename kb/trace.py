@@ -1,6 +1,6 @@
 """What a tracker extraction did, kept in memory: every model call, every tool call and how the run ended.
 
-The monitor window on the tracker page and the queue check (kb/views.py queue_health, behind the door)
+The tracker call-history page and the queue check (kb/views.py queue_health, behind the door)
 read the same runs. Nothing here leaves the process: a restart clears them and only the newest runs are kept.
 """
 import threading
@@ -35,7 +35,7 @@ def start(kind: str, name: str, **identity) -> None:
     with _LOCK:
         _next += 1
         run = {"id": _next, "kind": kind, "name": (name or "")[:160], **identity, "thread": threading.get_ident(),
-               "started": time.time(), "finished": None, "error": "", "events": []}
+               "started": time.time(), "finished": None, "error": "", "events": [], "model_calls":0, "tool_calls":0}
         _RUNS[run["id"]] = run
         while len(_RUNS) > _KEEP:
             del _RUNS[next(iter(_RUNS))]
@@ -51,21 +51,38 @@ def event(kind: str, **fields) -> None:
     run = current()
     if run is None or run["finished"] is not None or len(run["events"]) >= _EVENTS:
         return
-    run["events"].append({"t": round(time.time(), 3), "kind": kind, **fields})
+    with _LOCK:
+        run["events"].append({"t": round(time.time(), 3), "kind": kind, **fields})
+        if kind in ("model", "tool"): run[kind + "_calls"] += 1
 
 
 def finish(error: str = "") -> None:
     run = current()
     if run is not None and run["finished"] is None:
-        run["finished"] = time.time()
-        run["error"] = str(error or "")[:400]
+        with _LOCK:
+            run["finished"] = time.time()
+            run["error"] = str(error or "")[:400]
     _LOCAL.run = None
+
+
+def token_usage(reply):
+    """Some streamed Chat Completions expose usage through LangChain's normalized metadata only."""
+    reported = (getattr(reply, "response_metadata", None) or {}).get("token_usage") or {}
+    normalized = getattr(reply, "usage_metadata", None) or {}
+    counts = {}
+    for key, other in (("prompt_tokens","input_tokens"),("completion_tokens","output_tokens"),("total_tokens","total_tokens")):
+        n = reported.get(key, normalized.get(other))
+        if isinstance(n, int): counts[key] = n
+    cached = (reported.get("prompt_tokens_details") or {}).get("cached_tokens")
+    if cached is None: cached = (normalized.get("input_token_details") or {}).get("cache_read")
+    if isinstance(cached, int): counts["cached_tokens"] = cached
+    return counts
 
 
 def model(call, *, label: str, request_bytes: int, max_tokens, timeout, images: int = 0):
     """Runs one model call and keeps what came back: how long it took, why it ended, its tokens, the reply itself."""
     started = time.monotonic()
-    step = {"label": (label or "")[:80], "request_bytes": request_bytes, "max_tokens": max_tokens,
+    step = {"label": (label or "")[:80], "started":time.time(), "request_bytes": request_bytes, "max_tokens": max_tokens,
             "timeout": timeout, "images": images}
     try:
         reply = call()
@@ -73,26 +90,40 @@ def model(call, *, label: str, request_bytes: int, max_tokens, timeout, images: 
         event("model", **step, seconds=round(time.monotonic() - started, 1), error=f"{type(exc).__name__}: {exc}"[:400])
         raise
     meta = getattr(reply, "response_metadata", None) or {}
-    usage = meta.get("token_usage") or {}
     extra = getattr(reply, "additional_kwargs", None) or {}
     reasoning = extra.get("reasoning_content") or extra.get("reasoning") or ""
     event("model", **step, seconds=round(time.monotonic() - started, 1), finish=meta.get("finish_reason"),
-          tokens={key: usage.get(key) for key in ("prompt_tokens", "completion_tokens", "total_tokens") if key in usage},
+          tokens=token_usage(reply),
           tools=[str(call.get("name")) for call in (getattr(reply, "tool_calls", None) or []) if isinstance(call, dict)],
           reasoning=_head_tail(reasoning if isinstance(reasoning, str) else str(reasoning)),
           reply=_head_tail(_text(getattr(reply, "content", None))))
     return reply
 
 
-def summary(limit: int = 20) -> list[dict]:
-    """The newest runs with their steps, newest first."""
+def _latest(limit, tracker):
+    return [r for r in reversed(_RUNS.values()) if tracker is None or r.get("tracker") == tracker][:max(1, limit)]
+
+
+def _header(run):
+    return {**{k:v for k,v in run.items() if k != "events"},
+            "seconds":round((run["finished"] or time.time()) - run["started"], 1)}
+
+
+def summary(limit: int = 20, *, tracker=None) -> list[dict]:
+    """The newest matching runs with their steps, newest first."""
     with _LOCK:
-        runs = [(dict(run, events=list(run["events"]))) for run in list(_RUNS.values())[-max(1, limit):]]
-    for run in runs:
-        run["seconds"] = round((run["finished"] or time.time()) - run["started"], 1)
-        run["model_calls"] = sum(1 for step in run["events"] if step["kind"] == "model")
-        run["tool_calls"] = sum(1 for step in run["events"] if step["kind"] == "tool")
-    return runs[::-1]
+        return [dict(_header(run), events=list(run["events"])) for run in _latest(limit,tracker)]
+
+
+def history(tracker, run_id, after, started):
+    """Poll only the selected run's new events. Check its start as IDs restart with the worker."""
+    with _LOCK:
+        runs = _latest(_KEEP,tracker)
+        current = next((r for r in runs if r["id"] == run_id), runs[0] if runs else None)
+        start = (after if current and current["id"] == run_id and current["started"] == started
+                 and 0 <= after <= len(current["events"]) else 0)
+        return {"runs":[_header(r) for r in runs], "selected":current["id"] if current else None,
+                "offset":start, "events":list(current["events"][start:]) if current else []}
 
 
 def clear() -> None:

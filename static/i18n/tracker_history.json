@@ -1,0 +1,26 @@
+{
+  "messages": {
+    "AI 调用历史": "AI call history",
+    "返回追踪表": "Back to tracker",
+    "选择抽取记录": "Select an extraction",
+    "抽取对话": "Extraction conversation",
+    "抽取记录": "Extraction history",
+    "自动刷新": "Auto-refresh",
+    "抽取任务": "Extraction task",
+    "仅保留本次服务运行期间的最近记录。": "Recent runs are kept until the service restarts.",
+    "暂无调用记录。历史会在服务重启后清空。": "No calls yet. History is cleared when the service restarts.",
+    "正在读取调用历史…": "Loading call history…",
+    "参数": "Arguments",
+    "返回内容": "Result",
+    "登记字段": "Recorded fields",
+    "结果编号": "Result IDs",
+    "查看模型决定": "View model decision",
+    "调用请求": "Requested calls",
+    "模型返回": "Model response",
+    "准备登记字段。": "Preparing to record the fields.",
+    "模型未给出可执行的工具调用。": "The model returned no executable tool calls.",
+    "无其他返回内容。": "No further output.",
+    "本次抽取已完成。": "Extraction complete.",
+    "当前账号没有查看权限": "This account cannot view these runs."
+  }
+}

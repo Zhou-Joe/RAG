@@ -121,3 +121,40 @@ class ToolCallShapeTests(TestCase):
                 invoke(SYSTEM, {"a": 1}, tools=TOOLS, max_tokens=4096, streamed=True, usage=seen)
         self.assertIn("4096", str(stopped.exception))
         self.assertEqual(seen, {"prompt_tokens": 20, "completion_tokens": 4096})
+
+    def test_record_rounds_send_affinity_header_and_keep_the_actual_http_prefix(self):
+        """Capture the serialized client request without opening a network connection."""
+        from kb.clocked_chat import ClockedChatOpenAI
+        wire = []
+        def capture(request):
+            wire.append((request.headers.get("x-session-id"),json.loads(request.content)["messages"]))
+            chunk={"id":"fixture","object":"chat.completion.chunk","model":"model",
+                   "choices":[{"index":0,"delta":{"content":"{}"},"finish_reason":"stop"}]}
+            return httpx.Response(200,headers={"Content-Type":"text/event-stream"},
+                                  text="data: "+json.dumps(chunk)+"\n\ndata: [DONE]\n\n")
+        with httpx.Client(transport=httpx.MockTransport(capture)) as client:
+            def make(cfg):
+                return ClockedChatOpenAI(model="model",api_key="fixture",base_url="https://unused.invalid/v1",
+                                         http_client=client,max_retries=0,clock_in_record_state=cfg.get("clock_in_record_state",False))
+            task = {"role":"user","content":json.dumps({"given":["first excerpt"],"state":{"server_clock":"08:00"}})}
+            next_state = {"role":"user","content":json.dumps({"state":{"server_clock":"08:05"}})}
+            calls = {"role":"assistant","content":"","tool_calls":[{"id":"call_1","name":"list_files","args":{"source":"R"}}]}
+            tool = {"role":"tool","tool_call_id":"call_1","content":'{"files":[]}'}
+            with patch("kb.agent._get_llm",side_effect=make):
+                invoke(SYSTEM,[task],tools=TOOLS,streamed=True,session_id="record-a")
+                invoke(SYSTEM,[task,calls,tool,next_state],tools=TOOLS,streamed=True,session_id="record-a")
+                invoke(SYSTEM,[task],tools=TOOLS,streamed=True,session_id="record-b")
+        self.assertEqual([header for header,_ in wire],["record-a","record-a","record-b"])
+        self.assertEqual(wire[1][1][:len(wire[0][1])],wire[0][1])
+        self.assertNotIn("EnGenie runtime clock",wire[1][1][0]["content"])
+        self.assertEqual(json.loads(wire[1][1][-1]["content"])["state"]["server_clock"],"08:05")
+
+    def test_requested_original_page_is_in_the_vision_message_only(self):
+        sent = []
+        def bind(**kwargs):
+            return SimpleNamespace(invoke=lambda messages: (sent.append(messages) or SimpleNamespace(content='{"pages":[]}')))
+        with patch("kb.agent._get_llm",return_value=SimpleNamespace(bind=bind)), patch("kb.config.llm_settings",return_value={"vision":True}):
+            invoke("Inspect",{"pages":[3]},images=[(3,"fixture-image")])
+        parts=sent[0][-1][1]
+        self.assertEqual([part["type"] for part in parts],["text","text","image_url"])
+        self.assertEqual(parts[-1]["image_url"]["url"],"data:image/jpeg;base64,fixture-image")

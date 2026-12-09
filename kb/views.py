@@ -1638,19 +1638,24 @@ def _tracker_record_order(mapped):
 
 @_is_manager
 @login_required
-@login_required
-def tracker_trace(request, slug):
+def tracker_trace(request, slug, page=False):
     """追踪表抽取的监控数据：最近几次抽取里每一次模型调用、工具调用和结束原因。只读，只给能管理这个库的人。"""
     from . import access, trace
     from .models import KbTracker
     tracker = get_object_or_404(KbTracker.objects.select_related("kb"), kb__slug=slug)
     if not access.kb_accessible(request.user, tracker.kb) or not access.can_manage_kb(request.user, tracker.kb):
         return JsonResponse({"ok": False, "message": "此追踪表为只读，不能查看监控。"}, status=403)
-    try:
-        limit = max(1, min(60, int(request.GET.get("limit") or 20)))
-    except ValueError:
-        limit = 20
-    response = JsonResponse({"ok": True, "runs": [run for run in trace.summary(limit) if run.get("tracker") == tracker.pk]})
+    def number(key, default=0):
+        try: return int(request.GET.get(key, default))
+        except ValueError: return default
+    if page:
+        response = render(request, "kb/tracker_history.html", {"kb":tracker.kb})
+    elif request.GET.get("view") == "chat":
+        try: started = float(request.GET.get("started", 0))
+        except ValueError: started = 0
+        response = JsonResponse({"ok":True, **trace.history(tracker.pk, number("run"), number("after"), started)})
+    else:
+        response = JsonResponse({"ok":True, "runs":trace.summary(min(60,number("limit",20)), tracker=tracker.pk)})
     response["Cache-Control"] = "no-store"
     return response
 

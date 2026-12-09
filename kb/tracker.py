@@ -145,6 +145,7 @@ def recover_interrupted_rows() -> None:
     from django.db.models import Q
     from django.utils import timezone
     from .models import TrackerRow
+    from .tracker_model_errors import MEMORY_ERROR, memory_failure
     now = timezone.now()
     running = TrackerRow.objects.filter(status=TrackerRow.Status.RUNNING,
                                         updated_at__lt=now - timedelta(seconds=60)).exclude(document__split_pdf_reports=True)
@@ -153,8 +154,12 @@ def recover_interrupted_rows() -> None:
     running.filter(item__isnull=False).update(status=TrackerRow.Status.PENDING, updated_at=now)
     down = (TrackerRow.objects.filter(status=TrackerRow.Status.FAILED, updated_at__gte=now - timedelta(hours=6))
             .exclude(document__split_pdf_reports=True)
+            .exclude(error__startswith=MEMORY_ERROR)
             .filter(Q(error__startswith=SERVICE_ERROR) | Q(error__contains="device wait timed out")
                     | Q(error__contains="超出本次上下文预算")))
+    # Older versions saved definite OOM failures under the generic service-error prefix.
+    old_oom = [pk for pk, message in down.values_list("pk", "error").iterator() if memory_failure(message)]
+    if old_oom: down = down.exclude(pk__in=old_oom)
     singles = list(down.filter(item__isnull=True).order_by("pk").values_list("document_id", "tracker_id"))
     down.update(status=TrackerRow.Status.PENDING, error="", updated_at=now)
     for doc_id, tracker_id in singles:
@@ -342,7 +347,8 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
             return False
     from . import trace
     trace.start("抽取字段", row.record_name or doc.original_name, row=row.pk, tracker=tracker.pk, kb=doc.kb_id,
-                document=doc.pk, item=doc.tracker_item_id, report=report.pk if report is not None else None)
+                document=doc.pk, item=doc.tracker_item_id, report=report.pk if report is not None else None,
+                fields=[f["label"][:120] for f in tracker.fields[:60]], instruction=(tracker.instruction or "")[:500])
     active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, updated_at=started, **identity)
 
     def keep_alive():
@@ -434,9 +440,11 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         trace.finish()
         return result
     except Exception as e:  # noqa: BLE001 —— 失败要落到行上可见可重试
-        trace.finish(str(e))
+        from .tracker_model_errors import MEMORY_ERROR, memory_failure
         from .tracker_record_research import service_fault
-        _mark_extraction_failed(active, e, service=service_fault(e))
+        message = MEMORY_ERROR + str(e) if memory_failure(e) else str(e)
+        trace.finish(message)
+        _mark_extraction_failed(active, message, service=service_fault(e))
         log.warning("追踪表抽取失败 doc=%s tracker=%s: %s",
                     doc.pk, tracker.id, str(e)[:160])
         return False

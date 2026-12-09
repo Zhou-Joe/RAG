@@ -55,7 +55,7 @@ class RecordResearchTests(TestCase):
         self.loose.save(update_fields=["chunk_count"])
         turns = []
         def model(system,data,**kwargs):
-            self.assertEqual(system.split("\nState: ")[0],SYSTEM)
+            self.assertEqual(system,SYSTEM)
             back = returned(data)
             self.assertNotIn("images",kwargs)
             self.assertNotIn("max_tokens",kwargs)   # the tracker's output limit, as invoke sets it by default
@@ -64,6 +64,10 @@ class RecordResearchTests(TestCase):
             self.assertLessEqual(len(raw.encode())+len(system.encode()),INPUT_BYTES)
             self.assertNotIn("SECRET",raw)
             step = len(turns)
+            if turns:
+                previous = json.loads(turns[-1])
+                self.assertEqual(data[:len(previous)],previous)  # include the actual state and the clock of that turn
+            self.assertIn("server_clock",json.loads(data[-1]["content"])["state"])
             turns.append(raw)
             if step==0:
                 # Every document of the record and every selected one is given up front, each with its evidence ID.
@@ -74,7 +78,7 @@ class RecordResearchTests(TestCase):
                 self.assertNotIn("SECRET",raw)
                 return {"calls":[{"source":"R","tool":"search","query":"Code"}]}
             if step==1:
-                self.assertEqual([m["role"] for m in data],["user","assistant","tool"])
+                self.assertEqual([m["role"] for m in data],["user","assistant","tool","user"])
                 key = back[-1]["result"]["candidates"][0]["id"]
                 return {"calls":[{"source":"R","tool":"read","ids":[key]}]}
             if step==2:
@@ -88,7 +92,7 @@ class RecordResearchTests(TestCase):
                 key = back[-1]["result"]["candidates"][0]["id"]
                 return {"calls":[{"source":"D1","tool":"read","ids":[key]}]}
             eid = back[-1]["result"][0]["id"]
-            self.assertEqual([m["role"] for m in data][-2:],["assistant","tool"])
+            self.assertEqual([m["role"] for m in data][-3:],["assistant","tool","user"])
             return {"done":True,"updates":[{"field":"Level","value":"High","evidence":[eid],"quotes":{eid:"High"}}]}
         with patch("kb.retriever.search_folder",return_value=[]) as retrieve, patch("kb.tracker_record_research.invoke",side_effect=model):
             self.assertTrue(run_extraction(self.one.pk))
@@ -216,7 +220,7 @@ class RecordResearchTests(TestCase):
         sent = []
         with patch("kb.tracker_record_research.bounded_invoke",side_effect=lambda system,data,**kwargs:sent.append(data)):
             r.ask({})
-        self.assertEqual([m["role"] for m in sent[0]],["user","assistant","tool","tool"])
+        self.assertEqual([m["role"] for m in sent[0]],["user","assistant","tool","tool","user"])
         self.assertEqual(sent[0][1]["tool_calls"],calls)
         self.assertEqual(json.loads(sent[0][2]["content"]),{"shortened":True,"ids":["d1"]})
         self.assertEqual(json.loads(sent[0][3]["content"]),{"error":"无效的 offset。"})
@@ -253,7 +257,8 @@ class RecordResearchTests(TestCase):
         local = self.doc(self.kb,"pump.txt","pump A",file_type="txt")
         seen = []
         def model(system,data,**kwargs):
-            state = json.loads(system.split("\nState: ")[1])
+            self.assertEqual(system,SYSTEM)
+            state = json.loads(data[-1]["content"])["state"]
             seen.append(state)
             back = returned(data)
             how = 'T1（用 query_tracker：{"source": "T1", "filters": [{"field": "Asset", "op": "contains", "value": "<identifier of this record>"}]}）'
@@ -288,7 +293,7 @@ class RecordResearchTests(TestCase):
         with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded), patch("kb.retriever.search_folder",return_value=[]):
             self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed=""),({},{}))
         self.assertEqual([m["role"] for m in seen[0]],["user"])
-        self.assertEqual([m["role"] for m in seen[1]],["user","assistant","tool"])
+        self.assertEqual([m["role"] for m in seen[1]],["user","assistant","tool","user"])
         self.assertEqual(seen[2]["fields"][0]["label"],"Level")
         self.assertEqual([n["tool"] for n in seen[2]["results"]],["search"])
         self.assertEqual([n["tool"] for n in seen[3]["results"]],["search","read"])
@@ -312,7 +317,8 @@ class RecordResearchTests(TestCase):
         self.configure(trackers=[str(self.other.pk)])
         seen = []
         def model(system,data,**kwargs):
-            state = json.loads(system.split("\nState: ")[1])
+            self.assertEqual(system,SYSTEM)
+            state = json.loads(data[-1]["content"])["state"]
             seen.append(state)
             if len(seen)==1:
                 task = json.loads(data[0]["content"])
@@ -360,12 +366,10 @@ class RecordResearchTests(TestCase):
     def test_short_documents_are_given_whole_and_long_ones_by_their_first_pages(self):
         from kb.tracker_record_research import PRELOAD_PAGES
         long_doc = self.doc(self.kb,"long.pdf","irrelevant once pages are read",file_type="pdf",tracker_item=self.item)
-        pages = [(n,[(f"page {n} of the long report",None,None)]) for n in range(1,9)]
-        def inputs(doc, blocks):   # the pages of a PDF as the outline reads them
-            return (pages,[]) if doc.pk==long_doc.pk else ([(None,[(doc.md_content,None,None)])],[])
-        with patch("kb.document_outline._inputs",side_effect=inputs):
-            r = Research(RecordSources(self.tr,self.row,self.one),self.one)
-            given = r.preload()
+        from kb.provenance import persist_content_list
+        persist_content_list(long_doc.pk,[{"page_idx":i,"type":"text","text":f"page {i+1} of the long report"} for i in range(8)])
+        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
+        given = r.preload()
         # The first page of every document comes before the second of any; nothing after the fifth.
         self.assertEqual([(entry["name"],entry.get("page"),entry["text"]) for entry in given],
                          [("long.pdf",1,"page 1 of the long report"),("note.txt",None,self.two.md_content),
@@ -402,3 +406,62 @@ class RecordResearchTests(TestCase):
         self.assertGreater(claimed[1],claimed[0])
         self.row.refresh_from_db()
         self.assertEqual((self.row.status,self.row.values,self.row.error),("done",{"Level":""},""))
+
+    def test_preview_budget_shared_across_files_and_remaining_pages_read_on_demand(self):
+        from kb.provenance import persist_content_list
+        policy = self.doc(self.other, "policy.pdf", "flat", file_type="pdf")
+        self.configure(documents=[str(policy.pk)])
+        blocks = [{"page_idx":i,"type":"text","text":("报价😀\n" * 800 if i==0 else f"条款 {i+1}")} for i in range(8)]
+        persist_content_list(policy.pk, blocks)
+        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
+        with patch("kb.tracker_record_research.PRELOAD_BYTES", 400):
+            given = r.preload()
+        self.assertLessEqual(len(json.dumps(given,ensure_ascii=False).encode()),400)
+        self.assertNotIn("条款 8",str(given))
+        self.assertTrue(next(x for x in given if x["source"] == "D1")["more"])
+        self.assertEqual(r.tool({"source":"D1","tool":"read_page","page":8})["text"],"条款 8")
+        with patch("kb.tracker_record_research.PRELOAD_BYTES", 0), patch("kb.tracker_record_text.load_content_list") as load:
+            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).preload(),[])
+            load.assert_not_called()
+
+    def test_filename_errors_show_scoped_example_and_never_expand_permissions(self):
+        self.configure(documents=[str(self.policy.pk)])
+        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
+        self.assertTrue(r.tool({"source":"D1","tool":"search","query":"P27"})["candidates"])
+        for call in ({"source":self.policy.original_name}, {"source":"D1","document":self.policy.original_name}):
+            with self.assertRaises(ValueError) as err:
+                r.tool({**call,"tool":"search","query":"P27"})
+            self.assertIn('"source": "D1"',str(err.exception))
+            self.assertIn('"query": "P27"',str(err.exception))
+        with self.assertRaises(ValueError): r.tool({"source":"D1","tool":"search","document":str(self.hidden.pk),"query":"P27"})
+        with self.assertRaisesRegex(ValueError, "list_files"):
+            r.tool({"source":"R","tool":"search","document":self.loose.original_name,"query":"P27"})
+
+    def test_report_page_does_not_read_another_record_on_the_same_page(self):
+        pdf = self.doc(self.kb,"combined.pdf","outside this report",file_type="pdf")
+        row = TrackerRow.objects.create(tracker=self.tr, document=pdf)
+        r = Research(RecordSources(self.tr,row,pdf),pdf,report={"page":1,"end_page":2},lines=[Line(0,2,"this report")])
+        self.assertEqual(r.tool({"source":"R","tool":"read_page","page":2})["text"],"this report")
+        with self.assertRaises(ValueError): r.tool({"source":"R","tool":"read_page","page":1})
+
+    def test_explicit_model_oom_stops_without_fallback_or_restart_replay(self):
+        import httpx
+        from openai import BadRequestError, InternalServerError
+        from kb.tracker import recover_interrupted_rows
+        from kb.tracker_model_errors import MEMORY_ERROR, memory_failure
+        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
+        request = httpx.Request("POST","http://unused.invalid")
+        for cls, code in ((BadRequestError,400),(InternalServerError,500)):
+            err=cls("CUDA out of memory", response=httpx.Response(code,request=request), body=None)
+            with patch("kb.tracker_record_research.invoke",side_effect=err) as model, patch("kb.tracker_record_research.time.sleep") as pause:
+                with self.assertRaises(cls): r.run(self.tr.fields,{},name="Pump A",instruction="",seed="")
+                model.assert_called_once()
+                pause.assert_not_called()
+        self.assertFalse(memory_failure("the engine ended (no exit status), last log line: a read lends cache slots: its buffers need 3.67 GiB, 0.54 GiB is free"))
+        with patch("kb.tracker_record_research.invoke",side_effect=err):
+            self.assertFalse(run_extraction(self.one.pk))
+        self.row.refresh_from_db()
+        self.assertTrue(self.row.error.startswith(MEMORY_ERROR))
+        recover_interrupted_rows()
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.status,"failed")

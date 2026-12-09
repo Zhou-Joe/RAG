@@ -260,6 +260,7 @@ def _get_llm(llm_cfg: dict) -> ChatOpenAI:
     validate_answer_endpoint(llm_cfg)
     return ChatOpenAI(
         interface_language=llm_cfg.get("response_language") or get_language() or "zh-hans",
+        **({"clock_in_record_state":True} if llm_cfg.get("clock_in_record_state") else {}),
         **answer_model_options(llm_cfg),
         **chat_clients(llm_cfg.get("single_request_connections", False)),
     )

@@ -146,3 +146,13 @@ Counts represent stored observations. For a count of unique attractions use `dis
 
 These bounds cover tracking-table output. Other retrieval tools and the model's configured context window have
 their own limits; this does not claim a token-based budget for the entire chat request.
+
+## Reading a multi-document extraction
+
+Open **AI 调用历史** on the tracker page to select a record and follow its model and tool calls. Open a tool to inspect its arguments and result. The service keeps up to 60 recent runs in memory across all trackers. Only managers of the relevant KB can see that tracker’s history. A restart clears the history.
+
+Each extraction has a separate conversation. Its first attachment excerpts share a 12 KiB UTF-8 budget including their source labels. Set `TRACKER_PRELOAD_BYTES=0` to start with retrieval alone. The record identifier or an existing row seed remains available. The rest of the text can be searched or read by page, within the same approved documents and combined-report boundaries. A single-document handle such as `D1` already identifies its document.
+
+The text rounds carry an opaque `X-Session-Id` and keep the fields, tool calls and results in order. The server clock and changing state are at the end of each round. Basalt can use the session header to choose a slot. Providers that report cached input tokens show them under model details. Missing usage figures are left blank.
+
+A confirmed out-of-memory failure leaves the record failed for manual retry. Transient transport errors still allow one retry. An engine log about borrowing cache space alone does not establish an allocation failure.

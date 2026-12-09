@@ -1,5 +1,6 @@
 """Allowed retrieval pools for one tracker record. All user/model identifiers are resolved inside a pool."""
 from dataclasses import dataclass, field
+import json
 
 from django.db.models import Count, Max, Q
 from django.utils import timezone
@@ -136,6 +137,37 @@ class RecordSources:
         return {k:{"name":s.name[:160],"mode":s.mode,**({"use":s.note} if s.note else {}),
                    **({"priority":True} if s.priority else {}),
                    **({"files":len(self.members)} if k=="R" else {})} for k,s in self.scopes.items()}
+
+    def validate_call(self, call):
+        """Offer a repair using registered handles only. Never resolve an untrusted name in the database."""
+        key = call.get("source")
+        scope = self.scopes.get(key) if isinstance(key, str) else None
+
+        def example(handle):
+            args = {k:v for k,v in call.items() if k not in ("tool","source","document")}
+            return json.dumps({"tool":call["tool"], "source":handle, **args}, ensure_ascii=False)
+
+        if scope is None:
+            matches = [k for k,s in self.scopes.items() if s.doc is not None and s.doc.original_name == key]
+            if len(matches) == 1:
+                raise ValueError("source 填登记来源编号，文件名不能作为来源。请调用 " + example(matches[0]))
+            if matches:
+                raise ValueError("多个登记来源使用此文件名，请按任务选择来源编号。示例 " +
+                                 " 或 ".join(example(k) for k in matches[:2]))
+            raise ValueError("来源不在本条记录的允许范围。source 请从任务的 sources 选择：" + "、".join(self.scopes)
+                             + '。查看本记录附件可调用 {"tool":"list_files","source":"R"}。')
+        chosen = call.get("document")
+        if chosen is None: return
+        if scope.table is not None:
+            raise ValueError(f"{key} 已指定整张追踪表，请省略 document。正确调用示例 " + example(key))
+        try:
+            identifier(chosen)
+        except ValueError:
+            if scope.doc is not None:
+                raise ValueError(f"{key} 已指定一份文件，请省略 document。正确调用示例 " + example(key)) from None
+            raise ValueError("document 需要文件 ID。请先调用 " +
+                             json.dumps({"tool":"list_files","source":key},ensure_ascii=False) +
+                             "，再用返回的 id 指定文件。") from None
 
     def check(self):
         live,resolved = assert_current(self.tracker,include_sources=True)

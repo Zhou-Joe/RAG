@@ -1,0 +1,35 @@
+{% extends "kb/_base.html" %}
+{% load static %}
+{% block title %}AI 调用历史 · {{ kb.name }}{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'css/conversation_list.css' %}?v=1">
+<link rel="stylesheet" href="{% static 'css/assistant_activity.css' %}?v=1">
+<link rel="stylesheet" href="{% static 'css/tracker_history.css' %}?v=1">
+{% endblock %}
+{% block content %}
+<div class="qa-layout trk-history" id="trkHistory" data-url="{% url 'kb:tracker_trace' kb.slug %}">
+  <aside class="conv-sidebar trk-history-side" aria-label="抽取记录">
+    <a class="page-back" href="{% url 'kb:tracker' kb.slug %}">返回追踪表</a>
+    <h1>AI 调用历史</h1><span class="trk-history-library" translate="no">{{ kb.name }}</span>
+    <div class="conv-list" id="trkMonitorRuns"></div>
+    <small class="trk-retention">仅保留本次服务运行期间的最近记录。</small>
+  </aside>
+  <div class="qa-main"><div class="chat-col">
+    <header class="qa-head">
+      <a class="page-back trk-mobile-control" href="{% url 'kb:tracker' kb.slug %}">返回追踪表</a>
+      <label class="trk-mobile-control">抽取记录 <select id="trkRunPicker" aria-label="选择抽取记录"></select></label>
+      <strong id="trkTitle" class="trk-history-title">AI 调用历史</strong>
+      <label class="trk-live"><input type="checkbox" id="trkMonitorLive" checked> 自动刷新</label>
+    </header>
+    <div id="trkMonitorEvents" class="trk-thread" role="region" aria-label="抽取对话" tabindex="0">
+      <p class="conv-empty" id="trkEmpty">正在读取调用历史…</p>
+    </div>
+    <div class="trk-history-foot"><span id="trkMonitorState"></span>
+      <button class="btn outline sm" type="button" id="trkLatest" hidden>回到最新</button>
+      <button class="btn outline sm" type="button" id="trkRefresh">刷新</button>
+    </div>
+  </div></div>
+</div>
+<template id="trkAssistant"><div class="msg ai"><div class="msg-who"><span class="who-ava">{% include 'kb/_assistant_avatar.html' %}</span><span class="who-name">EnGenie</span><span class="trk-round"></span></div><div class="bubble"></div></div></template>
+<script defer src="{% static 'js/tracker_history.js' %}?v=1"></script>
+{% endblock %}

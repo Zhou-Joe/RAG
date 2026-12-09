@@ -123,7 +123,15 @@ class TrackerTraceTests(TestCase):
         sources = [attrs.get("src", "") for tag, attrs in tags if tag == "script"]
         for name in ("tracker_record_editor.js", "tracker_live.js", "tracker_review.js"):
             self.assertTrue(any(name in src for src in sources), name)
-        self.assertTrue({"trkMonitor", "trkMonitorBtn", "trkMonitorRuns", "trkMonitorEvents"} <= {attrs.get("id") for _, attrs in tags})
+        history_url = reverse("kb:tracker_history", args=[self.kb.slug])
+        self.assertTrue(any(tag == "a" and attrs.get("id") == "trkMonitorBtn" and attrs.get("href") == history_url
+                            for tag, attrs in tags))
+        history = self.client.get(history_url)
+        self.assertContains(history, 'id="trkMonitorRuns"')
+        self.assertContains(history, 'id="trkMonitorEvents"')
+        self.assertContains(history, "tracker_history.js")
+        self.client.force_login(self.reader)
+        self.assertEqual(self.client.get(history_url).status_code, 403)
         node = shutil.which("node")
         if not node:
             self.skipTest("没有 node，页面脚本不做语法检查")
@@ -161,3 +169,30 @@ class TrackerTraceTests(TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list],
                          [single.document_id, tight.document_id, grouped.item.documents.first().pk])
         self.assertEqual(run.call_args_list[0].args, (single.document_id, self.tracker.pk))
+
+    def test_history_is_scoped_and_polls_only_new_events(self):
+        trace.start("抽取字段","target",tracker=self.tracker.pk)
+        trace.event("turn",reply=[])
+        initial=self.client.get(self.url,{"view":"chat"}).json()
+        run=initial["runs"][0]
+        self.assertNotIn("events",run)
+        query={"view":"chat","run":run["id"],"started":run["started"],"after":1}
+        self.assertEqual(self.client.get(self.url,query).json()["events"],[])
+        trace.event("tool",tool="list_files")
+        trace.finish()
+        for _ in range(22):
+            trace.start("抽取字段","another library",tracker=self.tracker.pk+1)
+            trace.finish()
+        new=self.client.get(self.url,query).json()
+        self.assertEqual([e["tool"] for e in new["events"]],["list_files"])
+        self.assertEqual([r["name"] for r in new["runs"]],["target"])
+        self.assertEqual(self.client.get(self.url).json()["runs"][0]["name"],"target")
+        self.assertEqual(self.client.get(self.url,{**query,"started":0}).json()["offset"],0)
+
+    def test_cache_usage_distinguishes_missing_from_reported_zero(self):
+        from types import SimpleNamespace
+        self.assertEqual(trace.token_usage(SimpleNamespace()),{})
+        reported=SimpleNamespace(usage_metadata={"input_tokens":600,"input_token_details":{"cache_read":0}})
+        self.assertEqual(trace.token_usage(reported),{"prompt_tokens":600,"cached_tokens":0})
+        reported.response_metadata={"token_usage":{"prompt_tokens_details":{"cached_tokens":540}}}
+        self.assertEqual(trace.token_usage(reported)["cached_tokens"],540)
