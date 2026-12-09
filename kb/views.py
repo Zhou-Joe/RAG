@@ -269,6 +269,66 @@ def _ocr_page(slug: str, name, page) -> dict:
     return info
 
 
+def _write_lock_ms():
+    """An empty transaction. SQLite transactions here start by taking the database's write lock, so this is how long
+    that lock is being held by someone else. Nothing is written, and the wait is capped at three seconds."""
+    import time
+    from django.db import connection
+    timeout = (settings.DATABASES["default"].get("OPTIONS") or {}).get("timeout") or 5
+    started = time.perf_counter()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA busy_timeout = 3000")
+        with transaction.atomic():
+            pass
+        return round((time.perf_counter() - started) * 1000)
+    except OperationalError:
+        return "busy"
+    finally:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+        except Exception:  # noqa: BLE001 —— 恢复不成也不影响体检的其余部分
+            pass
+
+
+def _background_work():
+    """Work that calls the model outside any page: designed-sheet filing, descriptions, the answers being written.
+    The trace of the queue check follows tracker record extraction only."""
+    import time
+    from django.db.models import Count
+    from django.utils import timezone
+    from .models import DescriptionState, Document, KnowledgeBase, TrackerRow, TrackerSheet, TrackerSheetSource
+    from .answer_tasks import _runs
+    now, clock = timezone.now(), time.monotonic()
+    sheets = []
+    for sheet in TrackerSheet.objects.select_related("tracker__kb").order_by("pk")[:40]:
+        running = (TrackerSheetSource.objects.filter(sheet=sheet, status="running").select_related("document")
+                   .order_by("updated_at").first())
+        sheets.append({
+            "kb": sheet.tracker.kb.slug, "source": (sheet.definition or {}).get("source"),
+            "tracker_enabled": sheet.tracker.enabled, "revision": sheet.revision,
+            "sources": dict(TrackerSheetSource.objects.filter(sheet=sheet).order_by()
+                            .values_list("status").annotate(n=Count("pk"))),
+            "running": ({"document": running.document.original_name,
+                         "for_s": int((now - running.updated_at).total_seconds())} if running else None)})
+    answers = []
+    for answer_id, run in list(_runs.items()):
+        if run.finished:
+            continue
+        progress = run.status()
+        answers.append({"answer_id": answer_id, "stage": progress.get("stage"), "elapsed_s": progress.get("elapsed"),
+                        "queue_ahead": progress.get("queue_ahead"), "since_start_s": int(clock - run.started_at)})
+    return {
+        "sheets": sheets,
+        "descriptions": {f"{name}_{word}": model.objects.filter(description_state=state).count()
+                         for name, model in (("kb", KnowledgeBase), ("doc", Document))
+                         for state, word in ((DescriptionState.QUEUED, "queued"), (DescriptionState.RUNNING, "running"))},
+        "tracker_rows": dict(TrackerRow.objects.order_by().values_list("status").annotate(n=Count("pk"))),
+        "answers": answers,
+    }
+
+
 @require_http_methods(["GET"])
 def queue_health(request):
     """入库队列体检（对外由平台网关的 Basic 挡着，应用侧免登录）：各阶段数量 + 现在在处理谁。
@@ -592,6 +652,28 @@ def queue_health(request):
         parts = urlsplit(ocr["api_base"])
         body["ocr"] = {"base": f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc else "",
                        "model": ocr["model"]}
+    if (slug := request.GET.get("lookup")) and slug != "1":
+        # 查表计时：走聊天里 tracker_lookup 同一段代码，只报毫秒和条数，不报任何单元格内容。
+        import time
+        from .tracker_query import TrackerQuery
+        query = (request.GET.get("q") or "")[:300]
+        started = time.perf_counter()
+        test = {"kb": slug, "query_chars": len(query.strip())}
+        try:
+            result = json.loads(TrackerQuery(lambda library: True).call('lookup', kb_slug=slug, query=query))
+            test.update(ok="error" not in result, total_matched=result.get("total_matched"),
+                        rows=len(result.get("rows") or []),
+                        **({"error": str(result["error"])[:200]} if "error" in result else {}))
+        except Exception as exc:
+            test.update(ok=False, error=f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}")
+        test["ms"] = round((time.perf_counter() - started) * 1000)
+        body["lookup_test"] = test
+    # 登录后的请求在应用里用了多久、哪条查询最慢（见 fos_rag/request_timing.py）；现在写锁要等多久；
+    # 后台里会用模型的工作。页面慢或问答不动时，先看这三样。
+    from fos_rag import request_timing
+    body["requests"] = request_timing.report()
+    body["write_lock_ms"] = _write_lock_ms()
+    body["background"] = _background_work()
     return JsonResponse(body)
 
 

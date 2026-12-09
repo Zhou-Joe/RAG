@@ -77,6 +77,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # 计时只旁观，放在最前面：后面的中间件和视图用了多久、其中数据库多久，给门口后面的队列检查看。
+    "fos_rag.request_timing.RequestTiming",
     "fos_rag.local_middleware.LocalResourcePolicy",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "fos_rag.interface_language.InterfaceLocaleMiddleware",
