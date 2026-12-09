@@ -509,7 +509,7 @@ class KbTracker(models.Model):
     enabled = models.BooleanField("启用", default=False)
     fields = models.JSONField("追踪字段", default=list, blank=True)
     instruction = models.TextField(
-        "补充提示", max_length=500, blank=True, default="",
+        "补充提示", blank=True, default="",
         help_text="追加到抽取提示词，例如：结论只填 合格/不合格",
     )
     reference_config = models.JSONField("登记参考设置", default=dict, blank=True)

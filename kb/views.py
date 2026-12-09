@@ -1745,7 +1745,8 @@ def tracker_view(request, slug):
             old_labels = [f["label"] for f in tr.fields if not f.get("spreadsheet")]
             sheet_fields = [f for f in tr.fields if f.get("spreadsheet") and f["label"] not in labels]
             tr.fields = [{"label": x} for x in labels] + sheet_fields
-            tr.instruction = (request.POST.get("instruction") or "").strip()[:500]
+            # Not a length limit: only a guard against a stray paste, since it joins every extraction prompt.
+            tr.instruction = (request.POST.get("instruction") or "").strip()[:20000]
             if labels != old_labels:
                 tr.schema_version += 1  # 老行落版本 → 页面打「字段已变更」标
             tr.save()
