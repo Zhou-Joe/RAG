@@ -3,14 +3,17 @@ import json
 import math
 from datetime import date, time
 
+from django.conf import settings
+
 from .active_fields import field_selection_owner, visible_fields
 from .models import Document, TrackerRow, TrackerSheet
-from .tracker import parse_llm_json
+from .tracker import _LLM_TIMEOUT, parse_llm_json
 
 
 FIELD_TYPES = ("text", "number", "date", "time")
 OPERATIONS = ("last", "count", "sum", "avg", "min", "max")
 MAX_REFERENCES = 6
+NO_LIMIT = 0   # max_tokens for a caller that sets no output limit of its own
 
 
 def text(value, limit, *, required=True):
@@ -169,10 +172,13 @@ def temporal_value(value, kind):
         return None
 
 
-def invoke(system, data, *, timeout=120, max_tokens=4096, images=()):
+def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=()):
+    """One JSON reply. A thinking model spends the output budget on reasoning first, so a caller that
+    names no budget of its own asks for the tracker budget and waits as long as the extraction does."""
     from .agent import _get_llm
     from .config import llm_settings
     cfg = llm_settings()
+    budget = settings.TRACKER_MAX_OUTPUT_TOKENS if max_tokens is None else max_tokens
     content = json.dumps(data, ensure_ascii=False, allow_nan=False)
     if images:
         if not cfg["vision"]:
@@ -182,7 +188,11 @@ def invoke(system, data, *, timeout=120, max_tokens=4096, images=()):
             content.extend([{"type":"text","text":f"PDF · {page}"},
                             {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+encoded}}])
     model = _get_llm({**cfg, "temperature": 0, "single_request_connections": True})
-    reply = model.bind(max_tokens=max_tokens, timeout=timeout).invoke([("system",system),("user",content)])
+    if budget == NO_LIMIT:   # No limit of our own: the service decides how long a reply may run.
+        model.max_tokens = None
+        reply = model.bind(timeout=timeout).invoke([("system",system),("user",content)])
+    else:
+        reply = model.bind(max_tokens=budget, timeout=timeout).invoke([("system",system),("user",content)])
     content = reply.content
     if isinstance(content, list):
         content = " ".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))

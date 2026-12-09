@@ -15,6 +15,7 @@ import logging
 import re
 import threading
 
+from django.conf import settings
 from django.db import transaction
 
 from .db_retry import retry_on_db_lock
@@ -124,6 +125,8 @@ def _llm_invoke(prompt: str) -> str:
             **reasoning_options(cfg),
             timeout=_LLM_TIMEOUT,
             max_retries=0,  # 默认 2 次重试会把最坏时长拖到 3×600s，超过卡死回收的 20 分钟窗
+            # 思考型模型的思考也计入输出。不设上限时用服务默认值，材料一多思考就把额度用光，正文为空。
+            max_tokens=settings.TRACKER_MAX_OUTPUT_TOKENS,
         )
         resp = llm.invoke(prompt)
         return getattr(resp, "content", "") or ""

@@ -42,12 +42,15 @@ _MARKS = (re.compile(r"印章|公章|盖章|盖印|签章|有章|无章|stamp|se
 _NEGATIVE = re.compile(r"^(否|无|未|没有|不含|不存在|no\b|false\b|absent\b|unsigned\b|not\b|without\b)",re.I)
 
 
-def bounded_invoke(system, data, *, max_tokens=OUTPUT_TOKENS, **kwargs):
+def bounded_invoke(system, data, *, max_tokens=None, **kwargs):
     from .tracker import _LLM_SEMAPHORE
+    from .tracker_sheets import NO_LIMIT
     if len(system.encode())+len(json.dumps(data,ensure_ascii=False,allow_nan=False).encode())>INPUT_BYTES:
         raise ValueError("登记请求超出本次上下文预算，未发送给模型。")
+    # No output limit of our own: a thinking model spends tokens on reasoning before the JSON.
+    # OUTPUT_TOKENS only reserves room inside the input bound.
     with RECORD_MODEL_SLOT, _LLM_SEMAPHORE:
-        return invoke(system,data,max_tokens=max_tokens,**kwargs)
+        return invoke(system,data,max_tokens=NO_LIMIT if max_tokens is None else max_tokens,**kwargs)
 
 
 class Research:
@@ -214,7 +217,7 @@ class Research:
             doc = self.search.local_doc
             self.add("R",{"text":str(seed)[:400],"name":name[:100]},{"kind":"passage","doc_id":doc})
         groups = [fields[n:n+5] for n in range(0,len(fields),5)]
-        self.max_calls = min(96,14+2*len(self.sources.required)+8*len(groups))
+        self.max_calls = min(240,60+2*len(self.sources.required)+8*len(groups))
         changes,refs = {},{}
         for group in groups:
             updated,links = self.fill(group,values,name)
@@ -271,7 +274,7 @@ class Research:
         for info in catalog.values():
             info["name"] = info["name"][:65]
             if len(info.get("use",""))>65: info["use"] = info["use"][:64]+"…"
-        max_rounds = min(18,11+len(self.sources.required)+2*bool(self.pages.enabled))
+        max_rounds = 30
         for turn in range(max_rounds):
             self.sources.check()
             last = turn+1==max_rounds or self.used_calls>=self.max_calls

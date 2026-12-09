@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from types import SimpleNamespace
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
@@ -13,10 +14,11 @@ from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRo
 from kb.pdf_reports import Line
 from kb.tracker import run_extraction
 from kb.tracker_record_pages import RecordPages, VISION
-from kb.tracker_record_research import INPUT_BYTES, OUTPUT_TOKENS, Research, SYSTEM
+from kb.tracker_record_research import INPUT_BYTES, Research, SYSTEM
 from kb.tracker_record_search import Hit, RecordSearch
 from kb.tracker_record_sources import RecordSources
 from kb.tracker_reference_config import save
+from kb.tracker_sheets import NO_LIMIT
 
 
 class RecordResearchTests(TestCase):
@@ -56,7 +58,7 @@ class RecordResearchTests(TestCase):
         def model(system,data,**kwargs):
             self.assertEqual(system,SYSTEM)
             self.assertNotIn("images",kwargs)
-            self.assertEqual(kwargs["max_tokens"],OUTPUT_TOKENS)
+            self.assertEqual(kwargs["max_tokens"],NO_LIMIT)
             raw = json.dumps(data,ensure_ascii=False)
             self.assertLessEqual(len(raw.encode())+len(system.encode()),INPUT_BYTES)
             self.assertNotIn("SECRET",raw)

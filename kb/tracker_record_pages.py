@@ -79,7 +79,7 @@ class RecordPages:
             with PdfPages(doc.file.path) as pdf:
                 frames = [(p,base64.b64encode(pdf.render(p-1,image_format="JPEG",max_side=1152)).decode("ascii")) for p in missing]
             result = invoke(VISION,{"document":doc.original_name[:120],"question":question,"pages":missing},
-                            images=frames,max_tokens=512)
+                            images=frames)
             rows = result.get("pages")
             if not isinstance(rows,list) or len(rows)!=len(missing) or not all(isinstance(r,dict)
                     and type(r.get("page")) is int and r["page"] in missing and r.get("status") in ("visible","not_visible","unclear")
