@@ -7,6 +7,7 @@ from unittest.mock import patch
 import httpx
 from django.test import TestCase
 from openai import BadRequestError
+from langchain_core.messages import AIMessageChunk
 
 from kb import tracker_record_research as research
 from kb.tracker_record_research import TOOLS, SYSTEM, flat_call
@@ -33,19 +34,22 @@ class ToolCallShapeTests(TestCase):
         names = [tool["function"]["name"] for tool in TOOLS]
         self.assertEqual(names[:1], ["save_record"])
         self.assertIn("recall", names)
-        reply = SimpleNamespace(content="", tool_calls=[
-            {"name": "search", "args": {"source": "R", "query": "P27"}, "id": "call_1", "type": "tool_call"},
-            {"name": "list_files", "args": {"source": "D1"}, "id": "call_2", "type": "tool_call"}],
-            response_metadata={"finish_reason": "tool_calls"}, additional_kwargs={})
+        # Streamed as the chat's replies are: a call's name and arguments arrive in pieces.
+        def piece(index, name, args, ident=None):
+            return {"index": index, "name": name, "args": args, "id": ident}
+        parts = [AIMessageChunk(content="", tool_call_chunks=[piece(0, "sea", '{"source":', "call_1")]),
+                 AIMessageChunk(content="", tool_call_chunks=[piece(0, "rch", '"R","query":"P27"}'),
+                                                          piece(1, "list_files", '{"source":"D1"}', "call_2")]),
+                 AIMessageChunk(content="", response_metadata={"finish_reason": "tool_calls"})]
         bound = {}
 
         def bind(**options):
             bound.update(options)
-            return SimpleNamespace(invoke=lambda messages: reply)
+            return SimpleNamespace(stream=lambda messages: iter(parts))
 
         with patch("kb.agent._get_llm", return_value=SimpleNamespace(bind=bind)):
-            self.assertEqual(invoke(SYSTEM, {"a": 1}, tools=TOOLS, max_tokens=NO_LIMIT), [{"source": "R", "query": "P27", "tool": "search"},
-                                                                                           {"source": "D1", "tool": "list_files"}])
+            self.assertEqual(invoke(SYSTEM, {"a": 1}, tools=TOOLS, max_tokens=NO_LIMIT, streamed=True),
+                             [{"source": "R", "query": "P27", "tool": "search"}, {"source": "D1", "tool": "list_files"}])
         self.assertEqual(bound["tools"], list(TOOLS))
         self.assertEqual(bound["tool_choice"], "required")
         self.assertNotIn("max_tokens", bound)   # no output limit of our own
@@ -63,7 +67,8 @@ class ToolCallShapeTests(TestCase):
             self.assertEqual(research.bounded_invoke(SYSTEM, {"a": 1}), {"calls": [{"tool": "search", "source": "R", "query": "P27"}]})
             self.assertEqual(research.bounded_invoke(SYSTEM, {"a": 1}), {"done": True, "updates": [{"field": "Level", "value": "High", "evidence": ["E1"]}]})
         self.assertEqual(seen[0]["tools"], TOOLS)
-        self.assertEqual(seen[0]["max_tokens"], NO_LIMIT)
+        self.assertNotIn("max_tokens", seen[0])   # the tracker's output limit, as invoke sets it by default
+        self.assertTrue(seen[0]["streamed"])
 
     def test_a_model_that_calls_nothing_is_asked_again(self):
         with patch("kb.tracker_record_research.invoke", return_value=[]):
@@ -92,7 +97,8 @@ class ToolCallShapeTests(TestCase):
                         {"role": "tool", "tool_call_id": "call_1", "content": '{"candidates": [{"id": "C1"}]}'}]
         with inference_server("no JSON in this reply") as server:
             SiteConfig.objects.create(llm_base_url=server.base + "/v1", llm_model="wire-test")
-            self.assertEqual(invoke(SYSTEM, conversation, tools=TOOLS, max_tokens=NO_LIMIT), [])
+            self.assertEqual(invoke(SYSTEM, conversation, tools=TOOLS, max_tokens=NO_LIMIT, streamed=True), [])
+        self.assertTrue(server.calls[-1][2]["stream"])   # streamed, as the chat asks for its replies
         sent = server.calls[-1][2]["messages"]
         self.assertEqual([message["role"] for message in sent], ["system", "user", "assistant", "tool"])
         self.assertEqual(sent[1]["content"], conversation[0]["content"])
@@ -101,3 +107,17 @@ class ToolCallShapeTests(TestCase):
         self.assertEqual((call["id"], call["type"], call["function"]["name"]), ("call_1", "function", "search"))
         self.assertEqual(json.loads(call["function"]["arguments"]), {"source": "R", "query": "P27"})
         self.assertEqual(sent[3], {"role": "tool", "tool_call_id": "call_1", "content": conversation[2]["content"]})
+
+    def test_a_streamed_reply_cut_by_the_output_limit_is_refused_and_not_used(self):
+        # Reasoning counts against the output limit: half a tool call is no decision.
+        parts = [AIMessageChunk(content="", tool_call_chunks=[{"index": 0, "name": "search", "args": '{"source":', "id": "call_1"}]),
+                 AIMessageChunk(content="", tool_call_chunks=[{"index": 0, "name": "", "args": '"R"'}],
+                                response_metadata={"finish_reason": "length",
+                                                   "token_usage": {"prompt_tokens": 20, "completion_tokens": 4096}})]
+        model = SimpleNamespace(bind=lambda **options: SimpleNamespace(stream=lambda messages: iter(parts)), max_tokens=1)
+        seen = {}
+        with patch("kb.agent._get_llm", return_value=model):
+            with self.assertRaises(ValueError) as stopped:
+                invoke(SYSTEM, {"a": 1}, tools=TOOLS, max_tokens=4096, streamed=True, usage=seen)
+        self.assertIn("4096", str(stopped.exception))
+        self.assertEqual(seen, {"prompt_tokens": 20, "completion_tokens": 4096})

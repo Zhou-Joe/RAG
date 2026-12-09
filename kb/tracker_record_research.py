@@ -159,25 +159,24 @@ def bounded_invoke(system, data, *, max_tokens=None, input_bytes=None, **kwargs)
     images, asks for a JSON observation as before. input_bytes is the room the caller has left for this request."""
     from openai import BadRequestError
     from .tracker import _LLM_SEMAPHORE
-    from .tracker_sheets import NO_LIMIT
     if len(system.encode())+len(json.dumps(data,ensure_ascii=False,allow_nan=False).encode())>(INPUT_BYTES if input_bytes is None else input_bytes):
         raise ValueError("登记请求超出本次上下文预算，未发送给模型。")
-    budget, label = NO_LIMIT if max_tokens is None else max_tokens, kwargs.pop("label","记录取证")
-    # No output limit of our own: a thinking model spends tokens on reasoning before the answer.
-    # OUTPUT_TOKENS only reserves room inside the input bound.
+    # Called as the chat calls the model: streamed, with an output limit, the tracker's unless the caller names
+    # another. A thinking model's reasoning counts against that limit.
+    label, limit = kwargs.pop("label","记录取证"), {} if max_tokens is None else {"max_tokens": max_tokens}
     with RECORD_MODEL_SLOT, _LLM_SEMAPHORE:
         if kwargs.get("images"):
-            return invoke(system,data,max_tokens=budget,label=label,**kwargs)
+            return invoke(system,data,label=label,streamed=True,**limit,**kwargs)
         if not refused_tools:
             try:
-                return _decision(invoke(system,data,max_tokens=budget,tools=TOOLS,label=label,**kwargs))
+                return _decision(invoke(system,data,tools=TOOLS,label=label,streamed=True,**limit,**kwargs))
             except BadRequestError as error:
                 # The tools went through on the first request, which carries no conversation: a refusal now is about
                 # the conversation or its length. Without a conversation the service takes no tools at all.
                 if isinstance(data, list) and len(data) > 1:
                     raise (TooLong if _TOO_LONG.search(str(error)) else NoConversation)(str(error)[:300])
                 refused_tools.append(True)   # This service takes no tools: ask for the calls in JSON, as before.
-        return _decision(invoke(system+JSON_CALLS,data,max_tokens=budget,label=label,**kwargs))
+        return _decision(invoke(system+JSON_CALLS,data,label=label,streamed=True,**limit,**kwargs))
 
 
 def flat_call(call):

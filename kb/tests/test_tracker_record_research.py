@@ -18,7 +18,6 @@ from kb.tracker_record_research import INPUT_BYTES, NoConversation, Research, SY
 from kb.tracker_record_search import Hit, RecordSearch
 from kb.tracker_record_sources import RecordSources
 from kb.tracker_reference_config import save
-from kb.tracker_sheets import NO_LIMIT
 
 
 class RecordResearchTests(TestCase):
@@ -59,7 +58,8 @@ class RecordResearchTests(TestCase):
             self.assertEqual(system.split("\nState: ")[0],SYSTEM)
             back = returned(data)
             self.assertNotIn("images",kwargs)
-            self.assertEqual(kwargs["max_tokens"],NO_LIMIT)
+            self.assertNotIn("max_tokens",kwargs)   # the tracker's output limit, as invoke sets it by default
+            self.assertTrue(kwargs["streamed"])
             raw = json.dumps(data,ensure_ascii=False)
             self.assertLessEqual(len(raw.encode())+len(system.encode()),INPUT_BYTES)
             self.assertNotIn("SECRET",raw)

@@ -2,6 +2,7 @@
 import json
 import math
 from datetime import date, time
+from types import SimpleNamespace
 
 from django.conf import settings
 
@@ -172,12 +173,14 @@ def temporal_value(value, kind):
         return None
 
 
-def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), tools=(), label="", usage=None):
+def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), tools=(), label="", usage=None,
+           streamed=False):
     """One reply from the model: with tools, the calls it made, each flat; otherwise the JSON it wrote.
     A thinking model spends the output budget on reasoning first, so a caller that names no budget of its own
     asks for the tracker budget and waits as long as the extraction does.
     data is the request; a list is a conversation, the messages of its earlier turns, sent after the system message.
-    A dict passed as usage receives the token counts the service reports."""
+    A dict passed as usage receives the token counts the service reports. Streamed, the reply arrives as the
+    chat's does, and one the output limit cut short is refused: its reasoning counts against that limit."""
     from . import trace
     from .agent import _get_llm
     from .config import llm_settings
@@ -199,12 +202,37 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
                **({"tools": list(tools), "tool_choice": "required"} if tools else {})}
     if budget == NO_LIMIT:   # No limit of our own: the service decides how long a reply may run.
         model.max_tokens = None
-    reply = trace.model(lambda: model.bind(**options).invoke(messages),
+    bound = model.bind(**options)
+
+    def streamed_reply():
+        """The reply as it comes streamed: what the model wrote arrives as it is written, and the whole of it is
+        the reply. A tool call's name and arguments arrive as pieces and are read once, whole."""
+        whole, names, pieces = None, {}, {}
+        for part in bound.stream(messages):
+            whole = part if whole is None else whole+part
+            for piece in getattr(part,"tool_call_chunks",None) or []:
+                index = piece.get("index",0)
+                names[index] = names.get(index,"")+(piece.get("name") or "")
+                pieces[index] = pieces.get(index,"")+(piece.get("args") or "")
+        if whole is None: raise ValueError("模型没有返回任何内容。")
+        calls = []
+        for index in sorted(pieces):
+            try: args = json.loads(pieces[index] or "{}")
+            except ValueError: args = {}
+            if names.get(index): calls.append({"name":names[index],"args":args if isinstance(args,dict) else {}})
+        return SimpleNamespace(content=whole.content, response_metadata=whole.response_metadata,
+                               additional_kwargs=whole.additional_kwargs, tool_calls=calls)
+
+    reply = trace.model(streamed_reply if streamed else (lambda: bound.invoke(messages)),
                         label=label or system[:24], request_bytes=len(system.encode())+len(raw.encode()),
                         max_tokens=budget, timeout=timeout, images=len(images))
     if usage is not None:
         counted = (getattr(reply,"response_metadata",None) or {}).get("token_usage") or {}
         usage.update({key: counted[key] for key in ("prompt_tokens","completion_tokens") if key in counted})
+    if streamed and (getattr(reply,"response_metadata",None) or {}).get("finish_reason")=="length":
+        # A thinking model's reasoning counts against the output limit: a reply the limit cut short is no decision.
+        raise ValueError(f"模型这一轮的输出达到上限（{budget} token）仍未完成，已停止本次登记，未采用截断的内容。"
+                         "可调大 TRACKER_MAX_OUTPUT_TOKENS 后重试。")
     made = [call for call in (getattr(reply,"tool_calls",None) or []) if isinstance(call,dict) and isinstance(call.get("name"),str)]
     made = [{**(call.get("args") if isinstance(call.get("args"),dict) else {}),"tool":call["name"]} for call in made]
     if tools:
