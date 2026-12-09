@@ -2,11 +2,45 @@
 from __future__ import annotations
 
 import hashlib
+import threading
+from collections import OrderedDict
 from pathlib import Path
+
+_FILES = OrderedDict()  # (path, size, time of the last change) -> fingerprint of the bytes
+_FILES_LIMIT = 2048
+_FILES_LOCK = threading.Lock()
 
 
 def digest(text):
     return hashlib.sha256((text or '').encode('utf-8')).hexdigest()
+
+
+def completed_document(document_id, cache=None):
+    """A document that has finished processing, by id; anything else is None.
+
+    The citations of one request name the same documents again and again: with a `cache` each is read once.
+    """
+    from django.core.exceptions import ValidationError
+    from .models import Document
+    key = ('document', repr(document_id))
+    if cache is None or key not in cache:
+        try:
+            found = Document.objects.select_related('kb__parent').filter(pk=document_id, status=Document.Status.COMPLETED).first()
+        except (ValueError, TypeError, ValidationError):
+            found = None
+        if cache is None:
+            return found
+        cache[key] = found
+    return cache[key]
+
+
+def document_digest(document, cache=None):
+    """Fingerprint of the document's whole text, which is read once for a request."""
+    if cache is None:
+        return digest(document.md_content)
+    if ('digest', document.pk) not in cache:
+        cache[('digest', document.pk)] = digest(document.md_content)
+    return cache[('digest', document.pk)]
 
 
 def citation_key(citation):
@@ -49,7 +83,7 @@ def bind_evidence(results, kb_slug):
 
 
 def image_source_digest(document,name):
-    """Fingerprint the actual image, or the source PDF for a rendered page."""
+    """Fingerprint the actual image, or the source PDF for a rendered page. A file that did not change is not read again."""
     import re
     from django.core.exceptions import SuspiciousFileOperation
     from .pipeline import doc_image_dir,_DOC_IMG_NAME_RE
@@ -60,21 +94,28 @@ def image_source_digest(document,name):
             path=Path(document.file.path)
         elif _DOC_IMG_NAME_RE.fullmatch(name):path=doc_image_dir(document.pk)/name
         else:return None
+        status=path.stat()
+        key=(str(path),status.st_size,status.st_mtime_ns)
+        with _FILES_LOCK:
+            kept=_FILES.get(key)
+            if kept is not None:_FILES.move_to_end(key)
+        if kept is not None:return kept
         checksum=hashlib.sha256()
         with path.open('rb') as source:
             for block in iter(lambda:source.read(1024*1024),b''):checksum.update(block)
-        return checksum.hexdigest()
+        fingerprint=checksum.hexdigest()
+        with _FILES_LOCK:
+            _FILES[key]=fingerprint
+            while len(_FILES)>_FILES_LIMIT:_FILES.popitem(last=False)
+        return fingerprint
     except (OSError,ValueError,SuspiciousFileOperation,NotImplementedError):return None
 
 
-def image_snapshot_current(snapshot,user):
-    from .models import Document
+def image_snapshot_current(snapshot,user,cache=None):
     from .access import kb_accessible
-    from django.core.exceptions import ValidationError
-    try:doc=Document.objects.select_related('kb__parent').filter(pk=snapshot.get('doc_id'),status='completed').first()
-    except (ValueError,TypeError,ValidationError):return False
+    doc=completed_document(snapshot.get('doc_id'),cache)
     current = bool(doc and kb_accessible(user,doc.kb) and doc.kb.slug==snapshot.get('kb_slug')
-        and digest(doc.md_content)==snapshot.get('document_digest') and snapshot.get('image_digest')
+        and document_digest(doc,cache)==snapshot.get('document_digest') and snapshot.get('image_digest')
         and image_source_digest(doc,snapshot.get('image'))==snapshot['image_digest'])
     if current and 'image_metadata_digest' in snapshot:
         from .chunk_images import image_metadata_current
@@ -86,11 +127,11 @@ def validate_sources(evidence, user_id):
     """Re-read current permissions, original text and chunk identity before release."""
     from django.contrib.auth import get_user_model
     from .access import kb_accessible
-    from .models import Document
     from .keyword_index import get_chunks
     user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
     if user is None or not evidence:
         return False
+    cache = {}  # The passages of one answer come from few documents: each is read and fingerprinted once.
     personal = [ev for ev in evidence if ev.get('kind') == 'personal_memory']
     if personal:
         from .personal_memory import snapshots_current
@@ -105,7 +146,7 @@ def validate_sources(evidence, user_id):
                 return False
             continue
         if ev.get('kind')=='image':
-            if not image_snapshot_current(ev,user):return False
+            if not image_snapshot_current(ev,user,cache):return False
             continue
         if ev.get('kind') == 'tracker':
             from .tracker_query import validate_snapshot
@@ -119,8 +160,8 @@ def validate_sources(evidence, user_id):
             continue
         if not ev.get('doc_id') or ev.get('kind') != 'text':
             return False
-        doc = Document.objects.select_related('kb').filter(pk=ev['doc_id'], status=Document.Status.COMPLETED).first()
-        if doc is None or not kb_accessible(user, doc.kb) or digest(doc.md_content) != ev.get('document_digest'):
+        doc = completed_document(ev['doc_id'], cache)
+        if doc is None or not kb_accessible(user, doc.kb) or document_digest(doc, cache) != ev.get('document_digest'):
             return False
         if ev.get('outline_source'):
             from .document_outline import passage_current
@@ -171,11 +212,15 @@ def _outline_visible(doc, user, entry):
             and (not entry.get('record_excerpt') or contains_source(user, entry['record_excerpt'], doc)))
 
 
-def visible_citations(citations, user):
+def visible_citations(citations, user, cache=None):
+    """Citations a reader may still see: permissions, original text and chunk identity are read again.
+
+    A caller checking many messages hands one `cache` so that a document named in all of them is read once.
+    """
     from .access import kb_accessible
-    from .models import Document
-    from django.core.exceptions import ValidationError
     from .keyword_index import get_chunks
+    if cache is None:
+        cache = {}
     for citation in citations:
         if citation.get('kind') == 'tracker':
             from .tracker_query import validate_snapshot
@@ -194,17 +239,14 @@ def visible_citations(citations, user):
                     or not validate_fact(snapshot, user)):
                 return False
             continue
-        try:
-            doc = Document.objects.select_related('kb').filter(pk=citation.get('doc_id'), status=Document.Status.COMPLETED).first()
-        except (ValueError, TypeError, ValidationError):
-            return False
+        doc = completed_document(citation.get('doc_id'), cache)
         if doc is None or not kb_accessible(user, doc.kb):
             return False
         if citation.get("record_excerpt"):
             from .chat_scope import contains_source
             if not contains_source(user, citation["record_excerpt"], doc):
                 return False
-        if citation.get('document_digest') and digest(doc.md_content) != citation['document_digest']:
+        if citation.get('document_digest') and document_digest(doc, cache) != citation['document_digest']:
             return False
         outline = None
         if citation.get('page_sources'):
@@ -230,17 +272,17 @@ def visible_citations(citations, user):
                         return False
                     text = outline['units'][ref['unit']]['text']
                     if not grounded_card_current(card, {'kind': 'text', 'text': text, 'doc_id': str(doc.pk),
-                            'outline_source': ref, 'document_digest': digest(doc.md_content), 'chunk_digest': digest(text)}):
+                            'outline_source': ref, 'document_digest': document_digest(doc, cache), 'chunk_digest': digest(text)}):
                         return False
                     continue
                 row = next((row for row in rows if row.get('chunk_id') == card.get('chunk_id')), None)
                 if row is None or not grounded_card_current(card, {'kind': 'text', 'doc_id': str(doc.pk),
-                        'chunk_id': row['chunk_id'], 'document_digest': digest(doc.md_content),
-                        'chunk_digest': digest(row['text']), 'text': row['text']}):
+                    'chunk_id': row['chunk_id'], 'document_digest': document_digest(doc, cache),
+                    'chunk_digest': digest(row['text']), 'text': row['text']}):
                     return False
         image_snapshots=citation.get('image_snapshots',[])
         if not isinstance(image_snapshots,list) or any(not isinstance(ev,dict) or ev.get('doc_id')!=str(doc.pk)
-                or not image_snapshot_current(ev,user) for ev in image_snapshots):return False
+                or not image_snapshot_current(ev,user,cache) for ev in image_snapshots):return False
         if citation.get('chunks') or citation.get('selected_chunk_ids'):
             live_ids = {row['chunk_id'] for row in get_chunks(doc.kb.slug, doc.original_name)}
             live_ids.update(ev['chunk_id'] for ev in image_snapshots if ev.get('chunk_id'))

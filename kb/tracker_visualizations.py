@@ -14,7 +14,7 @@ from django.utils.dateparse import parse_datetime
 from .active_fields import visible_fields
 from .models import KnowledgeBase
 from .publication import digest
-from .tracker_query import CURRENT_SHEET, RESPONSE_CHARS, TrackerQuery, encode, integer
+from .tracker_query import CURRENT_SHEET, RESPONSE_CHARS, TrackerQuery, encode, integer, reader
 
 
 KINDS = {'progress', 'sparkline', 'heatmap', 'pareto', 'timeline', 'table'}
@@ -341,7 +341,8 @@ def validate_visualization_snapshot(snapshot, user):
                 or len(text) > cap or digest(text) != snapshot['text_digest']
                 or digest(encode(chart)) != snapshot['data_digest']):
             return False
-        service = TrackerQuery(lambda kb: kb_accessible(user, kb))
+        # The rows are read again when they changed; the chart itself is rebuilt from them every time.
+        service = TrackerQuery(lambda kb: kb_accessible(user, kb), memo=('visualization', reader(user)))
         slug = snapshot['query']['kb_slug']
         rebuilt, facts, normalized = build_visualization(user, service.allowed, service, slug, snapshot['visualization_query'],
                                                          use_current=False)

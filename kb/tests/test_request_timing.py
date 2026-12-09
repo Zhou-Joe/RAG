@@ -90,6 +90,9 @@ class RequestTimingTests(TestCase):
         self.assertEqual(background["tracker_rows"], {"done": 1})
         self.assertEqual(background["answers"], [])
         self.assertEqual(sorted(background["descriptions"]), ["doc_queued", "doc_running", "kb_queued", "kb_running"])
+        self.assertEqual(sorted(body["checks"]), ["counters", "hit", "kept", "replayed"])
+        tables = self.client.get(self.monitor + "?trackers=1").json()["trackers"]
+        self.assertEqual([(row["tracker__kb__slug"], row["rows"], row["done"]) for row in tables], [("timing-lib", 1, 1)])
 
     def test_a_failing_statement_is_still_measured_and_raised(self):
         from django.db import connection

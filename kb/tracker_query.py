@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+from collections import OrderedDict
 from datetime import date
 
 from django.db.models import Avg, Case, Count, Exists, Expression, F, FloatField, IntegerField, JSONField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
@@ -22,6 +23,50 @@ CELL_CHARS = 800
 NUMERIC = r'^[-+]?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$'
 CURRENT_SHEET = object()  # An explicit None selects the original records for archive views and replay.
 ORDERED_IDS = 900  # At most this many ids name the page, so the query stays below SQLite's oldest limit.
+CHECKED_LIMIT = 4000  # Answers kept from an earlier check while the counters stood still.
+CHECKED_CHARS = 32_000_000  # How many characters they hold together: a chart is checked against a whole result.
+CHECKED_LARGEST = 500_000  # The largest answer kept, the whole result a chart is built from (see tracker_visualizations).
+_CHECKED = OrderedDict()
+_KEPT = {'chars': 0}
+_CHECKED_LOCK = threading.Lock()
+_HIGHEST = {}  # The largest counter of each table this process has read: a smaller one means the database was put back.
+CHECKS = {'hit': 0, 'replayed': 0}
+
+
+def forget_answers():
+    """Nothing read before stands any more: the tests call it so one test does not answer the next."""
+    with _CHECKED_LOCK:
+        _CHECKED.clear()
+        _KEPT['chars'] = 0
+        _HIGHEST.clear()
+
+
+def keep_answer(question, counters, text):
+    with _CHECKED_LOCK:
+        before = _CHECKED.get(question)
+        if before is not None:
+            _KEPT['chars'] -= len(before[1])
+        _CHECKED[question] = (counters, text)
+        _CHECKED.move_to_end(question)
+        _KEPT['chars'] += len(text)
+        while len(_CHECKED) > CHECKED_LIMIT or _KEPT['chars'] > CHECKED_CHARS:
+            gone = _CHECKED.popitem(last=False)
+            _KEPT['chars'] -= len(gone[1][1])
+
+
+def check_report():
+    """For the queue check: how many answers are kept, and how often one was used instead of reading the rows again."""
+    from . import tracker_counters
+    with _CHECKED_LOCK:
+        return {**CHECKS, 'kept': len(_CHECKED), 'counters': 'failed: ' + tracker_counters.STATE['failed'] if tracker_counters.STATE['failed']
+                else 'ready' if tracker_counters.STATE['ready'] else 'not looked at yet'}
+
+
+def reader(user):
+    """Who asks, together with everything of theirs that decides what they may read."""
+    from .access import user_departments
+    return (user.pk, bool(getattr(user, 'is_staff', False)), bool(getattr(user, 'is_superuser', False)),
+            tuple(sorted(user_departments(user))))
 
 
 class TrackerText(KeyTextTransform):
@@ -126,7 +171,12 @@ def integer(value, name, low, high):
 
 
 class TrackerQuery:
-    def __init__(self, allowed, evidence=None, relationship_scope=None, row_scope=None, on_snapshot=None, source_libraries=None):
+    def __init__(self, allowed, evidence=None, relationship_scope=None, row_scope=None, on_snapshot=None, source_libraries=None,
+                 memo=None):
+        """
+        memo names who is asking (`(kind, reader(user))`): a lookup asked again by them while the data is the same
+        gets the answer of last time. Publishing a snapshot uses it; a tool call during a turn does not.
+        """
         self.allowed = allowed
         self.evidence = evidence if evidence is not None else []
         self.remaining = TURN_CHARS
@@ -137,6 +187,7 @@ class TrackerQuery:
         self.row_scope = row_scope
         self.source_libraries = source_libraries
         self.on_snapshot = on_snapshot
+        self.memo = memo
 
     def record_snapshot(self, snapshot):
         if snapshot not in self.evidence:
@@ -287,6 +338,41 @@ class TrackerQuery:
         if type(self)._rows is not TrackerQuery._rows:
             return self._rows(tables)
         return self._rows(tables, joined=False)
+
+    def _check(self, tables, sheet, question):
+        """Recognise a question this reader asked before while the data stood still.
+
+        Whether the data stood still is read from the database's own counters. What this reader may see
+        was looked at just now: the tables were resolved for them before this.
+        """
+        from django.db import DatabaseError, connection
+        from . import tracker_counters
+        from .publication import digest
+        try:
+            if self.source_libraries is not None:
+                question['libraries'] = sorted(int(pk) for pk in self.source_libraries.values_list('pk', flat=True))
+            asked = digest(encode([self.memo, question]))
+            if not tracker_counters.ensure():
+                return None
+            names = tracker_counters.names_for(tables, sheet)
+            counters = tracker_counters.versions(names)
+            # A transaction may be looking at writes of its own. A rollback takes their counters back with them,
+            # and a later write could count to a number an answer was kept under. Only a transaction that reads
+            # the numbers another connection sees committed is trusted; the look is made outside the lock below.
+            clean = not connection.in_atomic_block or tracker_counters.committed(names) == counters
+        except (DatabaseError, TypeError, ValueError, AttributeError):
+            return None
+        with _CHECKED_LOCK:
+            if any(version < _HIGHEST.get(name, version) for name, version in counters):
+                _CHECKED.clear()  # the database was put back (a restored copy, or a test undone): nothing kept is from it
+                _KEPT['chars'] = 0
+            for name, version in counters:
+                if version > _HIGHEST.get(name, 0):
+                    _HIGHEST[name] = version
+            kept = _CHECKED.get(asked)
+            again = clean and kept is not None and kept[0] == counters
+            CHECKS['hit' if again else 'replayed'] += 1
+        return [kept[1] if again else None, asked, counters] if clean else None
 
     def sheet_documents(self, sheet):
         from .tracker_sheets import permitted_docs
@@ -471,6 +557,18 @@ class TrackerQuery:
             return query.annotate(record_title=item_name_expression(), library_slug=F('tracker__kb__slug'),
                                   record_at=record_time(mapped_time(labels)))
 
+        check = None
+        if (self.memo is not None and self.row_scope is None and _row_ids is None and not _matching_ids
+                and cap <= CHECKED_LARGEST):
+            check = self._check(tables, sheet, {
+                'kb_slug': kb_slug, 'query': query, 'columns': columns, 'filters': filters, 'order_by': order_by,
+                'metrics': metrics, 'group_by': group_by, 'limit': limit, 'offset': offset, 'status': status,
+                'export': bool(_export), 'view_order': _view_order,
+                'cell_chars': cell_chars, 'cap': cap, 'presentation': presentation, 'card_title': card_title, 'unit': unit,
+                'card_field': card_field, 'card_row_id': card_row_id, 'presentation_version': presentation_version,
+                'sheet': 'current' if sheet_id is CURRENT_SHEET else sheet_id})
+            if check is not None and check[0] is not None:
+                return json.loads(check[0])
         if sheet is not None:
             labels = [f['label'] for f in sheet.definition['fields']]
             table_fields = {sheet.tracker_id: set(labels)}
@@ -592,8 +690,11 @@ class TrackerQuery:
         if sheet:
             applied['sheet_id'] = sheet.pk
         if metrics or group_by:
-            return present(self.summary(expression, lambda: rows.light, rows.light.count(), metrics, group_by, limit, offset, cap, applied,
-                                        exporting=_export, sheet=sheet))
+            answer = present(self.summary(expression, lambda: rows.light, rows.light.count(), metrics, group_by, limit, offset, cap, applied,
+                                          exporting=_export, sheet=sheet))
+            if check is not None:
+                keep_answer(check[1], check[2], encode(answer))
+            return answer
         if columns is None:
             columns = labels[:6]
             if '采集日期' in labels and '采集日期' not in columns:
@@ -656,7 +757,10 @@ class TrackerQuery:
         result['next_offset'] = offset+consumed if consumed and result['has_more'] else None
         if not consumed and offset<total:
             result['notice'] = '本页字段过长，未返回记录；请选择更少 columns，或使用 metrics 在数据库统计。'
-        return present(result)
+        answer = present(result)
+        if check is not None:
+            keep_answer(check[1], check[2], encode(answer))
+        return answer
 
     @staticmethod
     def summary(expression, get_rows, total, metrics, group_by, limit, offset, cap, applied, *, exporting=False, sheet=None):
@@ -742,7 +846,7 @@ def validate_snapshot(snapshot, user):
         return False
     if 'presentation_query' in snapshot:
         from .tracker_card_selection import validate_selection
-        return validate_selection(snapshot, lambda kb: kb_accessible(user, kb))
+        return validate_selection(snapshot, lambda kb: kb_accessible(user, kb), memo=('card', reader(user)))
     if 'analysis_query' in snapshot:
         from .analysis_exports import validate_analysis_snapshot
         return validate_analysis_snapshot(snapshot, user)
@@ -759,7 +863,7 @@ def validate_snapshot(snapshot, user):
     try:
         from .access import kb_q
         service = TrackerQuery(lambda kb: kb_accessible(user, kb),
-                               source_libraries=KnowledgeBase.objects.filter(kb_q(user)))
+                               source_libraries=KnowledgeBase.objects.filter(kb_q(user)), memo=('tracker', reader(user)))
         result = service.lookup(cap=cap, **{'sheet_id': None, **params})
         return (digest(encode(result))==snapshot['result_digest']
                 and snapshot.get('chart') == result.get('chart'))

@@ -598,6 +598,12 @@ class TrackerSheetEntry(models.Model):
         constraints = [models.UniqueConstraint(fields=["source", "position"], name="unique_designed_sheet_position")]
 
 
+class TrackerChange(models.Model):
+    """A counter the database itself raises on any write to one tracker or one designed table, see tracker_counters.py."""
+    name = models.CharField(max_length=24, primary_key=True)
+    version = models.BigIntegerField(default=0)
+
+
 class TrackerItem(models.Model):
     """A named set of original documents registered together on one tracksheet."""
     tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="items")

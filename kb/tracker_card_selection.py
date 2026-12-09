@@ -21,7 +21,7 @@ def replay_source(service, query, cap, source_digest):
     return result
 
 
-def validate_selection(snapshot, allowed):
+def validate_selection(snapshot, allowed, memo=None):
     from .tracker_query import TrackerQuery, RESPONSE_CHARS
     try:
         query = snapshot['query']
@@ -34,7 +34,7 @@ def validate_selection(snapshot, allowed):
                 or digest(snapshot['text']) != snapshot.get('result_digest')):
             return False
         selection = {key: value for key, value in request.items() if key != 'source_result_digest'}
-        source = replay_source(TrackerQuery(allowed), query, cap, request['source_result_digest'])
+        source = replay_source(TrackerQuery(allowed, memo=memo), query, cap, request['source_result_digest'])
         expected = selection_result(source, request['source_result_digest'], selection)
         return snapshot['text'] == encode(expected) and snapshot.get('chart') == expected['chart']
     except (KeyError, ValueError, TypeError, OverflowError):

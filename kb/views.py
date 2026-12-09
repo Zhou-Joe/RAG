@@ -668,6 +668,14 @@ def queue_health(request):
             test.update(ok=False, error=f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}")
         test["ms"] = round((time.perf_counter() - started) * 1000)
         body["lookup_test"] = test
+    if request.GET.get("trackers"):
+        # The largest tables, to know where a slow lookup can come from.
+        from django.db.models import Count, Q
+        from .models import TrackerRow
+        body["trackers"] = list(TrackerRow.objects.values("tracker__kb__slug").annotate(
+            rows=Count("pk"), done=Count("pk", filter=Q(status="done"))).order_by("-rows")[:10])
+    from .tracker_query import check_report
+    body["checks"] = check_report()  # 来源核对：多少答案被留下复用，多少次没有再读行
     # 登录后的请求在应用里用了多久、哪条查询最慢（见 fos_rag/request_timing.py）；现在写锁要等多久；
     # 后台里会用模型的工作。页面慢或问答不动时，先看这三样。
     from fos_rag import request_timing
@@ -3200,8 +3208,9 @@ def conversation_messages(request, thread_id):
              "attachments": [attachment_info(attachment) for attachment in item.attachments.all()]}
             for item in records]
     from .publication import visible_citations
+    checked = {}  # The messages of one conversation name the same documents again and again.
     for msg in msgs:
-        if msg["role"] == Message.Role.AI and msg["citations"] and not visible_citations(msg["citations"], request.user):
+        if msg["role"] == Message.Role.AI and msg["citations"] and not visible_citations(msg["citations"], request.user, checked):
             msg["content"] = "此回答的来源已不可访问或已变化，请重新检索。"
             msg["citations"] = []
     from .history import mark_legacy_visuals

@@ -19,6 +19,7 @@ import logging
 import re
 import sqlite3
 import threading
+from collections import OrderedDict
 from pathlib import Path
 
 from django.conf import settings
@@ -26,6 +27,11 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
+_CHUNKS = OrderedDict()  # (library, document) -> its chunks, while the index is not written
+_CHUNKS_CHARS = [0]
+_CHUNKS_LIMIT = 16_000_000  # characters held together
+_STAMP = [None]
+_WRITES = [0]
 
 # CJK 字符区段（用于词项切分）
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
@@ -70,6 +76,47 @@ def _conn() -> sqlite3.Connection:
 
 
 # ------------------------------------------------------------------
+# 索引有没有被写过（读出的切片能不能留给下一次）
+# ------------------------------------------------------------------
+@contextlib.contextmanager
+def _writing():
+    """The index is about to change: what was read before is not what is there after."""
+    _WRITES[0] += 1
+    yield
+
+
+def _seen():
+    """What changes whenever the index is written, by this process or by another one through its files.
+
+    An empty write-ahead file holds nothing, so the time it was created is not part of it.
+    """
+    path = _db_path()
+    try:
+        main = path.stat()
+    except OSError:
+        return None
+    try:
+        side = path.with_name(path.name + '-wal').stat()
+    except OSError:
+        side = None
+    return (main.st_size, main.st_mtime_ns, side.st_size if side else 0,
+            side.st_mtime_ns if side and side.st_size else 0, _WRITES[0])
+
+
+def _unchanged():
+    """Forget every chunk read before once the index looks written; tell whether what was read can stand.
+
+    Callers hold the lock. Without a file there is nothing to remember from either.
+    """
+    seen = _seen()
+    if seen != _STAMP[0]:
+        _STAMP[0] = seen
+        _CHUNKS.clear()
+        _CHUNKS_CHARS[0] = 0
+    return seen is not None
+
+
+# ------------------------------------------------------------------
 # 写入 / 删除（与向量库生命周期同步）
 # ------------------------------------------------------------------
 def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, strict=False, shared_name=False) -> None:
@@ -91,7 +138,7 @@ def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, stri
     if not rows:
         return
     try:
-        with _LOCK, contextlib.closing(_conn()) as conn, conn:
+        with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
             if shared_name:
                 conn.executemany("DELETE FROM chunk WHERE kb_slug = ? AND chunk_id = ?", ((kb_slug, cid) for cid in ids))
             else:
@@ -133,29 +180,49 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
     """取某文档在某库下的全部切片，按入库顺序（≈文档顺序）返回。
 
     供引用切片查看页（document_slices）列出命中切片用。失败返回 []。
+
+    核对来源时同一篇文档的切片被反复读取：索引没有被写入（本进程的写入，或别的进程改了索引文件），
+    读过一次的切片就留给下一次，不再为同一篇文档把整库的切片再扫一遍。返回的是副本。
     """
     try:
-        with _LOCK, contextlib.closing(_conn()) as conn:
-            rows = conn.execute(
-                "SELECT text, section, chunk_id FROM chunk WHERE kb_slug = ? AND source = ? ORDER BY rowid",
-                (kb_slug, source),
-            ).fetchall()
-        return [{"text": t, "section": s or "", "chunk_id": c or ""}
-                for t, s, c in rows]
+        with _LOCK:
+            if _unchanged() and (kb_slug, source) in _CHUNKS:
+                _CHUNKS.move_to_end((kb_slug, source))
+                return [dict(row) for row in _CHUNKS[(kb_slug, source)][1]]
+            seen = _STAMP[0]
+            with contextlib.closing(_conn()) as conn:
+                rows = conn.execute(
+                    "SELECT text, section, chunk_id FROM chunk WHERE kb_slug = ? AND source = ? ORDER BY rowid",
+                    (kb_slug, source),
+                ).fetchall()
+            found = [{"text": t, "section": s or "", "chunk_id": c or ""}
+                     for t, s, c in rows]
+            # Written by another process meanwhile: what was read is older than the index and is not kept.
+            if seen is not None and _seen() == seen:
+                before = _CHUNKS.get((kb_slug, source))
+                if before is not None:
+                    _CHUNKS_CHARS[0] -= before[0]
+                size = sum(len(row["text"]) + len(row["section"]) + len(row["chunk_id"]) for row in found)
+                _CHUNKS[(kb_slug, source)] = (size, found)
+                _CHUNKS.move_to_end((kb_slug, source))
+                _CHUNKS_CHARS[0] += size
+                while len(_CHUNKS) > 1 and _CHUNKS_CHARS[0] > _CHUNKS_LIMIT:
+                    _CHUNKS_CHARS[0] -= _CHUNKS.popitem(last=False)[1][0]
+            return found
     except Exception:
         logger.exception("关键词索引读取失败（kb=%s source=%s）", kb_slug, source)
         return []
 
 
 def delete_ids(kb_slug, ids):
-    with _LOCK, contextlib.closing(_conn()) as conn, conn:
+    with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
         conn.executemany("DELETE FROM chunk WHERE kb_slug = ? AND chunk_id = ?", ((kb_slug, cid) for cid in ids))
 
 
 def delete_doc(kb_slug: str, source: str) -> bool:
     """删除文档时同步清理（与 retriever.delete_doc_vectors 配对）。"""
     try:
-        with _LOCK, contextlib.closing(_conn()) as conn, conn:
+        with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
             conn.execute(
                 "DELETE FROM chunk WHERE kb_slug = ? AND source = ?", (kb_slug, source))
         return True
@@ -167,7 +234,7 @@ def delete_doc(kb_slug: str, source: str) -> bool:
 def delete_kb(kb_slug: str) -> None:
     """整库重建前清空（与 reindex_clean 的集合重建配对）。"""
     try:
-        with _LOCK, contextlib.closing(_conn()) as conn, conn:
+        with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
             conn.execute("DELETE FROM chunk WHERE kb_slug = ?", (kb_slug,))
     except Exception:
         logger.exception("关键词索引清库失败（kb=%s）", kb_slug)
