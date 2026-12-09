@@ -8,7 +8,7 @@
   const live = byId('trkMonitorLive'), sync = byId('trkMonitorState'), latest = byId('trkLatest');
   const names = {list_files:'列出文件', search:'搜索正文', read:'读取片段', read_page:'读取 PDF 页',
     neighbors:'查看相邻片段', kb_neighbor_chunk:'查看相邻片段', describe_table:'查看表头', query_tracker:'查询表格',
-    search_pages:'查找 PDF 页', inspect_pages:'核对原页', rules:'读取登记规则', recall:'回看证据',
+    query_image:'核对 PDF 原图', search_pages:'查找 PDF 页', inspect_pages:'核对原页', rules:'读取登记规则', recall:'回看证据',
     list_evidence:'列出证据', save_record:'写入追踪表'};
   const node = (tag, cls, text) => {
     const item = document.createElement(tag);

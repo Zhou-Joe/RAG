@@ -19,7 +19,7 @@
     </div>
     <label class="tr-rule">整体参考规则（可选）<textarea data-ref-instruction rows="2" maxlength="1000" placeholder="例如，先匹配设备编号，再按维修日期汇总"></textarea></label>
     <label><input type="checkbox" data-ref-pdf> 允许按需核对 PDF 原页</label>
-    <small>登记时可查看本条记录或所选参考文档的原页，核对印章、签字和勾选项。需要支持图片的模型。</small>
+    <small>登记时可核对印章、签字和勾选项。每份 PDF 默认查看前两页和后两页，4 页以内查看全部。需要支持图片的模型。</small>
     {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}<div><button type="button" data-ref-save class="btn sm outline" disabled>保存登记参考</button> <small data-ref-dirty hidden>有未保存的更改。保存后，设计与登记才会使用这些参考。</small></div>{% endif %}
     <small role="status" data-ref-notice></small>
   </div>

@@ -78,7 +78,7 @@
     "参考规则（可选）": "Reference instructions (optional)",
     "例如，按设备编号查询最近一次检修日期": "For example, find the latest service date by equipment ID",
     "允许按需核对 PDF 原页": "Allow original PDF pages to be checked as needed",
-    "登记时可查看本条记录或所选参考文档的原页，核对印章、签字和勾选项。需要支持图片的模型。": "Check original pages in this record or its selected references for seals, signatures and checkboxes. Requires an image-capable model.",
+    "登记时可核对印章、签字和勾选项。每份 PDF 默认查看前两页和后两页，4 页以内查看全部。需要支持图片的模型。": "Check seals, signatures and checkboxes with an image-capable model. PDFs up to four pages are checked in full. Longer PDFs default to the first two and last two pages.",
     "保存登记参考": "Save registration references",
     "来源不可用": "Source unavailable",
     "已达到此类参考来源的数量上限。": "You have reached the limit for this type of reference.",

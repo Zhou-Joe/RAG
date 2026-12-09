@@ -57,20 +57,20 @@ class ReferenceCombinationTests(TestCase):
                 back = returned(data)
                 turns.append(1)
                 if len(turns)==1:
-                    self.assertIn(self.manual.md_content,str(data))   # the selected document is given up front
+                    self.assertNotIn(self.manual.md_content, str(data))
                     task = json.loads(data[0]["content"])
                     self.assertEqual(task["sources"]["D1"]["use"],"Interpret the policy")
                     self.assertEqual(task["sources"]["L1"]["mode"],"tables")
                     return {"calls":[{"tool":"search","source":"D1","query":"pump A"}]}
                 if len(turns)==2:
-                    hit = back[-1]["result"]["candidates"][0]["id"]
-                    return {"calls":[{"tool":"read","source":"D1","ids":[hit]},aggregate,
+                    self.assertIn("policy 27", back[-1]["result"]["passages"][0]["text"])
+                    return {"calls":[aggregate,
                                   {"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"A"}],
                                    "metrics":[{"op":"count"}]}]}
                 agg,count = [n["result"] for n in back if n.get("tool")=="query_tracker"]
                 self.assertEqual(agg["result"]["groups"][0]["metrics"]["amount"],expected)
                 self.assertEqual(count["result"]["groups"][0]["metrics"]["count"],1)
-                read = next(n for n in back if n.get("tool")=="read")["result"][0]["id"]   # the policy passage it read
+                read = back[0]["result"]["passages"][0]["id"]
                 return {"done":True,"updates":[{"field":"Result","value":expected,"evidence":[read,agg["id"],count["id"]],
                                                 "quotes":{read:"policy 27"}}]}
             with patch("kb.tracker_record_research.invoke",side_effect=model):

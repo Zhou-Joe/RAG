@@ -31,18 +31,15 @@ class TrackerReferenceTests(TestCase):
             flow.append(1)
             back = returned(data)
             if len(flow)==1:
-                self.assertIn(self.doc.md_content,str(data))   # a selected document is given up front
+                self.assertNotIn(self.doc.md_content, str(data))
                 return {"calls":[{"tool":"search","source":"D1","query":"pump A"}]}
             if len(flow)==2:
-                hit = back[-1]["result"]["candidates"][0]["id"]
-                return {"calls":[{"tool":"read","source":"D1","ids":[hit]}]}
-            if len(flow)==3:
                 self.assertIn("P27",str(back[-1]["result"]))
                 return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"P27"}],
                                   "metrics":[{"op":"sum","field":"Amount","as":"total"}]}]}
             total = back[-1]["result"]
             self.assertEqual(float(total["result"]["groups"][0]["metrics"]["total"]),7)
-            read = next(n for n in back if n.get("tool")=="read")["result"][0]["id"]   # the D1 passage it read
+            read = back[0]["result"]["passages"][0]["id"]
             return {"done":True,"updates":[{"field":"Total","value":7,"evidence":[read,total["id"]],
                                             "quotes":{read:"P27"}}]}
         with patch("kb.tracker_record_research.invoke",side_effect=model):

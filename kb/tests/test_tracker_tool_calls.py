@@ -25,21 +25,21 @@ class ToolCallShapeTests(TestCase):
     def test_calls_written_other_ways_read_the_same(self):
         self.assertEqual(flat_call({"tool": "search", "args": {"source": "R", "query": "P27"}}), {"tool": "search", "source": "R", "query": "P27"})
         self.assertEqual(flat_call({"name": "search", "arguments": {"source": "R", "query": "P27"}}), {"tool": "search", "source": "R", "query": "P27"})
-        self.assertEqual(flat_call({"source": "R", "tool": "list_files", "args": {}}), {"tool": "list_files", "source": "R"})
-        self.assertEqual(flat_call({"tool": "read", "source": "R", "ids": ["C1"]}), {"tool": "read", "source": "R", "ids": ["C1"]})
+        self.assertEqual(flat_call({"source": "R", "tool": "query_tracker", "args": {}}), {"tool": "query_tracker", "source": "R"})
+        self.assertEqual(flat_call({"tool":"query_image","source":"R","query":"seal","pages":[1]}),
+                         {"tool":"query_image","source":"R","query":"seal","pages":[1]})
         self.assertEqual(flat_call({"source": "R", "query": "P27"}), {"source": "R", "query": "P27", "tool": None})
         self.assertEqual(flat_call(["search"]), ["search"])
 
     def test_the_model_is_offered_every_tool_and_its_calls_come_back_flat(self):
         names = [tool["function"]["name"] for tool in TOOLS]
-        self.assertEqual(names[:1], ["save_record"])
-        self.assertIn("recall", names)
+        self.assertEqual(names, ["save_record", "search", "query_tracker", "query_image"])
         # Streamed as the chat's replies are: a call's name and arguments arrive in pieces.
         def piece(index, name, args, ident=None):
             return {"index": index, "name": name, "args": args, "id": ident}
         parts = [AIMessageChunk(content="", tool_call_chunks=[piece(0, "sea", '{"source":', "call_1")]),
                  AIMessageChunk(content="", tool_call_chunks=[piece(0, "rch", '"R","query":"P27"}'),
-                                                          piece(1, "list_files", '{"source":"D1"}', "call_2")]),
+                                                          piece(1, "query_tracker", '{"source":"D1"}', "call_2")]),
                  AIMessageChunk(content="", response_metadata={"finish_reason": "tool_calls"})]
         bound = {}
 
@@ -49,7 +49,7 @@ class ToolCallShapeTests(TestCase):
 
         with patch("kb.agent._get_llm", return_value=SimpleNamespace(bind=bind)):
             self.assertEqual(invoke(SYSTEM, {"a": 1}, tools=TOOLS, max_tokens=NO_LIMIT, streamed=True),
-                             [{"source": "R", "query": "P27", "tool": "search"}, {"source": "D1", "tool": "list_files"}])
+                             [{"source": "R", "query": "P27", "tool": "search"}, {"source": "D1", "tool": "query_tracker"}])
         self.assertEqual(bound["tools"], list(TOOLS))
         self.assertEqual(bound["tool_choice"], "required")
         self.assertNotIn("max_tokens", bound)   # no output limit of our own
@@ -61,11 +61,13 @@ class ToolCallShapeTests(TestCase):
             seen.append(kwargs)
             if len(seen) == 1:
                 return [{"tool": "search", "source": "R", "query": "P27"}]
-            return [{"tool": "list_files", "source": "R"}, {"tool": "save_record", "updates": [{"field": "Level", "value": "High", "evidence": ["E1"]}]}]
+            return [{"tool": "query_tracker", "source": "R"}, {"tool": "save_record", "updates": [{"field": "Level", "value": "High", "evidence": ["E1"]}]}]
 
         with patch("kb.tracker_record_research.invoke", side_effect=model):
-            self.assertEqual(research.bounded_invoke(SYSTEM, {"a": 1}), {"calls": [{"tool": "search", "source": "R", "query": "P27"}]})
-            self.assertEqual(research.bounded_invoke(SYSTEM, {"a": 1}), {"done": True, "updates": [{"field": "Level", "value": "High", "evidence": ["E1"]}]})
+            self.assertEqual(research.bounded_invoke(SYSTEM, {"a": 1}), {"calls":[{"tool":"search","source":"R","query":"P27"}]})
+            combined = research.bounded_invoke(SYSTEM, {"a": 1})
+            self.assertEqual([c["tool"] for c in combined["calls"]], ["query_tracker", "save_record"])
+            self.assertEqual(combined["calls"][1]["updates"][0]["value"], "High")
         self.assertEqual(seen[0]["tools"], TOOLS)
         self.assertNotIn("max_tokens", seen[0])   # the tracker's output limit, as invoke sets it by default
         self.assertTrue(seen[0]["streamed"])
@@ -94,7 +96,7 @@ class ToolCallShapeTests(TestCase):
         from kb.tests.test_personal_services import inference_server
         conversation = [{"role": "user", "content": '{"record": "Pump A"}'},
                         {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "name": "search", "args": {"source": "R", "query": "P27"}}]},
-                        {"role": "tool", "tool_call_id": "call_1", "content": '{"candidates": [{"id": "C1"}]}'}]
+                        {"role": "tool", "tool_call_id": "call_1", "content": '{"passages": [{"id": "E1", "text": "P27"}]}'}]
         with inference_server("no JSON in this reply") as server:
             SiteConfig.objects.create(llm_base_url=server.base + "/v1", llm_model="wire-test")
             self.assertEqual(invoke(SYSTEM, conversation, tools=TOOLS, max_tokens=NO_LIMIT, streamed=True), [])
@@ -136,10 +138,10 @@ class ToolCallShapeTests(TestCase):
             def make(cfg):
                 return ClockedChatOpenAI(model="model",api_key="fixture",base_url="https://unused.invalid/v1",
                                          http_client=client,max_retries=0,clock_in_record_state=cfg.get("clock_in_record_state",False))
-            task = {"role":"user","content":json.dumps({"given":["first excerpt"],"state":{"server_clock":"08:00"}})}
+            task = {"role":"user","content":json.dumps({"documents":[{"title":"report.txt","ocr_text":"Full text"}],"state":{"server_clock":"08:00"}})}
             next_state = {"role":"user","content":json.dumps({"state":{"server_clock":"08:05"}})}
-            calls = {"role":"assistant","content":"","tool_calls":[{"id":"call_1","name":"list_files","args":{"source":"R"}}]}
-            tool = {"role":"tool","tool_call_id":"call_1","content":'{"files":[]}'}
+            calls = {"role":"assistant","content":"","tool_calls":[{"id":"call_1","name":"query_tracker","args":{"source":"R"}}]}
+            tool = {"role":"tool","tool_call_id":"call_1","content":'{"result":{"rows":[]}}'}
             with patch("kb.agent._get_llm",side_effect=make):
                 invoke(SYSTEM,[task],tools=TOOLS,streamed=True,session_id="record-a")
                 invoke(SYSTEM,[task,calls,tool,next_state],tools=TOOLS,streamed=True,session_id="record-a")

@@ -61,25 +61,24 @@ class TrackerTraceTests(TestCase):
         item = TrackerItem.objects.create(tracker=self.tracker, name="Pump A")
         self.doc("note.txt", "Code P27", file_type="txt", tracker_item=item)
         TrackerRow.objects.create(tracker=self.tracker, item=item)
-        turns = []
+        from kb.tracker_reference_config import save
+        library = KnowledgeBase.objects.create(name="参考", slug="trace-reference", visibility="individual", created_by=self.owner)
+        doc = Document.objects.create(kb=library, original_name="policy.txt", status="completed", md_content="Code P27")
+        self.tracker = save(self.tracker, self.owner, {"documents":[str(doc.pk)]})
 
         def model(system, data, **kwargs):
-            turns.append(data)
-            if len(turns) == 1:
-                return {"calls": [{"source": "R", "tool": "search", "query": "Code"}]}
-            if len(turns) == 2:
-                hit = returned(data)[-1]["result"]["candidates"][0]["id"]
-                return {"calls": [{"source": "R", "tool": "read", "ids": [hit]}]}
-            return {"done": True, "updates": []}
+            if not returned(data):
+                return {"calls":[{"source":"D1", "tool":"search", "query":"P27"}]}
+            self.assertIn("Code P27", returned(data)[0]["result"]["passages"][0]["text"])
+            return {"done":True, "updates":[]}
 
-        with patch("kb.retriever.search_folder", return_value=[]), patch("kb.tracker_record_research.invoke", side_effect=model):
+        with patch("kb.tracker_record_research.invoke", side_effect=model):
             self.assertTrue(run_extraction(Document.objects.get(tracker_item=item).pk))
         steps = self.client.get(self.url).json()["runs"][0]["events"]
-        self.assertEqual([step["kind"] for step in steps], ["turn", "tool", "turn", "tool", "turn", "tool"])
-        self.assertEqual((steps[1]["tool"], steps[1]["source"], steps[1]["query"]), ("search", "R", "Code"))
-        self.assertEqual(steps[3]["tool"], "read")
-        self.assertEqual(steps[4]["reply"], [{"tool": "save_record", "updates": []}])
-        self.assertEqual((steps[5]["tool"], steps[5]["found"]), ("save_record", []))
+        self.assertEqual([s["kind"] for s in steps], ["turn", "tool", "turn", "tool"])
+        self.assertEqual((steps[1]["tool"], steps[1]["source"], steps[1]["query"]), ("search", "D1", "P27"))
+        self.assertEqual(steps[2]["reply"], [{"tool":"save_record", "updates":[]}])
+        self.assertEqual((steps[3]["tool"], steps[3]["found"]), ("save_record", []))
 
     def test_rows_interrupted_by_a_restart_are_released_at_once(self):
         from datetime import timedelta

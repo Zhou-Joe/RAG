@@ -151,7 +151,9 @@ their own limits; this does not claim a token-based budget for the entire chat r
 
 Open **AI 调用历史** on the tracker page to select a record and follow its model and tool calls. Open a tool to inspect its arguments and result. The service keeps up to 60 recent runs in memory across all trackers. Only managers of the relevant KB can see that tracker’s history. A restart clears the history.
 
-Each extraction has a separate conversation. Its first attachment excerpts share a 12 KiB UTF-8 budget including their source labels. Set `TRACKER_PRELOAD_BYTES=0` to start with retrieval alone. The record identifier or an existing row seed remains available. The rest of the text can be searched or read by page, within the same approved documents and combined-report boundaries. A single-document handle such as `D1` already identifies its document.
+Each extraction opens one conversation with the full available OCR of its local record. Each JSON entry in `documents` identifies the attachment by title and document ID and gives its text a citation ID. A split PDF report supplies only its own lines. Row-mode workbooks are queried as tables.
+
+The model can save immediately or consult its configured sources. `search` returns citable reference passages in one call. `query_tracker` filters or aggregates rows. With PDF image verification enabled, `query_image` takes a filename and a question. It sends all eligible pages of a one- to four-page PDF, or the first two and last two eligible pages of a longer PDF, together. An explicit list can select up to four physical pages. Split reports exclude pages shared with another record.
 
 The text rounds carry an opaque `X-Session-Id` and keep the fields, tool calls and results in order. The server clock and changing state are at the end of each round. Basalt can use the session header to choose a slot. Providers that report cached input tokens show them under model details. Missing usage figures are left blank.
 

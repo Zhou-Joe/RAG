@@ -1,4 +1,4 @@
-"""Record extraction gives the start of every document up front, then finds, reads and cites evidence for the rest."""
+"""A record carries its own full OCR and retrieves citable external evidence on demand."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,8 +13,8 @@ from kb.document_search import index_if_missing
 from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRow
 from kb.pdf_reports import Line
 from kb.tracker import run_extraction
-from kb.tracker_record_pages import RecordPages, VISION
-from kb.tracker_record_research import INPUT_BYTES, NoConversation, Research, SYSTEM, TooLong, extract_record, returned
+from kb.tracker_record_pages import VISION
+from kb.tracker_record_research import NoConversation, Research, SYSTEM, extract_record, returned
 from kb.tracker_record_search import Hit, RecordSearch
 from kb.tracker_record_sources import RecordSources
 from kb.tracker_reference_config import save
@@ -47,60 +47,43 @@ class RecordResearchTests(TestCase):
         self.tr = save(self.tr,self.owner,config)
         return self.tr
 
-    def test_group_and_selected_external_doc_are_given_up_front_then_read_with_neighbours(self):
-        self.configure(documents=[str(self.policy.pk)],direct_documents=[str(self.policy.pk)])
-        self.one.chunk_count = 1
-        self.one.save(update_fields=["chunk_count"])
-        self.loose.chunk_count = 1
-        self.loose.save(update_fields=["chunk_count"])
-        turns = []
-        def model(system,data,**kwargs):
-            self.assertEqual(system,SYSTEM)
-            back = returned(data)
-            self.assertNotIn("images",kwargs)
-            self.assertNotIn("max_tokens",kwargs)   # the tracker's output limit, as invoke sets it by default
+    def test_full_local_documents_then_scoped_reference_passages_and_neighbours(self):
+        self.configure(documents=[str(self.policy.pk)], direct_documents=[str(self.policy.pk)])
+        Document.objects.filter(pk__in=[self.one.pk, self.policy.pk, self.hidden.pk]).update(chunk_count=1)
+        requests, sessions = [], []
+
+        def model(system, data, **kwargs):
+            self.assertEqual(system, SYSTEM)
+            self.assertNotIn("SECRET", str(data))
+            self.assertNotIn("images", kwargs)
             self.assertTrue(kwargs["streamed"])
-            raw = json.dumps(data,ensure_ascii=False)
-            self.assertLessEqual(len(raw.encode())+len(system.encode()),INPUT_BYTES)
-            self.assertNotIn("SECRET",raw)
-            step = len(turns)
-            if turns:
-                previous = json.loads(turns[-1])
-                self.assertEqual(data[:len(previous)],previous)  # include the actual state and the clock of that turn
-            self.assertIn("server_clock",json.loads(data[-1]["content"])["state"])
-            turns.append(raw)
-            if step==0:
-                # Every document of the record and every selected one is given up front, each with its evidence ID.
-                self.assertEqual(json.loads(data[0]["content"])["given"],
-                                 [{"id":"E1","source":"R","name":"note.txt","text":self.two.md_content},
-                                  {"id":"E2","source":"R","name":"report.txt","text":self.one.md_content},
-                                  {"id":"E3","source":"D1","name":"policy.txt","text":self.policy.md_content}])
-                self.assertNotIn("SECRET",raw)
-                return {"calls":[{"source":"R","tool":"search","query":"Code"}]}
-            if step==1:
-                self.assertEqual([m["role"] for m in data],["user","assistant","tool","user"])
-                key = back[-1]["result"]["candidates"][0]["id"]
-                return {"calls":[{"source":"R","tool":"read","ids":[key]}]}
-            if step==2:
-                self.assertIn("Code P27",raw)
-                return {"calls":[{"source":"D1","tool":"search","query":"P27"}]}
-            if step==3:
-                self.assertEqual(len(back),3)   # every earlier round is still in the conversation
-                key = back[-1]["result"]["candidates"][0]["id"]
-                return {"calls":[{"source":"D1","tool":"neighbors","id":key,"direction":"next"}]}
-            if step==4:
-                key = back[-1]["result"]["candidates"][0]["id"]
-                return {"calls":[{"source":"D1","tool":"read","ids":[key]}]}
-            eid = back[-1]["result"][0]["id"]
-            self.assertEqual([m["role"] for m in data][-3:],["assistant","tool","user"])
-            return {"done":True,"updates":[{"field":"Level","value":"High","evidence":[eid],"quotes":{eid:"High"}}]}
-        with patch("kb.retriever.search_folder",return_value=[]) as retrieve, patch("kb.tracker_record_research.invoke",side_effect=model):
+            if requests:
+                self.assertEqual(data[:len(requests[-1])], requests[-1])
+            requests.append(data)
+            sessions.append(kwargs["session_id"])
+            task = json.loads(data[0]["content"])
+            self.assertEqual([(d["title"], d["ocr_text"]) for d in task["documents"]],
+                             [(self.two.original_name, self.two.md_content), (self.one.original_name, self.one.md_content)])
+            self.assertEqual({tool["function"]["name"] for tool in kwargs["tools"]}, {"save_record", "search"})
+            if len(requests) == 1:
+                self.assertNotIn(self.policy.md_content.splitlines()[0], str(data))
+                self.assertEqual(task["state"]["required"], ["D1"])
+                return {"calls":[{"source":"D1", "tool":"search", "query":"P27"}]}
+            passage = returned(data)[-1]["result"]["passages"][0]
+            if len(requests) == 2:
+                self.assertIn("P27", passage["text"])
+                return {"calls":[{"source":"D1", "tool":"search", "around":passage["id"], "direction":"next"}]}
+            self.assertIn("High", passage["text"])
+            eid = passage["id"]
+            return {"done":True, "updates":[{"field":"Level", "value":"High", "evidence":[eid], "quotes":{eid:"High"}}]}
+
+        with patch("kb.retriever.search_folder", return_value=[]) as retrieve, patch("kb.tracker_record_research.invoke", side_effect=model):
             self.assertTrue(run_extraction(self.one.pk))
-        self.assertEqual(retrieve.call_args.kwargs["selected_documents"],{self.kb.slug:{self.one.original_name:str(self.one.pk)}})
-        self.assertFalse(retrieve.call_args.kwargs["include_graph"])
+        self.assertEqual(len(set(sessions)), 1)
+        self.assertEqual(retrieve.call_args.kwargs["selected_documents"], {self.other.slug:{self.policy.original_name:str(self.policy.pk)}})
         self.row.refresh_from_db()
-        self.assertEqual(self.row.values,{"Level":"High"})
-        self.assertEqual(self.row.field_sources["Level"][0]["doc_id"],str(self.policy.pk))
+        self.assertEqual(self.row.values, {"Level":"High"})
+        self.assertEqual(self.row.field_sources["Level"][0]["doc_id"], str(self.policy.pk))
 
     def test_single_document_uses_same_tools_only_when_configured(self):
         doc = self.doc(self.kb,"single.txt","Sample P27")
@@ -131,51 +114,54 @@ class RecordResearchTests(TestCase):
         with self.assertRaises(ValueError):
             r.tool({"source":"R","tool":"describe_table","dataset":"tracker"})
 
-    def test_forged_or_revoked_hit_cannot_be_read_or_published(self):
+    def test_forged_or_revoked_reference_cannot_be_read_or_published(self):
         self.configure(documents=[str(self.policy.pk)])
-        src = RecordSources(self.tr,self.row,self.one)
-        r = Research(src,self.one)
-        cid = r.tool({"source":"D1","tool":"search","query":"P27"})["candidates"][0]["id"]
-        for bad in ({"source":"R","tool":"read","ids":[cid]},
-                    {"source":"D1","tool":"neighbors","id":"made-up","direction":"next"},
-                    {"source":"R","tool":"search","query":"P27","document":str(self.hidden.pk)}):
-            try:
-                result = r.tool(bad)
-            except ValueError:
-                continue
-            self.assertEqual(result,{"candidates":[]})
+        src = RecordSources(self.tr, self.row, self.one)
+        r = Research(src, self.one)
+        eid = r.tool({"source":"D1", "tool":"search", "query":"P27"})["passages"][0]["id"]
+        for call in ({"source":"R", "around":eid}, {"source":"D1", "around":"made-up"},
+                     {"source":"D1", "query":"P27", "document":str(self.hidden.pk)}):
+            with self.assertRaises(ValueError):
+                r.tool({"tool":"search", **call})
         Document.objects.filter(pk=self.policy.pk).update(status="disabled")
-        with self.assertRaises(ValueError): r.tool({"source":"D1","tool":"read","ids":[cid]})
-        with self.assertRaises(ValueError): src.check()
+        with self.assertRaises(ValueError):
+            r.tool({"source":"D1", "tool":"search", "around":eid})
+        with self.assertRaises(ValueError):
+            src.check()
 
-    def test_vision_is_separate_and_a_partial_negative_cannot_fill_a_field(self):
+    def test_query_image_selects_up_to_four_originals_in_one_call_per_document(self):
         tr = self.configure(pdf_images=True)
-        pdf = self.doc(self.kb,"signed.pdf","closing paragraph",file_type="pdf",file="signed.pdf")
-        row = TrackerRow.objects.create(tracker=tr,document=pdf)
-        r = Research(RecordSources(tr,row,pdf),pdf)
+        cases = ((1,[1]), (2,[1,2]), (3,[1,2,3]), (4,[1,2,3,4]), (5,[1,2,4,5]), (12,[1,2,11,12]))
+        for count, _ in cases:
+            self.doc(self.kb, f"{count}.pdf", "closing paragraph", file_type="pdf", file=f"{count}.pdf", tracker_item=self.item)
+        r = Research(RecordSources(tr, self.row, self.one), self.one)
         r.field_rules = {"是否盖章":""}
         with patch("kb.tracker_record_pages.PdfPages") as pages, patch("kb.tracker_record_research.invoke") as vision:
             reader = pages.return_value.__enter__.return_value
-            reader.__len__.return_value = 3
             reader.render.return_value = b"original pixels"
-            pagespec = r.tool({"source":"R","tool":"search_pages","page":2,"query":"盖章"})
-            self.assertFalse(pagespec["verified"])
-            vision.assert_not_called()
-            vision.return_value = {"pages":[{"page":2,"status":"not_visible","observation":"所查看的第二页未见印章"}]}
-            e = r.tool({"source":"R","tool":"inspect_pages","query":"盖章","pages":[pagespec["candidates"][0]["id"]]})[0]
-            self.assertEqual(vision.call_args.args[0],VISION)
-            self.assertEqual([p for p,_ in vision.call_args.kwargs["images"]],[2])
-            self.assertNotIn("pixels",str(e))
-            self.assertEqual(r.accept([{"field":"是否盖章","value":"无","evidence":[e["id"]]}],[{"label":"是否盖章"}],{}),({},{}))
-            with self.assertRaises(ValueError):
-                r.tool({"source":"R","tool":"inspect_pages","query":"盖章","pages":["P999"]})
-            r.pages.spent = 4
-            with self.assertRaises(ValueError):
-                r.tool({"source":"R","tool":"inspect_pages","query":"签名","pages":["P1"]})
-        bound = RecordPages(RecordSearch(),True,report={"page":1,"end_page":2},shared=[2])
-        with patch("kb.tracker_record_pages.PdfPages") as pages:
-            pages.return_value.__enter__.return_value.__len__.return_value = 3
-            self.assertEqual(bound.locate("R",r.sources.scopes["R"],{"page":2,"query":"印章"})["candidates"],[])
+            def observe(system, data, **kwargs):
+                self.assertEqual(system, VISION)
+                self.assertEqual([page for page, _ in kwargs["images"]], data["pages"])
+                return {"pages":[{"page":page, "status":"not_visible", "observation":"本页未见印章"} for page in data["pages"]]}
+            vision.side_effect = observe
+            for count, expected in cases:
+                with self.subTest(pages=count):
+                    vision.reset_mock()
+                    reader.render.reset_mock()
+                    reader.__len__.return_value = count
+                    call = {"source":"R", "tool":"query_image", "document":f"{count}.pdf", "query":"印章"}
+                    evidence = r.tool(call)
+                    self.assertEqual([e["page"] for e in evidence], expected)
+                    self.assertEqual([c.args[0] for c in reader.render.call_args_list], [p-1 for p in expected])
+                    self.assertNotIn("pixels", str(evidence))
+                    vision.assert_called_once()
+            explicit = r.tool({**call, "pages":[3]})
+            self.assertEqual([e["page"] for e in explicit], [3])
+            self.assertEqual(r.accept([{"field":"是否盖章", "value":"无", "evidence":[e["id"] for e in evidence]}],
+                                      [{"label":"是否盖章"}], {}), ({},{}))
+            for invalid in ([1,2,3,4,5], [13], [0], ["P1"]):
+                with self.assertRaises(ValueError):
+                    r.tool({**call, "pages":invalid})
 
     def test_vector_hit_reads_only_immediate_chunks_of_the_same_file(self):
         from kb.keyword_index import add_chunks
@@ -193,14 +179,23 @@ class RecordResearchTests(TestCase):
         self.doc(self.kb,self.one.original_name,"ambiguous filename")
         self.assertEqual(search.neighbours(hit,"both",docs),[])
 
-    def test_combined_report_neighbour_cannot_jump_to_the_next_report(self):
-        lines = [Line(0,1,"start A"),Line(1,1,"end A")]
-        r = RecordSearch(report_lines=lines,local_doc=self.one.pk)
-        docs = Document.objects.filter(pk=self.one.pk)
-        result = r.find("R",docs,"end A")
-        self.assertEqual(result[0].page,1)
-        self.assertEqual(r.neighbours(result[0],"next",docs),[])
-        self.assertEqual([h.text for h in r.neighbours(result[0],"prev",docs)],["start A"])
+    def test_query_image_excludes_other_reports_and_shared_pages(self):
+        tr = self.configure(pdf_images=True)
+        doc = self.doc(self.kb, "combined.pdf", "whole file", file_type="pdf", file="combined.pdf")
+        row = TrackerRow.objects.create(tracker=tr, document=doc)
+        r = Research(RecordSources(tr, row, doc), doc, report={"page":3,"end_page":9}, lines=[], shared_pages=[3,9])
+        with patch("kb.tracker_record_pages.PdfPages") as pages, patch("kb.tracker_record_research.invoke") as vision:
+            reader = pages.return_value.__enter__.return_value
+            reader.__len__.return_value = 15
+            reader.render.return_value = b"frame"
+            expected = [4,5,7,8]
+            vision.return_value = {"pages":[{"page":p, "status":"visible", "observation":"印章"} for p in expected]}
+            args = {"tool":"query_image", "source":"R", "query":"印章"}
+            self.assertEqual([e["page"] for e in r.tool(args)], expected)
+            for forbidden in (2,3,9,10):
+                with self.assertRaises(ValueError):
+                    r.tool({**args, "pages":[forbidden]})
+            vision.assert_called_once()
 
     def test_exhaustion_never_writes_a_partial_record_or_retries_with_full_ocr(self):
         def model(system,data,**kwargs):
@@ -211,43 +206,19 @@ class RecordResearchTests(TestCase):
         self.row.refresh_from_db()
         self.assertEqual((self.row.status,self.row.values),("failed",{}))
 
-    def test_the_conversation_keeps_every_round_and_gives_up_the_oldest_returns_only_to_fit(self):
-        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
-        calls = [{"id":"call_1","name":"list_files","args":{"source":"R"}},{"id":"call_2","name":"list_files","args":{"source":"R","offset":"x"}}]
-        r.log = [("task","{}"),("round",calls,[['{"files":[{"id":"d1"}]}','{"shortened":true,"ids":["d1"]}',False],
-                                                     ['{"error":"无效的 offset。"}',None,False]])]
-        self.assertTrue(r.shorten())    # a return that issued identifiers gives way to them; an error has nothing to give up
-        sent = []
-        with patch("kb.tracker_record_research.bounded_invoke",side_effect=lambda system,data,**kwargs:sent.append(data)):
-            r.ask({})
-        self.assertEqual([m["role"] for m in sent[0]],["user","assistant","tool","tool","user"])
-        self.assertEqual(sent[0][1]["tool_calls"],calls)
-        self.assertEqual(json.loads(sent[0][2]["content"]),{"shortened":True,"ids":["d1"]})
-        self.assertEqual(json.loads(sent[0][3]["content"]),{"error":"无效的 offset。"})
-        self.assertEqual(returned(sent[0]),[{"tool":"list_files","source":"R","result":{"shortened":True,"ids":["d1"]}},
-                                             {"tool":"list_files","source":"R","offset":"x","error":"无效的 offset。"}])
-
-        # With every return reduced, the oldest round leaves the conversation; last, the documents given up front
-        # keep their IDs and lose their text.
-        self.assertTrue(r.shorten())
-        self.assertEqual(r.history(),[{"role":"user","content":"{}"}])
-        self.assertFalse(r.shorten())   # a task that carries no document text stays as it is
-        r.tasks[:] = [{}]   # as fill keeps them: one task beside each request for fields
-        given = [{"id":"E1","text":"page one"},{"id":"E2","text":"page two"}]
-        r.log.append(("task",json.dumps({"fields":[{"label":"Level"}],"given":given})))
-        r.tasks.append({"fields":[{"label":"Level"}],"given":given})
-        self.assertTrue(r.shorten())
-        self.assertEqual(r.tasks[-1],{"fields":[{"label":"Level"}],"given":[{"id":"E1"},{"id":"E2","text":"page two"}]})
-        self.assertTrue(r.shorten())
-        self.assertEqual((json.loads(r.log[-1][1]),r.tasks[-1])[0],{"fields":[{"label":"Level"}],"given":[{"id":"E1"},{"id":"E2"}]})
-        self.assertFalse(r.shorten())
-        # A recall gives way to the IDs it brought back; rules and errors have nothing to give up.
-        r.evidence["E1"] = ("R",{"text":"page one"},{"reference":True})
-        r.rules = ""
-        state = {"required":[]}
-        self.assertEqual(r.perform({"tool":"recall","ids":["E1"]},state,[{"label":"Level"}],{})[0][1:],
-                         ['{"shortened": true, "ids": ["E1"]}',False])
-        self.assertIsNone(r.perform({"tool":"rules","offset":0},state,[{"label":"Level"}],{})[0][1])
+    def test_reducing_history_never_removes_or_repeats_local_attachments(self):
+        r = Research(RecordSources(self.tr, self.row, self.one), self.one)
+        opening = {"documents": r.attachments(), "fields": [{"label":"First"}]}
+        second = {"fields":[{"label":"Second"}]}
+        call = {"id":"call_1", "name":"search", "args":{"source":"D1", "query":"P27"}}
+        result = ['{"passages":[{"id":"E3","text":"E3 text"}]}', '{"shortened":true,"ids":["E3"]}', False]
+        r.tasks = [opening, second]
+        r.log = [("task", json.dumps(opening)), ("round", [call], [result], {"required":[]}), ("task", json.dumps(second))]
+        while r.shorten():
+            self.assertEqual(json.loads(r.history()[0]["content"]), opening)
+        self.assertEqual(len(r.history()), 2)
+        self.assertEqual(r.plain_request()["documents"], opening["documents"])
+        self.assertEqual(str(r.plain_request()).count(self.two.md_content), 1)
 
     def test_saving_before_a_required_table_was_read_says_how_to_read_it(self):
         table = KbTracker.objects.create(kb=self.other,enabled=True,fields=[{"label":"Asset"},{"label":"Amount"}])
@@ -261,14 +232,11 @@ class RecordResearchTests(TestCase):
             state = json.loads(data[-1]["content"])["state"]
             seen.append(state)
             back = returned(data)
-            how = 'T1（用 query_tracker：{"source": "T1", "filters": [{"field": "Asset", "op": "contains", "value": "<identifier of this record>"}]}）'
             if len(seen)==1:
                 self.assertEqual(state["required"],["T1"])
-                self.assertEqual(state["consult"],{"T1":{"tool":"query_tracker","fields":["Asset","Amount"],
-                    "call":{"source":"T1","filters":[{"field":"Asset","op":"contains","value":"<identifier of this record>"}]}}})
                 return {"done":True,"updates":[{"field":"Level","value":7,"evidence":["E1"]}]}
             if len(seen)==2:
-                self.assertEqual(back[-1]["error"],"仍需实际查阅来源 "+how)
+                self.assertIn("T1（query_tracker）", back[-1]["error"])
                 return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"P27"}],
                                   "metrics":[{"op":"sum","field":"Amount","as":"total"}]}]}
             self.assertEqual(state["required"],[])
@@ -279,64 +247,45 @@ class RecordResearchTests(TestCase):
         self.assertEqual(values,{"Level":7})
         self.assertEqual([r["kind"] for r in refs["Level"]],["passage","tracker"])
 
-    def test_a_service_that_takes_no_conversation_gets_one_request_with_every_return(self):
+    def test_json_only_fallback_keeps_full_documents_and_reference_passages(self):
+        self.configure(documents=[str(self.policy.pk)])
         seen = []
-        def bounded(system,data,**kwargs):
+        def bounded(system, data, **kwargs):
             seen.append(data)
-            if isinstance(data,list):
-                if len(data)>1: raise NoConversation("assistant tool_calls are not supported")
-                return {"calls":[{"tool":"search","source":"R","query":"Code"}]}
-            results = data["results"]
-            if not any(n.get("tool")=="read" for n in results):
-                return {"calls":[{"tool":"read","source":"R","ids":[results[0]["result"]["candidates"][0]["id"]]}]}
-            return {"done":True,"updates":[]}
-        with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded), patch("kb.retriever.search_folder",return_value=[]):
-            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed=""),({},{}))
-        self.assertEqual([m["role"] for m in seen[0]],["user"])
-        self.assertEqual([m["role"] for m in seen[1]],["user","assistant","tool","user"])
-        self.assertEqual(seen[2]["fields"][0]["label"],"Level")
-        self.assertEqual([n["tool"] for n in seen[2]["results"]],["search"])
-        self.assertEqual([n["tool"] for n in seen[3]["results"]],["search","read"])
+            if isinstance(data, list):
+                if len(data) > 1:
+                    raise NoConversation("assistant tool_calls are not supported")
+                return {"calls": [{"tool":"search", "source":"D1", "query":"P27"}]}
+            result = data["results"][0]["result"]["passages"][0]
+            self.assertIn("P27", result["text"])
+            self.assertEqual(data["documents"], json.loads(seen[0][0]["content"])["documents"])
+            return {"done": True, "updates": []}
+        with patch("kb.tracker_record_research.bounded_invoke", side_effect=bounded):
+            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one), self.one).run(
+                self.tr.fields, {}, name="Pump A", instruction="", seed=""), ({}, {}))
+        self.assertEqual(len(seen), 3)
 
-    def test_a_request_the_service_calls_too_long_is_sent_again_with_less_room(self):
-        rooms = []
-        def bounded(system,data,**kwargs):
-            rooms.append(kwargs["input_bytes"])
-            if kwargs["input_bytes"]>8000: raise TooLong("maximum context length")
-            return {"done":True,"updates":[]}
-        with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded):
-            values,_ = Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A")
-        self.assertEqual(values,{})
-        # The first request goes by the bytes; each time the service calls one too long, the next gets half the room.
-        self.assertEqual(rooms[0],INPUT_BYTES)
-        self.assertEqual(rooms[1:],[max(6000,room//2) for room in rooms[:-1]])
-        self.assertLessEqual(rooms[-1],8000)
+    def test_context_rejection_of_complete_attachments_is_terminal(self):
+        import httpx
+        from openai import BadRequestError
+        req = httpx.Request("POST", "http://unused.invalid")
+        err = BadRequestError("maximum context length exceeded", response=httpx.Response(400, request=req), body=None)
+        with patch("kb.tracker_record_research.invoke", side_effect=err) as model:
+            with self.assertRaisesRegex(ValueError, "完整附件"):
+                extract_record(self.tr, self.row, self.one, self.tr.fields)
+        model.assert_called_once()
 
-    def test_table_fields_come_with_the_task_and_describing_is_cut_short(self):
-        table = KbTracker.objects.create(kb=self.other,enabled=True,fields=[{"label":"Asset"},{"label":"Drawing Number"}])
+    def test_table_schema_and_aggregate_use_one_registered_tool(self):
+        KbTracker.objects.create(kb=self.other, enabled=True, fields=[{"label":"Asset"}, {"label":"Drawing Number"}])
         self.configure(trackers=[str(self.other.pk)])
-        seen = []
-        def model(system,data,**kwargs):
-            self.assertEqual(system,SYSTEM)
-            state = json.loads(data[-1]["content"])["state"]
-            seen.append(state)
-            if len(seen)==1:
-                task = json.loads(data[0]["content"])
-                # The schema is in the task, and the way to the rows is a filter on the field named for a number.
-                self.assertEqual(task["sources"]["T1"]["table"],
-                                 {"dataset":"tracker","fields_count":2,"fields":["Asset","Drawing Number"],
-                                  "worksheets_count":0,"worksheets":[]})
-                self.assertEqual(state["consult"]["T1"]["call"],
-                                 {"source":"T1","filters":[{"field":"Drawing Number","op":"contains","value":"Pump A"}]})
-                return {"calls":[{"tool":"describe_table","source":"T1","query":letter} for letter in "abcde"]}
-            back = returned(data)
-            errors = [n.get("error") for n in back if n.get("tool")=="describe_table"]
-            self.assertEqual((len(errors),errors[:4],errors[4].startswith("describe_table 已用过多次"),"query_tracker" in errors[4]),
-                             (5,[None]*4,True,True))
-            return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Drawing Number","value":"Pump A"}]}]} \
-                   if len(seen)==2 else {"done":True,"updates":[]}
-        with patch("kb.tracker_record_research.invoke",side_effect=model):
-            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A"),({},{}))
+        r = Research(RecordSources(self.tr, self.row, self.one), self.one)
+        self.assertEqual(r.catalog["T1"]["table"]["fields"], ["Asset", "Drawing Number"])
+        self.assertEqual([s["function"]["name"] for s in r.tools], ["save_record", "query_tracker"])
+        schema = r.tool({"tool":"query_tracker", "source":"T1", "schema_only":True, "query":"Drawing"})
+        self.assertEqual(schema["fields"], ["Drawing Number"])
+        self.assertNotIn("T1", r.covered)
+        r.tool({"tool":"query_tracker", "source":"T1", "filters":[{"field":"Drawing Number","value":"Pump A"}]})
+        self.assertIn("T1", r.covered)
 
     def test_a_model_service_that_fails_on_its_own_side_is_asked_once_more(self):
         import httpx
@@ -350,43 +299,39 @@ class RecordResearchTests(TestCase):
             self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A"),({},{}))
         self.assertEqual((len(calls),pause.call_count),(2,1))
 
-    def test_the_room_is_what_the_service_counts_in_tokens(self):
+    def test_history_budget_uses_token_counts_returned_by_the_service(self):
         from kb.tracker_record_research import REQUEST_TOKENS, SHARE
-        seen, sent = [], []
-        def bounded(system,data,**kwargs):
-            seen.append(kwargs["input_bytes"])
-            sent.append(Research.size(system,data))
-            kwargs["usage"].update(prompt_tokens=1000)   # the service counts a thousand tokens for what it was sent
-            return {"calls":[{"tool":"list_files","source":"R"}]} if len(seen)==1 else {"done":True,"updates":[]}
-        with patch("kb.tracker_record_research.bounded_invoke",side_effect=bounded):
-            Research(RecordSources(self.tr,self.row,self.one),self.one).run([{"label":"Level"}],{},name="Pump A",instruction="",seed="pump A")
-        # The first request goes by the bytes; once counted, the room is the bytes of the window's share at that ratio.
-        self.assertEqual(seen,[INPUT_BYTES,int(SHARE*REQUEST_TOKENS*(sent[0]/1000))])
+        r = Research(RecordSources(self.tr, self.row, self.one), self.one)
+        self.assertIsNone(r.room)
+        r.measure(3000, 1000)
+        self.assertEqual(r.room, int(SHARE * REQUEST_TOKENS * 3))
 
-    def test_short_documents_are_given_whole_and_long_ones_by_their_first_pages(self):
-        from kb.tracker_record_research import PRELOAD_PAGES
-        long_doc = self.doc(self.kb,"long.pdf","irrelevant once pages are read",file_type="pdf",tracker_item=self.item)
+    def test_full_ocr_of_every_page_is_recovered_if_flat_text_is_missing(self):
         from kb.provenance import persist_content_list
-        persist_content_list(long_doc.pk,[{"page_idx":i,"type":"text","text":f"page {i+1} of the long report"} for i in range(8)])
-        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
-        given = r.preload()
-        # The first page of every document comes before the second of any; nothing after the fifth.
-        self.assertEqual([(entry["name"],entry.get("page"),entry["text"]) for entry in given],
-                         [("long.pdf",1,"page 1 of the long report"),("note.txt",None,self.two.md_content),
-                          ("report.txt",None,self.one.md_content)]
-                         +[("long.pdf",n,f"page {n} of the long report") for n in range(2,PRELOAD_PAGES+1)])
-        self.assertEqual([entry["id"] for entry in given],[f"E{n}" for n in range(1,PRELOAD_PAGES+3)])
-        self.assertEqual((given[0]["pages"],"pages" in given[1],given[0]["source"]), (8,False,"R"))
-        self.assertEqual((given[0]["id"] in r.evidence,r.covered>= {"R"}),(True,True))
-        self.assertNotIn("SECRET",json.dumps(given,ensure_ascii=False))   # nothing from outside the record
+        doc = self.doc(self.kb, "long.pdf", "", file_type="pdf", tracker_item=self.item)
+        pages = [f"page {i+1} of the report" for i in range(10)]
+        persist_content_list(doc.pk, [{"page_idx":i, "type":"text", "text":v} for i, v in enumerate(pages)])
+        docs = Research(RecordSources(self.tr, self.row, self.one), self.one).attachments()
+        self.assertEqual(next(d["ocr_text"] for d in docs if d["document"] == str(doc.pk)), "\n".join(pages))
+        self.assertNotIn("SECRET", str(docs))
 
-    def test_a_long_page_is_cut_and_said_to_continue(self):
-        from kb.tracker_record_research import PAGE_CHARS
-        self.doc(self.kb,"wide.txt","字"*(PAGE_CHARS+50),tracker_item=self.item)
-        given = Research(RecordSources(self.tr,self.row,self.one),self.one).preload()
-        cut = next(entry for entry in given if entry["name"]=="wide.txt")
-        self.assertEqual((cut["text"],cut.get("more")),("字"*PAGE_CHARS,True))
-        self.assertNotIn("more",next(entry for entry in given if entry["name"]=="report.txt"))
+    def test_long_utf8_ocr_and_duplicate_titles_survive_multiple_field_batches(self):
+        large = "长文" * 37000 + " FINAL-MARKER"
+        other = self.doc(self.kb, self.one.original_name, large, tracker_item=self.item)
+        turns = []
+        def model(system, data, **kwargs):
+            turns.append(data)
+            task = json.loads(data[0]["content"])
+            same = {d["document"]:d for d in task["documents"] if d["title"] == self.one.original_name}
+            self.assertEqual(same[str(other.pk)]["ocr_text"], large)
+            self.assertNotEqual(same[str(self.one.pk)]["id"], same[str(other.pk)]["id"])
+            self.assertEqual(sum(m["content"].count("FINAL-MARKER") for m in data), 1)
+            if len(turns) > 1:
+                self.assertEqual(data[:len(turns[0])], turns[0])
+            return {"done":True, "updates":[]}
+        with patch("kb.tracker_record_research.invoke", side_effect=model):
+            extract_record(self.tr, self.row, self.one, [{"label":str(i)} for i in range(6)])
+        self.assertEqual(len(turns), 2)
 
     def test_a_long_research_shows_it_is_alive_and_its_result_is_still_saved(self):
         from datetime import timedelta
@@ -396,7 +341,7 @@ class RecordResearchTests(TestCase):
             claimed.append(TrackerRow.objects.get(pk=self.row.pk).updated_at)
             if len(claimed)==1:
                 later[0] = timedelta(minutes=5)   # the next round begins five minutes on
-                return {"calls":[{"source":"R","tool":"list_files"}]}
+                return {"done":True,"updates":[{"field":"missing field"}]}
             return {"done":True,"updates":[]}
         with patch("kb.tracker_record_sources.timezone",SimpleNamespace(now=lambda:real()+later[0])):
             with patch("kb.tracker_record_research.invoke",side_effect=model):
@@ -407,42 +352,37 @@ class RecordResearchTests(TestCase):
         self.row.refresh_from_db()
         self.assertEqual((self.row.status,self.row.values,self.row.error),("done",{"Level":""},""))
 
-    def test_preview_budget_shared_across_files_and_remaining_pages_read_on_demand(self):
-        from kb.provenance import persist_content_list
-        policy = self.doc(self.other, "policy.pdf", "flat", file_type="pdf")
-        self.configure(documents=[str(policy.pk)])
-        blocks = [{"page_idx":i,"type":"text","text":("报价😀\n" * 800 if i==0 else f"条款 {i+1}")} for i in range(8)]
-        persist_content_list(policy.pk, blocks)
-        r = Research(RecordSources(self.tr,self.row,self.one),self.one)
-        with patch("kb.tracker_record_research.PRELOAD_BYTES", 400):
-            given = r.preload()
-        self.assertLessEqual(len(json.dumps(given,ensure_ascii=False).encode()),400)
-        self.assertNotIn("条款 8",str(given))
-        self.assertTrue(next(x for x in given if x["source"] == "D1")["more"])
-        self.assertEqual(r.tool({"source":"D1","tool":"read_page","page":8})["text"],"条款 8")
-        with patch("kb.tracker_record_research.PRELOAD_BYTES", 0), patch("kb.tracker_record_text.load_content_list") as load:
-            self.assertEqual(Research(RecordSources(self.tr,self.row,self.one),self.one).preload(),[])
-            load.assert_not_called()
+    def test_only_registered_tools_are_callable_and_instructions_are_complete(self):
+        r = Research(RecordSources(self.tr, self.row, self.one), self.one)
+        self.assertEqual([s["function"]["name"] for s in r.tools], ["save_record"])
+        for name in ("list_files","read_page","read","neighbors","inspect_pages","search_pages","describe_table","rules","list_evidence","recall"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "未知登记工具"):
+                r.tool({"source":"R", "tool":name})
+        rules, hint = "登记范围" * 180, "字段要求" * 70
+        with patch("kb.tracker_record_research.invoke", return_value={"done":True, "updates":[]}) as model:
+            r.run([{"label":"Level", "hint":hint}], {}, name="Pump A", instruction=rules, seed="")
+        task = json.loads(model.call_args.args[1][0]["content"])
+        self.assertEqual((task["rules"], task["fields"][0]["hint"]), (rules, hint))
 
-    def test_filename_errors_show_scoped_example_and_never_expand_permissions(self):
+    def test_filenames_resolve_inside_the_selected_source_only(self):
         self.configure(documents=[str(self.policy.pk)])
         r = Research(RecordSources(self.tr,self.row,self.one),self.one)
-        self.assertTrue(r.tool({"source":"D1","tool":"search","query":"P27"})["candidates"])
-        for call in ({"source":self.policy.original_name}, {"source":"D1","document":self.policy.original_name}):
-            with self.assertRaises(ValueError) as err:
-                r.tool({**call,"tool":"search","query":"P27"})
-            self.assertIn('"source": "D1"',str(err.exception))
-            self.assertIn('"query": "P27"',str(err.exception))
-        with self.assertRaises(ValueError): r.tool({"source":"D1","tool":"search","document":str(self.hidden.pk),"query":"P27"})
-        with self.assertRaisesRegex(ValueError, "list_files"):
-            r.tool({"source":"R","tool":"search","document":self.loose.original_name,"query":"P27"})
+        args = {"source":"D1", "tool":"search", "query":"P27"}
+        expected = r.tool(args)
+        self.assertTrue(expected["passages"])
+        self.assertEqual(r.tool({**args, "document":self.policy.original_name}), expected)
+        self.assertEqual(r.tool({**args, "document":str(self.policy.pk)}), expected)
+        with self.assertRaisesRegex(ValueError, '"source": "D1"'):
+            r.tool({**args, "source":self.policy.original_name})
+        for wrong in (self.hidden.original_name, str(self.hidden.pk)):
+            with self.assertRaises(ValueError):
+                r.tool({**args, "document":wrong})
 
     def test_report_page_does_not_read_another_record_on_the_same_page(self):
         pdf = self.doc(self.kb,"combined.pdf","outside this report",file_type="pdf")
         row = TrackerRow.objects.create(tracker=self.tr, document=pdf)
         r = Research(RecordSources(self.tr,row,pdf),pdf,report={"page":1,"end_page":2},lines=[Line(0,2,"this report")])
-        self.assertEqual(r.tool({"source":"R","tool":"read_page","page":2})["text"],"this report")
-        with self.assertRaises(ValueError): r.tool({"source":"R","tool":"read_page","page":1})
+        self.assertEqual([(d["title"], d["ocr_text"]) for d in r.attachments()], [("combined.pdf", "this report")])
 
     def test_explicit_model_oom_stops_without_fallback_or_restart_replay(self):
         import httpx

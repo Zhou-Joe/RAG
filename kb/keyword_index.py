@@ -122,7 +122,7 @@ def adjacent_chunks(kb_slug, source, chunk_id, direction, *, anchor_text=""):
         result = []
         for side,comparison,order in (("prev","<","DESC"),("next",">","ASC")):
             if direction not in (side,"both"): continue
-            row = conn.execute(f"SELECT chunk_id, section, substr(text,1,2400) FROM chunk WHERE kb_slug=? AND source=? "
+            row = conn.execute(f"SELECT chunk_id, section, text FROM chunk WHERE kb_slug=? AND source=? "
                                f"AND rowid{comparison}? ORDER BY rowid {order} LIMIT 1",
                                (kb_slug,source,anchor[0])).fetchone()
             if row: result.append({"chunk_id":row[0],"section":row[1],"text":row[2]})

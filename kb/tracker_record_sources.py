@@ -10,7 +10,7 @@ from .models import Document, TrackerRow
 from .personal_services import load_routes, snapshot
 from .tracker_query import TrackerQuery
 from .tracker_reference_config import UNAVAILABLE, assert_current, source_libraries
-from .tracker_reference_queries import LibrarySource, TableSource, term
+from .tracker_reference_queries import LibrarySource, TableSource
 from .tracker_record_search import identifier
 
 
@@ -32,18 +32,29 @@ class Scope:
         qs = self.pool.documents
         if self.doc is not None:
             qs = qs.filter(pk=self.doc.pk)
-        if document is not None:
-            qs = qs.filter(pk=identifier(document))
-        return qs
+        if document is None:
+            return qs
+        if not isinstance(document, str) or not document.strip():
+            raise ValueError("document 需要是文件名或文件 ID。")
+        try:
+            pk = identifier(document)
+        except ValueError:
+            # Exact names are resolved only within this authorized source.
+            return qs.filter(original_name=document)
+        return qs.filter(Q(pk=pk) | Q(original_name=document))
 
-    def one(self, document=None):
-        if self.doc is not None and document is None:
-            document = str(self.doc.pk)
-        if not document:
-            raise ValueError("请用 list_files 选择一份文件。")
-        found = self.documents(document).select_related("kb__parent").defer("md_content","html_content").first()
-        if not found:
+    def one(self, document=None, *, file_type=None):
+        qs = self.documents(document)
+        if file_type:
+            qs = qs.filter(file_type=file_type).exclude(file="")
+        matches = list(qs.select_related("kb__parent").defer("md_content","html_content")
+                       .order_by("original_name","pk")[:3])
+        if not matches:
             raise ValueError(UNAVAILABLE)
+        if len(matches) != 1:
+            options = ", ".join(f"{d.original_name} ({d.pk})" for d in matches)
+            raise ValueError(f"请在 document 指定一份文件的名称或 ID，例如 {options}。")
+        found = matches[0]
         if self.consulted.get(str(found.pk),found.updated_at)!=found.updated_at: raise ValueError(UNAVAILABLE)
         self.consulted[str(found.pk)] = found.updated_at
         return found
@@ -77,7 +88,7 @@ class Scope:
             if dataset=="auto":
                 dataset = "worksheets" if doc is None or (doc.is_spreadsheet and doc.uses_spreadsheet_rows) else "embedded"
         table = self.pool.table(doc,dataset)
-        if not table: raise ValueError("范围内没有可查询的表格。可用 list_files 选取具体文档，再查看表头。")
+        if not table: raise ValueError("范围内没有可查询的表格。如需查询文档内的表格，请在 document 填写文件名或文件 ID。")
         if doc: return table, {"kind":"document","doc_id":str(doc.pk)}
         return table, {"kind":"library","library":str(self.pool.library.pk)}
 
@@ -124,7 +135,9 @@ class RecordSources:
                      priority=str(item.pk) in self.config.get("direct_documents",[])))
         for i,lib in enumerate(libraries,1):
             mode = self.config.get("library_modes",{}).get(str(lib.pk),"auto")
-            register(f"L{i}","library",lib.pk,Scope(lib.name,mode,LibrarySource(self.owner,target,lib)))
+            pool = LibrarySource(self.owner, target, lib)
+            pool.documents = pool.documents.filter(created_at__lte=self.cutoff)
+            register(f"L{i}","library",lib.pk,Scope(lib.name,mode,pool))
         for i,table in enumerate(tables,1):
             lib = table.kb
             members = source_libraries(self.owner,target,lib).exclude(
@@ -134,7 +147,7 @@ class RecordSources:
                      table=TableSource(service,table,service.resolve_sheet(lib.slug,tables=[table]))))
 
     def catalog(self):
-        return {k:{"name":s.name[:160],"mode":s.mode,**({"use":s.note} if s.note else {}),
+        return {k:{"name":s.name,"mode":s.mode,**({"use":s.note} if s.note else {}),
                    **({"priority":True} if s.priority else {}),
                    **({"files":len(self.members)} if k=="R" else {})} for k,s in self.scopes.items()}
 
@@ -155,19 +168,13 @@ class RecordSources:
                 raise ValueError("多个登记来源使用此文件名，请按任务选择来源编号。示例 " +
                                  " 或 ".join(example(k) for k in matches[:2]))
             raise ValueError("来源不在本条记录的允许范围。source 请从任务的 sources 选择：" + "、".join(self.scopes)
-                             + '。查看本记录附件可调用 {"tool":"list_files","source":"R"}。')
+                             + "。")
         chosen = call.get("document")
         if chosen is None: return
         if scope.table is not None:
             raise ValueError(f"{key} 已指定整张追踪表，请省略 document。正确调用示例 " + example(key))
-        try:
-            identifier(chosen)
-        except ValueError:
-            if scope.doc is not None:
-                raise ValueError(f"{key} 已指定一份文件，请省略 document。正确调用示例 " + example(key)) from None
-            raise ValueError("document 需要文件 ID。请先调用 " +
-                             json.dumps({"tool":"list_files","source":key},ensure_ascii=False) +
-                             "，再用返回的 id 指定文件。") from None
+        if scope.doc is not None and chosen not in (str(scope.doc.pk), scope.doc.original_name):
+            raise ValueError(f"{key} 已指定一份文件，请省略 document。正确调用示例 " + example(key))
 
     def check(self):
         live,resolved = assert_current(self.tracker,include_sources=True)
@@ -215,14 +222,3 @@ class RecordSources:
         if not self.keep_alive or now-self.beaten<timedelta(minutes=2): return
         self.beaten = now
         self.started = self.keep_alive() or self.started
-
-    def list_files(self, scope, call):
-        offset = call.get("offset",0)
-        if type(offset) is not int or not 0<=offset<2**31: raise ValueError("无效的 offset。")
-        query = term(call.get("query",""))
-        qs = scope.documents().filter(original_name__icontains=query)
-        if call.get("pdf_only"): qs = qs.filter(file_type="pdf")
-        data = list(qs.order_by("original_name","pk").values_list("pk","original_name","file_type")[offset:offset+6])
-        scope.track(str(pk) for pk,_,_ in data[:5])
-        return {"files":[{"id":str(pk),"name":name[:160],"type":fmt} for pk,name,fmt in data[:5]],
-                "next_offset":offset+5 if len(data)>5 else None}

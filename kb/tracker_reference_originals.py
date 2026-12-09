@@ -36,7 +36,7 @@ class OriginalTableSource:
         if key is None and len(self.menu) == 1:
             key = self.menu[0]["key"]
         if not isinstance(key,str) or not any(t["key"] == key for t in self.menu):
-            raise ValueError("请用 describe_table 查看文档内表格，并指定 table。")
+            raise ValueError("请先查看此文档的表格名称，再用 table 指定其中一张。")
         table = selected_table(self.document,key)
         if not table or table.rows is None:
             raise ValueError("原表不可用，请重新查询工作表。")
@@ -64,7 +64,7 @@ class OriginalTableSource:
         positions = {f:i for i,f in enumerate(table.fields)}
         def column(field):
             if not isinstance(field,str) or field not in positions:
-                raise ValueError("请使用 describe_table 返回的实际字段名。")
+                raise ValueError("请使用表头中的实际字段名。")
             return positions[field]
         def getter(rule, *, numeric=False):
             idx = column(rule.get("field"))
