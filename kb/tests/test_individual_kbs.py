@@ -174,19 +174,28 @@ class IndividualKnowledgeBaseTests(TestCase):
         children = [KnowledgeBase(name=f'Source {i}', slug=f'batched-source-{i}', parent=self.shared,
                                   department='机械') for i in range(12)]
         KnowledgeBase.objects.bulk_create(children)
-        with patch('langchain.agents.create_agent') as create, patch('kb.agent._get_llm'):
-            _build_agent(self.shared.slug, 'scope-test', {}, 5, None, relationship_user_id=self.owner.pk)
-        search = next(tool for tool in create.call_args.kwargs['tools'] if tool.__name__ == 'kb_search')
+        def new_search_tool():
+            with patch('langchain.agents.create_agent') as create, patch('kb.agent._get_llm'):
+                _build_agent(self.shared.slug, 'scope-test', {}, 5, None, relationship_user_id=self.owner.pk)
+            return next(tool for tool in create.call_args.kwargs['tools'] if tool.__name__ == 'kb_search')
+
+        search = new_search_tool()
         with patch('kb.retriever.search_folder', return_value=[]) as retrieve:
-            with CaptureQueriesContext(connection) as large:
+            with CaptureQueriesContext(connection) as large_first:
+                search(query='part number', kb_slug=self.shared.slug)
+            with CaptureQueriesContext(connection) as large_repeat:
                 search(query='part number', kb_slug=self.shared.slug)
             self.assertEqual(set(retrieve.call_args.args[0]), {child.slug for child in children})
 
             KnowledgeBase.objects.filter(pk__in=[child.pk for child in children[1:]]).update(department='电气')
-            with CaptureQueriesContext(connection) as small:
+            with CaptureQueriesContext(connection) as small_repeat:
                 search(query='part number', kb_slug=self.shared.slug)
             self.assertEqual(retrieve.call_args.args[0], [children[0].slug])
-            self.assertLessEqual(len(large), len(small) + 1)
+            fresh_search = new_search_tool()
+            with CaptureQueriesContext(connection) as small_first:
+                fresh_search(query='part number', kb_slug=self.shared.slug)
+            self.assertLessEqual(len(large_first), len(small_first) + 1)
+            self.assertLessEqual(len(large_repeat), len(small_repeat) + 1)
 
     def test_agent_catalog_and_tools_enforce_current_owner_even_with_supplied_slug(self):
         for user, expected in ((self.owner, True), (self.peer, False), (self.staff, False)):

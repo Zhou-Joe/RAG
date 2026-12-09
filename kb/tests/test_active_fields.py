@@ -76,14 +76,18 @@ class ActiveFieldsTests(TestCase):
     def test_tracker_page_and_export_project_same_fields(self):
         self.select(['等待时间'])
         url = reverse('kb:tracker', args=[self.kb.slug])
-        page = self.client.get(url)
-        self.assertEqual(page.status_code, 200)
-        self.assertEqual(page.context['displayed_fields'], ['等待时间'])
-        self.assertEqual(page.context['rows'][0]['pairs'], [{'label': '等待时间', 'value': '35', 'changed': False}])
-        self.assertNotContains(page, '<th class="c-field" translate="no">内部备注</th>', html=True)
+        page = self.client.get(url, follow=True)
+        self.assertRedirects(page, reverse('kb:manage_detail', args=[self.kb.slug]))
+        self.assertEqual(page.context['tracker_fields'], ['等待时间'])
+        table = self.client.get(self.data, {'scope': 'history'}).json()
+        self.assertEqual(table['columns'], ['等待时间'])
+        self.assertEqual(table['rows'][0]['values'], {'等待时间': '35'})
         export = self.client.get(url, {'xlsx': '1'})
         book = load_workbook(io.BytesIO(export.content), read_only=True)
-        self.assertEqual(next(book.active.values)[1:-4], ('等待时间',))
+        self.addCleanup(book.close)
+        header, row = book.active.values
+        self.assertEqual(header[1:-4], tuple(table['columns']))
+        self.assertEqual(row[1:-4], ('35',))
 
     def test_cron_schema_extension_keeps_selection_and_all_data(self):
         self.select(['等待时间'])

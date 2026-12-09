@@ -1,6 +1,7 @@
 """Paged detail, grouped and cross-tab projections of a designed table."""
 import json
 from collections import defaultdict
+from functools import partial
 
 from django.core.paginator import Paginator
 from django.db import connections
@@ -160,25 +161,25 @@ def projection_grid(qs, fields, view, params):
     dimension = view["column"]
     if dimension:
         qs = qs.annotate(cross_key=NullIf(TrackerText(dimension, "values"), Value(""), output_field=TextField()))
-    reducers = {}
+    aggregates = []
     for i, measure in enumerate(view["measures"]):
         field, op = measure["field"], measure["op"]
         val = TrackerText(field, "values")
         if op == "count":
-            expression = Count("pk")
+            aggregate = partial(Count, "pk")
         elif op == "last":
             conn = connections[qs.db]
             conn.ensure_connection()
             conn.connection.create_aggregate("tracker_sheet_last", 3, LastValue)
-            expression = Aggregate(val, "updated_at", "pk", function="tracker_sheet_last", output_field=TextField())
+            aggregate = partial(Aggregate, val, "updated_at", "pk", function="tracker_sheet_last", output_field=TextField())
         else:
             if fields[field] == "number":
                 alias = f"raw_{i}"
                 qs = qs.annotate(**{alias: val})
                 val = Case(When(**{alias + "__regex":NUMERIC}, then=Cast(alias, FloatField())),
                            default=Value(None), output_field=FloatField())
-            expression = {"sum": Sum, "avg": Avg, "min": Min, "max": Max}[op](val)
-        reducers[f"val_{i}"] = expression
+            aggregate = partial({"sum": Sum, "avg": Avg, "min": Min, "max": Max}[op], val)
+        aggregates.append(aggregate)
     groups = qs.order_by().values(*axes).distinct()
     raw_sort = params.get("header_sort", "")
     order = list(axes)
@@ -196,13 +197,12 @@ def projection_grid(qs, fields, view, params):
                     then=Cast(sort_key, FloatField())), default=Value(None), output_field=FloatField()))
                 sort_key = "sort_numeric"
         elif (set(choice) == {"metric","pivot"} and type(choice["metric"]) is int and
-              0 <= choice["metric"] < len(reducers) and (choice["pivot"] is None or isinstance(choice["pivot"], str))
+              0 <= choice["metric"] < len(aggregates) and (choice["pivot"] is None or isinstance(choice["pivot"], str))
               and (dimension or choice["pivot"] is None)):
-            expr = reducers[f"val_{choice['metric']}"].copy()
-            if dimension:
-                expr.filter = Q(cross_key=choice["pivot"])
-                if view["measures"][choice["metric"]]["op"] == "count":
-                    expr = NullIf(expr, Value(0))
+            pivot_filter = Q(cross_key=choice["pivot"]) if dimension else None
+            expr = aggregates[choice["metric"]](filter=pivot_filter)
+            if dimension and view["measures"][choice["metric"]]["op"] == "count":
+                expr = NullIf(expr, Value(0))
             groups = qs.order_by().values(*axes).annotate(sort_metric=expr)
             sort_key = "sort_metric"
         else:
@@ -219,6 +219,7 @@ def projection_grid(qs, fields, view, params):
     selected = Q(pk__in=[])
     for key in keys:
         selected |= Q(**dict(zip(axes, key)))
+    reducers = {f"val_{i}": aggregate() for i, aggregate in enumerate(aggregates)}
     grouped = qs.filter(selected).order_by().values(*axes, *(["cross_key"] if dimension else [])).annotate(**reducers)
     values = {(tuple(row[a] for a in axes), row.get("cross_key")): [row[m] for m in reducers] for row in grouped}
     result = grouped_grid(view, keys, cols, values)

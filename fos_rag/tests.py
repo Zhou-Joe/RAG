@@ -38,7 +38,8 @@ class IsolatedModelEncodingTests(SimpleTestCase):
                 server.shutdown()
                 thread.join(timeout=2)
         self.assertEqual(result, answer)
-        self.assertEqual(received[0]['messages'][0]['content'], question)
+        user_messages = [m['content'] for m in received[0]['messages'] if m['role'] == 'user']
+        self.assertEqual(user_messages, [question])
 
     def test_unicode_worker_errors_are_reported_as_analysis_errors(self):
         config = {'base_url':'http://127.0.0.1:1/v1', 'api_key':'fixture',

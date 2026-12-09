@@ -1,9 +1,12 @@
+import json
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
 from kb.models import Document, KbTracker, KnowledgeBase, TableViewPreference, TrackerRow
 from kb.original_documents import text_tables
+from kb.tracker_sheet_grid import projection_grid
 
 
 class OriginalTableTests(TestCase):
@@ -51,7 +54,6 @@ class OriginalTableTests(TestCase):
         self.assertFalse(TableViewPreference.objects.exists())
 
     def test_worksheet_manifest_reads_only_selected_sheet_and_sorts_original_cells(self):
-        import json
         self.doc.file_type = "xlsx"
         self.doc.md_content = json.dumps({"kind":"spreadsheet_rows", "sheets":[
             {"sheet":s, "columns":[{"field":"项目"},{"field":"数量"}]} for s in ("甲","乙")]}, ensure_ascii=False)
@@ -66,17 +68,44 @@ class OriginalTableTests(TestCase):
         self.assertEqual(rows,[["甲",2],["甲",10]])
 
     def test_grouped_tracker_sorts_using_selected_day_and_metric_before_paging(self):
-        import json
-        from kb.tracker_sheet_grid import projection_grid
-        tr = KbTracker.objects.create(kb=self.kb, enabled=True)
+        tr = KbTracker.objects.create(kb=self.kb, enabled=True,
+            fields=[{"label": name} for name in ("设备", "日期", "用量")])
         TrackerRow.objects.bulk_create([TrackerRow(tracker=tr, status="done",
             values={"设备":str(i),"日期":"周一","用量":i}) for i in range(55)])
         TrackerRow.objects.create(tracker=tr, status="done", values={"设备":"0","日期":"周二","用量":999})
-        view={"rows":["设备"],"column":"日期","measures":[{"field":"用量","op":"sum","label":"用量"}]}
-        grid=projection_grid(tr.rows.all(),{"设备":"text","日期":"text","用量":"number"},view,
-                             {"header_sort":json.dumps({"metric":0,"pivot":"周一"}),"header_desc":"1"})
+        url = reverse("kb:tracker_layout", args=[self.kb.slug])
+        params = {"kind": "projection", "project": "pivot", "axis": "设备", "across": "日期",
+                  "metric": "用量", "reduce": "sum",
+                  "header_sort": json.dumps({"metric": 0, "pivot": "周一"}), "header_desc": "1"}
+        grid = self.client.get(url, params).json()
         self.assertEqual([grid["rows"][0]["cells"][0],grid["rows"][-1]["cells"][0]], ["54","5"])
         self.assertEqual(grid["total"],55)
+        second = self.client.get(url, {**params, "page": "2"}).json()
+        self.assertEqual([row["cells"][0] for row in second["rows"]], ["4", "3", "2", "1", "0"])
+
+    def test_pivot_sorts_count_and_latest_in_blank_column_with_missing_cells_last(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        for device, day, reading in [
+            ("A", None, "Old"), ("A", "", "Beta"), ("B", None, "Zulu"),
+            ("A", "Tue", "Omega"), ("C", "Tue", "Alpha"),
+        ]:
+            tracker.rows.create(status="done", values={"device": device, "day": day, "reading": reading})
+        fields = {"device": "text", "day": "text", "reading": "text"}
+        view = {"rows": ["device"], "column": "day", "measures": [
+            {"op": "count", "field": "", "label": "Count"},
+            {"op": "last", "field": "reading", "label": "Latest"},
+        ]}
+        for metric, descending, expected in [
+            (0, "0", ["B", "A", "C"]), (0, "1", ["A", "B", "C"]), (1, "1", ["B", "A", "C"]),
+        ]:
+            with self.subTest(metric=metric, descending=descending):
+                grid = projection_grid(tracker.rows.all(), fields, view, {
+                    "header_sort": json.dumps({"metric": metric, "pivot": None}), "header_desc": descending,
+                })
+                cells = [row["cells"] for row in grid["rows"]]
+                self.assertEqual([row[0] for row in cells], expected)
+                self.assertIn(["A", 2, "Beta", 1, "Omega"], cells)
+                self.assertIn(["C", None, None, 1, "Alpha"], cells)
 
     def test_merged_headers_and_vector_spreadsheet_keep_original_business_labels(self):
         html="<table><tr><th rowspan=2>对象</th><th colspan=2>营业</th></tr><tr><th>开</th><th>关</th></tr><tr><td>A</td><td>8</td><td>20</td></tr></table>"

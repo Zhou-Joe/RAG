@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase
+from django.test import TestCase
 from django.urls import reverse
 
 from kb.models import Document, KnowledgeBase
@@ -74,7 +74,7 @@ class ImageLaneTests(TestCase):
         store.assert_not_called()
 
 
-class ImageFusionTests(SimpleTestCase):
+class ImageFusionTests(TestCase):
     def test_image_panel_uses_only_scored_lane_results_and_reranks_text_only(self):
         text={'text':'maintenance instructions','source':'manual.pdf','kb_slug':'manual','score':.01}
         unscored={'text':'photo caption','source':'photo.jpg','type':'image','image':'same.jpg','score':1.}

@@ -100,7 +100,7 @@ class StructuredDataTests(TestCase):
         self.client.force_login(user)
         upload_page = self.client.get(reverse("kb:manage_list"))
         self.assertContains(upload_page, "<h1>知识库中心</h1>", html=True)
-        self.assertContains(upload_page, "业务数据")
+        self.assertContains(upload_page, "<h2>已导入的业务表</h2>", html=True)
 
         # 业务关联导入是显式操作；知识库文件上传保留原始文档。
         response = self.client.post(
@@ -112,8 +112,9 @@ class StructuredDataTests(TestCase):
             follow=True,
         )
         self.assertEqual(response.status_code, 200)
-        # 消息经 json_script 渲染，连字符会被转义成 \u002D → 断言不含连字符的前缀
-        self.assertContains(response, "已导入")
+        dataset = StructuredDataset.objects.get(source_name="drawing-ui.csv", active=True)
+        self.assertEqual(dataset.row_count, 1)
+        self.assertTrue(any("已导入 drawing-ui.csv" in str(message) for message in response.context["messages"]))
 
         response = self.client.get(reverse("kb:search"), {"q": "ui 900"})
         self.assertEqual(response.status_code, 200)
@@ -216,7 +217,6 @@ class SemanticSearchSectionTests(TestCase):
     def test_manual_upload_does_not_trigger_structured_import(self):
         """upload_manual 分支不应顺带跑结构化导入（5270d18 曾丢失 elif 导致
         手册上传后额外弹「仅支持 CSV」矛盾错误）。"""
-        from unittest.mock import patch
         user = get_user_model().objects.create_user(
             username="manual-only", password="pw", is_staff=True,
         )
@@ -224,7 +224,7 @@ class SemanticSearchSectionTests(TestCase):
             name="手册库", slug="manual-only-lib", is_folder=True, created_by=user,
         )
         self.client.force_login(user)
-        with patch("kb.pipeline.process_document_async"):
+        with patch("kb.pipeline.process_document_async") as process, patch("kb.structured_data.import_structured_dataset") as import_table:
             r = self.client.post(reverse("kb:manage_list"), {
                 "action": "upload_manual",
                 "kb_slug": library.slug,
@@ -232,8 +232,10 @@ class SemanticSearchSectionTests(TestCase):
                     "guide.txt", b"brake ui-900", content_type="text/plain"),
             }, follow=True)
         self.assertEqual(r.status_code, 200)
-        self.assertNotContains(r, "仅支持 CSV")
-        self.assertNotContains(r, "已导入")
+        doc = Document.objects.get(kb__parent=library, original_name="guide.txt")
+        process.assert_called_once_with(doc.pk)
+        import_table.assert_not_called()
+        self.assertEqual([message.tags for message in r.context["messages"]], ["success"])
 
 
 class IndexedOriginalLinesTests(TestCase):

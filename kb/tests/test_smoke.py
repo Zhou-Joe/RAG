@@ -63,7 +63,7 @@ class ApplicationSmokeTests(TestCase):
     def test_unified_search_returns_structured_and_manual_results(self):
         response = self.client.get(reverse("kb:search"), {"q": "DWG-700"})
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "综合关联搜索")
+        self.assertContains(response, "<h1>综合搜索</h1>", html=True)
         self.assertContains(response, "G-700")
         self.assertContains(response, "SCP-2")
         self.assertContains(response, "brake.md")

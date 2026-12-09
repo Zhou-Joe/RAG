@@ -30,8 +30,9 @@ function setup(original, answer = config => config.value) {
     showModal() { prompts.push({value: input.value}); }, close() {},
   };
   const list = {querySelector: () => row, addEventListener: (_, handler) => { onClick = handler; }};
+  const elements = {docList: list, documentDescriptionDialog: dialog};
   vm.runInNewContext(editor, {
-    document: {querySelectorAll: () => [], getElementById: id => id === 'docList' ? list : dialog},
+    document: {querySelectorAll: () => [], getElementById: id => elements[id] ?? null},
     FormData: class { constructor(source) { this.source = source; } get(key) { return this.source.elements[key].value; } },
     window: {},
     fetch: async (url, options) => {
