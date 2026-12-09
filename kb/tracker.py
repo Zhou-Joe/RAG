@@ -69,8 +69,8 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
 {field_lines}
 
 规则：
-1. 每个字段的值必须是文档中事实信息的简明摘录，长度不超过 {_MAX_CELL_CHARS} 字符；要求完整 JSON 或元素数据时，逐项保留原文中的数据，可返回嵌套 JSON 对象或数组。
-2. 文档中没有提到的字段，值填空字符串 ""；严禁编造或推测。
+1. 结合文档和字段要求生成简明的值，按需归纳或计算，长度不超过 {_MAX_CELL_CHARS} 字符；要求完整 JSON 或元素数据时，逐项保留原文中的数据，可返回嵌套 JSON 对象或数组。
+2. 可以用自己的话表达结论。只有材料不足以得出结果时才填空字符串 ""。严禁编造事实。
 3. 日期统一写成 YYYY-MM-DD；金额写数字（可带单位说明）。
 """
     if prior_values:
@@ -418,10 +418,12 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
             for check in before_save: check()
             # A retained manual correction has no machine-attributed source. Preserve
             # that distinction across retries, even if a model repeats the same value.
+            from .tracker_evidence import compact_field_sources
+            previous_sources = compact_field_sources(row, row.field_sources)
             for key, value in values.items():
-                if prior and value == prior.get(key) and key in row.field_sources:
-                    if row.field_sources[key] is None or key not in field_sources:
-                        field_sources[key] = row.field_sources[key]
+                if prior and value == prior.get(key) and key in previous_sources:
+                    if previous_sources[key] is None or key not in field_sources:
+                        field_sources[key] = previous_sources[key]
             if prior and any(values[k] != (prior.get(k) or "") for k in values):
                 n = active.update(
                     proposed_values=values, proposed_sources=field_sources, status=TrackerRow.Status.PROPOSED,

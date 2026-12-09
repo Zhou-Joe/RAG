@@ -43,7 +43,7 @@
           const link = node('a', label);
           const source = [t('查看原文'), row.source].filter(Boolean).join(' · ');
           link.href = row.url;
-          link.title = [source, row.quote].filter(Boolean).join('\n');
+          link.title = source;
           link.setAttribute('aria-label', [label, source].join(' · '));
           cell.append(link);
         } else {

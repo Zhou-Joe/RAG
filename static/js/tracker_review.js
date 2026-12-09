@@ -39,8 +39,8 @@
         for (const source of Array.isArray(sources?.[f]) ? sources[f] : []) {
           const link = document.createElement('a');
           link.className = 'trk-field-source'; link.target = '_blank'; link.rel = 'noopener';
-          link.href = source.url; link.title = source.quote || '';
-          link.textContent = source.name + (source.page ? ' · P' + source.page : '');
+          link.href = source.url;
+          link.textContent = source.name;
           tr.cells[column].append(link);
         }
       }

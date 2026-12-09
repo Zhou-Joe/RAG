@@ -223,7 +223,7 @@ def resume_ready_items():
 
 
 def group_text(item):
-    """Legacy flat text projection. New extractions resolve their source passages in tracker_evidence."""
+    """Legacy flat text projection. Record extraction sends each attachment with its title."""
     from collections import defaultdict
     from django.db.models import Value
     from django.db.models.functions import Length, StrIndex, Substr

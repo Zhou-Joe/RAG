@@ -68,12 +68,14 @@ def sample_data(source, documents, tracker, user, fields, split_pdf_reports=Fals
     return refs, []
 
 
-def sample_response(spec, references, rows, examples=None):
+def sample_response(spec, references, rows, examples=None, *, scoped_reports=None):
     if spec["source"] == "records":
         samples = rows
     else:
         from .tracker_sheet_ingestion import extract_part
+        scoped_reports = scoped_reports or {}
         samples = document_examples(spec, references, examples) if examples is not None else []
+        samples = [row for row in samples if row["document"] not in scoped_reports]
         for ref in references:
             if any(s["document"] == ref["id"] for s in samples):
                 continue
@@ -81,14 +83,19 @@ def sample_response(spec, references, rows, examples=None):
             for values in ref["cells"]:
                 mapped = mapped_row(spec, values)
                 if mapped is not None and any(v is not None for v in mapped.values()):
-                    rows.append({"values":mapped, "quote":row_text(values)[:500]})
-            if ref.get("report_pdf"):
+                    rows.append({"values": mapped})
+            if ref["id"] in scoped_reports:
+                from .pdf_reports import report_sections, shared_boundary_pages
+                lines, bounds = report_sections(scoped_reports[ref["id"]])
+                rows = [{"values": {}, "report_source": bound, "_lines": lines[bound["start"]:bound["stop"]],
+                         "_shared": shared_boundary_pages(lines, bound)} for bound in bounds[:3]]
+            elif ref.get("report_pdf"):
                 from .tracker_sheets import checked_rows, invoke
                 reply = invoke('Preview up to three identifiable reports in the sampled OCR pages. '
                                'One row per report, including continuations. Omit incomplete examples if necessary. '
-                               'Return {"rows":[{"values":{"field":value},"quote":"exact short OCR excerpt"}]}.',
+                               'Return {"rows":[{"values":{"field":value}}]}.',
                                {"fields": spec["fields"], "sample": ref["text"]})
-                rows = checked_rows(reply.get("rows"), spec, ref["text"])
+                rows = checked_rows(reply.get("rows"), spec)
             elif not rows:
                 rows = extract_part(spec, ref["name"], "", ref["text"][:2200])
             samples.extend({**row, "source":ref["name"], "document":ref["id"]} for row in rows[:6])
@@ -217,32 +224,23 @@ def sheets(request, slug):
             def samples(split):
                 return ([],[]) if empty_design else sample_data(source,selected,tracker,user,fields,split)
             def preview_with_references(spec, refs, rows, examples=None):
-                preview = sample_response(spec,refs,rows,examples)
+                local = {str(d.pk): d for d in selected}
+                scoped_reports = {ref["id"]: local[ref["id"]] for ref in refs if session and ref.get("report_pdf")}
+                preview = sample_response(spec, refs, rows, examples, scoped_reports=scoped_reports)
                 if session and source == "documents":
                     from .tracker_record_sources import RecordSources
                     from .tracker_sheet_ingestion import enrich_entry
-                    local = {str(d.pk):d for d in selected}
-                    saved, sections, scopes = [], {}, {}
+                    saved, scopes = [], {}
                     for row in preview["examples"]:
                         doc = local[row["document"]]
-                        part,shared = None,()
-                        if doc.file_type=="pdf" and (doc.split_pdf_reports or spec.get("split_pdf_reports")):
-                            from .pdf_reports import report_sections, shared_boundary_pages
-                            if doc.pk not in sections:
-                                lines,bounds = report_sections(doc)
-                                sections[doc.pk] = (lines,[(b," ".join(" ".join(line.text for line in
-                                    lines[b["start"]:b["stop"]]).split())) for b in bounds])
-                            lines,available = sections[doc.pk]
-                            needle = " ".join(row["quote"].split())
-                            matches = [b for b,body in available if needle and needle in body]
-                            if len(matches)!=1:
-                                # Repeated headings cannot identify the report for a scoped lookup.
-                                continue
-                            bound = matches[0]
-                            row = {**row,"report_source":bound}
-                            part,shared = lines[bound["start"]:bound["stop"]],shared_boundary_pages(lines,bound)
-                        if doc.pk not in scopes: scopes[doc.pk] = RecordSources(tracker,None,doc)
-                        saved.append(enrich_entry(scopes[doc.pk],doc,spec,row,lines=part,shared=shared))
+                        if doc.pk not in scopes:
+                            scopes[doc.pk] = RecordSources(tracker, None, doc)
+                        lines, shared = row.pop("_lines", None), row.pop("_shared", ())
+                        entry = enrich_entry(scopes[doc.pk], doc, spec, row, lines=lines, shared=shared)
+                        if bound := entry.pop("report_source", None):
+                            from .pdf_reports import source_link
+                            entry["url"] = source_link(doc.pk, bound)["url"]
+                        saved.append(entry)
                     for scope in scopes.values(): scope.check()
                     preview.update(examples=saved, grid=preview_grid(spec,saved))
                 if session:

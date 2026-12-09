@@ -163,7 +163,7 @@ class PersonalTransport(httpx.BaseTransport):
         from fos_rag.offline import inference_peer
         pinned_url, host, port = pinned_target(self.route, request.url)
         headers = {name: value for name, value in request.headers.items() if name in
-                   {"accept", "content-type", "content-length", "accept-encoding", "transfer-encoding"}}
+                   {"accept", "content-type", "content-length", "accept-encoding", "transfer-encoding", "x-session-id"}}
         if self.route.key:
             headers["Authorization"] = "Bearer " + self.route.key
         headers["Host"] = request.url.netloc.decode("ascii")

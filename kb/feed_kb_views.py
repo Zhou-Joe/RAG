@@ -414,15 +414,14 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         row = get_object_or_404(TrackerRow.objects.filter(record_scope), pk=row_id, tracker=tracker,
                                 status__in=status_filters[common.get("record_status", "done")])
         from django.urls import reverse
-        from .tracker_evidence import field_links, registered_sources
-        registered = registered_sources([row],request.user)
+        from .tracker_evidence import field_links
         members = ({str(d.pk): d for d in row.item.documents.only("pk", "original_name").order_by("created_at", "pk")}
                    if row.item_id else {})
         sources = [{"name": d.original_name, "url": reverse("kb:document_html", args=[d.pk])} for d in members.values()]
         if row.report_source:
             from .pdf_reports import source_link
             sources.append(source_link(row.document_id, row.report_source))
-        field_sources = field_links(row.field_sources, members, fields, registered)
+        field_sources = field_links(row.field_sources, members, fields)
         append_url = ""
         if (not row.feed_id and row.source_row is None and access.can_manage_kb(request.user, kb)
                 and accepts_items(kb, tracker) and (row.item_id or (row.document_id and not row.document.tracker_item_id and not row.document.split_pdf_reports))):
@@ -433,7 +432,7 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
                       "old": [row.values.get(key, "") for key in fields],
                       "new": [row.proposed_values.get(key, "") for key in fields], "updated_at": row.updated_at.isoformat(),
                       "old_sources": field_sources,
-                      "new_sources": field_links(row.proposed_sources, members, fields, registered)}
+                      "new_sources": field_links(row.proposed_sources, members, fields)}
         response = JsonResponse({"ok": True, "row_id": row.pk, "source_id": row.external_id, "review": review,
                                  "sources": sources, "field_sources": field_sources, "append_url": append_url,
                                  "source_sheet": row.source_sheet, "source_row": row.source_row,

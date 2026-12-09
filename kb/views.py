@@ -1792,9 +1792,10 @@ def tracker_view(request, slug):
                     if source_rule is not None:
                         rule = source_rule
                 timestamp = time_values(merged, rule)
+                from .tracker_evidence import compact_field_sources
                 n = TrackerRow.objects.filter(
                     id=row.id, status=TrackerRow.Status.PROPOSED, updated_at=row.updated_at, event_time_rule=row.event_time_rule).update(
-                    **timestamp, values=merged, field_sources=sources, proposed_values={}, proposed_sources={},
+                    **timestamp, values=merged, field_sources=compact_field_sources(row, sources), proposed_values={}, proposed_sources={},
                     status=TrackerRow.Status.DONE,
                     schema_version=tr.schema_version, error="",
                     updated_at=_tz.now())
@@ -1880,12 +1881,15 @@ def tracker_view(request, slug):
                         # collection-time trend bucket. Compare the entire saved
                         # JSON so concurrent edits cannot silently overwrite it.
                         from .feed_timestamps import time_values
+                        from .tracker_evidence import compact_field_sources
                         timestamp = time_values(values, row.event_time_rule) if row.event_time_rule.get('field') == field else {}
+                        sources = dict(row.field_sources)
+                        if current_cell != value:
+                            sources[field] = None
                         n = TrackerRow.objects.filter(
                             pk=row.pk, tracker=tr, status=TrackerRow.Status.DONE,
                             updated_at=row.updated_at, values=row.values,
-                        ).update(**timestamp, values=values, field_sources=(row.field_sources if current_cell == value else
-                                                              {**row.field_sources, field: None}))
+                        ).update(**timestamp, values=values, field_sources=compact_field_sources(row, sources))
                         if n:
                             ok, msg = True, "单元格已更新。"
                             response_data = {"row_id": row.pk, "field": field,
@@ -2025,18 +2029,16 @@ def _tracker_stamp(status, updated_at, display=None):
     return stamp if display is None else f'{stamp}/{display}'
 
 
-def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources, user):
+def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
     from .models import TrackerRow
     from .pdf_reports import source_link
 
-    from .tracker_evidence import field_links, registered_sources
-    records = list(records)
-    external = registered_sources(records,user)
+    from .tracker_evidence import field_links
     rows = []
     for r in records:
         members = {str(d.pk): d for d in r.item.documents.all()} if r.item_id else {}
-        old_links = field_links(r.field_sources, members, field_labels, external)
-        new_links = field_links(r.proposed_sources, members, field_labels, external)
+        old_links = field_links(r.field_sources, members, field_labels)
+        new_links = field_links(r.proposed_sources, members, field_labels)
         cells = [r.values.get(k, "") for k in field_labels]
         proposed = [r.proposed_values.get(k, "") for k in field_labels]
         # 卡片式字段 chip：标签+值成对，跳过空值；待确认行里与登记值不同的
@@ -2065,7 +2067,6 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources, user)
             "error": r.error,
             "updated_at": r.updated_at,
             "pairs": pairs,
-            "needs_sources": bool(r.item_id and r.values and not r.field_sources),
             "stale": r.source_row is None and not kb.table_query and r.schema_version < tracker.schema_version,
             # 确认弹窗数据（HTML 属性内联 JSON，autoescape 处理引号）
             "payload": json.dumps({"row": r.id, "doc": r.record_name,
@@ -2172,7 +2173,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
     records = (ordered.filter(pk__in=wanted).select_related("document", "item")
                .defer("document__md_content", "document__html_content")
                .prefetch_related(Prefetch("item__documents", queryset=sources)))
-    rows = _tracker_row_data(records, kb, tracker, fields, can_add_sources, request.user)
+    rows = _tracker_row_data(records, kb, tracker, fields, can_add_sources)
     done = scoped_rows.filter(status=TrackerRow.Status.DONE)
     completed = docs.filter(status=Document.Status.COMPLETED)
     done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)).values("id")

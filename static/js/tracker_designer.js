@@ -242,9 +242,14 @@
   }
   function showSamples(data){
     examples=data.examples;drawTable(get('preview-grid'),data.grid);
-    const proof=get('proof');proof.hidden=!examples.some(r=>r.quote);
-    proof.querySelector('ul').replaceChildren(...examples.filter(r=>r.quote).map(r=>{
-      const li=node('li');const a=node('a',r.source);a.href=r.url;li.append(a,document.createTextNode(' · '+r.quote));return li;
+    const files = new Map(examples.filter(row => row.document && row.url).map(row => [row.document, row]));
+    const proof = get('proof');
+    proof.hidden = files.size < 2;
+    proof.querySelector('ul').replaceChildren(...Array.from(files.values(), row => {
+      const li = node('li'), link = node('a', row.source);
+      link.href = row.url;
+      li.append(link);
+      return li;
     }));
   }
   function rearrange(){

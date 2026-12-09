@@ -1,4 +1,4 @@
-"""A record carries its own full OCR and retrieves citable external evidence on demand."""
+"""A record carries its own full OCR and retrieves external passages and table data on demand."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -74,8 +74,7 @@ class RecordResearchTests(TestCase):
                 self.assertIn("P27", passage["text"])
                 return {"calls":[{"source":"D1", "tool":"search", "around":passage["id"], "direction":"next"}]}
             self.assertIn("High", passage["text"])
-            eid = passage["id"]
-            return {"done":True, "updates":[{"field":"Level", "value":"High", "evidence":[eid], "quotes":{eid:"High"}}]}
+            return {"done":True, "updates":[{"field":"Level", "value":"High"}]}
 
         with patch("kb.retriever.search_folder", return_value=[]) as retrieve, patch("kb.tracker_record_research.invoke", side_effect=model):
             self.assertTrue(run_extraction(self.one.pk))
@@ -83,7 +82,7 @@ class RecordResearchTests(TestCase):
         self.assertEqual(retrieve.call_args.kwargs["selected_documents"], {self.other.slug:{self.policy.original_name:str(self.policy.pk)}})
         self.row.refresh_from_db()
         self.assertEqual(self.row.values, {"Level":"High"})
-        self.assertEqual(self.row.field_sources["Level"][0]["doc_id"], str(self.policy.pk))
+        self.assertEqual(self.row.field_sources, {})
 
     def test_single_document_uses_same_tools_only_when_configured(self):
         doc = self.doc(self.kb,"single.txt","Sample P27")
@@ -98,6 +97,30 @@ class RecordResearchTests(TestCase):
             self.assertEqual(tools.call_args.args[2].pk,doc.pk)
             self.assertIsNone(tools.call_args.args[1].item_id)
             single.assert_not_called()
+
+    def test_system_endpoint_reuses_the_text_connection_for_search_then_save(self):
+        from kb.models import SiteConfig
+        from kb.tests.test_personal_services import inference_server
+
+        self.configure(documents=[str(self.policy.pk)])
+        def reply(payload):
+            if any(m["role"] == "tool" for m in payload["messages"]):
+                return "save_record", {"updates":[{"field":"Level", "value":"High"}]}
+            return "search", {"source":"D1", "query":"P27"}
+
+        with inference_server("site", keep_alive=True, tool_reply=reply) as site:
+            cfg = SiteConfig.get()
+            cfg.llm_base_url, cfg.llm_model = site.base + "/v1", "test-system-model"
+            cfg.save()
+            self.assertTrue(run_extraction(self.one.pk))
+            self.assertEqual(len(site.calls), 2)
+            self.assertTrue(site.session_ids[0])
+            self.assertEqual(site.session_ids[0], site.session_ids[1])
+            self.assertEqual(site.peers[0], site.peers[1])
+            first, second = [call[2]["messages"] for call in site.calls]
+            self.assertEqual(second[:len(first)], first)
+        self.row.refresh_from_db()
+        self.assertEqual((self.row.status, self.row.values, self.row.field_sources), ("done", {"Level":"High"}, {}))
 
     def test_filters_and_aggregates_run_on_the_selected_table(self):
         tracker = KbTracker.objects.create(kb=self.other,enabled=True,fields=[{"label":"Asset"},{"label":"Amount"}])
@@ -135,12 +158,13 @@ class RecordResearchTests(TestCase):
         for count, _ in cases:
             self.doc(self.kb, f"{count}.pdf", "closing paragraph", file_type="pdf", file=f"{count}.pdf", tracker_item=self.item)
         r = Research(RecordSources(tr, self.row, self.one), self.one)
-        r.field_rules = {"是否盖章":""}
         with patch("kb.tracker_record_pages.PdfPages") as pages, patch("kb.tracker_record_research.invoke") as vision:
             reader = pages.return_value.__enter__.return_value
             reader.render.return_value = b"original pixels"
             def observe(system, data, **kwargs):
                 self.assertEqual(system, VISION)
+                self.assertEqual(kwargs["session_id"], r.image_session_id)
+                self.assertNotEqual(kwargs["session_id"], r.session_id)
                 self.assertEqual([page for page, _ in kwargs["images"]], data["pages"])
                 return {"pages":[{"page":page, "status":"not_visible", "observation":"本页未见印章"} for page in data["pages"]]}
             vision.side_effect = observe
@@ -150,18 +174,45 @@ class RecordResearchTests(TestCase):
                     reader.render.reset_mock()
                     reader.__len__.return_value = count
                     call = {"source":"R", "tool":"query_image", "document":f"{count}.pdf", "query":"印章"}
-                    evidence = r.tool(call)
-                    self.assertEqual([e["page"] for e in evidence], expected)
+                    observations = r.tool(call)
+                    self.assertEqual([obs["page"] for obs in observations], expected)
                     self.assertEqual([c.args[0] for c in reader.render.call_args_list], [p-1 for p in expected])
-                    self.assertNotIn("pixels", str(evidence))
+                    self.assertNotIn("pixels", str(observations))
                     vision.assert_called_once()
             explicit = r.tool({**call, "pages":[3]})
             self.assertEqual([e["page"] for e in explicit], [3])
-            self.assertEqual(r.accept([{"field":"是否盖章", "value":"无", "evidence":[e["id"] for e in evidence]}],
-                                      [{"label":"是否盖章"}], {}), ({},{}))
+            note = "抽查的四页均未见印章"
+            self.assertEqual(r.accept([{"field":"是否盖章", "value":note}], [{"label":"是否盖章"}], {}),
+                             ({"是否盖章": note}, {}))
             for invalid in ([1,2,3,4,5], [13], [0], ["P1"]):
                 with self.assertRaises(ValueError):
                     r.tool({**call, "pages":invalid})
+
+    def test_image_check_returns_to_same_text_session_and_saves_an_uncited_observation(self):
+        self.configure(pdf_images=True)
+        self.doc(self.kb, "approval.pdf", "", file_type="pdf", file="approval.pdf", tracker_item=self.item)
+        text_sessions, image_sessions = [], []
+        def model(system, data, **kwargs):
+            if system == VISION:
+                image_sessions.append(kwargs["session_id"])
+                return {"pages":[{"page":1, "status":"visible", "observation":"红色印章"}]}
+            text_sessions.append(kwargs["session_id"])
+            if not returned(data):
+                return [{"tool":"query_image", "source":"R", "document":"approval.pdf", "query":"是否盖章"}]
+            self.assertEqual(returned(data)[0]["result"][0]["observation"], "红色印章")
+            return [{"tool":"save_record", "updates":[{"field":"Level", "value":"已盖章"}]}]
+
+        with patch("kb.tracker_record_pages.PdfPages") as pages, patch("kb.tracker_record_research.invoke", side_effect=model):
+            reader = pages.return_value.__enter__.return_value
+            reader.__len__.return_value = 1
+            reader.render.return_value = b"pixels"
+            self.assertTrue(run_extraction(self.one.pk))
+        self.row.refresh_from_db()
+        self.assertEqual((self.row.values, self.row.field_sources), ({"Level":"已盖章"}, {}))
+        self.assertEqual(len(text_sessions), 2)
+        self.assertEqual(text_sessions[0], text_sessions[1])
+        self.assertEqual(len(image_sessions), 1)
+        self.assertNotEqual(image_sessions[0], text_sessions[0])
 
     def test_vector_hit_reads_only_immediate_chunks_of_the_same_file(self):
         from kb.keyword_index import add_chunks
@@ -199,12 +250,38 @@ class RecordResearchTests(TestCase):
 
     def test_exhaustion_never_writes_a_partial_record_or_retries_with_full_ocr(self):
         def model(system,data,**kwargs):
-            return {"done":True,"updates":[{"field":"Level","value":"guessed","evidence":["bogus"]}]}
+            return {"done":True,"updates":[{"field":"Level","value":"draft"},{"field":"Unexpected","value":"x"}]}
         with patch("kb.tracker_record_research.invoke",side_effect=model), patch("kb.tracker._llm_invoke") as fallback:
             self.assertFalse(run_extraction(self.one.pk))
             fallback.assert_not_called()
         self.row.refresh_from_db()
         self.assertEqual((self.row.status,self.row.values),("failed",{}))
+
+    def test_retry_of_a_quote_failure_saves_generated_fields_in_one_call(self):
+        TrackerRow.objects.filter(pk=self.row.pk).update(status="failed", error="文字引用必须是已读片段里的简短原文。")
+        Document.objects.filter(pk=self.one.pk).update(md_content="采购金额 120 元")
+        Document.objects.filter(pk=self.two.pk).update(md_content="运费 35 元")
+        self.tr.fields = [{"label":"合计"}, {"label":"摘要"}]
+        self.tr.save(update_fields=["fields"])
+        answer = "本次采购含运费共计155元"
+
+        def model(system, data, **options):
+            docs = json.loads(data[0]["content"])["documents"]
+            self.assertEqual({d["ocr_text"] for d in docs}, {"采购金额 120 元", "运费 35 元"})
+            self.assertTrue(all("155" not in d["ocr_text"] and answer not in d["ocr_text"] for d in docs))
+            save = next(t["function"] for t in options["tools"] if t["function"]["name"] == "save_record")
+            item = save["parameters"]["properties"]["updates"]["items"]
+            self.assertEqual(set(item["required"]), {"field", "value"})
+            self.assertEqual(set(item["properties"]), {"field", "value", "document"})
+            self.assertNotIn("evidence", system.lower() + str(data[0]).lower())
+            self.assertNotIn("quote", str(item).lower())
+            return [{"tool": "save_record", "updates": [{"field":"合计", "value":155}, {"field":"摘要", "value":answer}]}]
+        with patch("kb.tracker_record_research.invoke", side_effect=model) as llm:
+            self.assertTrue(run_extraction(self.one.pk))
+        self.row.refresh_from_db()
+        self.assertEqual((self.row.status, self.row.values, self.row.field_sources, self.row.error),
+                         ("done", {"合计":"155", "摘要":answer}, {}, ""))
+        llm.assert_called_once()
 
     def test_reducing_history_never_removes_or_repeats_local_attachments(self):
         r = Research(RecordSources(self.tr, self.row, self.one), self.one)
@@ -234,18 +311,20 @@ class RecordResearchTests(TestCase):
             back = returned(data)
             if len(seen)==1:
                 self.assertEqual(state["required"],["T1"])
-                return {"done":True,"updates":[{"field":"Level","value":7,"evidence":["E1"]}]}
+                save = kwargs["tools"][0]["function"]["parameters"]["properties"]["updates"]["items"]
+                self.assertEqual(set(save["properties"]), {"field", "value"})
+                return {"done":True,"updates":[{"field":"Level","value":7}]}
             if len(seen)==2:
                 self.assertIn("T1（query_tracker）", back[-1]["error"])
                 return {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","value":"P27"}],
                                   "metrics":[{"op":"sum","field":"Amount","as":"total"}]}]}
             self.assertEqual(state["required"],[])
             self.assertEqual(back[-1]["result"]["result"]["groups"][0]["metrics"]["total"],7)
-            return {"done":True,"updates":[{"field":"Level","value":7,"evidence":["E1",back[-1]["result"]["id"]],"quotes":{"E1":"pump A"}}]}
+            return {"done":True,"updates":[{"field":"Level","value":7}]}
         with patch("kb.tracker_record_research.invoke",side_effect=model):
             values,refs = extract_record(self.tr,None,local,self.tr.fields,seed="pump A")
         self.assertEqual(values,{"Level":7})
-        self.assertEqual([r["kind"] for r in refs["Level"]],["passage","tracker"])
+        self.assertEqual(refs, {})
 
     def test_json_only_fallback_keeps_full_documents_and_reference_passages(self):
         self.configure(documents=[str(self.policy.pk)])
@@ -259,10 +338,10 @@ class RecordResearchTests(TestCase):
             result = data["results"][0]["result"]["passages"][0]
             self.assertIn("P27", result["text"])
             self.assertEqual(data["documents"], json.loads(seen[0][0]["content"])["documents"])
-            return {"done": True, "updates": []}
+            return {"done": True, "updates": [{"field":"Level", "value":"Calculated"}]}
         with patch("kb.tracker_record_research.bounded_invoke", side_effect=bounded):
             self.assertEqual(Research(RecordSources(self.tr,self.row,self.one), self.one).run(
-                self.tr.fields, {}, name="Pump A", instruction="", seed=""), ({}, {}))
+                self.tr.fields, {}, name="Pump A", instruction="", seed=""), ({"Level":"Calculated"}, {}))
         self.assertEqual(len(seen), 3)
 
     def test_context_rejection_of_complete_attachments_is_terminal(self):
@@ -324,7 +403,7 @@ class RecordResearchTests(TestCase):
             task = json.loads(data[0]["content"])
             same = {d["document"]:d for d in task["documents"] if d["title"] == self.one.original_name}
             self.assertEqual(same[str(other.pk)]["ocr_text"], large)
-            self.assertNotEqual(same[str(self.one.pk)]["id"], same[str(other.pk)]["id"])
+            self.assertEqual(same[str(self.one.pk)]["ocr_text"], self.one.md_content)
             self.assertEqual(sum(m["content"].count("FINAL-MARKER") for m in data), 1)
             if len(turns) > 1:
                 self.assertEqual(data[:len(turns[0])], turns[0])

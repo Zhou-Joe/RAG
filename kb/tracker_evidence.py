@@ -1,76 +1,32 @@
-"""Resolve saved tracker evidence for readers, including citations from older registrations."""
-from urllib.parse import urlencode
-
+"""Show one optional attachment name for each field of a multi-document tracker row."""
 from django.urls import reverse
 
-from .document_outline import source_query
+
+def _attachments(saved, members):
+    if len(members) < 2 or not isinstance(saved, dict):
+        return
+    for label, refs in saved.items():
+        if isinstance(refs, list):
+            for ref in refs:
+                doc_id = ref.get("doc_id") if isinstance(ref, dict) else None
+                if isinstance(doc_id, str) and doc_id in members:
+                    yield label, doc_id
+                    break
 
 
-def registered_sources(records, user):
-    from . import access
-    from .models import Document
-    from .tracker_sheets import permitted_docs
-    from uuid import UUID
-    docs, tables, libraries = set(), set(), set()
-    for row in records:
-        for saved in (row.field_sources, row.proposed_sources):
-            for entries in (saved or {}).values():
-                for ref in entries or []:
-                    if not isinstance(ref, dict) or not ref.get("reference"):
-                        continue
-                    try:
-                        if ref.get("kind") == "tracker":
-                            tables.add(UUID(ref["library"]))
-                        elif ref.get("kind") == "library":
-                            libraries.add(UUID(ref["library"]))
-                        else:
-                            docs.add(UUID(ref["doc_id"]))
-                    except (KeyError, TypeError, ValueError, AttributeError):
-                        continue
-    allowed = {}
-    if docs:
-        qs = permitted_docs(Document.objects.filter(access.kb_q(user, "kb__"), pk__in=docs))
-        allowed.update((str(pk), (name, reverse("kb:document_html", args=[pk])))
-                       for pk, name in qs.values_list("pk", "original_name"))
-    if tables:
-        allowed.update((str(pk), (name, reverse("kb:kb_analysis", args=[slug])))
-                       for pk, name, slug in access.accessible_kbs(user).filter(pk__in=tables, tracker__enabled=True)
-                       .values_list("pk", "name", "slug"))
-    if libraries:
-        allowed.update((("library",str(pk)), (name,reverse("kb:manage_detail", args=[slug])))
-                       for pk,name,slug in access.accessible_kbs(user).filter(pk__in=libraries).values_list("pk","name","slug"))
-    return allowed
-
-
-def field_links(saved, members, labels, registered=None):
-    """Resolve references through the row's visible members; stored data never supplies a URL."""
-    result = {}
-    for label in labels:
-        links = []
-        for ref in (saved or {}).get(label) or []:
-            if not isinstance(ref, dict):
-                continue
-            if ref.get("reference"):
-                identifier = (("library",ref.get("library")) if ref.get("kind") == "library" else
-                              ref.get("library") or ref.get("doc_id"))
-                source = (registered or {}).get(identifier)
-                if source:
-                    name, url = source
-                    page = ref.get("page") if ref.get("kind") in ("pdf_page","passage") else None
-                    quote = str(ref.get("quote") or "")[:420]
-                    if ref.get("kind")=="passage" and type(ref.get("unit")) is int and ref.get("revision"):
-                        url = reverse("kb:document_html",args=[ref["doc_id"]]) + "?" + source_query(ref)
-                    elif type(page) is int and page > 0:
-                        url = reverse("kb:document_page", args=[ref["doc_id"], page - 1])
-                    elif quote and ref.get("kind")=="passage":
-                        url += "?" + urlencode({"h":quote})
-                    links.append({"name":name, "url":url, "page":page, "quote":quote})
-                continue
-            doc = members.get(ref.get("doc_id"))
-            if doc is None or type(ref.get("unit")) is not int or not ref.get("revision"):
-                continue
-            links.append({"name": doc.original_name, "page": ref.get("page"), "quote": ref.get("quote", ""),
-                          "url": reverse("kb:document_html", args=[doc.pk]) + "?" + source_query(ref)})
-        if links:
-            result[label] = links
+def compact_field_sources(row, saved):
+    """On a write, keep manual corrections and one current attachment per field."""
+    if not isinstance(saved, dict):
+        return {}
+    result = {label: None for label, refs in saved.items() if refs is None}
+    if row.item_id and len(saved) > len(result):
+        from .models import Document
+        members = {str(pk) for pk in Document.objects.filter(tracker_item_id=row.item_id).values_list("pk", flat=True)}
+        for label, doc_id in _attachments(saved, members):
+            result[label] = [{"doc_id": doc_id}]
     return result
+
+
+def field_links(saved, members, labels):
+    return {label: [{"name": members[doc_id].original_name, "url": reverse("kb:document_html", args=[doc_id])}]
+            for label, doc_id in _attachments(saved, members) if label in labels}

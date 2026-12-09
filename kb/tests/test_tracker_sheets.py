@@ -34,7 +34,7 @@ def fixture_rows(body):
     for line in body.splitlines():
         if line.startswith("项目 "):
             _,name,day,opening,visitors=line.split()
-            output.append({"values":{"景点":name,"日期":day,"开门":opening,"游客":int(visitors)}, "quote":line})
+            output.append({"values":{"景点":name,"日期":day,"开门":opening,"游客":int(visitors)}})
     return output
 
 
@@ -68,7 +68,7 @@ class DesignedSheetTests(TestCase):
             self.assertTrue(run_next());self.assertTrue(run_next());self.assertFalse(run_next())
         return result
 
-    def test_preview_reads_selected_files_and_requires_original_evidence(self):
+    def test_preview_accepts_values_from_selected_files_and_rejects_unknown_sources(self):
         other=add_doc(self.child,"忽略.txt","do not send this to the model")
         with patch("kb.tracker_sheets.invoke",side_effect=extract_fixture) as ai:
             r=self.post("suggest",source="documents",documents=self.ids,instruction="按景点对照日期")
@@ -87,7 +87,9 @@ class DesignedSheetTests(TestCase):
             self.assertEqual(self.post("suggest",source="documents",documents=self.ids).status_code,400)
 
     def test_many_rows_from_one_file_grid_database_filter_and_tool_snapshot(self):
+        from kb.models import TrackerSheetEntry
         sheet=self.populate()
+        TrackerSheetEntry.objects.filter(source__sheet_id=sheet["id"]).update(quote="PRIVATE-LEGACY-EXCERPT")
         params={"action":"data","sheet":sheet["id"]}
         grid=self.client.get(self.url,params)
         self.assertEqual(grid.status_code,200,grid.content)
@@ -97,6 +99,8 @@ class DesignedSheetTests(TestCase):
         self.assertEqual(detail["total"],2)
         self.assertEqual(detail["rows"][0]["cells"][-1],30)
         self.assertIn(self.ids[1],detail["rows"][0]["url"])
+        self.assertTrue(all("quote" not in row for row in detail["rows"]))
+        self.assertNotIn("PRIVATE-LEGACY-EXCERPT", str(detail))
         query=TrackerQuery(lambda kb:True)
         preview=query.preview(self.kb.slug)
         self.assertEqual(preview["tables"][0]["current_sheet"]["sheet_id"],sheet["id"])

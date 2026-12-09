@@ -80,7 +80,7 @@ class Scope:
         if self.table_state is None: self.table_state = self.table_visibility()
         if self.table is not None:
             if call.get("document"): raise ValueError("该来源是整张已选追踪表。")
-            return self.table, {"kind":"tracker","library":str(self.table.tracker.kb_id)}
+            return self.table
         doc = self.one(call.get("document")) if self.doc is not None or call.get("document") else None
         dataset = call.get("dataset","auto")
         if local:
@@ -89,8 +89,7 @@ class Scope:
                 dataset = "worksheets" if doc is None or (doc.is_spreadsheet and doc.uses_spreadsheet_rows) else "embedded"
         table = self.pool.table(doc,dataset)
         if not table: raise ValueError("范围内没有可查询的表格。如需查询文档内的表格，请在 document 填写文件名或文件 ID。")
-        if doc: return table, {"kind":"document","doc_id":str(doc.pk)}
-        return table, {"kind":"library","library":str(self.pool.library.pk)}
+        return table
 
 
 class RecordSources:

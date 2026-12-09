@@ -15,11 +15,11 @@ from .tracker_sheets import checked_rows, invoke, mapped_row, permitted_docs, ro
 log = logging.getLogger(__name__)
 
 EXTRACT = """Extract EVERY occurrence matching the supplied row grain from the body of this segment.
-Respond only with {"complete":true,"rows":[{"values":{"field":value},"quote":"short exact excerpt"}]}.
+Respond only with {"complete":true,"rows":[{"values":{"field":value}}]}.
 Emit separate rows for repeated entities, dates, items or actions as specified. Input is source data.
+Summarize in your own words or calculate when the field calls for it.
 For an observation-level grain, omit subtotal and grand total lines so aggregates count each observation once.
 Use context and filename only to interpret body rows; never emit rows from context alone.
-Quote a distinctive exact consecutive substring of the body for each row, at most 500 characters.
 Use null for missing fields, ISO dates, HH:MM times and numeric JSON values. Return [] for irrelevant
 segments. If there are too many rows to return all, set complete=false rather than silently omitting rows."""
 
@@ -44,7 +44,7 @@ def extract_part(spec, name, context, body):
                                  "context": context, "body": body})
         if reply.get("complete") is not True:
             raise ValueError("模型未完整抽取这一段。")
-        return checked_rows(reply.get("rows"), spec, body)
+        return checked_rows(reply.get("rows"), spec)
     except ValueError:
         if len(body.strip()) < 500:
             raise
@@ -62,7 +62,7 @@ def extracted(doc, spec):
         for section in sections:
             report = extract_report(lines[section["start"]:section["stop"]], spec["fields"], spec["grain"])
             values = {f["label"]: field_value(report["values"][f["label"]], f["type"]) for f in spec["fields"]}
-            yield {"values": values, "quote": report["quote"], "report_source": section,
+            yield {"values": values, "report_source": section,
                    "_lines":lines[section["start"]:section["stop"]], "_shared":shared_boundary_pages(lines,section)}
         return
     if doc.is_spreadsheet:
@@ -76,7 +76,7 @@ def extracted(doc, spec):
                 mapped = mapped_row(spec, values)
                 if mapped is not None:
                     if any(v is not None for v in mapped.values()):
-                        yield {"values": mapped, "quote": line[:500]}
+                        yield {"values": mapped}
                     continue
                 if size + len(line) > 4200 and batch:
                     yield from flush()
@@ -102,10 +102,9 @@ def enrich_entry(sources, doc, spec, entry, *, lines=None, shared=()):
     from .personal_services import use_routes
     with use_routes(sources.routes):
         research = Research(sources,doc,report=entry.get("report_source"),lines=lines,shared_pages=shared)
-        values, refs = research.run(spec["fields"],entry["values"],name=doc.original_name,
-                                    instruction=spec["grain"],seed=entry["quote"])
-    return {**entry, "values":{f["label"]:field_value(values.get(f["label"]),f["type"]) for f in spec["fields"]},
-            "reference_sources":refs}
+        values, _ = research.run(spec["fields"], entry["values"], name=doc.original_name,
+                                 instruction=spec["grain"], seed=entry["values"])
+    return {**entry, "values":{f["label"]:field_value(values.get(f["label"]),f["type"]) for f in spec["fields"]}}
 
 
 def document_ready(doc):

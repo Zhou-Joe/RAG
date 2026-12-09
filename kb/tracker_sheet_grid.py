@@ -4,7 +4,6 @@ from collections import defaultdict
 from functools import partial
 
 from django.core.paginator import Paginator
-from django.db import connections
 from django.db.models import Aggregate, Avg, Case, Count, F, FloatField, Max, Min, Q, Sum, TextField, Value, When
 from django.db.models.functions import Cast, NullIf
 from django.urls import reverse
@@ -16,7 +15,7 @@ def detail_grid(spec, records):
     fields = spec["fields"]
     return {"headers": [{"group": f["group"], "label": f["label"], "sort": f["label"]} for f in fields],
             "rows": [{"cells": [r["values"].get(f["label"]) for f in fields],
-                      **{k: r[k] for k in ("source", "url", "quote") if r.get(k)}} for r in records]}
+                      **{k: r[k] for k in ("source", "url") if r.get(k)}} for r in records]}
 
 
 def grouped_grid(view, keys, pivots, values):
@@ -106,7 +105,7 @@ def live_grid(sheet, query, params):
         page = Paginator(qs, page_size).get_page(params.get("page"))
         records = []
         from_docs = spec["source"] == "documents"
-        for r in page.object_list.values("pk", "values", "record_title", "report_source", *(["source__document_id", "quote"] if from_docs else ["document_id"])):
+        for r in page.object_list.values("pk", "values", "record_title", "report_source", *(["source__document_id"] if from_docs else ["document_id"])):
             doc_id = r["source__document_id"] if from_docs else r["document_id"]
             url = (reverse("kb:document_html", args=[doc_id]) if doc_id else
                    reverse("kb:tracker", args=[sheet.tracker.kb.slug]) + "?record=" + str(r["pk"]))
@@ -168,9 +167,6 @@ def projection_grid(qs, fields, view, params):
         if op == "count":
             aggregate = partial(Count, "pk")
         elif op == "last":
-            conn = connections[qs.db]
-            conn.ensure_connection()
-            conn.connection.create_aggregate("tracker_sheet_last", 3, LastValue)
             aggregate = partial(Aggregate, val, "updated_at", "pk", function="tracker_sheet_last", output_field=TextField())
         else:
             if fields[field] == "number":

@@ -308,7 +308,7 @@ class SyncTests(TestCase):
         self.index(new)
         row.refresh_from_db()
         self.assertEqual((row.item_id, new.tracker_item_id, row.values, row.field_sources),
-                         (group.pk, group.pk, {"Expiry": "2030"}, {"Expiry": [ref]}))
+                         (group.pk, group.pk, {"Expiry": "2030"}, {"Expiry": [{"doc_id": str(other.pk)}]}))
         self.assertEqual(set(group.documents.values_list("pk", flat=True)), {other.pk, new.pk})
 
     def test_unchanged_scan_bulk_reads_versions_without_per_file_writes(self):

@@ -175,8 +175,8 @@
       }
       const description = element('dd', 'notranslate', valueText(value));
       for (const source of Array.isArray(sources[label]) ? sources[label] : []) {
-        const link = element('a', 'trk-field-source', source.name + (source.page ? ' · P' + source.page : ''));
-        link.href = source.url; link.title = source.quote || ''; link.target = '_blank'; link.rel = 'noopener';
+        const link = element('a', 'trk-field-source', source.name);
+        link.href = source.url; link.target = '_blank'; link.rel = 'noopener';
         description.append(link);
       }
       pair.append(head, description);

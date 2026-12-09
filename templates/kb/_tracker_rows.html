@@ -31,7 +31,7 @@
     {% if r.is_feed %}
     <a class="btn sm outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug }}">更新数据源</a>
     {% elif not r.is_digest_result and r.status != 'running' and r.status != 'pending' and r.status != 'failed' %}
-    <button type="button" class="btn sm outline trk-retry" data-row="{{ r.id }}">{% if r.needs_sources %}补齐出处{% else %}重试{% endif %}</button>
+    <button type="button" class="btn sm outline trk-retry" data-row="{{ r.id }}">重试</button>
     {% endif %}
     {% endif %}
   </div></td>
@@ -47,7 +47,7 @@
     {% if r.error %}<div class="trk-err-full">{{ r.error }}</div>{% endif %}
     <dl>
       {% for p in r.pairs %}
-      <div><dt translate="no">{{ p.label }}</dt><dd translate="no">{{ p.value|default:"—" }}{% for source in p.links %}<a class="trk-field-source" href="{{ source.url }}" target="_blank" rel="noopener" title="{{ source.quote }}" translate="no">{{ source.name }}{% if source.page %} · P{{ source.page }}{% endif %}</a>{% endfor %}</dd></div>
+      <div><dt translate="no">{{ p.label }}</dt><dd translate="no">{{ p.value|default:"—" }}{% for source in p.links %}<a class="trk-field-source" href="{{ source.url }}" target="_blank" rel="noopener" translate="no">{{ source.name }}</a>{% endfor %}</dd></div>
       {% endfor %}
     </dl>
   </td>

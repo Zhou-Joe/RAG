@@ -70,14 +70,12 @@ class ReferenceCombinationTests(TestCase):
                 agg,count = [n["result"] for n in back if n.get("tool")=="query_tracker"]
                 self.assertEqual(agg["result"]["groups"][0]["metrics"]["amount"],expected)
                 self.assertEqual(count["result"]["groups"][0]["metrics"]["count"],1)
-                read = back[0]["result"]["passages"][0]["id"]
-                return {"done":True,"updates":[{"field":"Result","value":expected,"evidence":[read,agg["id"],count["id"]],
-                                                "quotes":{read:"policy 27"}}]}
+                self.assertEqual(back[1]["worksheet"], "Inventory")
+                return {"done":True,"updates":[{"field":"Result","value":expected}]}
             with patch("kb.tracker_record_research.invoke",side_effect=model):
                 values,refs = extract_record(tracker,None,local,tracker.fields,seed="pump A")
             self.assertEqual(values["Result"],expected)
-            self.assertEqual([r["kind"] for r in refs["Result"]],["passage","library","tracker"])
-            self.assertEqual(refs["Result"][1]["query"]["dataset"],"worksheets")
+            self.assertEqual(refs, {})
         evaluate(4)
         self.workbook("second.xlsx",6)
         evaluate(10)

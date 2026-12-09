@@ -178,27 +178,28 @@ class TrackerPageEvidenceTests(TestCase):
         self.client.force_login(self.owner)
 
     def replies(self, system, data, **kwargs):
-        evidence = json.loads(data[0]["content"])["documents"]
+        documents = json.loads(data[0]["content"])["documents"]
         cells = []
-        for label,value,quote in [("Lot","A-91","Lot A-91"),("Result","MIDDLE-PASS","Result: MIDDLE-PASS")]:
-            eid = next(e["id"] for e in evidence if quote in e["ocr_text"])
-            cells.append({"field":label,"value":value,"evidence":[eid],"quotes":{eid:quote}})
+        for label, value in [("Lot", "A-91"), ("Result", "MIDDLE-PASS")]:
+            doc = next(d for d in documents if value in d["ocr_text"])
+            cells.append({"field": label, "value": value, "document": doc["title"]})
         return {"done":True,"updates":cells}
 
-    def test_long_group_middle_page_links_and_manual_review(self):
+    def test_grouped_fields_link_to_the_named_files_through_manual_review(self):
         with patch("kb.tracker_record_research.invoke", side_effect=self.replies) as llm:
             self.assertTrue(run_extraction(self.short.pk))
             self.assertEqual(llm.call_count, 1)
         row = self.tracker.rows.get()
         self.assertEqual(row.values, {"Lot":"A-91", "Result":"MIDDLE-PASS"})
-        self.assertEqual(row.field_sources["Result"][0]["page"], 18)
-        self.assertIsNone(row.field_sources["Lot"][0].get("page"))
+        file_ref = {"doc_id": str(self.long.pk)}
+        self.assertEqual(row.field_sources["Result"], [file_ref])
+        self.assertEqual(row.field_sources["Lot"][0]["doc_id"], str(self.short.pk))
         url = reverse("kb:tracker", args=[self.kb.slug])
-        self.assertContains(self.client.get(url), "Report.pdf · P18")
+        self.assertContains(self.client.get(url), "Report.pdf")
         payload = self.client.get(reverse("kb:tracker_kb_data", args=[self.kb.slug]),
                                   {"kind":"record", "row":row.pk}).json()
         link = payload["field_sources"]["Result"][0]
-        self.assertEqual(self.client.get(link["url"]).context["passage_target"]["block"], 17)
+        self.assertEqual((link["name"], link["url"]), ("Report.pdf", reverse("kb:document_html", args=[self.long.pk])))
         self.client.post(url, {"action":"cell_edit", "row_id":row.pk, "field":"Result", "value":"Reviewed"})
         row.refresh_from_db()
         self.assertIsNone(row.field_sources["Result"])
@@ -208,36 +209,52 @@ class TrackerPageEvidenceTests(TestCase):
             self.assertTrue(run_extraction(self.short.pk))
         row.refresh_from_db()
         self.assertEqual((row.values["Result"], row.status), ("Reviewed", "proposed"))
-        self.assertEqual(row.proposed_sources["Result"][0]["page"], 18)
+        self.assertEqual(row.proposed_sources["Result"], [file_ref])
         self.client.post(url, {"action":"row_confirm","row_id":row.pk,"choices":json.dumps({"Result":"new"})})
         row.refresh_from_db()
-        self.assertEqual((row.field_sources["Result"][0]["page"], row.values["Result"]), (18, "MIDDLE-PASS"))
+        self.assertEqual((row.field_sources["Result"], row.values["Result"]), ([file_ref], "MIDDLE-PASS"))
 
     def research(self):
         row = TrackerRow.objects.create(tracker=self.tracker,item=self.item)
-        research = Research(RecordSources(self.tracker,row,self.short),self.short)
-        research.field_rules = {"Lot":"","Result":""}
-        return research
+        return Research(RecordSources(self.tracker, row, self.short), self.short)
 
-    def test_local_ocr_includes_middle_evidence_and_rejects_unseen_ids(self):
+    def test_legacy_field_sources_only_show_one_attachment_in_the_table_and_review(self):
+        old = {"doc_id": str(self.long.pk), "kind": "passage", "page": 7, "quote": "PRIVATE-LEGACY-EXCERPT"}
+        second = {**old, "doc_id": str(self.short.pk)}
+        row = TrackerRow.objects.create(tracker=self.tracker, item=self.item, status="proposed",
+                    values={"Result":"Pass"}, proposed_values={"Result":"Review pending"},
+                    field_sources={"Lot":37, "Result":[{**old, "doc_id":"unrelated"}, old, second]},
+                    proposed_sources={"Result":[second, old]})
+        html = self.client.get(reverse("kb:tracker", args=[self.kb.slug]))
+        self.assertNotContains(html, old["quote"])
+        record = self.client.get(reverse("kb:tracker_kb_data", args=[self.kb.slug]),
+                                 {"kind":"record", "row":row.pk, "status":"proposed"})
+        self.assertNotContains(record, old["quote"])
+        def link(doc):
+            return {"name":doc.original_name, "url":reverse("kb:document_html", args=[doc.pk])}
+        payload = record.json()
+        self.assertEqual(payload["field_sources"], {"Result":[link(self.long)]})
+        self.assertEqual(payload["review"]["old_sources"], payload["field_sources"])
+        self.assertEqual(payload["review"]["new_sources"], {"Result":[link(self.short)]})
+        self.client.post(reverse("kb:tracker", args=[self.kb.slug]),
+                         {"action":"row_confirm", "row_id":row.pk, "choices":json.dumps({"Result":"new"})})
+        row.refresh_from_db()
+        self.assertEqual(row.field_sources, {"Result":[{"doc_id":str(self.short.pk)}]})
+
+    def test_older_model_citations_never_block_a_generated_value(self):
         r = self.research()
         document = next(d for d in r.attachments() if d["document"] == str(self.long.pk))
         self.assertIn("MIDDLE-PASS", document["ocr_text"])
-        with self.assertRaisesRegex(ValueError,"已读证据"):
-            r.accept([{"field":"Result","value":"fabricated","evidence":["E999"]}],self.tracker.fields,{})
+        self.assertNotIn("id", document)
+        row = {"field":"Result", "value":"Inspection passed", "evidence":["E999"], "quotes":{"E999":"unseen quote"}}
+        self.assertEqual(r.accept([row], self.tracker.fields, {}), ({"Result":"Inspection passed"}, {}))
 
-    def test_conflicting_sources_and_unsubstantiated_updates(self):
-        other = Document.objects.create(kb=self.kb, tracker_item=self.item, original_name="Revision.txt",
-                                        md_content="Lot B-44", status="completed")
+    def test_unknown_ambiguous_or_out_of_scope_file_names_do_not_block_a_field(self):
+        Document.objects.create(kb=self.kb, tracker_item=self.item, original_name=self.short.original_name,
+                                md_content="Lot B-44", status="completed")
+        Document.objects.create(kb=self.kb, original_name="unrelated.txt", status="completed")
         r = self.research()
-        ids,quotes = [],{}
-        documents = {d["document"]: d for d in r.attachments()}
-        for doc,quote in [(self.short,"Lot A-91"),(other,"Lot B-44")]:
-            eid = documents[str(doc.pk)]["id"]
-            ids.append(eid)
-            quotes[eid] = quote
-        _,sources = r.accept([{"field":"Lot","value":"Certificate A-91 / Revision B-44","evidence":ids,"quotes":quotes}],
-                             self.tracker.fields,{})
-        self.assertEqual([s["doc_id"] for s in sources["Lot"]],[str(self.short.pk),str(other.pk)])
-        with self.assertRaisesRegex(ValueError,"原文"):
-            r.accept([{"field":"Lot","value":"A-91","evidence":[ids[0]],"quotes":{ids[0]:"unseen quote"}}],self.tracker.fields,{})
+        for name in ("unrelated.txt", self.short.original_name, "unknown", ["two", "names"]):
+            with self.subTest(name=name):
+                row = {"field":"Lot", "value":"A-91 / B-44", "document":name}
+                self.assertEqual(r.accept([row], self.tracker.fields, {}), ({"Lot":"A-91 / B-44"}, {}))

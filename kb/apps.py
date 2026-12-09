@@ -6,6 +6,8 @@ class KbConfig(AppConfig):
     name = "kb"
 
     def ready(self):
+        from django.db.backends.signals import connection_created
+        connection_created.connect(_register_tracker_aggregate, dispatch_uid="kb_tracker_sheet_last")
         from .chat_attachments import register_cleanup_signals
         register_cleanup_signals()
         from django.db.models.signals import post_delete, post_save, post_migrate, pre_migrate
@@ -20,6 +22,12 @@ class KbConfig(AppConfig):
         post_delete.connect(_remove_outline, sender=Document, dispatch_uid="document_outline_removed")
         post_delete.connect(_remove_synced_file, sender=Document, dispatch_uid="sharepoint_original_removed")
         post_delete.connect(_remove_folder_vectors, sender=KnowledgeBase, dispatch_uid="folder_vectors_removed")
+
+
+def _register_tracker_aggregate(sender, connection, **kwargs):
+    if connection.vendor == "sqlite":
+        from .tracker_sheet_grid import LastValue
+        connection.connection.create_aggregate("tracker_sheet_last", 3, LastValue)
 
 
 def _remove_folder_vectors(sender, instance, using, **kwargs):

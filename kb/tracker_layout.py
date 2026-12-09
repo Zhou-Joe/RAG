@@ -137,13 +137,9 @@ def matrix(request, rows, fields, zone):
         from django.db.models import Aggregate, Q
         from django.db.models.functions import NullIf
         from .table_order import order_scalar
-        from .tracker_sheet_grid import LastValue
         stamp, _, index = selected_sort.partition("|")
         if stamp not in days or not index.isascii() or not index.isdigit() or len(index) > 3 or int(index) >= len(metrics):
             return JsonResponse({"error": "请选择有效的排序字段。"}, status=400)
-        connection = connections[records.db]
-        connection.ensure_connection()
-        connection.connection.create_aggregate("tracker_sheet_last", 3, LastValue)
         cell = Aggregate(NullIf(Trim(TrackerText(metrics[int(index)], "values")), Value(""), output_field=TextField()),
                          "updated_at", "pk", function="tracker_sheet_last", filter=Q(layout_day=stamp),
                          output_field=TextField())

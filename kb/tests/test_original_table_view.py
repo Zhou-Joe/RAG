@@ -1,6 +1,7 @@
 import json
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
 
@@ -95,6 +96,10 @@ class OriginalTableTests(TestCase):
             {"op": "count", "field": "", "label": "Count"},
             {"op": "last", "field": "reading", "label": "Latest"},
         ]}
+        # SQLite forbids redefining aggregates while another result on the connection is open.
+        cursor = self.enterContext(connection.cursor())
+        cursor.execute("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3")
+        self.assertEqual(cursor.fetchone(), (1,))
         for metric, descending, expected in [
             (0, "0", ["B", "A", "C"]), (0, "1", ["A", "B", "C"]), (1, "1", ["B", "A", "C"]),
         ]:

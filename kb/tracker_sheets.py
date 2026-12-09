@@ -1,7 +1,9 @@
 """Validate shared tracksheet designs and ground model proposals in selected originals."""
 import json
 import math
+from contextlib import ExitStack, contextmanager
 from datetime import date, time
+from functools import cache
 from types import SimpleNamespace
 
 from django.conf import settings
@@ -147,21 +149,17 @@ def field_value(v, kind):
     return text(value, 2000)
 
 
-def checked_rows(entries, spec, evidence):
+def checked_rows(entries, spec):
     if not isinstance(entries, list):
         raise ValueError("EnGenie 返回的记录格式无效。")
     verified = []
-    body = " ".join(evidence.split())
     for row in entries:
         if not isinstance(row, dict) or not isinstance(row.get("values"), dict):
             raise ValueError("EnGenie 返回的记录格式无效。")
-        quote = text(row.get("quote"), 500)
-        if " ".join(quote.split()) not in body:
-            raise ValueError("生成记录的摘录与原文不符，可调整要求后重试。")
         cells = {f["label"]: field_value(row["values"].get(f["label"]), f["type"]) for f in spec["fields"]}
         if not any(v is not None for v in cells.values()):
             raise ValueError("生成了一条空记录，请重试。")
-        verified.append({"values": cells, "quote": quote})
+        verified.append({"values": cells})
     return verified
 
 
@@ -173,8 +171,26 @@ def temporal_value(value, kind):
         return None
 
 
+@contextmanager
+def record_text_model():
+    """Reuse one model and HTTP client for the text turns of a record, including retries."""
+    from asgiref.sync import async_to_sync
+    from .agent import _get_llm
+    from .config import llm_settings
+
+    with ExitStack() as stack:
+        @cache
+        def get_model():
+            model = _get_llm({**llm_settings(), "temperature": 0, "clock_in_record_state": True,
+                              "retain_connection": True})
+            stack.callback(async_to_sync(model.http_async_client.aclose))
+            stack.callback(model.http_client.close)
+            return model
+        yield get_model
+
+
 def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), tools=(), label="", usage=None,
-           streamed=False, session_id=None):
+           streamed=False, session_id=None, get_text_model=None):
     """One reply from the model: with tools, the calls it made, each flat; otherwise the JSON it wrote.
     A thinking model spends the output budget on reasoning first, so a caller that names no budget of its own
     asks for the tracker budget and waits as long as the extraction does.
@@ -184,7 +200,7 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
     from . import trace
     from .agent import _get_llm
     from .config import llm_settings
-    cfg = llm_settings()
+    cfg = llm_settings() if images or get_text_model is None else None
     budget = settings.TRACKER_MAX_OUTPUT_TOKENS if max_tokens is None else max_tokens
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False)
     content = raw
@@ -197,8 +213,10 @@ def invoke(system, data, *, timeout=_LLM_TIMEOUT, max_tokens=None, images=(), to
             content.extend([{"type":"text","text":f"PDF · {page}"},
                             {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+encoded}}])
     messages = [("system", system), *data] if isinstance(data, list) else [("system", system), ("user", content)]
-    model = _get_llm({**cfg, "temperature": 0, "single_request_connections": True,
-                      **({"clock_in_record_state":True} if session_id else {})})
+    model = get_text_model() if get_text_model is not None else _get_llm({
+        **cfg, "temperature": 0, "single_request_connections": True,
+        **({"clock_in_record_state":True} if session_id and not images else {}),
+    })
     options = {"timeout": timeout, **({"max_tokens": budget} if budget != NO_LIMIT else {}),
                **({"extra_headers": {"X-Session-Id": session_id}} if session_id else {}),
                **({"tools": list(tools), "tool_choice": "required"} if tools else {})}
@@ -309,8 +327,10 @@ dates in separate typed fields. Put each comparable measure in its own numeric f
 Keep nulls for missing observations and keep zero distinct from missing. Never duplicate totals or subtotals
 alongside their component observations. Use the view to aggregate or pivot the underlying facts; a new date
 or entity adds rows without changing the schema. For operating hours, use entity/date/open/close fields.
-Each row already links to its source. Keep the original upload filename out of fields, grouping dimensions
-and measures unless the user explicitly wants to track filenames. Use examples.source for provenance.
+Use business fields. Each cell contains just the requested result. Each row already links to its source.
+Keep the original upload filename out of fields, grouping dimensions
+and measures unless the user explicitly wants to track filenames. With multiple documents, identify each
+example's file by its name or reference ID in source.
 For source=records use only exact visible field names. For documents, column is optional: set it ONLY if this
 output directly copies that existing spreadsheet header one-to-one. Leave it empty for unpivoting or derived rows.
 Keep identifiers as text (preserve leading zeroes). For comparable amounts, retain the currency or unit.
@@ -321,7 +341,7 @@ Return {"definition":{"name":"...","grain":"...","fields":[{"label":"...","type"
 "hint":"how to extract","group":"optional header band","column":""}],"view":{"kind":"detail|group|pivot",
 "rows":["row field"],"column":"pivot field or empty","measures":[{"field":"field or empty for count",
 "op":"last|count|sum|avg|min|max","label":"metric name"}]}},"examples":[{"source":"reference id",
-"values":{"field":"supported value"},"quote":"short exact continuous excerpt copied from that reference"}]}.
+"values":{"field":"value"}}]}.
 Provide a few REAL examples, covering selected references where possible. Do not invent missing values.
 Dates ISO YYYY-MM-DD, times HH:MM, numbers as numbers. Examples are a preview, not the final data."""
 
@@ -338,7 +358,7 @@ def suggest(source, references, fields, instruction, current, *, split_pdf_repor
     if reference_evidence:
         prompt += ("\nUse registration_references as read-only context for useful fields, matching identifiers and "
                    "visual features. Examples and row identity belong only to local references. If they are empty "
-                   "return a proposed definition with examples: []. Never turn external evidence into a local row.")
+                   "return a proposed definition with examples: []. Only local records can become example rows.")
     result = invoke(prompt, {"source": source, "references": context, "report_pdfs": report_files,
                     **({"registration_references":reference_evidence, "registration_rule":reference_instruction} if reference_evidence else {}),
                     "visible_fields": fields if source == "records" else [], "request": instruction, "current": current})
@@ -354,8 +374,18 @@ def document_examples(spec, references, examples):
     originals = {ref["id"]: ref for ref in references}
     rows = []
     for sample in examples:
-        ref = originals.get(str(sample.get("source"))) if isinstance(sample, dict) else None
+        if not isinstance(sample, dict):
+            raise ValueError("预览记录格式无效。")
+        source = sample.get("source")
+        if not source and len(references) != 1:
+            continue  # Per-document preview fills samples with an unambiguous source.
+        ref = originals.get(str(source)) if source else references[0]
+        if ref is None:
+            matches = [r for r in references if r["name"] == source]
+            if len(matches) > 1:
+                continue
+            ref = matches[0] if matches else None
         if ref is None:
             raise ValueError("生成记录引用了未选择的文件。")
-        rows.append({**checked_rows([sample], spec, ref["text"])[0], "source": ref["name"], "document": ref["id"]})
+        rows.append({**checked_rows([sample], spec)[0], "source": ref["name"], "document": ref["id"]})
     return rows

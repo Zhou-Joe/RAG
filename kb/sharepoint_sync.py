@@ -20,6 +20,7 @@ from .models import DescriptionState
 from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, KbTracker, TrackerRow
 from .sharepoint_client import MAX_FILE, FolderClient, FolderError, WorkflowUnavailable, selected, selection
 from .sharepoint_entra import runtime_config
+from .tracker_evidence import compact_field_sources
 
 logger = logging.getLogger(__name__)
 LEASE_TIME = timedelta(minutes=5)
@@ -171,17 +172,7 @@ def _transfer_tracker_records(old, doc):
     for row in rows.select_for_update().select_related("tracker"):
         if row.document_id == old.pk:
             row.document = doc
-        # Quotes for other members are still valid. A null source denotes a
-        # human correction and must survive even when it has no source file.
-        retained = {}
-        for field, refs in row.field_sources.items():
-            if refs is None:
-                retained[field] = None
-            elif isinstance(refs, list):
-                valid = [ref for ref in refs if isinstance(ref, dict) and ref.get("doc_id") != str(old.pk)]
-                if valid:
-                    retained[field] = valid
-        row.field_sources = retained
+        row.field_sources = compact_field_sources(row, row.field_sources)
         row.proposed_values = {}
         row.proposed_sources = {}
         row.error = ""

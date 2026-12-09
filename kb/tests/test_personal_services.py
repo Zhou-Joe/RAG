@@ -21,9 +21,11 @@ from kb.tests.pdf_samples import build_pdf
 
 
 @contextmanager
-def inference_server(name):
+def inference_server(name, *, keep_alive=False, tool_reply=None):
     calls = []
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1" if keep_alive else "HTTP/1.0"
+
         def log_message(self, *args):
             pass
 
@@ -41,6 +43,8 @@ def inference_server(name):
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             calls.append((self.path, self.headers.get('Authorization'), data))
+            self.server.session_ids.append(self.headers.get('X-Session-Id'))
+            self.server.peers.append(self.client_address)
             if self.server.failure == 'unavailable':
                 self.reply({'error': 'offline'}, 503)
             elif self.path.endswith('/embeddings'):
@@ -50,11 +54,17 @@ def inference_server(name):
             elif self.path.endswith('/ocr_batch'):
                 self.reply({'texts':[name + ' page'] * len(data['pages'])})
             elif data.get('stream'):
+                delta, finish = {'role':'assistant','content':name}, 'stop'
+                if tool_reply:
+                    tool, args = tool_reply(data)
+                    delta = {'role':'assistant', 'tool_calls':[{'index':0, 'id':'test-call', 'type':'function',
+                             'function':{'name':tool, 'arguments':json.dumps(args)}}]}
+                    finish = 'tool_calls'
                 frame = {'id':'chat-test', 'model':data['model'], 'object':'chat.completion.chunk',
-                         'choices':[{'index':0,'delta':{'role':'assistant','content':name},'finish_reason':None}]}
+                         'choices':[{'index':0,'delta':delta,'finish_reason':None}]}
                 content = 'data: ' + json.dumps(frame) + '\n\n'
                 if self.server.failure != 'partial':
-                    frame['choices'][0].update(delta={},finish_reason='stop')
+                    frame['choices'][0].update(delta={}, finish_reason=finish)
                     content += 'data: ' + json.dumps(frame) + '\n\ndata: [DONE]\n\n'
                 self.reply(content, mime='text/event-stream')
             else:
@@ -64,6 +74,8 @@ def inference_server(name):
     server.failure = ''
     server.base = 'http://127.0.0.1:' + str(server.server_port)
     server.calls = calls
+    server.session_ids = []
+    server.peers = []
     thread = Thread(target=server.serve_forever, kwargs={'poll_interval':0.03}, daemon=True)
     thread.start()
     try:
@@ -120,7 +132,7 @@ class PersonalServiceTests(TransactionTestCase):
     def test_models_use_separate_credentials_and_replay_incomplete_stream_once(self):
         self.save('llm')
         with use_routes(load_routes(self.user.pk)):
-            llm=_get_llm(llm_settings())
+            llm=_get_llm(llm_settings()).bind(extra_headers={'X-Session-Id':'tracker-record-a'})
             self.assertEqual(llm.invoke('hello').content,'personal')
             self.assertEqual(''.join(c.content for c in llm.stream('hello')),'personal')
             self.own.failure='partial'
@@ -133,8 +145,11 @@ class PersonalServiceTests(TransactionTestCase):
         self.assertEqual({call[2]['model'] for call in self.own.calls},{'my-model'})
         self.assertEqual(self.site.calls[0][1:2],('Bearer admin-key',))
         self.assertEqual(self.site.calls[0][2]['model'],'default-model')
+        self.assertEqual(self.own.session_ids, ['tracker-record-a'] * 3)
+        self.assertEqual(self.site.session_ids, ['tracker-record-a'])
         with use_routes(load_routes(self.other.pk)):
             self.assertEqual(_get_llm(llm_settings()).invoke('hello').content,'system')
+        self.assertIsNone(self.site.session_ids[-1])
 
     def test_detached_chat_job_keeps_the_requesting_accounts_service(self):
         self.save('llm')

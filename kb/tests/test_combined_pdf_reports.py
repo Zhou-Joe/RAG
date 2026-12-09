@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,16 +52,22 @@ def model_reply(prompt, data):
     if prompt == pdf_reports.STRUCTURE:
         return {"structure": "Start at Inspection report plus ID. Repeated IDs continue the same report."}
     if prompt == pdf_reports.BOUNDARIES:
-        return {"complete": True, "starts": [{"line": n, "quote": text} for n, _, text in data["target"]
+        return {"complete": True, "starts": [{"line": n} for n, _, text in data["target"]
                 if text.startswith("Inspection report ") and not text.endswith("(continued)")]}
     if prompt == pdf_reports.REPORT_FIELDS:
         body = data["text"].splitlines()
         reading = next(line.split(": ")[1] for line in body if line.startswith("Reading:"))
-        return {"values": {"ID": body[0].split()[-1], "Reading": int(reading)}, "quote": body[0]}
+        return {"values": {"ID": body[0].split()[-1], "Reading": int(reading)}}
     raise AssertionError(prompt)
 
 
 class CombinedPdfTests(TestCase):
+    def test_report_fields_accept_paraphrases_and_leave_unknown_fields_empty(self):
+        fields = [{"label":"摘要"}, {"label":"复核人"}]
+        with patch("kb.pdf_reports.invoke", return_value={"values":{"摘要":"设备已恢复运行"}}):
+            record = pdf_reports.extract_report([pdf_reports.Line(0, 1, "修复后试运行正常")], fields, "")
+        self.assertEqual(record, {"values":{"摘要":"设备已恢复运行", "复核人":None}})
+
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(override_settings(MEDIA_ROOT=root, DATA_DIR=root))
@@ -186,13 +193,35 @@ class CombinedPdfTests(TestCase):
         self.assertEqual(list(rows.values_list("pk",flat=True)), ids)
         self.assertEqual([r.values["ID"] for r in rows], ["001","002","003"])
 
+    def test_reference_preview_fills_each_split_report_using_its_own_lines(self):
+        from kb.tracker_reference_config import save
+
+        doc = self.upload()
+        save(self.tracker, self.user, {"pdf_images": True})
+        def fill(system, data, **kwargs):
+            task = json.loads(data[0]["content"])
+            lines = task["documents"][0]["ocr_text"].splitlines()
+            headings = [line for line in lines if line.startswith("Inspection report ") and not line.endswith("(continued)")]
+            self.assertEqual(len(headings), 1)
+            identifier = headings[0].split()[-1]
+            return {"done": True, "updates": [{"field":"ID", "value":identifier}]}
+
+        with patch("kb.pdf_reports.invoke", side_effect=model_reply), patch("kb.tracker_record_research.invoke", side_effect=fill) as model:
+            response = self.client.post(self.url, {"action":"preview", "source":"documents", "documents":[str(doc.pk)],
+                "definition":{**self.design, "split_pdf_reports":True}}, content_type="application/json")
+        self.assertEqual(response.status_code, 200, response.content)
+        examples = response.json()["examples"]
+        self.assertEqual([row["values"]["ID"] for row in examples], ["001", "002", "003"])
+        self.assertTrue(all(set(row) == {"source", "document", "url", "values"} for row in examples))
+        self.assertTrue(all("h=" not in row["url"] for row in examples))
+        self.assertEqual(model.call_count, 3)
+
     def test_existing_pdf_design_mode_samples_then_extracts_and_retry_is_atomic(self):
         doc = self.upload(split=False)
         def design_reply(prompt, data):
             self.assertEqual(data["report_pdfs"], [str(doc.pk)])
             self.assertIn("第 4 页", data["references"][0]["text"])
-            return {"definition": self.design, "examples":[{"source":str(doc.pk),"values":{"ID":"002","Reading":5},
-                                                          "quote":"Inspection report 002"}]}
+            return {"definition": self.design, "examples":[{"source":str(doc.pk),"values":{"ID":"002","Reading":5}}]}
         with patch("kb.tracker_sheets.invoke", side_effect=design_reply):
             result = self.client.post(self.url, {"action":"suggest","source":"documents","documents":[str(doc.pk)],
                 "split_pdf_reports":True}, content_type="application/json")

@@ -61,7 +61,7 @@ class ToolCallShapeTests(TestCase):
             seen.append(kwargs)
             if len(seen) == 1:
                 return [{"tool": "search", "source": "R", "query": "P27"}]
-            return [{"tool": "query_tracker", "source": "R"}, {"tool": "save_record", "updates": [{"field": "Level", "value": "High", "evidence": ["E1"]}]}]
+            return [{"tool": "query_tracker", "source": "R"}, {"tool": "save_record", "updates": [{"field": "Level", "value": "High"}]}]
 
         with patch("kb.tracker_record_research.invoke", side_effect=model):
             self.assertEqual(research.bounded_invoke(SYSTEM, {"a": 1}), {"calls":[{"tool":"search","source":"R","query":"P27"}]})

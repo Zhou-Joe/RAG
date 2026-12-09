@@ -59,7 +59,5 @@ class RecordPages:
             status, obs = row["status"], row["observation"][:420]
             body = {"document": pk, "title": doc.original_name, "page": p, "range": [first, last],
                     "question": question, "status": status, "observation": obs}
-            ref = {"kind": "pdf_page", "doc_id": pk, "page": p, "status": status,
-                   "range": [first, last], "question": question}
-            result.append((body, ref))
+            result.append(body)
         return result

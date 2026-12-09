@@ -39,13 +39,11 @@ class TrackerReferenceTests(TestCase):
                                   "metrics":[{"op":"sum","field":"Amount","as":"total"}]}]}
             total = back[-1]["result"]
             self.assertEqual(float(total["result"]["groups"][0]["metrics"]["total"]),7)
-            read = back[0]["result"]["passages"][0]["id"]
-            return {"done":True,"updates":[{"field":"Total","value":7,"evidence":[read,total["id"]],
-                                            "quotes":{read:"P27"}}]}
+            return {"done":True,"updates":[{"field":"Total","value":7}]}
         with patch("kb.tracker_record_research.invoke",side_effect=model):
             values,refs = extract_record(self.tracker,None,local,self.tracker.fields,seed="pump A")
         self.assertEqual(values,{"Total":7})
-        self.assertEqual([r["kind"] for r in refs["Total"]],["passage","tracker"])
+        self.assertEqual(refs, {})
         self.assertEqual(self.tracker.rows.count(),0)
 
     def test_graph_relation_is_independent_of_manual_link(self):
