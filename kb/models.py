@@ -653,6 +653,10 @@ class TrackerRow(models.Model):
 
     class Meta:
         ordering = ["-document__created_at"]
+        # Pages are read newest first: business time where a row has one, update time otherwise.
+        # The document and the item are in the index too, so that counting rows does not read the table.
+        indexes = [models.Index(fields=["tracker", "status", "event_at", "document", "item"], name="tracker_row_order_event"),
+                   models.Index(fields=["tracker", "status", "updated_at", "document", "item"], name="tracker_row_order_updated")]
         constraints = [
             models.UniqueConstraint(fields=['tracker', 'document', 'report_number'], condition=models.Q(source_row__isnull=True), name='unique_tracker_document_report'),
             models.UniqueConstraint(fields=['tracker', 'document', 'source_sheet', 'source_row'], condition=models.Q(source_row__isnull=False), name='unique_tracker_spreadsheet_row'),

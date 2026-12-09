@@ -49,16 +49,24 @@ def _visible_members(visible_docs, item_key):
     return Exists(members) & ~Exists(members.exclude(pk__in=visible_docs.values("pk")))
 
 
-def active_record_rows(rows):
-    hidden = Document.objects.filter(status=Document.Status.DISABLED, tracker_item__isnull=False)
-    return rows.exclude(document__status=Document.Status.DISABLED).exclude(item_id__in=hidden.values("tracker_item_id"))
+def active_record_rows(rows, joined=True):
+    """Rows whose own document and whose set of materials are not disabled.
+
+    joined=False gives the same rows without joining the documents, so counting them reads an index alone.
+    """
+    disabled = Document.objects.filter(status=Document.Status.DISABLED)
+    hidden = disabled.filter(tracker_item__isnull=False)
+    own = (Q(document__status=Document.Status.DISABLED) if joined else
+           Q(document_id__in=disabled.values("pk")))
+    return rows.exclude(own).exclude(item_id__in=hidden.values("tracker_item_id"))
 
 
-def rows_in_libraries(rows, libraries):
-    rows = active_record_rows(rows)
+def rows_in_libraries(rows, libraries, joined=True):
+    rows = active_record_rows(rows, joined=joined)
     hidden_members = Document.objects.filter(tracker_item__isnull=False).exclude(kb__in=libraries)
-    return rows.filter(Q(document__isnull=True) | Q(document__kb__in=libraries)).exclude(
-        item_id__in=hidden_members.values("tracker_item_id"))
+    inside = (Q(document__isnull=True) | Q(document__kb__in=libraries) if joined else
+              Q(document_id__isnull=True) | Q(document_id__in=Document.objects.filter(kb__in=libraries).values("pk")))
+    return rows.filter(inside).exclude(item_id__in=hidden_members.values("tracker_item_id"))
 
 
 def visible_items(visible_docs):

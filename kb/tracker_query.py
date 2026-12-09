@@ -7,7 +7,7 @@ import math
 import threading
 from datetime import date
 
-from django.db.models import Avg, Case, Count, Exists, F, FloatField, JSONField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
+from django.db.models import Avg, Case, Count, Exists, Expression, F, FloatField, IntegerField, JSONField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Coalesce, Substr
 
@@ -21,6 +21,7 @@ PRESENTATION_CHARS = 60000
 CELL_CHARS = 800
 NUMERIC = r'^[-+]?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$'
 CURRENT_SHEET = object()  # An explicit None selects the original records for archive views and replay.
+ORDERED_IDS = 900  # At most this many ids name the page, so the query stays below SQLite's oldest limit.
 
 
 class TrackerText(KeyTextTransform):
@@ -30,6 +31,77 @@ class TrackerText(KeyTextTransform):
         return ("(SELECT CASE type WHEN 'null' THEN NULL WHEN 'true' THEN 'true' "
                 "WHEN 'false' THEN 'false' ELSE CAST(value AS TEXT) END "
                 f"FROM JSON_EACH({lhs}) WHERE key = %s LIMIT 1)", tuple(params)+(self.key_name,))
+
+
+class ValueKeyword(Expression):
+    """A field that is visible for the row's own tracker holds the keyword.
+
+    The row's values are read once. Asking for each field in turn read them once per field,
+    which is what made a keyword search over a large table take tens of seconds.
+    """
+    def __init__(self, fields, keyword):
+        super().__init__(output_field=IntegerField())
+        self.fields = [(pk, sorted(labels)) for pk, labels in sorted(fields.items()) if labels]
+        self.keyword = keyword
+        self.values = self.tracker = None
+
+    def get_source_expressions(self):
+        return [self.values, self.tracker]
+
+    def set_source_expressions(self, expressions):
+        self.values, self.tracker = expressions
+
+    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
+        clone = self.copy()
+        if clone.values is None:
+            # Named against the row's own query once; used as a subquery later, it keeps these columns.
+            clone.set_source_expressions([F('values').resolve_expression(query, allow_joins, reuse, summarize, for_save),
+                                          F('tracker_id').resolve_expression(query, allow_joins, reuse, summarize, for_save)])
+        return clone
+
+    def as_sql(self, compiler, connection):
+        values, params = self.values.as_sql(compiler, connection)
+        tracker, tracker_params = self.tracker.as_sql(compiler, connection)
+        params = list(params) + list(tracker_params)
+        choice = []
+        for pk, labels in self.fields:
+            choice.append('WHEN %s THEN key IN (%s)' % ('%s', ','.join(['%s'] * len(labels))))
+            params += [pk, *labels]
+        params.append('%' + connection.ops.prep_for_like_query(self.keyword) + '%')
+        return ("EXISTS (SELECT 1 FROM JSON_EACH(%s) WHERE CASE %s %s ELSE 0 END AND "
+                "CASE type WHEN 'null' THEN NULL WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' "
+                "ELSE CAST(value AS TEXT) END LIKE %%s ESCAPE '\\')" % (values, tracker, ' '.join(choice)),
+                tuple(params))
+
+
+class RowSet:
+    """The same rows twice: `full` returns them, `light` keeps every filter and leaves out what only a returned row needs.
+
+    Counting and finding ids do not need the record time, which is worked out for each row.
+    """
+    def __init__(self, full, light=None):
+        self.full, self.light = full, full if light is None else light
+
+    def annotate(self, **expressions):
+        return RowSet(self.full.annotate(**expressions), self.light.annotate(**expressions))
+
+    def filter(self, *args, **kwargs):
+        return RowSet(self.full.filter(*args, **kwargs), self.light.filter(*args, **kwargs))
+
+
+def newest_ids(rows, groups, size):
+    """Ids of the newest `size` rows of a tracker, read in index order.
+
+    Record time is a business time for some rows and the update time for the others, and no index holds it.
+    Each kind is stored in its own order though, so the newest of both kinds together are the newest rows.
+    """
+    ids = []
+    for tracker_id, mapped in groups:
+        branch = rows.filter(tracker_id=tracker_id).annotate(
+            tq_mapped=Case(When(mapped, then=Value(1)), default=Value(0), output_field=IntegerField()))
+        for wanted, column in ((1, 'event_at'), (0, 'updated_at')):
+            ids += branch.filter(tq_mapped=wanted).order_by(F(column).desc(nulls_last=True), '-pk').values_list('pk', flat=True)[:size]
+    return ids
 
 
 def encode(value):
@@ -191,21 +263,30 @@ class TrackerQuery:
     def lookup_fields(self, table):
         return visible_fields(table.kb, table)
 
-    def _rows(self, tables):
+    def _rows(self, tables, joined=True):
         from .models import Document
         from .tracker_items import active_record_rows
-        rows = active_record_rows(TrackerRow.objects.filter(tracker__in=tables))
+        rows = active_record_rows(TrackerRow.objects.filter(tracker__in=tables), joined=joined)
         if self.row_scope is not None:
             return rows.filter(self.row_scope)
         if self.source_libraries is not None:
             from .tracker_items import rows_in_libraries
-            return rows_in_libraries(rows, self.source_libraries)
+            return rows_in_libraries(rows, self.source_libraries, joined=joined)
         members = Document.objects.filter(tracker_item__tracker__in=tables)
         libraries = KnowledgeBase.objects.filter(pk__in=members.values("kb_id")).select_related("parent")
         hidden = [kb.pk for kb in libraries if not self.allowed(kb)]
         if hidden:
             rows = rows.exclude(item_id__in=members.filter(kb_id__in=hidden).values("tracker_item_id"))
         return rows
+
+    def _counting_rows(self, tables):
+        """The rows of _rows() as they are counted and searched for ids.
+
+        Only the tracker's own scope can do without the join; a scope that adds conditions of its own keeps its form.
+        """
+        if type(self)._rows is not TrackerQuery._rows:
+            return self._rows(tables)
+        return self._rows(tables, joined=False)
 
     def sheet_documents(self, sheet):
         from .tracker_sheets import permitted_docs
@@ -379,13 +460,24 @@ class TrackerQuery:
         for table_id, fields in table_fields.items():
             mapped |= Q(tracker_id=table_id) & mapped_time(fields)
         sheet = self.resolve_sheet(kb_slug, sheet_id, tables)
+        # Tracker records name their tracker in a column; a designed sheet names it in a value.
+        record_rows = sheet is None or sheet.definition['source'] == 'records'
+
+        def titled(query):
+            """The columns a returned row needs."""
+            if sheet is None:
+                return query.annotate(record_title=item_name_expression(), record_at=record_time(mapped),
+                                      library_slug=F('tracker__kb__slug'))
+            return query.annotate(record_title=item_name_expression(), library_slug=F('tracker__kb__slug'),
+                                  record_at=record_time(mapped_time(labels)))
+
         if sheet is not None:
             labels = [f['label'] for f in sheet.definition['fields']]
             table_fields = {sheet.tracker_id: set(labels)}
-            rows = self.sheet_data(sheet, [sheet.tracker])
+            rows = RowSet(self.sheet_data(sheet, [sheet.tracker]))
         else:
-            rows = self._rows(tables).annotate(record_title=item_name_expression(), record_at=record_time(mapped),
-                                              library_slug=F('tracker__kb__slug'))
+            # Counting and finding ids need neither the record time, which is worked out for each row, nor the title.
+            rows = RowSet(titled(self._rows(tables)), self._counting_rows(tables))
         if status != 'all':
             rows = rows.filter(status=status)
         if _row_ids is not None:
@@ -406,6 +498,12 @@ class TrackerQuery:
                 return aliases[key]
             raw = f'tq_{len(aliases)}_raw'
             if field in metadata:
+                if sheet is None:
+                    # Counting needs the record time and the record title only when a question asks about them.
+                    if metadata[field] == 'record_at':
+                        rows = RowSet(rows.full, rows.light.annotate(record_at=record_time(mapped)))
+                    elif metadata[field] == 'record_title':
+                        rows = RowSet(rows.full, rows.light.annotate(record_title=item_name_expression()))
                 value = Cast(F(metadata[field]), TextField())
             else:
                 # A label visible in one tracker must not expose the same label
@@ -444,9 +542,16 @@ class TrackerQuery:
         if query.strip():
             if len(labels)>80:
                 raise ValueError('跨库关键词查询涉及过多字段，请指定更小的 kb_slug 或使用 filters 精确筛选。')
+            if sheet is None:
+                # The record title is looked up only for a keyword.
+                rows = RowSet(rows.full, rows.light.annotate(record_title=item_name_expression()))
             condition = Q(record_title__icontains=query) | Q(external_id__icontains=query)
-            for label in labels:
-                condition |= Q(**{expression(label)+'__icontains': query})
+            if record_rows and any(table_fields.values()):
+                rows = rows.annotate(tq_keyword=ValueKeyword(table_fields, query))
+                condition |= Q(tq_keyword=1)
+            else:
+                for label in labels:
+                    condition |= Q(**{expression(label)+'__icontains': query})
             rows = rows.filter(condition)
         if filters is not None and (not isinstance(filters, list) or len(filters)>12):
             raise ValueError('filters 最多12个条件，条件之间为 AND。')
@@ -479,16 +584,15 @@ class TrackerQuery:
         if _matching_ids:
             # Internal SQL subquery for analysis filters. Never materialize IDs
             # or expose an unbounded row result to the model.
-            return rows.order_by().values('pk')
+            return rows.light.order_by().values('pk')
         if sheet and sheet.definition['source'] == 'documents':
             source_progress = self.sheet_progress(sheet)
-        total = rows.count()
         applied = {'kb_slug':kb_slug, 'query':query, 'filters':filters or [], 'status':status,
                    'metrics':metrics or [], 'group_by':group_by or []}
         if sheet:
             applied['sheet_id'] = sheet.pk
         if metrics or group_by:
-            return present(self.summary(expression, lambda: rows, total, metrics, group_by, limit, offset, cap, applied,
+            return present(self.summary(expression, lambda: rows.light, rows.light.count(), metrics, group_by, limit, offset, cap, applied,
                                         exporting=_export, sheet=sheet))
         if columns is None:
             columns = labels[:6]
@@ -505,23 +609,36 @@ class TrackerQuery:
                 raise ValueError('排序使用 field、type 和 direction（asc/desc）。')
             alias = expression(rule.get('field'), rule.get('type','text'))
             ordering.append(F(alias).desc(nulls_last=True) if rule.get('direction')=='desc' else F(alias).asc(nulls_last=True))
-        rows = rows.order_by(*(ordering or [F('record_at').desc(nulls_last=True)]), '-pk')
+        page, total = rows.full.order_by(*(ordering or [F('record_at').desc(nulls_last=True)]), '-pk'), None
         if _view_order:
             from .table_order import order_scalar
             name, desc = _view_order
             if name.startswith('field:') and name[6:] in labels:
                 alias = expression(name[6:])  # Applies each tracker's visible-field selection.
-                rows = order_scalar(rows, alias, desc, 'pk')
+                page = order_scalar(rows.full, alias, desc, 'pk')
             elif name in ('time', 'title'):
                 expr = (F('record_at') if name == 'time' else
                         Coalesce(F('record_title'), Cast('external_id', TextField()), output_field=TextField()))
-                rows = rows.order_by(expr.desc(nulls_last=True) if desc else expr.asc(nulls_last=True), 'pk')
+                page = page.order_by(expr.desc(nulls_last=True) if desc else expr.asc(nulls_last=True), 'pk')
             else:
                 raise ValueError('请选择有效的排序字段。')
+        elif not ordering and record_rows and status != 'all' and 2 * len(table_fields) * (offset + limit) <= ORDERED_IDS:
+            ids = None
+            if query.strip() or filters:
+                # A keyword or a filter usually leaves few rows. Their ids are read in one pass, which counts them too.
+                found = list(rows.light.order_by().values_list('pk', flat=True)[:ORDERED_IDS + 1])
+                if len(found) <= ORDERED_IDS:
+                    ids, total = found, len(found)
+            if ids is None:
+                ids = newest_ids(rows.light, [(pk, mapped_time(fields)) for pk, fields in table_fields.items()], offset + limit)
+            # The ids passed every filter already, so the rows are read by id instead of through the filters again.
+            page = titled(TrackerRow.objects.filter(pk__in=ids)).order_by(F('record_at').desc(nulls_last=True), '-pk')
+        if total is None:
+            total = rows.light.count()
         result = {'kind':'tracker_rows', 'applied_query':applied, 'total_matched':total, 'columns':columns, 'unselected_columns':len(set(labels)-set(columns)),
                   'offset':offset, 'rows':[], 'has_more':False, 'next_offset':None,
                   'notice':'只返回本页；truncated 标记表示单元格省略，不能据此声称拿到完整内容。待确认记录不是已批准事实。'}
-        for row in rows.values('id','tracker_id','library_slug','status','updated_at','record_at','event_time_text','event_time_rule','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
+        for row in page.values('id','tracker_id','library_slug','status','updated_at','record_at','event_time_text','event_time_rule','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
             record = {'row_id':row['id'], 'kb_slug':row['library_slug'], 'status':row['status'],
                       'updated_at':row['updated_at'].isoformat(), 'source_id':cell(row['external_id'],200),
                       'document_name':cell(row['record_title'] or '',200),

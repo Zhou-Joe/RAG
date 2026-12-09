@@ -42,7 +42,7 @@
   }
   let selected = Number(new URLSearchParams(location.search).get('run')) || null;
   let identity = null, started = 0, offset = 0, round = null, roundNo = 0, ending = null;
-  let controller = null, timer = null;
+  let controller = null, timer = null, failures = 0;
   const sidebar = new Map();
   function showRuns(runs) {
     const ids = new Set(runs.map(r => r.id));
@@ -158,7 +158,8 @@
   }
   function schedule() {
     clearTimeout(timer);
-    if(live.checked && !document.hidden) timer=setTimeout(load,2500);
+    // Each failed read waits twice as long, so a restarting app is not asked again at once.
+    if(live.checked && !document.hidden) timer=setTimeout(load,Math.min(2500*2**failures,20000));
   }
   async function load() {
     clearTimeout(timer); controller?.abort();
@@ -170,9 +171,10 @@
       if (!res.ok) throw Error(res.status===403 ? '当前账号没有查看权限' : 'HTTP '+res.status);
       const data=await res.json();
       if(controller!==active) return;
+      failures = 0;
       render(data); sync.textContent='更新于 '+fmtTime(Date.now()/1000);
     } catch(e) {
-      if(controller===active && e.name!=='AbortError') sync.textContent='读取失败，'+e.message;
+      if(controller===active && e.name!=='AbortError') { failures++; sync.textContent='读取失败，'+e.message; }
     } finally {
       if(controller===active) { controller=null; schedule(); }
     }

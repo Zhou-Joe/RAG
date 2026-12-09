@@ -1,8 +1,8 @@
 /* Reattach to durable message snapshots without starting another model request. */
 (function(root) {
   root.FosAnswerRecovery = {
-    watch(thread, {onUpdate, onError, fetchImpl = root.fetch, interval = 2000} = {}) {
-      let stopped = false, timer, controller;
+    watch(thread, {onUpdate, onError, fetchImpl = root.fetch, interval = 2000, longest = 32000} = {}) {
+      let stopped = false, timer, controller, failures = 0;
       async function poll() {
         controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
@@ -15,12 +15,15 @@
           }
           const data = await response.json();
           if (stopped) return;
+          failures = 0;
           onUpdate(data);
           if (!stopped && data.active_answer) timer = setTimeout(poll, interval);
         } catch(error) {
           if (!stopped) {
             if (onError) onError(error);
-            if (!stopped && ![401,403,404].includes(error.status)) timer = setTimeout(poll, interval);
+            // The app goes on checking a request that was given up here. Each failed poll waits twice as long,
+            // so a slow conversation or a restarting app is not asked again while its last request still runs.
+            if (!stopped && ![401,403,404].includes(error.status)) timer = setTimeout(poll, Math.min(interval * 2 ** failures++, longest));
           }
         } finally { clearTimeout(timeout); }
       }
