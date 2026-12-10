@@ -26,7 +26,8 @@ class MaintenanceTests(TestCase):
         self.enterContext(override_settings(DATA_DIR=root))
         self.requests = root / "requests.json"
         self.enterContext(patch.object(maintenance, "REQUESTS", self.requests))
-        owner = get_user_model().objects.create_user("library-owner")
+        owner = get_user_model().objects.create_user("library-owner", is_staff=True)
+        self.client.force_login(owner)
         self.library = KnowledgeBase.objects.create(name="Disney Standards", slug="disney", is_folder=True,
                                                     created_by=owner)
         self.child = KnowledgeBase.objects.create(name="spfile-a", slug="spfile-a", parent=self.library,

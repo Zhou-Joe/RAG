@@ -940,7 +940,6 @@
     "抽取配置": "Extraction settings",
     "字段即表格列名；抽取由站点 LLM 完成，失败可重试": "Fields become table columns. Extraction uses the site's model and can be retried if it fails.",
     "追踪字段（每行一个字段名）": "Tracker fields (one field name per line)",
-    "补充提示（可选，帮 AI 更准地抽取）": "Additional instructions (optional; helps AI extract more accurately)",
     "保存配置": "Save settings",
     "确认变更 ·": "Review changes ·",
     "重抽后与已登记值有差异，请逐字段确认；空值→新值默认采纳，旧值→不同新值默认保留旧值": "Re-extraction produced different values. Review each field: new values for empty fields are selected by default; existing values are kept when a different value is proposed.",
@@ -1734,6 +1733,14 @@
     "读取来源或调用分析模型失败，本次没有写入。请稍后重试。": "Could not read a source or reach the analysis model. No records were written. Please try again."
   },
   "patterns": [
+    {
+      "source": "补充提示（可选，最多 {limit} 个字符）",
+      "target": "Additional instructions (optional, up to {limit} characters)"
+    },
+    {
+      "source": "补充提示最多 {limit} 个字符，当前有 {count} 个。请缩短后再保存。",
+      "target": "Additional instructions allow up to {limit} characters. You entered {count}. Shorten the instructions and save again."
+    },
     {
       "source": "已安排为 {count} 份文档生成描述。",
       "target": "Queued descriptions for {count} documents."

@@ -30,6 +30,7 @@ _LOCK = threading.Lock()
 _CHUNKS = OrderedDict()  # (library, document) -> its chunks, while the index is not written
 _CHUNKS_CHARS = [0]
 _CHUNKS_LIMIT = 16_000_000  # characters held together
+_CHUNKS_MAX_DOCUMENTS = 1024
 _STAMP = [None]
 _WRITES = [0]
 
@@ -99,8 +100,8 @@ def _seen():
         side = path.with_name(path.name + '-wal').stat()
     except OSError:
         side = None
-    return (main.st_size, main.st_mtime_ns, side.st_size if side else 0,
-            side.st_mtime_ns if side and side.st_size else 0, _WRITES[0])
+    wal = (side.st_ino, side.st_size, side.st_mtime_ns) if side and side.st_size else None
+    return (main.st_dev, main.st_ino, main.st_size, main.st_mtime_ns, wal, _WRITES[0])
 
 
 def _unchanged():
@@ -186,29 +187,24 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
     """
     try:
         with _LOCK:
-            if _unchanged() and (kb_slug, source) in _CHUNKS:
-                _CHUNKS.move_to_end((kb_slug, source))
-                return [dict(row) for row in _CHUNKS[(kb_slug, source)][1]]
-            seen = _STAMP[0]
-            with contextlib.closing(_conn()) as conn:
-                rows = conn.execute(
-                    "SELECT text, section, chunk_id FROM chunk WHERE kb_slug = ? AND source = ? ORDER BY rowid",
-                    (kb_slug, source),
-                ).fetchall()
-            found = [{"text": t, "section": s or "", "chunk_id": c or ""}
-                     for t, s, c in rows]
-            # Written by another process meanwhile: what was read is older than the index and is not kept.
-            if seen is not None and _seen() == seen:
-                before = _CHUNKS.get((kb_slug, source))
-                if before is not None:
-                    _CHUNKS_CHARS[0] -= before[0]
-                size = sum(len(row["text"]) + len(row["section"]) + len(row["chunk_id"]) for row in found)
-                _CHUNKS[(kb_slug, source)] = (size, found)
-                _CHUNKS.move_to_end((kb_slug, source))
-                _CHUNKS_CHARS[0] += size
-                while len(_CHUNKS) > 1 and _CHUNKS_CHARS[0] > _CHUNKS_LIMIT:
-                    _CHUNKS_CHARS[0] -= _CHUNKS.popitem(last=False)[1][0]
-            return found
+            key = (kb_slug, source)
+            if _unchanged() and key in _CHUNKS:
+                _CHUNKS.move_to_end(key)
+                rows = _CHUNKS[key][1]
+            else:
+                seen = _STAMP[0]
+                with contextlib.closing(_conn()) as conn:
+                    rows = conn.execute(
+                        "SELECT text, section, chunk_id FROM chunk WHERE kb_slug = ? AND source = ? ORDER BY rowid",
+                        key,
+                    ).fetchall()
+                size = sum(len(t) + len(s or "") + len(c or "") for t, s, c in rows)
+                if size <= _CHUNKS_LIMIT and seen is not None and _seen() == seen:
+                    _CHUNKS[key] = (size, rows)
+                    _CHUNKS_CHARS[0] += size
+                    while len(_CHUNKS) > _CHUNKS_MAX_DOCUMENTS or _CHUNKS_CHARS[0] > _CHUNKS_LIMIT:
+                        _CHUNKS_CHARS[0] -= _CHUNKS.popitem(last=False)[1][0]
+        return [{"text": t, "section": s or "", "chunk_id": c or ""} for t, s, c in rows]
     except Exception:
         logger.exception("关键词索引读取失败（kb=%s source=%s）", kb_slug, source)
         return []

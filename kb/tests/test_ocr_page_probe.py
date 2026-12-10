@@ -4,6 +4,7 @@ import json
 import tempfile
 from unittest.mock import MagicMock, patch
 
+from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
 from kb import ovisocr
@@ -26,6 +27,7 @@ def _png() -> bytes:
 
 class OcrPageProbeTests(TestCase):
     def setUp(self):
+        self.client.force_login(get_user_model().objects.create_user("ocr-operator", is_staff=True))
         self.enterContext(override_settings(MEDIA_ROOT=self.enterContext(tempfile.TemporaryDirectory())))
         folder = KnowledgeBase.objects.create(name="Disney Standard (FOS)", slug="disney-standard-fos", is_folder=True)
         child = KnowledgeBase.objects.create(name="spfile-a", slug="spfile-a", parent=folder)

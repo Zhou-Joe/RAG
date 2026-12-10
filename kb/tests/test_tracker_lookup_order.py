@@ -115,6 +115,32 @@ class OrderedPageTests(TestCase):
         self.assertEqual(len(shown), 1)
         self.assertIn('USING INTEGER PRIMARY KEY (rowid=?)', shown[0])
 
+    def test_returned_rows_still_match_after_a_worker_changes_their_status(self):
+        newest_ids = tracker_query.newest_ids
+        def move_to_pending(*args):
+            ids = newest_ids(*args)
+            TrackerRow.objects.filter(pk__in=ids).update(status='pending')
+            return ids
+        with patch.object(tracker_query, 'newest_ids', side_effect=move_to_pending):
+            result = self.service.lookup(kb_slug=self.kb.slug, limit=100)
+        self.assertEqual((result['total_matched'], result['rows']), (0, []))
+
+    def test_keyword_page_is_recounted_when_a_candidate_no_longer_matches(self):
+        row = TrackerRow.objects.create(tracker=self.tracker, status='done', values={'项目名称': '即将改名'})
+        renamed = False
+
+        def rename_before_page(execute, sql, params, many, context):
+            nonlocal renamed
+            if not renamed and ' AS "library_slug"' in sql:
+                renamed = True
+                TrackerRow.objects.filter(pk=row.pk).update(values={'项目名称': '新名称'})
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(rename_before_page):
+            result = self.service.lookup(kb_slug=self.kb.slug, query='即将改名')
+        self.assertTrue(renamed)
+        self.assertEqual((result['total_matched'], result['rows'], result['has_more']), (0, [], False))
+
     def test_tables_of_one_folder_are_merged_newest_first(self):
         folder = KnowledgeBase.objects.create(name='目录', slug='order-folder', category='business', is_folder=True)
         trackers = []

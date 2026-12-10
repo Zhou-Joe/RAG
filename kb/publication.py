@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 from collections import OrderedDict
+from copy import copy
 from pathlib import Path
 
-_FILES = OrderedDict()  # (path, size, time of the last change) -> fingerprint of the bytes
+_FILES = OrderedDict()
 _FILES_LIMIT = 2048
 _FILES_LOCK = threading.Lock()
 
@@ -21,26 +23,23 @@ def completed_document(document_id, cache=None):
     The citations of one request name the same documents again and again: with a `cache` each is read once.
     """
     from django.core.exceptions import ValidationError
+    from django.db.models.functions import SHA256
     from .models import Document
     key = ('document', repr(document_id))
     if cache is None or key not in cache:
         try:
-            found = Document.objects.select_related('kb__parent').filter(pk=document_id, status=Document.Status.COMPLETED).first()
+            found = (Document.objects.select_related('kb__parent')
+                     .defer('md_content', 'html_content', 'pdf_report_map', 'description', 'error_msg')
+                     .annotate(citation_digest=SHA256('md_content'))
+                     .filter(pk=document_id, status=Document.Status.COMPLETED).first())
         except (ValueError, TypeError, ValidationError):
             found = None
         if cache is None:
             return found
         cache[key] = found
-    return cache[key]
-
-
-def document_digest(document, cache=None):
-    """Fingerprint of the document's whole text, which is read once for a request."""
-    if cache is None:
-        return digest(document.md_content)
-    if ('digest', document.pk) not in cache:
-        cache[('digest', document.pk)] = digest(document.md_content)
-    return cache[('digest', document.pk)]
+    # Outline and excerpt checks may load a deferred body. Keep it on the current
+    # citation's instance so the history-wide cache only holds metadata.
+    return copy(cache[key]) if cache[key] is not None else None
 
 
 def citation_key(citation):
@@ -82,6 +81,10 @@ def bind_evidence(results, kb_slug):
     return bound
 
 
+def _file_version(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
 def image_source_digest(document,name):
     """Fingerprint the actual image, or the source PDF for a rendered page. A file that did not change is not read again."""
     import re
@@ -94,19 +97,28 @@ def image_source_digest(document,name):
             path=Path(document.file.path)
         elif _DOC_IMG_NAME_RE.fullmatch(name):path=doc_image_dir(document.pk)/name
         else:return None
-        status=path.stat()
-        key=(str(path),status.st_size,status.st_mtime_ns)
-        with _FILES_LOCK:
-            kept=_FILES.get(key)
-            if kept is not None:_FILES.move_to_end(key)
-        if kept is not None:return kept
-        checksum=hashlib.sha256()
         with path.open('rb') as source:
-            for block in iter(lambda:source.read(1024*1024),b''):checksum.update(block)
-        fingerprint=checksum.hexdigest()
-        with _FILES_LOCK:
-            _FILES[key]=fingerprint
-            while len(_FILES)>_FILES_LIMIT:_FILES.popitem(last=False)
+            status = os.fstat(source.fileno())
+            version = _file_version(status)
+            key = (path, version)
+            # Windows ctime can denote creation time. Hash there on each check.
+            cacheable = os.name == 'posix' and bool(status.st_ino)
+            if cacheable:
+                with _FILES_LOCK:
+                    if key in _FILES:
+                        _FILES.move_to_end(key)
+                        return _FILES[key]
+            checksum = hashlib.sha256()
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                checksum.update(block)
+            if _file_version(os.fstat(source.fileno())) != version or _file_version(path.stat()) != version:
+                return None
+            fingerprint = checksum.hexdigest()
+        if cacheable:
+            with _FILES_LOCK:
+                _FILES[key] = fingerprint
+                while len(_FILES) > _FILES_LIMIT:
+                    _FILES.popitem(last=False)
         return fingerprint
     except (OSError,ValueError,SuspiciousFileOperation,NotImplementedError):return None
 
@@ -115,7 +127,7 @@ def image_snapshot_current(snapshot,user,cache=None):
     from .access import kb_accessible
     doc=completed_document(snapshot.get('doc_id'),cache)
     current = bool(doc and kb_accessible(user,doc.kb) and doc.kb.slug==snapshot.get('kb_slug')
-        and document_digest(doc,cache)==snapshot.get('document_digest') and snapshot.get('image_digest')
+        and doc.citation_digest==snapshot.get('document_digest') and snapshot.get('image_digest')
         and image_source_digest(doc,snapshot.get('image'))==snapshot['image_digest'])
     if current and 'image_metadata_digest' in snapshot:
         from .chunk_images import image_metadata_current
@@ -161,7 +173,7 @@ def validate_sources(evidence, user_id):
         if not ev.get('doc_id') or ev.get('kind') != 'text':
             return False
         doc = completed_document(ev['doc_id'], cache)
-        if doc is None or not kb_accessible(user, doc.kb) or document_digest(doc, cache) != ev.get('document_digest'):
+        if doc is None or not kb_accessible(user, doc.kb) or doc.citation_digest != ev.get('document_digest'):
             return False
         if ev.get('outline_source'):
             from .document_outline import passage_current
@@ -246,7 +258,7 @@ def visible_citations(citations, user, cache=None):
             from .chat_scope import contains_source
             if not contains_source(user, citation["record_excerpt"], doc):
                 return False
-        if citation.get('document_digest') and document_digest(doc, cache) != citation['document_digest']:
+        if citation.get('document_digest') and doc.citation_digest != citation['document_digest']:
             return False
         outline = None
         if citation.get('page_sources'):
@@ -272,12 +284,12 @@ def visible_citations(citations, user, cache=None):
                         return False
                     text = outline['units'][ref['unit']]['text']
                     if not grounded_card_current(card, {'kind': 'text', 'text': text, 'doc_id': str(doc.pk),
-                            'outline_source': ref, 'document_digest': document_digest(doc, cache), 'chunk_digest': digest(text)}):
+                            'outline_source': ref, 'document_digest': doc.citation_digest, 'chunk_digest': digest(text)}):
                         return False
                     continue
                 row = next((row for row in rows if row.get('chunk_id') == card.get('chunk_id')), None)
                 if row is None or not grounded_card_current(card, {'kind': 'text', 'doc_id': str(doc.pk),
-                    'chunk_id': row['chunk_id'], 'document_digest': document_digest(doc, cache),
+                    'chunk_id': row['chunk_id'], 'document_digest': doc.citation_digest,
                     'chunk_digest': digest(row['text']), 'text': row['text']}):
                     return False
         image_snapshots=citation.get('image_snapshots',[])

@@ -19,7 +19,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone as django_timezone
 
 from kb import keyword_index, tracker_counters, tracker_query
-from kb.models import (Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRow, TrackerSheet, TrackerSheetEntry,
+from kb.models import (Document, KbTracker, KnowledgeBase, TrackerChange, TrackerItem, TrackerRow, TrackerSheet, TrackerSheetEntry,
                        TrackerSheetSource)
 from kb.publication import digest, visible_citations
 from kb.tracker_query import TrackerQuery, encode, reader, validate_snapshot
@@ -327,6 +327,51 @@ class CheckedAnswerTests(TransactionTestCase):
         after = self.ask()
         self.assertIn('还原后改的', encode(after))
         self.assertNotEqual(encode(after), encode(early))
+        hits = tracker_query.CHECKS['hit']
+        self.assertEqual(self.ask(), after)
+        self.assertEqual(tracker_query.CHECKS['hit'], hits + 1)
+
+    def test_rolled_back_edit_does_not_invalidate_committed_answers(self):
+        committed = self.ask()
+        with transaction.atomic():
+            TrackerRow.objects.filter(pk=self.rows[0].pk).update(status='pending')
+            self.assertEqual(self.ask()['total_matched'], 5)
+            transaction.set_rollback(True)
+        hits = tracker_query.CHECKS['hit']
+        for _ in range(3):
+            self.assertEqual(self.ask(), committed)
+        self.assertEqual(tracker_query.CHECKS['hit'], hits + 3)
+
+    def test_missing_counter_bypasses_reuse_after_a_field_selection_change(self):
+        KnowledgeBase.objects.filter(pk=self.kb.pk).update(category='business', active_fields=['次数'])
+        self.assertEqual(self.ask()['columns'], ['次数'])
+        TrackerChange.objects.filter(pk=f't{self.tracker.pk}').delete()
+        self.assertEqual(self.ask()['columns'], ['次数'])
+        KnowledgeBase.objects.filter(pk=self.kb.pk).update(active_fields=None)
+        self.assertEqual(self.ask()['columns'], ['项目名称', '次数'])
+
+
+class TrackerCounterMigrationTests(TransactionTestCase):
+    def test_upgrade_seeds_existing_trackers_and_sheets_without_resetting_versions(self):
+        from django.db.migrations.executor import MigrationExecutor
+        def migrate(target):
+            MigrationExecutor(connection).migrate([('kb', target)])
+
+        target = '0104_backfill_tracker_counters'
+        self.addCleanup(migrate, target)
+        migrate('0102_tracker_row_order_indexes')
+        kb = KnowledgeBase.objects.create(name='Old tracker', slug='old-tracker')
+        tracker = KbTracker.objects.create(kb=kb, fields=[{'label': 'A'}])
+        sheet = TrackerSheet.objects.create(tracker=tracker, definition={})
+        migrate('0103_tracker_change_counters')
+        fresh = KbTracker.objects.create(kb=KnowledgeBase.objects.create(name='New tracker', slug='new-tracker'))
+        TrackerRow.objects.create(tracker=fresh)
+        before = counter(f't{fresh.pk}')
+        self.assertIsNone(counter(f't{tracker.pk}'))
+        migrate(target)
+        self.assertEqual((counter(f't{tracker.pk}'), counter(f's{sheet.pk}'), counter(f't{fresh.pk}')), (1, 1, before))
+        KnowledgeBase.objects.filter(pk=kb.pk).update(active_fields=['A'])
+        self.assertEqual((counter(f't{tracker.pk}'), counter(f's{sheet.pk}')), (2, 2))
 
 
 class DocumentReadOnceTests(TestCase):
@@ -345,11 +390,38 @@ class DocumentReadOnceTests(TestCase):
         Document.objects.filter(pk=document.pk).update(md_content='换过的正文')
         self.assertFalse(visible_citations(citations, user))
 
+    def test_history_holds_only_metadata_even_when_a_check_reads_the_body(self):
+        from kb.publication import completed_document
+        user = get_user_model().objects.create_user('history-reader')
+        kb = library(user, 'history-metadata')
+        cache = {}
+        for i in range(3):
+            doc = Document.objects.create(kb=kb, original_name=f'{i}.pdf', status='completed',
+                                          md_content='正文' * 5000, html_content='html' * 5000)
+            self.assertTrue(visible_citations([{'kind': 'text', 'doc_id': str(doc.pk),
+                                               'document_digest': digest(doc.md_content)}], user, cache))
+            # Excerpt and outline checks may request the actual OCR text.
+            instance = completed_document(str(doc.pk), cache)
+            self.assertEqual(instance.md_content, doc.md_content)
+        self.assertEqual(len(cache), 3)
+        self.assertTrue(all({'md_content', 'html_content'} <= entry.get_deferred_fields() for entry in cache.values()))
+
 
 class ChunkMemoryTests(TestCase):
     """The chunks of a document are read from the index once while nothing wrote to it."""
     def setUp(self):
         self.enterContext(override_settings(DATA_DIR=Path(self.enterContext(TemporaryDirectory()))))
+
+    def test_cache_bounds_large_documents_and_empty_results(self):
+        chunk = SimpleNamespace(metadata={'source': 'large'}, page_content='x' * 100)
+        keyword_index.add_chunks('lib', [chunk], ['key'])
+        with patch.object(keyword_index, '_CHUNKS_LIMIT', 40), patch.object(keyword_index, '_CHUNKS_MAX_DOCUMENTS', 3):
+            self.assertEqual(keyword_index.get_chunks('lib', 'large')[0]['text'], chunk.page_content)
+            self.assertNotIn(('lib', 'large'), keyword_index._CHUNKS)
+            for n in range(6):
+                self.assertEqual(keyword_index.get_chunks('lib', str(n)), [])
+            self.assertEqual(list(keyword_index._CHUNKS), [('lib', '3'), ('lib', '4'), ('lib', '5')])
+            self.assertLessEqual(keyword_index._CHUNKS_CHARS[0], 40)
 
     def test_a_document_is_read_again_only_after_the_index_is_written(self):
         page = SimpleNamespace(metadata={'source': '报告.pdf'}, page_content='设备 ABC-1 合格')

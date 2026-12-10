@@ -234,16 +234,24 @@ class TrackerViewTests(TestCase):
             name="视图库", slug="trk-view-lib", created_by=self.user)
         self.url = reverse("kb:tracker", args=["trk-view-lib"])
 
-    def test_the_additional_instruction_is_kept_whole_however_long(self):
-        """补充提示不再有 500 字的限制：它进抽取提示词，写多长由管理员决定。"""
+    def test_the_additional_instruction_is_saved_whole_up_to_the_displayed_limit(self):
         self.client.force_login(self.user)
         self.client.post(self.url, {"action": "enable"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
-        long = "结论只填 合格/不合格。" * 200
+        long = "甲" * (KbTracker.INSTRUCTION_LIMIT - 1) + "终"
         r = self.client.post(self.url, {"action": "config_save", "fields_text": "设备编号", "instruction": long},
                              HTTP_X_REQUESTED_WITH="XMLHttpRequest")
         self.assertTrue(r.json()["ok"])
         self.assertEqual(KbTracker.objects.get(kb=self.kb).instruction, long)
-        self.assertNotContains(self.client.get(self.url), 'name="instruction" rows="5" maxlength="500"')
+        self.assertContains(self.client.get(self.url), "20000")
+        data = {"action": "config_save", "fields_text": "新字段", "instruction": long + "尾"}
+        error = self.client.post(self.url, data, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(error.status_code, 400)
+        self.assertFalse(error.json()["ok"])
+        page = self.client.post(self.url, data)
+        self.assertContains(page, long + "尾", status_code=400)
+        self.assertContains(page, 'role="alert"', status_code=400)
+        saved = KbTracker.objects.get(kb=self.kb)
+        self.assertEqual((saved.instruction, saved.fields), (long, [{"label": "设备编号"}]))
 
     def test_disabled_by_default_enable_then_edit(self):
         """默认关闭：页面只有说明+启用按钮；启用后才出现字段编辑等功能。"""

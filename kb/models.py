@@ -502,6 +502,8 @@ class KbTracker(models.Model):
     fields = [{"label": "检验日期"}, ...]（label 即列名即 JSON 键，所见即所得）。
     """
 
+    INSTRUCTION_LIMIT = 20_000
+
     kb = models.OneToOneField(
         KnowledgeBase, on_delete=models.CASCADE, related_name="tracker",
         verbose_name="知识库",

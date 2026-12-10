@@ -17,6 +17,7 @@ from django.db.models import F, Prefetch, Q
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods, require_POST
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_post_parameters
@@ -45,7 +46,7 @@ def _log_render_failure(what: str, exc: BaseException, **where) -> None:
                    type(exc).__name__, " ".join(str(exc).split()), exc_info=True)
 
 
-def _vector_counts(slug: str) -> dict:
+def _vector_counts(slug: str, libraries) -> dict:
     """一个库（文件夹库连同各子库）在 Chroma 里各类向量各有多少条。只读。
 
     直接只读打开各库自己的 sqlite 取向量 id（ingest- 文本块、img- 图片块、page- 整页块），不建
@@ -57,11 +58,11 @@ def _vector_counts(slug: str) -> dict:
     from django.db.models import Count, Sum
     from .models import ChunkProvenance
 
-    library = KnowledgeBase.objects.filter(slug=slug[:200]).first()
+    library = libraries.filter(slug=slug[:200]).first()
     if library is None:
         return {"ok": False, "error": "没有该知识库"}
     libraries = [library] if not library.is_folder else list(
-        KnowledgeBase.objects.filter(parent=library, is_folder=False).order_by("slug"))
+        libraries.filter(parent=library, is_folder=False).order_by("slug"))
     indexed = Document.objects.filter(kb__in=libraries, status=Document.Status.COMPLETED)
     counts = {"text": 0, "image": 0, "page": 0}
     figure_vectors: dict[str, int] = {}          # 文档 id → 这个文档有几条图片向量
@@ -126,7 +127,7 @@ def _pdf_facts(doc, figures: int, files: int, route: str, shape, unfinished: int
     return row
 
 
-def _ocr_documents(needle: str, sample) -> dict:
+def _ocr_documents(needle: str, sample, readable) -> dict:
     """哪些库的文档识别出了多少插图、当初走的是哪条识别路线。只读。
 
     路线从版面条目的形状判断：版面任务会给页码、页眉页脚、公式这类条目；Markdown 任务只有文字、
@@ -142,9 +143,9 @@ def _ocr_documents(needle: str, sample) -> dict:
         sample = max(0, min(20, int(sample)))
     except (TypeError, ValueError):
         sample = 5
-    found = list(KnowledgeBase.objects.filter(slug=needle)[:1])
+    found = list(readable.filter(slug=needle)[:1])
     if not found:
-        found = list(KnowledgeBase.objects.filter(Q(name__icontains=needle) | Q(slug__icontains=needle))
+        found = list(readable.filter(Q(name__icontains=needle) | Q(slug__icontains=needle))
                      .order_by("name")[:12])
     identifiers = {library.pk for library in found}
     pictures = Path(settings.DATA_DIR) / "doc_images"
@@ -152,7 +153,7 @@ def _ocr_documents(needle: str, sample) -> dict:
     for library in [item for item in found if item.parent_id not in identifiers][:8]:
         inside = Q(kb=library) | Q(kb__parent=library)
         totals, kinds, routes, statuses, types, shown = Counter(), Counter(), Counter(), Counter(), Counter(), []
-        documents = (Document.objects.filter(inside).order_by("created_at")[:600]
+        documents = (Document.objects.filter(inside, kb__in=readable).order_by("created_at")[:600]
                      .only("id", "original_name", "file_type", "status", "md_content", "created_at"))
         for doc in documents:
             text = doc.md_content or ""
@@ -209,7 +210,7 @@ def _page_summary(task: str, result, image) -> dict:
     return {"figures": len(assets), "chars": len(text), "preview": " ".join(text.split())[:260], **extra}
 
 
-def _ocr_page(slug: str, name, page) -> dict:
+def _ocr_page(slug: str, name, page, readable) -> dict:
     """拿一个库的一份 PDF 的一页，用两种识别任务各跑一遍，比较插图和文字。
 
     只调识别服务、不改任何文档；figures 是这一页按这条路线上库时会有的插图张数。
@@ -224,11 +225,11 @@ def _ocr_page(slug: str, name, page) -> dict:
     from .ovisocr import MARKDOWN_TASK, STRUCTURED_TASK, OvisBackend, _render_page
     from .pdf_pages import PdfPages
 
-    library = KnowledgeBase.objects.filter(slug=slug[:200]).first()
+    library = readable.filter(slug=slug[:200]).first()
     if library is None:
         return {"ok": False, "error": "没有该知识库"}
     inside = Q(kb=library) | Q(kb__parent=library)
-    docs = [doc for doc in Document.objects.filter(inside, file_type="pdf")
+    docs = [doc for doc in Document.objects.filter(inside, kb__in=readable, file_type="pdf")
             .only("original_name", "file").order_by("created_at")[:600] if doc.file]
     wanted = name.strip().lower()[:200] if isinstance(name, str) else ""
     if wanted:
@@ -292,26 +293,34 @@ def _write_lock_ms():
             pass
 
 
-def _background_work():
+def _background_work(libraries, tracker_rows):
     """Work that calls the model outside any page: designed-sheet filing, descriptions, the answers being written.
     The trace of the queue check follows tracker record extraction only."""
     import time
-    from django.db.models import Count
+    from collections import defaultdict
+    from django.db.models import Count, Exists, OuterRef, Subquery
     from django.utils import timezone
-    from .models import DescriptionState, Document, KnowledgeBase, TrackerRow, TrackerSheet, TrackerSheetSource
+    from .models import TrackerSheet, TrackerSheetSource
     from .answer_tasks import _runs
     now, clock = timezone.now(), time.monotonic()
-    sheets = []
-    for sheet in TrackerSheet.objects.select_related("tracker__kb").order_by("pk")[:40]:
-        running = (TrackerSheetSource.objects.filter(sheet=sheet, status="running").select_related("document")
-                   .order_by("updated_at").first())
-        sheets.append({
-            "kb": sheet.tracker.kb.slug, "source": (sheet.definition or {}).get("source"),
-            "tracker_enabled": sheet.tracker.enabled, "revision": sheet.revision,
-            "sources": dict(TrackerSheetSource.objects.filter(sheet=sheet).order_by()
-                            .values_list("status").annotate(n=Count("pk"))),
-            "running": ({"document": running.document.original_name,
-                         "for_s": int((now - running.updated_at).total_seconds())} if running else None)})
+    sources = TrackerSheetSource.objects.filter(document__kb__in=libraries)
+    for_sheet = sources.filter(sheet_id=OuterRef("pk"))
+    running = for_sheet.filter(status="running").order_by("updated_at", "pk")
+    selected = list(TrackerSheet.objects.filter(tracker__kb__in=libraries)
+                    .alias(active=Exists(running), pending=Exists(for_sheet.filter(status="pending")))
+                    .order_by("-active", "-pending", "pk")
+                    .values("pk", "revision", kb=F("tracker__kb__slug"), tracker_enabled=F("tracker__enabled"),
+                            source=F("definition__source"), started=Subquery(running.values("updated_at")[:1]),
+                            filename=Subquery(running.values("document__original_name")[:1]))[:41])
+    counts = defaultdict(dict)
+    sheets = selected[:40]
+    for sheet_id, status, n in (sources.filter(sheet_id__in=[row["pk"] for row in sheets]).order_by()
+                                .values_list("sheet_id", "status").annotate(n=Count("pk"))):
+        counts[sheet_id][status] = n
+    for row in sheets:
+        row["sources"] = counts[row.pop("pk")]
+        started, filename = row.pop("started"), row.pop("filename")
+        row["running"] = {"document": filename, "for_s": int((now - started).total_seconds())} if started else None
     answers = []
     for answer_id, run in list(_runs.items()):
         if run.finished:
@@ -319,19 +328,24 @@ def _background_work():
         progress = run.status()
         answers.append({"answer_id": answer_id, "stage": progress.get("stage"), "elapsed_s": progress.get("elapsed"),
                         "queue_ahead": progress.get("queue_ahead"), "since_start_s": int(clock - run.started_at)})
+    descriptions = {}
+    for name, scope in (("kb", libraries), ("doc", Document.objects.filter(kb__in=libraries))):
+        states = (DescriptionState.QUEUED, DescriptionState.RUNNING)
+        totals = dict(scope.filter(description_state__in=states).order_by()
+                      .values_list("description_state").annotate(n=Count("pk")))
+        descriptions.update({f"{name}_{state}": totals.get(state, 0) for state in states})
     return {
-        "sheets": sheets,
-        "descriptions": {f"{name}_{word}": model.objects.filter(description_state=state).count()
-                         for name, model in (("kb", KnowledgeBase), ("doc", Document))
-                         for state, word in ((DescriptionState.QUEUED, "queued"), (DescriptionState.RUNNING, "running"))},
-        "tracker_rows": dict(TrackerRow.objects.order_by().values_list("status").annotate(n=Count("pk"))),
+        "sheets": sheets, "sheets_truncated": len(selected) > len(sheets),
+        "descriptions": descriptions,
+        "tracker_rows": dict(tracker_rows.order_by().values_list("status").annotate(n=Count("pk"))),
         "answers": answers,
     }
 
 
 @require_http_methods(["GET"])
+@never_cache
 def queue_health(request):
-    """入库队列体检（对外由平台网关的 Basic 挡着，应用侧免登录）：各阶段数量 + 现在在处理谁。
+    """入库队列体检。基础监控返回阶段计数，已登录的站点管理员可查看诊断详情。
 
     pending 堆积表示队列线程未运行；解析进度可在 current.stage 中查看。
     加 ?parser=1 可同时检查已配置的 OvisOCR3 API 与模型名称；
@@ -341,22 +355,32 @@ def queue_health(request):
     ?ocr=<slug 或名称里的词>（可带 &limit=N）看这个库的文档识别出了多少插图、走的哪条识别路线；
     ?ocrpage=<slug>（带 &name=<文件名>&page=N）把这一页用两种识别任务各跑一遍作对比。
     """
+    from django.db.models import Count
     from django.utils import timezone
-    from .models import Document
-    body = {}
-    for status in (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING):
-        body[status.value] = Document.objects.filter(status=status).count()
-    current = (Document.objects.filter(status__in=[Document.Status.OCR, Document.Status.INDEXING])
+    from .access import can_use_kbs, is_global_admin, kb_accessible, kb_q
+    from .models import TrackerRow
+    from .tracker_items import rows_in_libraries
+    staff = can_use_kbs(request.user) and is_global_admin(request.user)
+    if request.GET and not staff:
+        return JsonResponse({"error": "请使用站点管理员账号查看队列诊断。"}, status=403)
+    stages = (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING)
+    totals = dict(Document.objects.filter(status__in=stages).order_by().values_list("status").annotate(n=Count("pk")))
+    body = {status.value: totals.get(status, 0) for status in stages}
+    if not staff:
+        return JsonResponse(body)
+    libraries = KnowledgeBase.objects.filter(kb_q(request.user))
+    documents = Document.objects.filter(kb__in=libraries)
+    tracker_rows = rows_in_libraries(TrackerRow.objects.filter(tracker__kb__in=libraries), libraries, joined=False)
+    current = (documents.filter(status__in=[Document.Status.OCR, Document.Status.INDEXING])
+               .only("original_name", "status", "stage_detail", "updated_at")
                .order_by("updated_at", "created_at").first())
     if current is not None:
         body["current"] = {"name": current.original_name, "status": current.status,
                            "stage": current.stage_detail,
                            "stage_age_s": int((timezone.now() - current.updated_at).total_seconds())}
-    # 最近一天处理失败的文档和真实报错：解析服务没通时，不用登录就能看到到底错在哪一步。
-    # error_msg 只有解析/入库的错误文案，不含密钥；名称和阶段信息与 current 同级，同由门口挡着。
     import datetime
     now = timezone.now()
-    failed = Document.objects.filter(status=Document.Status.FAILED, updated_at__gte=now - datetime.timedelta(hours=24))
+    failed = documents.filter(status=Document.Status.FAILED, updated_at__gte=now - datetime.timedelta(hours=24))
     body["failed_24h"] = failed.count()
     body["last_failed"] = [
         {"name": name, "type": file_type, "error": (error or "")[:300],
@@ -366,7 +390,7 @@ def queue_health(request):
     # OCR 服务连不上时，PDF 不再判失败，而是带着文件留在队列里等服务恢复（kb/ocr_queue.py）。等待的份数
     # 来自数据库；「多久后再试」在队列进程的内存里，队列跑在另一个进程时这里是 0，属正常。
     from .ocr_queue import retry_in, streak, waiting as ocr_waiting
-    held = Document.objects.filter(status=Document.Status.PENDING, file_type="pdf").order_by("created_at")
+    held = documents.filter(status=Document.Status.PENDING, file_type="pdf").order_by("created_at")
     body["ocr_service"] = {"waiting": ocr_waiting(), "retry_in_s": retry_in(), "failures": streak(), "pdfs_waiting": held.count(),
                    "pdfs": [{"name": name, "stage": (stage or "")[:90]}
                             for name, stage in held.values_list("original_name", "stage_detail")[:8]]}
@@ -402,33 +426,37 @@ def queue_health(request):
     # 随部署下发的一次性维护任务（kb/maintenance.py）：做到哪了、结果如何。记录在数据目录里，
     # 任务跑在单独的进程中也看得到。
     from .maintenance import history as maintenance_history
-    body["maintenance"] = maintenance_history()
+    maintenance = maintenance_history()
+    visible_slugs = set(libraries.filter(slug__in=[row.get("kb") for row in maintenance]).values_list("slug", flat=True))
+    body["maintenance"] = [row for row in maintenance if not row.get("kb") or row["kb"] in visible_slugs]
     if request.GET.get("trace"):
         # 追踪表抽取监控（&trace=1，或 &trace=N 看最近 N 次）：每次抽取的每一次模型调用（耗时、结束原因、
         # token、返回的开头和结尾）、每一次工具调用和最后的报错。只存在进程内存里，重启即清空。
         from . import trace as extraction_trace
         wanted = request.GET["trace"]
-        body["trace"] = extraction_trace.summary(int(wanted) if wanted.isdigit() else 20)
+        limit = min(60, max(1, int(wanted))) if wanted.isascii() and wanted.isdigit() and len(wanted) < 10 else 20
+        recent = extraction_trace.summary(60)
+        visible_rows = set(tracker_rows.filter(pk__in=[run.get("row") for run in recent]).values_list("pk", flat=True))
+        body["trace"] = [run for run in recent if run.get("row") in visible_rows][:limit]
         # 正在抽取、等待抽取和最近失败的追踪表行：重试有没有被执行到，从这里看。
-        from .models import TrackerRow as _TraceRow
         body["trace_rows"] = [
             {"id": pk, "kb": slug, "status": status, "updated_at": updated, "error": (error or "")[:160]}
-            for pk, slug, status, updated, error in _TraceRow.objects.filter(
-                status__in=[_TraceRow.Status.RUNNING, _TraceRow.Status.FAILED, _TraceRow.Status.PENDING]
+            for pk, slug, status, updated, error in tracker_rows.filter(
+                status__in=[TrackerRow.Status.RUNNING, TrackerRow.Status.FAILED, TrackerRow.Status.PENDING]
             ).order_by("-updated_at").values_list("pk", "tracker__kb__slug", "status", "updated_at", "error")[:15]]
     if slug := request.GET.get("vectors"):
         # 向量清点：文本块 / 图片块 / 整页块各多少条，和文档上记的片段数、识别时找到的插图张数对照。
         # 图片嵌入失败时入库不报错，只是悄悄少了图片向量，只能到这里数出来。
-        body["vector_counts"] = _vector_counts(slug)
+        body["vector_counts"] = _vector_counts(slug, libraries)
     if needle := request.GET.get("ocr"):
         # 识别结果对照：每份文档的 OCR 文本里有几张插图、盘上有几个图片文件、版面条目都是什么类型、
         # 走的哪条识别路线，PDF 自己带不带位图。回答「为什么这个库的 OCR 文本没有插图」。
-        body["ocr_documents"] = _ocr_documents(needle, request.GET.get("limit"))
+        body["ocr_documents"] = _ocr_documents(needle, request.GET.get("limit"), libraries)
     if slug := request.GET.get("ocrpage"):
         # 单页对比（&ocrpage=<库 slug>&name=<文件名>&page=N）：这一页用 Markdown 任务和版面任务各识别一遍，
         # 报各会截出几张插图、几个表格、多少字和开头一段文字。只调识别服务，不改文档。
-        body["ocr_page"] = _ocr_page(slug, request.GET.get("name"), request.GET.get("page"))
-    # SharePoint 文件夹同步：每个源最近一轮同步的状态和真实报错。流连接被拒时不用登录就能看出
+        body["ocr_page"] = _ocr_page(slug, request.GET.get("name"), request.GET.get("page"), libraries)
+    # SharePoint 文件夹同步：报告可读来源最近一轮同步的状态和报错，便于判断
     # 401 出在 Microsoft Entra 发令牌还是工作流拒绝。报错是我们的文案，不含凭据；
     # URL 只报主机+工作流 GUID（标识符，不带签名），租户/应用 ID 是标识符不是密钥。
     from urllib.parse import urlsplit
@@ -445,7 +473,8 @@ def queue_health(request):
             out.append(f"{parts.hostname}/{tail}")
         return out
     body["sharepoint"] = []
-    for source in (SharePointSource.objects.select_related("kb").prefetch_related("runs")
+    sharepoint_sources = SharePointSource.objects.filter(kb__in=libraries)
+    for source in (sharepoint_sources.select_related("kb").prefetch_related("runs")
                    .order_by("kb__name")[:8]):
         run = source.runs.first()  # SharePointRun 默认排序 -started_at
         row = {"kb": source.kb.name, "slug": source.kb.slug, "auth": source.auth_mode,
@@ -472,14 +501,13 @@ def queue_health(request):
         body["sharepoint"].append(row)
     if (slug := request.GET.get("sharepoint")) and slug != "1":
         # 现场连通测试：用该库保存的凭据当场跑一次目录读取。只报状态、报错和我们自己的错误文案，
-        # 由门口 Basic 挡着；这是排查「应用端 401 但别处 200」这类配对问题的唯一免登录手段。
         # 个人 Entra 凭据只在 runtime_config 里合并进来，直接 unpack(source) 会误报「请填写凭据」。
         # 逐页计时（&pages=N 最多读 N 页，&content=N 再读最多 N 个文件）：每页几秒、几行、是否还在返回
         # nextCursor。「同步两小时一个文件没入库」靠它分清是目录停不下来，还是后面的文件读取慢。
         import time
         from .sharepoint_client import FolderError, folder_head
         from .sharepoint_entra import runtime_config
-        source = SharePointSource.objects.filter(kb__slug=slug).first()
+        source = sharepoint_sources.filter(kb__slug=slug).first()
         if source is None:
             body["sharepoint_test"] = {"ok": False, "error": "没有该 SharePoint 知识库"}
         else:
@@ -546,7 +574,7 @@ def queue_health(request):
                     if request.GET.get("tree"):
                         # 目录结构（&tree=1）：按前两级文件夹计数（文件数 / 可入库数），并列出清单顺序
                         # 最前的文件。「每轮最多同步 N 个」取的就是清单顺序在前的 N 个；路径筛选要填的
-                        # 也是这里的文件夹名。只报文件名和路径，由门口 Basic 挡着。
+                        # 也是这里的文件夹名。这里只报文件名和路径。
                         heads = {}
                         for file in files.values():
                             entry = heads.setdefault(folder_head(file), [0, 0])
@@ -595,17 +623,16 @@ def queue_health(request):
         # 检索现场计时：打开向量库 → 嵌入查询 → Chroma 查询 → 关键词 → 重排，逐段报毫秒；
         # 文件夹取第一个文档库。「检索知识库转了两分钟」能一眼看出慢在嵌入服务、Chroma
         # 冷加载还是重排服务。asgi_sync_workers=1 表示整站在单线程排队（见 asgi_threads）。
-        # 只报模型名、库大小和毫秒，不报密钥；由门口 Basic 挡着。
+        # 只报模型名、库大小和毫秒。
         import time
         from asgiref.sync import SyncToAsync
         from . import keyword_index
         from . import rerank as rerank_mod
         from .config import embedding_settings, rerank_settings
-        from .models import KnowledgeBase
         from .retriever import kb_vectorstore
-        target = KnowledgeBase.objects.filter(slug=slug).first()
+        target = libraries.filter(slug=slug).first()
         if target is not None and target.is_folder:
-            target = KnowledgeBase.objects.filter(parent=target, is_folder=False).order_by("name").first()
+            target = libraries.filter(parent=target, is_folder=False).order_by("name").first()
         if target is None:
             body["search_test"] = {"ok": False, "error": "没有该知识库（或文件夹里没有文档库）"}
         else:
@@ -660,7 +687,8 @@ def queue_health(request):
         started = time.perf_counter()
         test = {"kb": slug, "query_chars": len(query.strip())}
         try:
-            result = json.loads(TrackerQuery(lambda library: True).call('lookup', kb_slug=slug, query=query))
+            query_service = TrackerQuery(lambda library: kb_accessible(request.user, library), source_libraries=libraries)
+            result = json.loads(query_service.call('lookup', kb_slug=slug, query=query))
             test.update(ok="error" not in result, total_matched=result.get("total_matched"),
                         rows=len(result.get("rows") or []),
                         **({"error": str(result["error"])[:200]} if "error" in result else {}))
@@ -670,9 +698,7 @@ def queue_health(request):
         body["lookup_test"] = test
     if request.GET.get("trackers"):
         # The largest tables, to know where a slow lookup can come from.
-        from django.db.models import Count, Q
-        from .models import TrackerRow
-        body["trackers"] = list(TrackerRow.objects.values("tracker__kb__slug").annotate(
+        body["trackers"] = list(tracker_rows.values("tracker__kb__slug").annotate(
             rows=Count("pk"), done=Count("pk", filter=Q(status="done"))).order_by("-rows")[:10])
     from .tracker_query import check_report
     body["checks"] = check_report()  # 来源核对：多少答案被留下复用，多少次没有再读行
@@ -681,7 +707,7 @@ def queue_health(request):
     from fos_rag import request_timing
     body["requests"] = request_timing.report()
     body["write_lock_ms"] = _write_lock_ms()
-    body["background"] = _background_work()
+    body["background"] = _background_work(libraries, tracker_rows)
     return JsonResponse(body)
 
 
@@ -1828,6 +1854,12 @@ def tracker_view(request, slug):
             tr.set_enabled(False)
             ok, msg = True, "追踪表已停用（已登记的记录保留，可随时重新启用）。"
         elif action == "config_save":
+            instruction = (request.POST.get("instruction") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+            if len(instruction) > tr.INSTRUCTION_LIMIT:
+                error = f"补充提示最多 {tr.INSTRUCTION_LIMIT} 个字符，当前有 {len(instruction)} 个。请缩短后再保存。"
+                if request.headers.get("x-requested-with") == "XMLHttpRequest":
+                    return JsonResponse({"ok": False, "message": error}, status=400)
+                return _tracker_page(request, kb, tr, docs_qs, scoped_rows, displayed_fields, can_manage, config_error=error)
             lines = (request.POST.get("fields_text") or "").splitlines()
             cleaned = (line.strip().strip("：:").strip().replace("<", "").replace(">", "")[:40]
                        for line in lines)
@@ -1835,8 +1867,7 @@ def tracker_view(request, slug):
             old_labels = [f["label"] for f in tr.fields if not f.get("spreadsheet")]
             sheet_fields = [f for f in tr.fields if f.get("spreadsheet") and f["label"] not in labels]
             tr.fields = [{"label": x} for x in labels] + sheet_fields
-            # Not a length limit: only a guard against a stray paste, since it joins every extraction prompt.
-            tr.instruction = (request.POST.get("instruction") or "").strip()[:20000]
+            tr.instruction = instruction
             if labels != old_labels:
                 tr.schema_version += 1  # 老行落版本 → 页面打「字段已变更」标
             tr.save()
@@ -2168,7 +2199,7 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
     return rows
 
 
-def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
+def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *, config_error=""):
     from hashlib import blake2s
     from django.core.cache import cache
     from django.core.paginator import Paginator
@@ -2300,7 +2331,11 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage):
                    fields_text="\n".join(f["label"] for f in tracker.fields if not f.get("spreadsheet")))
     if kb.category == 'business':
         context['digest_plan_id'] = tracker.report_plans.filter(writes_tracker=True, created_by=request.user).values_list('pk', flat=True).first()
-    return render(request, "kb/tracker.html", context)
+    context["instruction_text"] = tracker.instruction
+    if config_error:
+        context.update(config_error=config_error, instruction_text=request.POST.get("instruction", ""),
+                       fields_text=request.POST.get("fields_text", ""))
+    return render(request, "kb/tracker.html", context, status=400 if config_error else 200)
 
 
 

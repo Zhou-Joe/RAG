@@ -15,7 +15,8 @@ class OcrDocumentProbeTests(TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(override_settings(DATA_DIR=root))
-        owner = get_user_model().objects.create_user("probe-owner")
+        owner = get_user_model().objects.create_user("probe-owner", is_staff=True)
+        self.client.force_login(owner)
         old = KnowledgeBase.objects.create(name="Maintenance manual", slug="maintenance-manual", created_by=owner)
         folder = KnowledgeBase.objects.create(name="Disney Standard (FOS)", slug="disney-standard-fos",
                                               is_folder=True, created_by=owner)

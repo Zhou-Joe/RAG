@@ -62,13 +62,32 @@ class RequestTimingTests(TestCase):
     def test_an_ordinary_anonymous_request_is_not_kept_and_a_slow_one_is(self):
         self.client.logout()
         self.client.get(reverse("kb:ask"))
-        self.assertEqual(self.client.get(self.monitor).json()["requests"]["recent"], [])
+        self.assertEqual(request_timing.report()["recent"], [])
         request = RequestFactory().get("/kb/somewhere/")
         request.user = AnonymousUser()
         request_timing.keep(request, HttpResponse(), request_timing.Queries(), time.perf_counter() - 5)
         kept = request_timing.report()["slow"][0]
         self.assertEqual((kept["path"], kept["user"], kept["status"]), ("/kb/somewhere/", None, 200))
         self.assertGreaterEqual(kept["ms"], request_timing.SLOW_MS)
+
+    def test_detailed_diagnostics_require_active_staff(self):
+        self.client.logout()
+        for user in (None, get_user_model().objects.create_user("regular-reader")):
+            if user:
+                self.client.force_login(user)
+            basic = self.client.get(self.monitor)
+            self.assertEqual(set(basic.json()), {"pending", "ocr", "indexing"})
+            self.assertIn("no-store", basic["Cache-Control"])
+            self.assertEqual(self.client.get(self.monitor, {"lookup": self.kb.slug}).status_code, 403)
+
+    def test_staff_diagnostics_respect_the_readable_libraries(self):
+        TrackerRow.objects.create(tracker=self.tracker, document=self.document, status="done")
+        operator = get_user_model().objects.create_user("second-operator", is_staff=True)
+        self.client.force_login(operator)
+        body = self.client.get(self.monitor, {"lookup": self.kb.slug, "trackers": 1}).json()
+        self.assertFalse(body["lookup_test"]["ok"])
+        self.assertIsNone(body["lookup_test"]["total_matched"])
+        self.assertEqual(body["trackers"], [])
 
     def test_the_queue_check_times_a_lookup_without_showing_any_cell(self):
         TrackerRow.objects.create(tracker=self.tracker, document=self.document, status="done", values={"设备编号": "ABC-1"})
@@ -93,6 +112,22 @@ class RequestTimingTests(TestCase):
         self.assertEqual(sorted(body["checks"]), ["counters", "hit", "kept", "replayed"])
         tables = self.client.get(self.monitor + "?trackers=1").json()["trackers"]
         self.assertEqual([(row["tracker__kb__slug"], row["rows"], row["done"]) for row in tables], [("timing-lib", 1, 1)])
+
+    def test_running_sheet_is_selected_before_the_limit_with_bounded_queries(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from kb.views import _background_work
+        TrackerSheet.objects.bulk_create([TrackerSheet(tracker=self.tracker, definition={"source": "records"})
+                                          for _ in range(40)])
+        active = TrackerSheet.objects.create(tracker=self.tracker, definition={"source": "documents"})
+        TrackerSheetSource.objects.create(sheet=active, document=self.document, status="running")
+        with CaptureQueriesContext(connection) as queries:
+            result = _background_work(KnowledgeBase.objects.filter(pk=self.kb.pk), TrackerRow.objects.all())
+        self.assertLessEqual(len(queries), 6)
+        self.assertTrue(result["sheets_truncated"])
+        self.assertEqual(len(result["sheets"]), 40)
+        self.assertEqual(result["sheets"][0]["running"]["document"], self.document.original_name)
+        self.assertEqual(result["sheets"][0]["sources"], {"running": 1})
 
     def test_a_failing_statement_is_still_measured_and_raised(self):
         from django.db import connection

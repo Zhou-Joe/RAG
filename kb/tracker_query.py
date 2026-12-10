@@ -27,22 +27,28 @@ CHECKED_LIMIT = 4000  # Answers kept from an earlier check while the counters st
 CHECKED_CHARS = 32_000_000  # How many characters they hold together: a chart is checked against a whole result.
 CHECKED_LARGEST = 500_000  # The largest answer kept, the whole result a chart is built from (see tracker_visualizations).
 _CHECKED = OrderedDict()
-_KEPT = {'chars': 0}
+_KEPT = {'chars': 0, 'generation': 0}
 _CHECKED_LOCK = threading.Lock()
 _HIGHEST = {}  # The largest counter of each table this process has read: a smaller one means the database was put back.
 CHECKS = {'hit': 0, 'replayed': 0}
 
 
+def _reset_answers():
+    _CHECKED.clear()
+    _HIGHEST.clear()
+    _KEPT['chars'] = 0
+    _KEPT['generation'] += 1
+
+
 def forget_answers():
-    """Nothing read before stands any more: the tests call it so one test does not answer the next."""
     with _CHECKED_LOCK:
-        _CHECKED.clear()
-        _KEPT['chars'] = 0
-        _HIGHEST.clear()
+        _reset_answers()
 
 
 def keep_answer(question, counters, text):
     with _CHECKED_LOCK:
+        if question[0] != _KEPT['generation']:
+            return  # This lookup started before a restore.
         before = _CHECKED.get(question)
         if before is not None:
             _KEPT['chars'] -= len(before[1])
@@ -363,16 +369,22 @@ class TrackerQuery:
         except (DatabaseError, TypeError, ValueError, AttributeError):
             return None
         with _CHECKED_LOCK:
+            if not clean:
+                CHECKS['replayed'] += 1
+                return None
+            if len(counters) != len(names):
+                missing = set(names).difference(dict(counters))
+                if missing.intersection(_HIGHEST):
+                    _reset_answers()
+                return None
             if any(version < _HIGHEST.get(name, version) for name, version in counters):
-                _CHECKED.clear()  # the database was put back (a restored copy, or a test undone): nothing kept is from it
-                _KEPT['chars'] = 0
-            for name, version in counters:
-                if version > _HIGHEST.get(name, 0):
-                    _HIGHEST[name] = version
+                _reset_answers()
+            _HIGHEST.update(counters)
+            asked = (_KEPT['generation'], asked)
             kept = _CHECKED.get(asked)
-            again = clean and kept is not None and kept[0] == counters
+            again = kept is not None and kept[0] == counters
             CHECKS['hit' if again else 'replayed'] += 1
-        return [kept[1] if again else None, asked, counters] if clean else None
+        return [kept[1] if again else None, asked, counters]
 
     def sheet_documents(self, sheet):
         from .tracker_sheets import permitted_docs
@@ -711,6 +723,7 @@ class TrackerQuery:
             alias = expression(rule.get('field'), rule.get('type','text'))
             ordering.append(F(alias).desc(nulls_last=True) if rule.get('direction')=='desc' else F(alias).asc(nulls_last=True))
         page, total = rows.full.order_by(*(ordering or [F('record_at').desc(nulls_last=True)]), '-pk'), None
+        candidate_page = None
         if _view_order:
             from .table_order import order_scalar
             name, desc = _view_order
@@ -732,14 +745,23 @@ class TrackerQuery:
                     ids, total = found, len(found)
             if ids is None:
                 ids = newest_ids(rows.light, [(pk, mapped_time(fields)) for pk, fields in table_fields.items()], offset + limit)
-            # The ids passed every filter already, so the rows are read by id instead of through the filters again.
-            page = titled(TrackerRow.objects.filter(pk__in=ids)).order_by(F('record_at').desc(nulls_last=True), '-pk')
+            # A worker may change a record after the IDs are selected. Recheck the scope on the page we return.
+            candidate_page = page.filter(pk__in=ids)
         if total is None:
             total = rows.light.count()
+        fields = ('id', 'tracker_id', 'library_slug', 'status', 'updated_at', 'record_at', 'event_time_text',
+                  'event_time_rule', 'external_id', 'record_title', 'source_sheet', 'source_row', 'values')
+        selected = candidate_page if candidate_page is not None else page
+        records = selected.values(*fields)[offset:offset+limit]
+        if candidate_page is not None and len(records) < min(limit, max(0, total - offset)):
+            # A candidate disappeared or stopped matching. Refill from the current
+            # filtered rows so pagination can still reach the remaining records.
+            total = rows.light.count()
+            records = page.values(*fields)[offset:offset+limit]
         result = {'kind':'tracker_rows', 'applied_query':applied, 'total_matched':total, 'columns':columns, 'unselected_columns':len(set(labels)-set(columns)),
                   'offset':offset, 'rows':[], 'has_more':False, 'next_offset':None,
                   'notice':'只返回本页；truncated 标记表示单元格省略，不能据此声称拿到完整内容。待确认记录不是已批准事实。'}
-        for row in page.values('id','tracker_id','library_slug','status','updated_at','record_at','event_time_text','event_time_rule','external_id','record_title','source_sheet','source_row','values')[offset:offset+limit]:
+        for row in records:
             record = {'row_id':row['id'], 'kb_slug':row['library_slug'], 'status':row['status'],
                       'updated_at':row['updated_at'].isoformat(), 'source_id':cell(row['external_id'],200),
                       'document_name':cell(row['record_title'] or '',200),

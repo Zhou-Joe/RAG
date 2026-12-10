@@ -158,7 +158,7 @@ def names_for(tables, sheet=None):
 
 
 def versions(names):
-    """The counter of each of these tables. A table never written since the counters began has none, like every other at the start."""
+    """Read persisted versions. A missing counter prevents reuse of the lookup."""
     from .models import TrackerChange
     return tuple(sorted(TrackerChange.objects.filter(name__in=names).values_list('name', 'version')))
 

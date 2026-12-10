@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import os
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -220,7 +221,12 @@ class ImageEvidenceFlowTests(TransactionTestCase):
         self.doc.file.name="source.pdf"
         first=image_source_digest(self.doc,'page1')
         self.assertIsNotNone(first)
-        pdf.write_bytes(b'changed pdf')
+        previous = pdf.stat()
+        replacement = self.root / 'replacement.pdf'
+        replacement.write_bytes(b'modified pdf')
+        os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        os.replace(replacement, pdf)
+        self.assertEqual(pdf.stat().st_size, previous.st_size)
         self.assertNotEqual(image_source_digest(self.doc,'page1'),first)
         self.assertIsNone(image_source_digest(self.doc,'../secret.txt'))
 

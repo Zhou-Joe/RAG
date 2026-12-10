@@ -128,11 +128,13 @@ class IngestionQueueTests(TestCase):
         Document.objects.create(kb=self.kb,original_name='a.txt',status='pending')
         Document.objects.create(kb=self.kb,original_name='b.pdf',status='ocr',stage_detail='解析中…')
         Document.objects.create(kb=self.kb,original_name='c.pdf',status='completed')
-        response=self.client.get('/health/queue/')   # 不登录：外部由平台网关 Basic 挡
+        response=self.client.get('/health/queue/')
         self.assertEqual(response.status_code,200)
         body=response.json()
         # pending=2：本条新建的 + setUp 里那份默认待处理的
-        self.assertEqual((body['pending'],body['ocr'],body['indexing']),(2,1,0))
+        self.assertEqual(body, {'pending': 2, 'ocr': 1, 'indexing': 0})
+        self.client.force_login(self.user)
+        body = self.client.get('/health/queue/').json()
         self.assertEqual((body['current']['name'],body['current']['stage']),('b.pdf','解析中…'))
         self.assertGreaterEqual(body['current']['stage_age_s'],0)
         self.assertNotIn('parser',body)   # 没开共享服务模式就不探测解析服务
@@ -140,6 +142,7 @@ class IngestionQueueTests(TestCase):
     def test_queue_health_embeds_a_test_image_on_request(self):
         """&embedding=image：拿一张色块走一遍应用自己的 embedding 客户端，报是否按单一键发图片、维数和报错；
         密钥不回显。不带这个参数时不发任何请求。"""
+        self.client.force_login(self.user)
         client = MagicMock()
         client._endpoint.return_value = "http://gate:18086/v1"
         client._single_key_images.return_value = True
@@ -161,6 +164,7 @@ class IngestionQueueTests(TestCase):
         self.assertEqual(build.call_count, 1)
 
     def test_queue_health_reveals_stalled_document(self):
+        self.client.force_login(self.user)
         from django.utils import timezone
         import datetime
         stuck=Document.objects.create(kb=self.kb,original_name='z.pdf',status='ocr',stage_detail='解析中…')
@@ -169,8 +173,8 @@ class IngestionQueueTests(TestCase):
         self.assertGreaterEqual(body['current']['stage_age_s'],2390)   # 一眼看出这份卡了 40 分钟
 
     def test_queue_health_shows_why_recent_documents_failed(self):
-        """设置页的连接测试只探一下 /models，真实解析失败的原因只有文档的 error_msg 里有：
-        这里不登录也能读到，不然解析服务没通时只能靠用户进页面一份份点开看。"""
+        """管理员可以从队列诊断查看最近失败的阶段与原因。"""
+        self.client.force_login(self.user)
         from django.utils import timezone
         import datetime
         Document.objects.filter(id=self.doc.id).update(status='failed',error_msg='Page 1/3: OvisOCR3 inference failed (HTTP 400)')
@@ -189,8 +193,8 @@ class IngestionQueueTests(TestCase):
         self.assertNotIn('sk-secret-value',json.dumps(probed))
 
     def test_queue_health_shows_last_sharepoint_sync_failure(self):
-        """流连接 401 时页面的「测试」只把消息给浏览器、不落库；定时/手动同步会把最近一轮落库：
-        这里不登录也能读到，一眼看出是 Microsoft Entra 拒发令牌还是工作流拒绝访问。"""
+        """管理员能区分 Entra 发令牌失败和工作流拒绝访问。"""
+        self.client.force_login(self.user)
         from kb.models import SharePointRun, SharePointSource
         source=SharePointSource.objects.create(kb=self.kb,auth_mode='application',interval_minutes=15,enabled=True)
         SharePointRun.objects.create(source=source,trigger='schedule',status='failed',
@@ -206,8 +210,8 @@ class IngestionQueueTests(TestCase):
         self.assertEqual(row['flows'],[])
 
     def test_queue_health_sharepoint_live_probe_uses_saved_credentials(self):
-        """?sharepoint=<slug> 用该库保存的凭据现场读一次目录：
-        排查「应用端 401 但外部 curl 200」时，不登录、不劳驾用户就能复现站点发出的那次请求。"""
+        """管理员的连接诊断使用已保存的工作流凭据。"""
+        self.client.force_login(self.user)
         from kb.models import SharePointSource
         from kb.sharepoint_client import pack
         kb2=KnowledgeBase.objects.create(name='sp live',slug='sp-live')
@@ -234,7 +238,8 @@ class IngestionQueueTests(TestCase):
         from kb.feed_credentials import _cipher
         from kb.models import PersonalEntraConnection, SharePointSource
         from kb.sharepoint_client import pack
-        owner=get_user_model().objects.create_user('sp-owner')
+        owner=get_user_model().objects.create_user('sp-owner', is_staff=True)
+        self.client.force_login(owner)
         tenant,app=uuid.uuid4(),uuid.uuid4()
         kb2=KnowledgeBase.objects.create(name='sp personal',slug='sp-personal',created_by=owner)
         SharePointSource.objects.create(kb=kb2,auth_mode='application',entra_owner=owner,connection=pack(
@@ -273,8 +278,8 @@ class IngestionQueueTests(TestCase):
         self.assertEqual((row['busy'],row['queued'],row['files_current'],row['files_pending']),(False,False,0,0))
 
     def test_queue_health_search_probe_times_each_retrieval_stage(self):
-        """?search=<slug> 现场分段计时一次检索：开库/嵌入/Chroma/关键词/重排——
-        「检索知识库转了两分钟」时不登录就能看出该去查哪个服务。"""
+        """管理员可以查看检索各阶段的耗时。"""
+        self.client.force_login(self.user)
         kb2=KnowledgeBase.objects.create(name='search probe',slug='search-probe')
         class Collection:
             def count(self):return 7
@@ -343,6 +348,7 @@ class OcrOutageTests(TestCase):
         self.assertIn('Cannot connect', self.pdf.error_msg)
         self.assertEqual(self.pdf.waiting_reason, ocr_queue.WAITING)
         self.assertTrue(ocr_queue.waiting())
+        self.client.force_login(get_user_model().objects.create_user('outage-operator', is_staff=True))
         health = self.client.get('/health/queue/').json()['ocr_service']
         self.assertEqual((health['waiting'], health['pdfs_waiting'], health['pdfs'][0]['name']), (True, 1, 'scan.pdf'))
         self.client.force_login(self.user)
