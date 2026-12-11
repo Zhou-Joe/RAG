@@ -1,0 +1,7 @@
+{% if can_manage %}
+  <div class="fkd-record-actions" id="feedKbRecordActions">
+    <label><input type="checkbox" id="feedKbSelectLoaded"> 选择已加载记录</label>
+    <span id="feedKbSelectedCount" aria-live="polite" hidden></span>
+    <button type="button" class="btn sm danger" id="feedKbDeleteSelected" disabled hidden>删除选中记录</button>
+  </div>
+{% endif %}

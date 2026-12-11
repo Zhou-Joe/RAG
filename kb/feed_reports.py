@@ -325,9 +325,8 @@ def summary(feed,selection=None,*,digest=None):
     tracker_source = isinstance(feed, TrackerReportSource)
     last_visible = bool(last and (not tracker_source or scope_accessible(feed, last.tracker_scope)))
     last_decision = (last.digest or {}).get('decision') if last_visible else None
-    display_spec = plan.spec if plan else {}
-    if tracker_source and display_spec:
-        display_spec = visible_report_spec(feed, display_spec)
+    # A plan title can describe a field that has since been hidden.
+    display_spec = visible_report_spec(feed, plan.spec) if plan and plan.spec else {}
     bindings=workflow_bindings(data);selected=bindings.get(data.get('kind'),'')
     missing=[]
     desktop = data.get('kind') == 'desktop'
@@ -353,7 +352,7 @@ def summary(feed,selection=None,*,digest=None):
         'saved_workflow_types':sorted(bindings),'untyped_workflow_saved':bool(data.get('pending_url')),'missing':missing,'kind':data.get('kind'),
         'recipient':data.get('recipient','') if data.get('kind')=='email' else '','public_base':address['public_base'],'public_base_source':address['source'],
         'site_address_available':address['available'],'site_address_note':address['reason'],
-        'title':(plan.spec.get('title') or current_name(feed)) if plan else '',
+        'title':(display_spec.get('title') or current_name(feed)) if plan else '',
         'schedule':plan.spec.get('schedule',{'mode':plan.schedule_mode,'cron':plan.cron,'timezone':plan.timezone}) if plan else {},
         'trigger':display_spec.get('trigger'), 'digest':display_spec.get('digest',{'enabled':False}),
         'trigger_state':plan.trigger_state if plan and (not tracker_source or (display_spec and last_visible)) else {},

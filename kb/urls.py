@@ -7,7 +7,7 @@ from . import team, restore, graph_views, hierarchy_views, feed_views, connector
 
 from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
 from . import catalog_groups, desktop_reports, original_table_views
-from . import digest_design_views, digest_library_views
+from . import chat_automation, digest_design_views, digest_library_views
 from . import tracker_layout, tracker_sheet_views, tracker_reference_views
 
 class LibrarySlugConverter(SlugConverter):
@@ -150,6 +150,7 @@ urlpatterns = [
 
     # 问答页面（所有登录用户）
     path("ask/", views.ask, name="ask"),
+    path("chat/automations/", chat_automation.recent, name="chat_automations"),
     path("stream/", views.chat_stream, name="stream"),
     path("chat/attachments/<uuid:attachment_id>/", views.chat_attachment, name="chat_attachment"),
 

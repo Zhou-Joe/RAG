@@ -80,11 +80,11 @@ def enqueue_import(doc):
 
 
 @retry_on_db_lock(base_delay=0.05)
-def enqueue_missing_descriptions(documents):
+def enqueue_missing_descriptions(documents, template=""):
     eligible = documents.filter(status=Document.Status.COMPLETED, description="").exclude(
         description_requested_at__isnull=False, description_state__in=ACTIVE)
     now = timezone.now()
-    return eligible.update(description_requested_at=now, description_template="", description_state=State.QUEUED,
+    return eligible.update(description_requested_at=now, description_template=template, description_state=State.QUEUED,
                            updated_at=now)
 
 

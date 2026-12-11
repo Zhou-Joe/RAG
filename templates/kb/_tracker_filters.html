@@ -1,0 +1,22 @@
+<form class="fkd-filters tracker-filters" id="feedKbFilters">
+  {% if engine_rows %}
+    <label>数据源<select id="feedKbFeed"><option value="">全部数据源</option>{% for feed in feeds %}<option value="{{ feed.pk }}" translate="no">{{ feed.name }}</option>{% endfor %}</select></label>
+    <label>查看范围<select id="feedKbScope"><option value="latest">最新成功采集</option><option value="history">全部历史</option></select></label>
+  {% else %}
+    <input type="hidden" id="feedKbFeed" value="">
+    <input type="hidden" id="feedKbScope" value="history">
+  {% endif %}
+  <label class="fkd-search">搜索记录<input id="feedKbSearch" type="search" maxlength="300" placeholder="{% if engine_rows %}名称、来源 ID 或字段内容{% else %}文档名或字段内容{% endif %}"></label>
+  <div class="fkd-filter-actions">
+    <button class="btn sm outline" type="button" aria-expanded="false" aria-controls="feedAdvancedFilters" data-tracker-filter-toggle><svg class="ic" aria-hidden="true"><use href="#i-list-filter"/></svg><span>更多筛选</span></button>
+    <button class="btn sm primary" type="submit">应用筛选</button>
+    <button class="btn sm ghost" type="button" id="feedKbReset">重置</button>
+  </div>
+  <div class="tracker-filter-fields" id="feedAdvancedFilters" hidden>
+    <label>筛选字段<select id="feedKbFilterField"><option value="">不限字段</option>{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
+    <label>包含<input id="feedKbFilterValue" type="text" maxlength="500" placeholder="输入筛选值"></label>
+    <label>{% if kb.table_query %}导入开始日期{% else %}开始日期{% endif %}<input id="feedKbFrom" type="date"></label>
+    <label>{% if kb.table_query %}导入结束日期{% else %}结束日期{% endif %}<input id="feedKbTo" type="date"></label>
+    {% if kb.table_query %}<p class="fkd-subnote">此处日期筛选按导入时间。</p>{% endif %}
+  </div>
+</form>

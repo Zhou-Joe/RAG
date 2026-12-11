@@ -35,6 +35,8 @@
   </div>
 </div></template>
 {% endif %}
+<link rel="stylesheet" href="{% static 'css/chat_automation.css' %}?v=1">
+<script src="{% static 'js/chat_automation.js' %}?v=1" defer></script>
 <div class="qa-layout">
   <!-- 左侧：会话历史（手机上收进抽屉） -->
   <div class="conv-scrim" id="convScrim"></div>
@@ -59,6 +61,7 @@
 
   <!-- 右侧：对话区 -->
   <div class="qa-main">
+    {% include 'kb/_chat_automation.html' %}
     <div class="chat-col">
       <div class="qa-head">
         <button class="qa-hist" id="histBtn" type="button" aria-label="历史会话">
@@ -66,7 +69,7 @@
         </button>
         <span class="qa-title">EnGenie · 知识检索</span>
         <span id="convTitle" class="qa-conv"></span>
-        <a class="btn outline sm digest-link" id="chatDigestLink" href="{% url 'kb:digest_start' %}" target="_blank" rel="noopener">EnGenie Digest</a>
+        <a class="btn outline sm digest-link" id="chatDigestLink" data-automation-open href="{% url 'kb:digest_start' %}" target="_blank" rel="noopener">EnGenie Digest</a>
         <a class="btn outline sm memory-link" href="{% url 'accounts:memory' %}" target="_blank" rel="noopener">我的记忆</a>
         <span id="sandboxStatus" class="sandbox-chip" title="代码分析沙箱状态">⬚ 沙箱准备中…</span>
       </div>
@@ -80,10 +83,11 @@
       <div class="chat-source chat-global" id="chatGlobal"><span>查询范围</span><strong>全部可见知识库</strong></div>
       <div class="chat-source" id="chatSource" hidden>
         <span>查询范围</span><strong id="chatSourceName" translate="no"></strong>
-        <button id="clearChatSource" type="button" title="在新对话中搜索全部知识库">搜索全部知识库</button>
+        <button id="clearChatSource" type="button" title="在新对话中搜索全部知识库">新对话 · 全部知识库</button>
       </div>
       <div class="composer chat-composer-with-attachments">
         <div class="chat-attachment-tray" id="chatAttachmentPending" aria-label="待发送附件" aria-live="polite" hidden></div>
+        <button id="chatTasks" type="button" aria-haspopup="dialog" aria-label="自动任务" title="自动任务"><svg class="ic" aria-hidden="true"><use href="#i-workflow"/></svg><span>任务</span></button>
         <button class="chat-attach-button" id="chatAttachBtn" type="button" aria-label="添加照片或文件" title="可添加照片或文件，仅用于本次对话；最多 5 个，每个 10 MB，总计 25 MB。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 12 5.8-5.8a3 3 0 0 1 4.2 4.2l-8.1 8.1a5 5 0 0 1-7.1-7.1L12 3.3a1 1 0 0 1 1.4 1.4L5.3 12.8a3 3 0 0 0 4.2 4.2l8.1-8.1a1 1 0 0 0-1.4-1.4L10.4 13a1 1 0 0 0 1.4 1.4l4.1-4.1"/></svg></button>
         <input type="file" id="chatAttachmentPicker" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.txt,.md,.csv,.tsv,.xlsx,.xlsm" multiple hidden>
         <textarea id="input" rows="1" aria-label="向 EnGenie 提问"></textarea>
@@ -809,6 +813,7 @@ except ImportError:
     cancelCurrentTurn();
     setSearchScope(scope);
     drafts.select('new/' + (scope?.kb || '') + '/' + (scope?.row || ''), keepDraft);
+    window.FosAutomation?.back(false);
     window.EnGenieChatVisualizations?.destroy(messages);
     window.EnGenieChatTableCards?.destroy(messages);
     window.EnGenieChatCitations?.destroy(messages);
@@ -962,6 +967,7 @@ except ImportError:
   bindConvDeleteButtons();
 
   function restoreConversation(thread) {
+    window.FosAutomation?.back(false);
     if (clearingChatHistory) return;
     cancelCurrentTurn();
     const switched = thread !== currentThreadId;
@@ -992,7 +998,7 @@ except ImportError:
         window.EnGenieChatTableCards?.destroy(messages);
         window.EnGenieChatCitations?.destroy(messages);
         messages.innerHTML = '';
-        (data.messages || []).forEach(m => {
+        (data.messages || []).forEach((m,index) => {
           const div = document.createElement('div');
           div.className = 'msg ' + (m.role === 'user' ? 'user' : 'ai');
           const inner = m.role === 'user'
@@ -1002,6 +1008,8 @@ except ImportError:
           if (m.role === 'ai') window.EnGenieChatTableCards?.mount(div.querySelector('.answer'), {language: window.FOSI18n?.language});
           if (m.role === 'user') attachmentUI.renderMessage(div.querySelector('.bubble'), m.attachments || []);
           messages.appendChild(div);
+          if (m.automation && data.messages[index - 1]?.role === 'user')
+            window.FosAutomation?.card(div, m.automation, data.messages[index - 1].content);
           if (m.role === 'ai' && ['queued','running'].includes(m.completion_status)) {
             const area = document.createElement('div');
             area.className = 'tool-area';
@@ -1280,6 +1288,9 @@ except ImportError:
           um.dataset.messageId = String(payload.message_id);
           acknowledgeTurn();
         }
+      } else if (etype === 'automation') {
+        window.FosAutomation?.card(am, payload, typedText);
+        if (followAnswer) jumpToLatest();
       } else if (etype === 'token') {
         // 首个 token 到达后显示正文，工具状态继续由活动视图更新。
         if (firstToken) {
@@ -1421,5 +1432,5 @@ except ImportError:
   });
 })();
 </script>
-{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261202-drafts" data-user="{{ user.pk }}" defer></script>{% endif %}
+{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261212-1" data-user="{{ user.pk }}" defer></script>{% endif %}
 {% endblock %}

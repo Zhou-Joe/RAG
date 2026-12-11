@@ -74,6 +74,42 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             self.drop(page, 'example.txt')
             expect(page.locator('#uploadQueue')).to_contain_text('example.txt')
 
+    def test_row_actions_and_batch_scope_on_mobile(self):
+        child = KnowledgeBase.objects.create(name="Reports", slug="batch-child", parent=self.kb)
+        for name in ("Budget.xlsx", "Contract.pdf"):
+            Document.objects.create(kb=child, original_name=name, status="completed",
+                                    file_type=name.rsplit(".", 1)[1])
+        with self.browser_page() as page:
+            page.set_viewport_size({"width": 390, "height": 800})
+            for view in ("#dvtGrid", "#dvtList"):
+                page.locator(view).click()
+                budget = page.locator(".doc-item").filter(has_text="Budget.xlsx")
+                trigger = budget.locator(".doc-more summary")
+                trigger.click()
+                expect(budget.locator(".doc-sheet-mode")).to_be_visible()
+                expect(budget.locator(".doc-actions-panel")).to_be_in_viewport(ratio=1)
+                page.keyboard.press("Escape")
+                expect(trigger).to_be_focused()
+                expect(budget.locator(".doc-sheet-mode")).to_be_hidden()
+                trigger.click()
+                page.locator("#documents h2").click()
+                expect(budget.locator(".doc-sheet-mode")).to_be_hidden()
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+            expect(page.locator("#documents button:not(.dvt-btn)")).to_have_count(1)
+            page.locator("#openBulkDescriptions").click()
+            dialog = page.locator("#bulkDescriptionsDialog")
+            expect(dialog.locator("[value=missing]")).to_be_checked()
+            expect(dialog.locator("#bulkOverwriteHint")).to_be_hidden()
+            dialog.locator("[value=all]").check()
+            expect(dialog.locator("#bulkOverwriteHint")).to_be_visible()
+            dialog.locator("[data-bulk-cancel]").click()
+            page.locator("#openBulkDescriptions").click()
+            expect(dialog.locator("[value=missing]")).to_be_checked()
+            dialog.locator("#batchDescriptionTemplate").fill("{Project}")
+            with patch("kb.ingestion.start"), page.expect_navigation():
+                dialog.locator("[type=submit]").click()
+        self.assertEqual(Document.objects.filter(description_template="{Project}").count(), 2)
+
     def test_spreadsheet_modes_can_be_set_before_and_after_mobile_upload(self):
         with self.browser_page() as page:
             page.set_viewport_size({"width": 390, "height": 844})
@@ -85,6 +121,11 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             page.locator("#uploadBtn").click()
             sheet = page.locator('.doc-item').filter(has_text="rides.xlsx").locator('.doc-sheet-mode')
             expect(sheet.locator("select")).to_have_value("rows")
+            expect(sheet).to_be_hidden()
+            menu = page.locator(".doc-item").filter(has_text="rides.xlsx").locator(".doc-more summary")
+            menu.focus()
+            menu.press("Enter")
+            expect(sheet).to_be_visible()
             sheet.locator("select").select_option("")
             with page.expect_navigation():
                 sheet.locator("button").click()
@@ -241,6 +282,8 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             expect(library.locator("[name=description]")).to_have_value("Covers pump alignment.")
             library.get_by_role("button", name="Save", exact=True).click()
             expect(page.locator("#kbDescText")).to_have_text("Covers pump alignment.")
+            expect(page.locator(".desc-edit-btn")).to_be_hidden()
+            page.locator(".doc-more summary").click()
             page.locator(".desc-edit-btn").click()
             editor = page.locator("#documentDescriptionDialog")
             expect(editor.locator("textarea")).to_have_value("Old file description.")
@@ -261,6 +304,7 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
                 self.assertLess(caption.bounding_box()["y"], row.locator(".doc-detail").bounding_box()["y"])
             page.reload()
             expect(page.locator("[data-doc-desc]")).to_have_text("Field guide for pump alignment.")
+            row.locator(".doc-more summary").click()
             row.locator(".desc-edit-btn").click()
             editor.locator("textarea").fill("")
             editor.get_by_role("button", name="Save", exact=True).click()
@@ -434,7 +478,9 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             card = page.locator("#docList > .record-entry")
             expect(card.locator(".record-descriptions")).to_contain_text("Original brake inspection.")
             card.locator(".record-controls > summary").click()
-            card.locator(f'.record-source-row[data-doc-id="{first.pk}"] .desc-edit-btn').click()
+            source = card.locator(f'.record-source-row[data-doc-id="{first.pk}"]')
+            source.locator(".doc-more summary").click()
+            source.locator(".desc-edit-btn").click()
             editor = page.locator("#documentDescriptionDialog")
             editor.locator("textarea").fill("Annual parking brake inspection.")
             editor.get_by_role("button", name="Save", exact=True).click()

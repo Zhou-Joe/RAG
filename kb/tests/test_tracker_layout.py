@@ -115,7 +115,7 @@ class TrackerLayoutBrowserTests(StaticLiveServerTestCase):
                                            "value":self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
                 page.goto(self.live_server_url + reverse("kb:tracker", args=[kb.slug]))
                 root = page.locator("#trackerLayout")
-                root.locator('[data-mode=matrix]').click()
+                root.locator('[data-mode-picker]').select_option('matrix')
                 expect(root.locator("tbody tr")).to_have_count(50)
                 expect(root.locator("thead tr")).to_have_count(2)
                 expect(root.locator("th[rowspan]")).to_have_text("景点")
@@ -126,6 +126,9 @@ class TrackerLayoutBrowserTests(StaticLiveServerTestCase):
                 page.set_viewport_size({"width":390, "height":800})
                 page.reload()
                 expect(root.locator("[data-span]")).to_have_value("1")
+                expect(page.locator(".tracker-manage summary")).to_be_visible()
+                expect(page.locator(".tracker-view-picker:visible")).to_have_count(1)
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 391)
                 expect(root.locator("tbody th").first).to_have_text("景点000")
                 root.locator("[data-span]").select_option("7")
                 expect(root.locator("thead tr").first.locator("th")).to_have_count(8)
@@ -133,7 +136,7 @@ class TrackerLayoutBrowserTests(StaticLiveServerTestCase):
                 x = root.locator("tbody th").first.bounding_box()["x"]
                 self.assertGreater(scroll.evaluate("(n) => (n.scrollLeft=240) && n.scrollLeft"), 0)
                 self.assertAlmostEqual(root.locator("tbody th").first.bounding_box()["x"], x, delta=2)
-                root.locator('[data-mode=records]').click()
+                root.locator('[data-mode-picker]').select_option('records')
                 expect(page.locator("#trkRecords")).to_be_visible()
                 expect(root.locator("[data-matrix]")).to_be_hidden()
             finally:

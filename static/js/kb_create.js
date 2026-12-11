@@ -51,7 +51,13 @@
   });
   next.addEventListener('click', () => {
     const selected = choose.querySelector('input:checked');
-    if (selected?.dataset.designUrl) { location.assign(selected.dataset.designUrl); return; }
+    if (selected?.dataset.designUrl) {
+      if (window.fosAssistant?.automation) {
+        dialog.close();
+        window.fosAssistant.automation(selected.dataset.designUrl);
+      } else location.assign(selected.dataset.designUrl);
+      return;
+    }
     if (selected) showSetup(true);
   });
   back.addEventListener('click', () => showSetup(false));

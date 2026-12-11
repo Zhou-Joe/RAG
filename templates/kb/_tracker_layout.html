@@ -4,13 +4,8 @@
          data-url="{% url 'kb:tracker_layout' kb.slug %}"{% if matrix_source %} data-source="{{ matrix_source }}"{% endif %}>
   {% csrf_token %}
   <div class="tl-bar">
-    <div class="fos-segmented view-options" role="group" aria-label="追踪表模式">
-      <button type="button" data-mode="records" aria-pressed="true">记录明细</button>
-      <button type="button" data-mode="matrix" aria-pressed="false">按项目看日期</button>
-      <button type="button" data-mode="group" aria-pressed="false">分组汇总</button>
-      <button type="button" data-mode="pivot" aria-pressed="false">交叉表</button>
-    </div>
-    <button type="button" class="btn sm outline" data-edit aria-expanded="false" aria-controls="tlSettings">日期视图设置</button>
+    {% include "kb/_tracker_view_picker.html" %}
+    <button type="button" class="btn sm outline" data-edit hidden aria-expanded="false" aria-controls="tlSettings">日期视图设置</button>
   </div>
   {% include "kb/_projection_controls.html" %}
   <section data-projected hidden>
@@ -44,4 +39,4 @@
     <div class="tl-pages"><span data-pages aria-live="polite"></span><button type="button" class="btn sm outline" data-back>上一页</button><button type="button" class="btn sm outline" data-more>下一页</button></div>
   </div>
 </section>
-<script defer src="{% static 'js/tracker_layout.js' %}?v=sort1"></script>
+<script defer src="{% static 'js/tracker_layout.js' %}?v=4"></script>

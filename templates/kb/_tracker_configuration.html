@@ -1,0 +1,23 @@
+<details id="trackerConfiguration"{% if config_error or maintenance and is_document_feed %} open{% endif %}>
+  <summary>抽取配置</summary>
+  <div class="trk-config">
+  <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="config_save">
+    <div class="trk-grid">
+      <div class="trk-field">
+        <label for="trackerFields">追踪字段（每行一个字段名）</label>
+        <textarea id="trackerFields" name="fields_text" rows="5">{{ fields_text }}</textarea>
+      </div>
+      <div class="trk-field">
+        <label for="trackerInstruction">补充提示（可选，最多 {{ tracker.INSTRUCTION_LIMIT }} 个字符）</label>
+        <textarea id="trackerInstruction" name="instruction" rows="5"{% if config_error %} aria-invalid="true" aria-describedby="trackerInstructionError"{% endif %}>{{ instruction_text }}</textarea>
+        {% if config_error %}<span id="trackerInstructionError" role="alert">{{ config_error }}</span>{% endif %}
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end">
+      <button type="submit" class="btn primary">保存配置</button>
+    </div>
+  </form>
+  </div>
+</details>

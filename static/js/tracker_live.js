@@ -26,7 +26,6 @@
     const left = wrap?.scrollLeft, top = wrap?.scrollTop;
     const full = data.records_html !== undefined;
     if (full) {
-      const manageOpen = root.querySelector('.tracker-manage')?.open;
       const expanded = new Set(), checked = new Set();
       root.querySelectorAll('tr.trk-row').forEach(row => {
         if (!row.nextElementSibling.hidden) expanded.add(row.dataset.rowId);
@@ -35,8 +34,6 @@
       const template = document.createElement('template');
       template.innerHTML = data.records_html;
       root.replaceChildren(template.content);
-      const manage = root.querySelector('.tracker-manage');
-      if (manage && manageOpen) manage.open = true;
       root.querySelectorAll('tr.trk-row').forEach(row => {
         if (expanded.has(row.dataset.rowId)) row.nextElementSibling.hidden = false;
         const box = row.querySelector('.trk-row-select');

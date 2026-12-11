@@ -137,11 +137,11 @@ class TrackerDeliveryBrowserTests(StaticLiveServerTestCase):
                     chat_link = page.get_by_role("link", name="EnGenie Digest")
                     expect(chat_link).to_have_attribute("href", self.live_server_url + reverse("kb:digest_start", query={"kb": kb.slug}))
                     page.locator("#input").fill("稍后继续这个问题")
-                    with context.expect_page() as opened:
-                        chat_link.click()
-                    digest_page = opened.value
+                    chat_link.click()
+                    digest_page = page.frame_locator("#chatTaskFrame iframe")
                     expect(digest_page.get_by_role("radio", name="EnGenie Digest")).to_be_checked()
-                    digest_page.close()
+                    self.assertEqual(len(context.pages), 1)
+                    page.locator("#chatTaskBack").click()
                     expect(page.locator("#input")).to_have_value("稍后继续这个问题")
                     page.goto(self.live_server_url + reverse("kb:manage_detail", args=[kb.slug]))
                     page.locator("#trackerDeliveryEntry").click()

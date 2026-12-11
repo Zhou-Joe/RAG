@@ -1,0 +1,28 @@
+<div class="page-actions library-actions">
+  {% if page_type == "documents" and can_upload %}
+    {% if not kb.table_query and not is_document_feed %}<a class="btn primary" id="addTrackerRecord" href="#uploadForm"{% if not item_upload %} hidden{% endif %}>提交新记录</a>{% endif %}
+    <a class="btn primary" id="kbUploadEntry" href="#uploadForm"{% if item_upload %} hidden{% endif %}>上传文件</a>
+  {% elif can_submit %}
+    <a class="btn primary" href="{% url 'kb:manage_detail' kb.slug %}{% if is_document_feed or digest_plan_id %}?view=documents{% endif %}#uploadForm">提交新记录</a>
+  {% endif %}
+  <a class="btn outline library-ask" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">
+    <svg class="ic" aria-hidden="true"><use href="#i-message-square-text"/></svg><span>询问此知识库</span>
+  </a>
+  {% if page_type == "documents" or page_type == "feed" %}
+    {% if can_manage %}
+      <button type="button" class="btn outline library-settings" {% if page_type == "feed" %}id="feedKbEdit"{% else %}id="descEditBtn"{% if request.GET.manage == '1' %} data-open-management{% endif %}{% endif %} aria-haspopup="dialog" aria-label="管理知识库" title="管理知识库">
+        <svg class="ic" aria-hidden="true"><use href="#i-settings-2"/></svg><span>管理知识库</span>
+      </button>
+    {% else %}
+      {% if can_manage_contributors %}<a class="btn outline" href="{% url 'kb:team_settings' kb.slug %}">管理贡献者</a>{% endif %}
+      <a class="btn outline" href="{% url 'kb:graph' %}?focus={% firstof kb.parent.slug kb.slug %}">查看库间关联</a>
+    {% endif %}
+  {% elif digest_plan_id %}
+    <a class="btn outline" href="{% url 'kb:digest_library_plan' digest_plan_id %}">跨库分析计划</a>
+    {% if can_manage %}{% include "kb/_manage_digest_link.html" %}{% endif %}
+  {% elif can_manage and not maintenance %}
+    <a class="btn outline library-settings" href="{% url 'kb:manage_detail' kb.slug %}?manage=1" aria-label="管理知识库" title="管理知识库">
+      <svg class="ic" aria-hidden="true"><use href="#i-settings-2"/></svg><span>管理知识库</span>
+    </a>
+  {% endif %}
+</div>

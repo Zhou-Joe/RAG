@@ -16,6 +16,7 @@
     {% if draft or plan %}<a class="btn outline" href="{% url 'kb:digest_design_new' %}">新建对话</a>{% endif %}
     <a class="btn outline" href="{% url 'kb:digest_libraries' %}">我的跨库分析计划</a>
   </div></header>
+  {% if automation_embedded and plan %}<div class="dg-saved-summary"><strong translate="no">{{ plan.tracker.kb.name }}</strong> <a class="btn sm outline" data-task-top target="_top" href="{% url 'kb:digest_library_plan' plan.pk %}">查看计划</a></div>{% endif %}
   {% if drafts %}<details class="dg-threads"{% if request.GET.draft_page %} open{% endif %}>
     <summary>历史对话 <span>· {{ drafts.paginator.count }}</span></summary>
     <ul class="dg-list">
@@ -133,5 +134,5 @@
 {% endblock %}
 {% block scripts %}
 <script src="{% static 'js/tool_disclosure.js' %}?v=6-digest-design" defer></script>
-<script src="{% static 'js/digest_design.js' %}?v=20261207-chat1" defer></script>
+<script src="{% static 'js/digest_design.js' %}?v=20261212-chat2" defer></script>
 {% endblock %}

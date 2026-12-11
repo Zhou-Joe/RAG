@@ -65,6 +65,20 @@ class DocumentControlTests(TransactionTestCase):
         self.assertEqual((self.doc.description,self.doc.description_state),("North | Approved",State.FAILED))
         self.assertEqual(suspended.description,"Hold")
 
+    def test_fill_missing_uses_template_without_touching_manual_descriptions(self):
+        missing = Document.objects.create(kb=self.child, original_name="Blank.pdf", status="completed",
+                                          md_content="项目名称 North")
+        batch = reverse("kb:doc_descriptions_batch", args=[self.kb.slug])
+        response = self.client.post(batch, {"mode":"missing", "template":" {项目名称} "})
+        self.assertEqual(response.status_code, 302)
+        self.doc.refresh_from_db()
+        missing.refresh_from_db()
+        self.assertEqual((missing.description_state, missing.description_template), (State.QUEUED, "{项目名称}"))
+        self.assertEqual((self.doc.description_state, self.doc.description), (State.MANUAL, "Original"))
+        with patch("kb.descriptions._invoke", return_value="North") as model:
+            descriptions.drain_descriptions()
+            self.assertEqual(model.call_args.args[1]["description_template"], "{项目名称}")
+
     def test_another_user_cannot_pause(self):
         self.client.force_login(get_user_model().objects.create_user("other-reader"))
         url = reverse("kb:doc_availability",args=[self.kb.slug,self.doc.pk])

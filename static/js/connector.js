@@ -7,6 +7,33 @@
   // 内网/本机地址默认开放（规则在 collector_api），页面上不再有开关。static 代码不能当安全边界。
   const newTask = document.getElementById('connectorNew');
   const trackerPlan = page.dataset.trackerPlan;
+  const embedded = document.body.classList.contains('automation-embedded');
+  const handoff = document.getElementById('chatContinueDelivery');
+  let chatAnswer, combined=false, originalRequest='';
+  if(embedded)window.addEventListener('message',event=>{
+    if(event.origin!==location.origin || event.source!==parent || event.data?.type!=='automation:setup')return;
+    const options=event.data;
+    chatAnswer=options.answer;
+    combined=options.kind==='collect_deliver';
+    originalRequest=options.text || '';
+    if (originalRequest && !prompt.value){
+      prompt.value=originalRequest;
+      prompt.dispatchEvent(new Event('input'));
+    }
+    syncComposer(thread.at(-1));
+  });
+  handoff?.addEventListener('click',()=>{
+    const current=thread.at(-1);
+    if (current?.status !== 'enabled' || !current.feed_id || prompt.disabled) return;
+    digestOption.checked=true;
+    digestOption.dispatchEvent(new Event('change',{bubbles:true}));
+    if(!prompt.value){
+      const request='使用本任务已采集的数据，按下面需求预览投递计划。\n'+(originalRequest||current.prompt);
+      prompt.value=request.length<=prompt.maxLength ? request : '请使用本任务已采集的数据，按我第一条消息中的投递要求预览投递计划。';
+    }
+    prompt.dispatchEvent(new Event('input'));
+    prompt.focus();
+  });
   const reviewPreview = document.getElementById('reviewDeliveryPreview');
   reviewPreview?.addEventListener('click', () => {
     const job = thread.at(-1);
@@ -310,6 +337,11 @@
     const feedId = page.dataset.feedId || thread.find(turn => turn.feed_id)?.feed_id;
     reportMode.hidden = !(trackerPlan || (feedId && feedId !== reportMode.dataset.readonlyFeed));
     reportMode.disabled = prompt.disabled;
+    if(embedded){
+      if(handoff)handoff.hidden=!combined||!job?.feed_id||job.status!=='enabled'||job.spec?.kind==='report'||digestOption.checked;
+      if(job?.id && !chatAnswer)parent.postMessage({type:'automation:draft',draft:job.id},location.origin);
+      parent.postMessage({type:'automation:dirty',dirty:Boolean(prompt.value)},location.origin);
+    }
     digestSourceLink.hidden = !reportMode.hidden;
     clearContext.hidden=!page.dataset.feedId&&!thread.some(turn=>turn.feed_id);
     clearContext.disabled=running||job?.status==='enabling'||submitting||stopping||confirming||clearing;
@@ -326,6 +358,10 @@
       : job?.status === 'ready' ? '想调整哪里？直接说，例如：标题改用设备名；加一个持续时长字段…'
       : job?.status === 'enabled' ? '告诉 EnGenie 想怎样调整这个任务…'
       : '告诉 EnGenie 数据在哪、要采集什么、多久更新一次…';
+    if(embedded && !job && !editingTimestamp){
+      prompt.placeholder = !reportMode.hidden && digestOption.checked ? '描述摘要或触发条件…'
+        : trackerPlan ? '描述投递要求…' : '描述采集需求…';
+    }
     hint.textContent = job?.spec?.kind==='timestamp'?(job.status==='ready'?'核对原始值、格式和适用范围后确认。':'时间戳规则已保存'):job?.status==='answered'?'可以直接提问；只有要求创建或修改任务时才生成新方案。':job?.spec?.kind==='report' ? '报告预览已就绪。确认数据范围、处理规则和独立发送计划，也可先发送一次测试。' : job?.status === 'needs_info' ? '你的回答会连同原始需求一起交给 EnGenie，继续完善任务。'
       : job?.status === 'ready' ? '确认无误后点击样例卡片中的「确认数据并开始自动更新」。'
       : job?.status === 'enabled' ? '可继续修改当前脚本；新版本验证并经你确认后更新原数据源，不重复创建知识库。'
@@ -363,11 +399,20 @@
       const last = thread.at(-1);
       if (last && !['answered','ready', 'needs_info', 'failed', 'cancelled','enabled'].includes(last.status)) throw new Error('当前任务尚未结束，请稍候或先停止。');
       const data = last ? { feedback: text } : { prompt: text };
+      if(embedded){
+        data.via_chat=true;
+        if(chatAnswer)data.chat_answer=chatAnswer;
+        if(!last && combined){
+          originalRequest=text;
+          data.collect_then_deliver=true;
+        }
+      }
       if (trackerPlan && !last) data.existing_plan = Boolean(document.getElementById('trackerPlanSelect').value);
       if (!reportMode.hidden) data.digest_requested = digestOption.checked;
       if(last&&composer.questionAnswers?.job===last.id)data.question_answers=composer.questionAnswers.answers;
       const response = await request(last ? last.refine_url : page.dataset.createUrl, data);
       if(submittedGeneration!==generation)return;
+      chatAnswer=null;
       if(response.resume){
         const restored = await request(response.job.thread_url);
         if(submittedGeneration!==generation)return;

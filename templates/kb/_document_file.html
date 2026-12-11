@@ -28,37 +28,45 @@
     <div class="progress-bar"><div class="progress-fill" style="width:{{ doc.list_progress }}%"></div></div>
     {% endif %}
   </div>
-  {% if can_manage and doc.is_spreadsheet and doc.status != 'disabled' %}<form class="doc-sheet-mode" method="post" action="{% url 'kb:doc_spreadsheet_mode' kb.slug doc.pk %}">
-    {% csrf_token %}<label>表格入库方式 <select name="spreadsheet_mode">{% include "kb/_spreadsheet_options.html" with inherit=True mode=doc.spreadsheet_mode %}</select></label>
-    <button class="btn sm outline" type="submit" title="切换方式会从原件重建，已编辑的导入行会被替换。">应用</button><span role="alert"></span>
-  </form>{% endif %}
-  {% if can_manage %}<div class="doc-actions">{% if doc.folder_file or doc.kb_id not in feed_owned_child_ids %}
-    {% if not doc.folder_file %}
+  {% if can_manage %}<div class="doc-actions">
+    {% if not doc.folder_file and doc.kb_id not in feed_owned_child_ids %}
     <form method="post" action="{% url 'kb:doc_retry' kb.slug doc.id %}" class="doc-retry-form" {% if doc.status != 'failed' %}hidden{% endif %}>
       {% csrf_token %}<button type="submit" class="btn sm primary">重试（继续进度）</button>
     </form>
     {% endif %}
-    {% if doc.status == 'completed' %}
-    <button type="button" class="btn sm outline desc-edit-btn" data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}"
-            data-description-url="{% url 'kb:doc_desc_update' kb.slug doc.pk %}"
-            title="更新文档描述（会展示给 AI 帮其判断文档相关性）">更新描述</button>
-    {% endif %}
-    {% endif %}
-    <details class="inline-tools doc-more">
-    <summary class="btn sm ghost"><span>更多操作</span><span class="sr-only" translate="no"> · {{ doc.original_name }}</span></summary>
-    <form method="post" action="{% if doc.folder_file and kb.parent_id %}{% url 'kb:doc_availability' kb.parent.slug doc.id %}{% else %}{% url 'kb:doc_availability' kb.slug doc.id %}{% endif %}">
-      {% csrf_token %}{% if doc.folder_file %}<input type="hidden" name="folder_file" value="{{ doc.folder_file }}">{% endif %}
-      {% if doc.status == 'disabled' %}<button type="submit" class="btn sm outline" name="mode" value="enable">重新启用文档</button>
-      {% else %}<button type="submit" class="btn sm outline" name="mode" value="disable" title="保留本地文件，停用检索和自动同步。">停用文档</button>{% endif %}
-    </form>
-    {% if doc.folder_file or doc.kb_id not in feed_owned_child_ids %}
-    {% if doc.status == 'completed' and doc.file_type == 'pdf' and not doc.folder_file %}
-    <button type="button" class="btn sm outline page-embed-btn" data-doc-id="{{ doc.id }}"{% if doc.page_embed %} data-on="1"{% endif %}
-            data-name="{{ doc.original_name }}"{% if doc.visual_album %} data-visual-album="1"{% endif %}
-            title="适用于以图纸或图片为主的 PDF，可按整页画面检索。文字型 PDF 默认通过 OCR 识别正文。">{% if doc.page_embed %}关闭视觉模式{% else %}开启视觉模式{% endif %}</button>
-    {% endif %}
-    <button type="button" class="btn sm danger doc-del-btn" title="删除此文档及其向量"
-            data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}"{% if doc.folder_file %} data-folder-synced="{{ doc.folder_file }}"{% if kb.parent_id %} data-folder-delete-url="{% url 'kb:doc_delete' kb.parent.slug doc.pk %}"{% endif %}{% endif %}>删除</button>
-    {% endif %}</details>
+    <details class="inline-tools doc-more" name="document-actions">
+      <summary class="btn sm ghost" title="更多操作">
+        <svg class="ic" aria-hidden="true"><use href="#i-ellipsis"/></svg>
+        <span class="sr-only">更多操作</span><span class="sr-only" translate="no"> · {{ doc.original_name }}</span>
+      </summary>
+      <div class="doc-actions-panel">
+        {% if doc.folder_file or doc.kb_id not in feed_owned_child_ids %}
+        {% if doc.status == 'completed' %}
+        <button type="button" class="btn sm outline desc-edit-btn" data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}"
+                data-description-url="{% url 'kb:doc_desc_update' kb.slug doc.pk %}"
+                title="更新文档描述（会展示给 AI 帮其判断文档相关性）">更新描述</button>
+        {% endif %}
+        {% endif %}
+        {% if doc.is_spreadsheet and doc.status != 'disabled' %}<form class="doc-sheet-mode" method="post" action="{% url 'kb:doc_spreadsheet_mode' kb.slug doc.pk %}">
+          {% csrf_token %}<label><span>表格入库方式</span><select name="spreadsheet_mode">{% include "kb/_spreadsheet_options.html" with inherit=True mode=doc.spreadsheet_mode %}</select></label>
+          <small>切换方式会从原件重建，已编辑的导入行会被替换。</small>
+          <button class="btn sm outline" type="submit">应用</button><span role="alert"></span>
+        </form>{% endif %}
+        <form method="post" action="{% if doc.folder_file and kb.parent_id %}{% url 'kb:doc_availability' kb.parent.slug doc.id %}{% else %}{% url 'kb:doc_availability' kb.slug doc.id %}{% endif %}">
+          {% csrf_token %}{% if doc.folder_file %}<input type="hidden" name="folder_file" value="{{ doc.folder_file }}">{% endif %}
+          {% if doc.status == 'disabled' %}<button type="submit" class="btn sm outline" name="mode" value="enable">重新启用文档</button>
+          {% else %}<button type="submit" class="btn sm outline" name="mode" value="disable" title="保留本地文件，停用检索和自动同步。">停用文档</button>{% endif %}
+        </form>
+        {% if doc.folder_file or doc.kb_id not in feed_owned_child_ids %}
+        {% if doc.status == 'completed' and doc.file_type == 'pdf' and not doc.folder_file %}
+        <button type="button" class="btn sm outline page-embed-btn" data-doc-id="{{ doc.id }}"{% if doc.page_embed %} data-on="1"{% endif %}
+                data-name="{{ doc.original_name }}"{% if doc.visual_album %} data-visual-album="1"{% endif %}
+                title="适用于以图纸或图片为主的 PDF，可按整页画面检索。文字型 PDF 默认通过 OCR 识别正文。">{% if doc.page_embed %}关闭视觉模式{% else %}开启视觉模式{% endif %}</button>
+        {% endif %}
+        <button type="button" class="btn sm danger doc-del-btn" title="删除此文档及其向量"
+                data-doc-id="{{ doc.id }}" data-name="{{ doc.original_name }}"{% if doc.folder_file %} data-folder-synced="{{ doc.folder_file }}"{% if kb.parent_id %} data-folder-delete-url="{% url 'kb:doc_delete' kb.parent.slug doc.pk %}"{% endif %}{% endif %}>删除</button>
+        {% endif %}
+      </div>
+    </details>
   </div>{% endif %}
 </div>

@@ -1,0 +1,31 @@
+<dialog id="chatTaskMenu" aria-labelledby="chatTaskTitle" data-recent="{% url 'kb:chat_automations' %}">
+  <div class="chat-task-row">
+    <strong id="chatTaskTitle">自动任务</strong>
+    <form method="dialog"><button type="submit" class="btn ghost sm" aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></form>
+  </div>
+  <div class="chat-task-picks">
+    <a href="{% url 'kb:connector_builder' %}" data-kind="collect"><svg class="ic" aria-hidden="true"><use href="#i-database-zap"/></svg>自动采集</a>
+    <a href="{% url 'kb:digest_start' %}?new=1" data-kind="delivery"><svg class="ic" aria-hidden="true"><use href="#i-inbox"/></svg>投递计划</a>
+    <a href="{% url 'kb:connector_builder' %}" data-kind="collect_deliver"><svg class="ic" aria-hidden="true"><use href="#i-workflow"/></svg>采集并投递</a>
+    <a href="{% url 'kb:digest_design_new' %}" data-kind="cross"><svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>跨库分析追踪表</a>
+  </div>
+  <section id="chatRecentTasks" hidden>
+    <strong>最近的任务对话</strong>
+    <div aria-live="polite"></div>
+  </section>
+  <a id="chatTaskFull" class="chat-task-manage" hidden target="_blank" rel="noopener">打开完整任务页面</a>
+  <a class="chat-task-manage" href="{% url 'kb:feeds' %}" target="_top">管理自动任务</a>
+</dialog>
+<section id="chatAutomation" hidden aria-labelledby="chatTaskHeading">
+  <div class="chat-task-row">
+    <button type="button" id="chatTaskBack" class="btn sm ghost">
+      <svg class="ic" aria-hidden="true" style="transform:rotate(180deg)"><use href="#i-arrow-right"/></svg>返回对话
+    </button>
+    <strong id="chatTaskHeading">自动任务</strong>
+    <button type="button" id="chatTaskSwitch" class="btn sm ghost" aria-haspopup="dialog" aria-label="切换任务" title="切换任务">
+      <svg class="ic" aria-hidden="true"><use href="#i-history"/></svg>
+    </button>
+  </div>
+  <p id="chatTaskProgress" role="status" hidden></p>
+  <div id="chatTaskFrame"></div>
+</section>

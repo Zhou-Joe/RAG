@@ -107,7 +107,7 @@ def _digest_choice(value, *, inherited=False):
 
 def create_draft(*, user, requirement, api_url="", authentication=_UNSET, credential=_UNSET,
                  header_env=_UNSET, allow_private=True, sample=None, kb=None, created_via="web", conversation=False,
-                 response_language=None, tracker_plan=None, digest_requested=None):
+                 response_language=None, tracker_plan=None, digest_requested=None, collect_then_deliver=False):
     """创建采集脚本生成任务并在后台启动，立即返回草稿（不等生成结果）。
 
     认证三种给法：结构化的 `authentication={'type':'bearer','token':…}`（API/CLI/对话，
@@ -150,12 +150,13 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
     with transaction.atomic():
         job = ConnectorDraft.objects.create(
             user=user, kb=kb, prompt=redact(requirement, secrets), api_url=api_url,
-            tracker_plan=tracker_plan, retain_context=tracker_plan is not None, digest_requested=digest_requested,
+            collect_then_deliver=collect_then_deliver,
+            tracker_plan=tracker_plan, retain_context=tracker_plan is not None or created_via == 'chat', digest_requested=digest_requested,
             credential=credential, header_env=headers, allow_private=private,
             sample=redact(sample, secrets), created_via=created_via,
             response_language=normalize_response_language(response_language))
         save_input_secrets(job, inputs)
-    if tracker_plan is None:
+    if tracker_plan is None and created_via != 'chat':
         start_async(job.pk)
     else:
         transaction.on_commit(lambda: start_async(job.pk))
@@ -214,13 +215,17 @@ def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, h
         child = ConnectorDraft.objects.create(
             user=user, kb=job.kb, parent=job, tracker_plan_id=job.tracker_plan_id,
             digest_requested=digest_requested,
+            collect_then_deliver=job.collect_then_deliver and not digest_requested,
             feedback=feedback, prompt=job.prompt, api_url=url,
             header_env=headers, credential=credential, allow_private=private,
             sample=job.sample if url==job.api_url and credential==job.credential and headers==job.header_env else None,
             retain_context=job.retain_context or bool(job.feed_id), created_via=job.created_via,
             response_language=normalize_response_language(response_language))
         save_input_secrets(child, inputs)
-    start_async(child.pk)
+    if child.created_via == 'chat':
+        transaction.on_commit(lambda: start_async(child.pk))
+    else:
+        start_async(child.pk)
     return child
 
 

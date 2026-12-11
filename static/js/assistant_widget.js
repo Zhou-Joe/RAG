@@ -4,6 +4,7 @@
  const close=document.getElementById('ragChatClose'),expand=document.getElementById('ragChatExpand'),body=document.getElementById('ragChatBody'),loading=document.getElementById('ragChatLoading');
  const badge=document.getElementById('ragChatBadge'),live=document.getElementById('ragChatLive'),key='rag-assistant-ui-'+root.dataset.user;
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')||{};}catch(_){}
+ let pendingBuilder='';
  let opened=false,expanded=saved.expanded===true,busy=saved.busy===true,unread=saved.unread===true,frame=null,ready=false,pendingThread='',pendingNew=false,pendingAsk=null,evidencePromise=null,pollTimer;
  let panelMotion=null,motionVersion=0,returnFocusTo=null;
  let sourceEntry = root.dataset.autoOpen === 'true' ? new URL(location.href) : null;
@@ -85,7 +86,9 @@
  window.addEventListener('message',event=>{
   if(!frame||event.origin!==location.origin||event.source!==frame.contentWindow)return;const data=event.data||{};
   if(data.type==='rag-chat:ready'){
-   ready=true;loading.hidden=true;theme();layout();if(pendingNew){tell({type:'rag-chat:new'});pendingNew=false;}if(pendingThread){tell({type:'rag-chat:thread',thread:pendingThread});pendingThread='';}if(pendingAsk){tell(pendingAsk);pendingAsk=null;}if(opened&&!mobile())tell({type:'rag-chat:focus'});
+   ready=true;loading.hidden=true;theme();layout();
+   if(pendingBuilder){tell({type:'rag-chat:automation',url:pendingBuilder});pendingBuilder='';}
+   if(pendingNew){tell({type:'rag-chat:new'});pendingNew=false;}if(pendingThread){tell({type:'rag-chat:thread',thread:pendingThread});pendingThread='';}if(pendingAsk){tell(pendingAsk);pendingAsk=null;}if(opened&&!mobile())tell({type:'rag-chat:focus'});
   }else if(data.type==='rag-chat:ask-result'){
    if(typeof data.text==='string')root.dispatchEvent(new CustomEvent('fos:question-result',{bubbles:true,detail:data}));
   }else if(data.type==='rag-chat:state'){
@@ -109,6 +112,13 @@
  document.getElementById('ragChatNew').addEventListener('click',()=>{if(ready)tell({type:'rag-chat:new'});else pendingNew=true;tell({type:'rag-chat:focus'});});
  document.addEventListener('click',event=>{
   if(event.target.closest('[data-rag-chat-page]'))return;
+  const builder=event.target.closest('a[data-automation-open][href]');
+  if(builder && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && new URL(builder.href).origin===location.origin){
+   event.preventDefault();
+   builder.closest('dialog[open]')?.close();
+   window.fosAssistant.automation(builder.href);
+   return;
+  }
   const trigger=event.target.closest('[data-rag-chat-open]');
   if(trigger){
    if(trigger.matches('a[href]')&&(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey))return;
@@ -146,6 +156,10 @@
  window.addEventListener('pagehide',()=>{clearTimeout(pollTimer);store();});window.addEventListener('pageshow',()=>{if(opened)layout();watchBackground();});
  /* 对外入口：fosAssistant.open({prompt, thread, fresh}) —— prompt 默认开新对话提问，带 thread 时在该会话里续问 */
  window.fosAssistant={
+  automation(url){
+   setOpen(true);
+   if(ready)tell({type:'rag-chat:automation',url});else pendingBuilder=url;
+  },
   open(options={}){
    const prompt=String(options.prompt||'').trim().slice(0,4000),thread=/^[\w-]{1,100}$/.test(options.thread||'')?options.thread:'';
    if(options.fresh&&!prompt){if(ready)tell({type:'rag-chat:new'});else pendingNew=true;}

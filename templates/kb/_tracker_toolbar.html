@@ -1,0 +1,49 @@
+{% load static %}
+<div class="ts-bar tracker-toolbar">
+  {% if designer %}
+    <nav data-navigation aria-label="追踪表切换" hidden>
+      <details class="tracker-select" data-archive>
+        <summary class="btn sm outline"><span>切换表格</span><svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+        <div class="tracker-sheet-list">
+          <div data-tabs></div>
+          <span>归档</span>
+          <div data-archive-list></div>
+        </div>
+      </details>
+    </nav>
+  {% endif %}
+  <div class="tracker-actions">
+    {% if can_manage and raw_tracker and not tracker.enabled %}
+      <button type="button" class="btn sm primary" id="trkEnable">启用追踪表</button>
+    {% endif %}
+    {% if raw_tracker or has_tracker_rows or engine and tracker.enabled or engine and can_manage %}
+      <a class="btn sm outline tracker-export" href="{% url 'kb:tracker' kb.slug %}?xlsx=1" aria-label="导出全部原始记录" title="导出全部原始记录">
+        <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>导出全部原始记录</span>
+      </a>
+    {% endif %}
+    {% if can_manage %}
+      <details class="tracker-manage">
+        <summary class="btn sm outline"><svg class="ic" aria-hidden="true"><use href="#i-settings-2"/></svg><span>追踪表设置</span><svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+        <div>
+          {% if designer %}
+            <button type="button" data-edit hidden>调整这张表</button>
+            <button type="button" data-new disabled>设计追踪表</button>
+          {% endif %}
+          {% if engine %}
+            <a href="{% url 'kb:tracker' kb.slug %}?manage=1{% if is_document_feed and tracker_enabled %}#trackerConfiguration{% endif %}">{% if is_document_feed %}配置 AI 提炼字段{% else %}维护记录{% endif %}</a>
+          {% endif %}
+          {% if raw_tracker and tracker.enabled %}<a href="#trkConfigForm">抽取配置</a>{% endif %}
+          {% if tracker.enabled %}<button type="button" data-open-references>登记参考资料与 PDF 原页</button>{% endif %}
+          {% if raw_tracker and tracker.enabled %}<button type="button" id="trkBackfill">补录已有文档</button>{% endif %}
+          {% if tracker %}<a id="trkMonitorBtn" href="{% url 'kb:tracker_history' kb.slug %}">AI 调用历史</a>{% endif %}
+          {% if raw_tracker and tracker.enabled %}<button type="button" id="trkDisable">停用</button>{% endif %}
+        </div>
+      </details>
+    {% endif %}
+  </div>
+</div>
+{% if can_manage and tracker.enabled %}
+  {% if raw_tracker %}{% include "kb/_tracker_configuration.html" %}{% endif %}
+  <div class="tracker-toolbar-panel">{% include "kb/_tracker_references.html" %}</div>
+{% endif %}
+<script src="{% static 'js/tracker_toolbar.js' %}?v=1" defer></script>

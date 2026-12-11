@@ -3,7 +3,7 @@
   const root = document.getElementById('trackerLayout');
   if (!root) return;
   const el = selector => root.querySelector(selector);
-  const modes = [...root.querySelectorAll('[data-mode]')];
+  const picker = el('[data-mode-picker]');
   const settings = el('#tlSettings'), matrix = el('[data-matrix]'), metrics = el('[data-metrics]');
   const obj = el('[data-object]'), date = el('[data-date]'), start = el('[data-start]'), span = el('[data-span]');
   const error = el('[data-error]'), status = el('[data-status]');
@@ -36,7 +36,7 @@
   function setBusy(value) {
     busy = value;
     root.setAttribute('aria-busy', String(value));
-    [...modes, el('[data-apply]'), el('[data-edit]')].forEach(button => {button.disabled = value;});
+    [picker, el('[data-apply]'), el('[data-edit]')].forEach(button => {button.disabled = value;});
   }
   function openSettings(open) {
     settings.hidden = !open;
@@ -109,12 +109,12 @@
     groupedSort='';matrixSort=null;
     const mode = layout.mode;
     document.documentElement.dataset.trackerMode = mode;
-    for (const b of modes) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+    picker.value = mode;
     matrix.hidden = mode !== 'matrix';
     projected.hidden = !['group','pivot'].includes(mode);
     projection.set(mode); message(error);
     pending?.abort();
-    el('[data-edit]').hidden=!projected.hidden;
+    el('[data-edit]').hidden = matrix.hidden;
     if(!projected.hidden){viewPage=viewColumn=1;loadProjection();}
     if (!matrix.hidden) load();
   }
@@ -205,17 +205,18 @@
     try {
       const response = await request(root.dataset.url, {action:'save', layout:next});
       layout = response.layout; page = 1; start.value = ''; draft(layout); openSettings(false); display();
-    } catch (err) {message(error, err.message); openSettings(true);}
+    } catch (err) {picker.value = layout.mode; message(error, err.message); openSettings(true);}
     finally {setBusy(false);}
   }
-  for (const button of modes) button.addEventListener('click', () => {
-    if (!layout || layout.mode === button.dataset.mode) return;
-    if(['group','pivot'].includes(button.dataset.mode)){
-      layout={...layout,mode:button.dataset.mode}; openSettings(false); display(); return;
+  picker.addEventListener('change', () => {
+    const mode = picker.value;
+    if (!layout || layout.mode === mode) { openSettings(false); return; }
+    if (mode === 'group' || mode === 'pivot') {
+      layout = {...layout, mode}; openSettings(false); display(); return;
     }
-    draft({...layout, mode:button.dataset.mode});
-    if (draftMode === 'matrix' && (!obj.value || !checked().length)) {openSettings(true); return;}
-    save({...layout, mode:button.dataset.mode});
+    draft({...layout, mode});
+    if (mode === 'matrix' && (!obj.value || !checked().length)) { openSettings(true); return; }
+    save({...layout, mode});
   });
   el('[data-edit]').addEventListener('click', () => {if(settings.hidden) draft(layout); openSettings(settings.hidden);});
   obj.addEventListener('change', () => {

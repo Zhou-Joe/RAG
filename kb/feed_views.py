@@ -7,6 +7,7 @@ import secrets
 import uuid
 import io
 import zipfile
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from django.contrib.auth.decorators import login_required
 from django.conf import settings
 from django.core.exceptions import ValidationError,RequestDataTooBig
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.http import Http404,JsonResponse,FileResponse
 from django.shortcuts import get_object_or_404,render
 from django.urls import reverse
@@ -71,11 +72,129 @@ def index(request):
     from accounts.models import PersonalTeamsWorkflow
     libraries=_managed(request.user)
     selected = request.GET.get('kb', '')
-    if selected and not libraries.filter(slug=selected).exists():
+    filters = access.managed_kbs(request.user).filter(Q(parent=None) | Q(is_folder=True) |
+        Q(tracker__report_plans__created_by=request.user)).distinct().order_by('name', 'pk').only('name', 'slug')
+    if selected and not filters.filter(slug=selected).exists():
         return render(request, 'kb/feed_unavailable.html', status=403)
-    return render(request,'kb/feeds.html',{'libraries':libraries,'selected_kb':selected,
+    return render(request,'kb/feeds.html',{'libraries':libraries,'filter_libraries':filters,'selected_kb':selected,
         'teams_workflows':PersonalTeamsWorkflow.Target.choices,
         'departments':access.all_departments(),'is_global_admin':access.is_global_admin(request.user)})
+
+
+def _center_plans(user, libraries):
+    """Use the same owner and result-library boundaries as the plan editors."""
+    from .digest_library_views import _plans
+    from .models import FeedReportPlan
+
+    delivery = Q(writes_tracker=False, created_by=user) & (
+        Q(tracker__kb__in=libraries) |
+        Q(feed__kb__in=libraries.filter(is_folder=True), feed__created_by=user, spec__kind='report'))
+    return FeedReportPlan.objects.filter(delivery | Q(pk__in=_plans(user).values('pk')))
+
+
+def _delivery_label(plan, kb):
+    """Only a visible approved definition can supply a label. Never read prompt/preview text."""
+    from .feed_reports import visible_report_spec
+    from .report_sources import plan_source
+
+    title = ''
+    if isinstance(plan.spec, dict) and plan.spec.get('kind') == 'report' and plan.spec.get('columns'):
+        shown = visible_report_spec(plan_source(plan), plan.spec)
+        title = shown.get('title')
+    title = title.strip() if isinstance(title, str) else ''
+    if not title or title == kb.name:
+        return f'{kb.name} · #{plan.pk.hex[:8]}'
+    return f'{title} · {kb.name}'
+
+
+def _task_list(user, feeds, plans):
+    """Keep polling independent of credentials, report contents and the size of individual runs."""
+    from .models import FeedReportDelivery
+
+    runs = FeedRun.objects.filter(feed=OuterRef('pk')).order_by('-started_at', '-pk')
+    deliveries = (FeedReportDelivery.objects.filter(plan=OuterRef('pk')).exclude(status='preview')
+                  .order_by('-created_at', '-pk'))
+    feeds = feeds.annotate(last_status=Subquery(runs.values('status')[:1]),
+                           last_run=Subquery(runs.values('started_at')[:1]))
+    plans = plans.annotate(last_status=Subquery(deliveries.values('status')[:1]),
+                           last_run=Subquery(deliveries.values('created_at')[:1]),
+                           approved=Q(spec__kind='report'), conditional=Q(spec__trigger__isnull=False))
+    tasks = []
+
+    def task(item, kb, kind, mode):
+        return {'id': str(item.pk), 'kind': kind, 'kb': kb.slug, 'name': kb.name,
+                'kb_url': reverse('kb:manage_detail', args=[kb.slug]),
+                'enabled': item.enabled, 'schedule': {'mode': mode, 'cron': item.cron, 'timezone': item.timezone},
+                'last_status': item.last_status, 'last_run': item.last_run, 'next_run': item.next_run_at,
+                'updated': item.updated_at}
+
+    for feed in feeds.only('pk', 'kb__slug', 'kb__name', 'enabled', 'mode', 'cron', 'timezone',
+                           'created_by_id', 'next_run_at', 'updated_at'):
+        row = task(feed, feed.kb, 'collection', 'push' if feed.mode == 'push' else 'cron')
+        row['can_edit'] = feed.created_by_id == user.pk  # feeds is already restricted to managed libraries.
+        row['detail'] = reverse('kb:feed_state', query={'center': 1, 'collection': feed.pk})
+        if row['can_edit']:
+            row['edit'] = reverse('kb:connector_builder', query={'feed': feed.pk})
+        tasks.append(row)
+
+    # Load the field-selection context in the same query, even for a parent-scoped tracker.
+    visibility = ('slug', 'name', 'category', 'is_folder', 'table_query', 'active_fields',
+                  'parent__category', 'parent__table_query', 'parent__active_fields')
+    for plan in plans.select_related('tracker__kb__parent', 'feed__kb__parent', 'feed__kb__tracker').only(
+            'pk', 'spec', *(f'{source}__kb__{field}' for source in ('tracker', 'feed') for field in visibility),
+            'tracker__fields', 'feed__kb__tracker__fields', 'tracker__enabled', 'enabled', 'schedule_mode', 'cron', 'timezone',
+            'next_run_at', 'updated_at', 'writes_tracker', 'document_based'):
+        kb = plan.tracker.kb if plan.tracker_id else plan.feed.kb
+        row = task(plan, kb, 'analysis' if plan.writes_tracker else 'delivery', plan.schedule_mode)
+        row['detail'] = reverse('kb:feed_state', query={'center': 1, 'plan': plan.pk})
+        row['conditional'] = bool(plan.conditional)
+        if plan.writes_tracker:
+            row['edit'] = reverse('kb:digest_design_edit', args=[plan.pk])
+            row['manage'] = reverse('kb:digest_library_plan', args=[plan.pk])
+        elif plan.feed_id:
+            row['source'] = 'feed'
+            row['edit'] = reverse('kb:connector_builder', query={'feed': plan.feed_id, 'edit': 'digest'})
+        else:
+            row['source'] = 'documents' if plan.document_based else 'tracker'
+            row['draft'] = not plan.approved
+            row['manage'] = reverse('kb:tracker_delivery', args=[kb.slug], query={'plan': plan.pk})
+            row['detail'] = reverse('kb:tracker_delivery_activity', args=[kb.slug, plan.pk])
+            row['control'] = reverse('kb:tracker_delivery_action', args=[kb.slug, plan.pk])
+            if plan.source_enabled:
+                row['edit'] = row['manage']
+        if not plan.writes_tracker:
+            row['name'] = _delivery_label(plan, kb)
+        tasks.append(row)
+    names = Counter(item['name'] for item in tasks if item['kind'] == 'delivery')
+    for item in tasks:
+        if item['kind'] == 'delivery' and names[item['name']] > 1:
+            item['name'] += ' · #' + item['id'][:8]
+    return sorted(tasks, key=lambda item: (item['updated'], item['id']), reverse=True)
+
+
+def _task_detail(user, feeds, plans, params):
+    """Tracker history must go through tracker_delivery_activity for per-run visibility checks."""
+    try:
+        if 'collection' in params:
+            feed = get_object_or_404(feeds, pk=uuid.UUID(params['collection']))
+            data = _feed_json(feed, user)
+            # A collection row only needs to know whether a separate report already exists.
+            data['report'] = {'has_report': data['report']['has_report']}
+            if not data['can_edit']:
+                data = {key: data[key] for key in ('id', 'mode', 'ingest_mode', 'can_edit', 'items', 'runs',
+                                                   'tracker_url', 'analysis_url', 'kb_url')}
+            return {'feed': data}
+        plan = get_object_or_404(plans.filter(Q(writes_tracker=True) | Q(feed__isnull=False))
+                                 .select_related('feed__kb'), pk=uuid.UUID(params['plan']))
+    except (ValueError, AttributeError):
+        raise Http404() from None
+    runs = (plan.deliveries.exclude(status='preview').order_by('-created_at', '-pk')
+            .values('created_at', 'status', 'error')[:10])
+    feed = None
+    if plan.feed_id:
+        feed = _feed_json(plan.feed, user)
+        feed['report']['title'] = _delivery_label(plan, plan.feed.kb)
+    return {'runs': {'items': list(runs)}, 'feed': feed}
 
 
 @login_required
@@ -85,8 +204,19 @@ def state(request):
     libraries=_managed(request.user)
     feeds=KnowledgeFeed.objects.filter(kb__in=libraries).select_related('kb').order_by('-created_at')
     if request.GET.get('kb'):feeds=feeds.filter(kb__slug=request.GET['kb'])
-    rows=list(feeds[:101]);heartbeat=FeedSchedulerState.objects.filter(pk='default').first()
-    response=JsonResponse({'ok':True,'feeds':[_feed_json(feed,request.user) for feed in rows[:100]],'truncated':len(rows)>100,
+    if request.GET.get('center') == '1':
+        plans = _center_plans(request.user, access.managed_kbs(request.user))
+        if selected := request.GET.get('kb'):
+            plans = plans.filter(Q(tracker__kb__slug=selected) | Q(feed__kb__slug=selected))
+        if 'collection' in request.GET or 'plan' in request.GET:
+            data = _task_detail(request.user, feeds, plans, request.GET)
+            return JsonResponse({'ok': True, **data}, headers={'Cache-Control': 'private, no-store'})
+        data = {'tasks': _task_list(request.user, feeds, plans)}
+    else:
+        rows = list(feeds[:101])
+        data = {'feeds': [_feed_json(feed, request.user) for feed in rows[:100]], 'truncated': len(rows) > 100}
+    heartbeat = FeedSchedulerState.objects.filter(pk='default').first()
+    response = JsonResponse({'ok': True, **data,
         'scheduler_seen_at':heartbeat.heartbeat_at.isoformat() if heartbeat else None,
         'scheduler_recent':bool(heartbeat and heartbeat.heartbeat_at>timezone.now()-timedelta(minutes=3))})
     response['Cache-Control']='no-store'

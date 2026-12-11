@@ -1248,6 +1248,10 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         if any(t.name == "save_personal_memory" for t in memory_tools):
             system_prompt += MEMORY_INSTRUCTIONS
         tools.extend(memory_tools)
+    if actor is not None and not record_scope and retrieval_state is not None and access.can_use_kbs(actor):
+        from .chat_automation import proposal_tool
+        tools.append(proposal_tool(retrieval_state))
+        system_prompt += "\n用户明确要求创建自动采集、投递提醒或跨库追踪表时调用 propose_automation。采集后再提醒选 collect_deliver。仅提供入口，需用户预览并确认。"
     system_prompt += catalog
     if actor is not None:
         system_prompt += personal_context
@@ -1723,6 +1727,8 @@ async def run_agent_stream(
                 config['next_context']['recent_personal_memories'] = [item['entry_id'] for item in personal]
 
         # 流结束：发出本轮来源出处（前端据此渲染可点击的文档链接）
+        if config is not None and retrieval_state.get("automation_kind"):
+            config["automation_kind"] = retrieval_state["automation_kind"]
         yield SSE_CITATIONS, {"citations": public_citations(),"replace":True}
 
         # 流结束：发出本轮 token 用量统计（累计 + 单次最大，后者用于估测模型上下文窗口）
@@ -1779,6 +1785,7 @@ def _reason_from_tool_calls(tool_calls: list) -> str:
 def _tool_label(name: str) -> str:
     """工具的可读标签，供前端展示「正在做什么」。"""
     return {
+        "propose_automation": "准备自动任务…",
         "search_personal_memory": "查找个人记忆…",
         "save_personal_memory": "更新个人记忆…",
         "kb_search": "检索知识库…",

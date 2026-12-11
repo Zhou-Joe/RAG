@@ -23,6 +23,7 @@
   if(document.querySelector('dialog[open]'))return;
   const drawer=document.getElementById('convDrawer');
   if(event.key==='Escape'){
+   if(window.FosAutomation?.back()){event.preventDefault();return;}
    if(drawer.classList.contains('open')&&matchMedia('(max-width:859px)').matches)return;
    post({type:'rag-chat:close'});event.preventDefault();return;
   }
@@ -37,6 +38,7 @@
   else if(data.type==='rag-chat:opened')window.fosGenieArrival?.replay();
   else if(data.type==='rag-chat:mode')modal=data.modal===true;
   else if(data.type==='rag-chat:evidence-local'&&typeof data.chunkId==='string')localEvidence(data.chunkId,{chunks:data.chunks||[]});
+  else if(data.type==='rag-chat:automation')window.FosAutomation?.open(data.url);
   else if(data.type==='rag-chat:new')window.FosAsk.newConversation();
   else if(data.type==='rag-chat:ask'&&typeof data.text==='string'){
    const accepted=window.FosAsk.ask(data.text.slice(0,4000),{fresh:data.fresh===true});

@@ -1,0 +1,7 @@
+<select class="tracker-view-picker" aria-label="切换视图" {% if designed %}data-view-picker{% else %}data-mode-picker{% endif %}>
+  {% if designed %}<option value="saved" data-view="saved">设计视图</option>{% endif %}
+  <option value="{% if designed %}detail{% else %}records{% endif %}">记录明细</option>
+  <option {% if designed %}value="date" data-view="date"{% else %}value="matrix"{% endif %}>按项目看日期</option>
+  <option value="group">分组汇总</option>
+  <option value="pivot" {% if designed %}data-view="pivot"{% else %}data-mode="pivot"{% endif %}>交叉表</option>
+</select>

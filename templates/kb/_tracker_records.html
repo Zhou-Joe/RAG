@@ -5,21 +5,18 @@
        <span>{{ total_rows }} 条</span>
        <span id="trkMissing"{% if not missing_n %} hidden{% endif %}>· {{ missing_n }} 份已完成文档待补录</span></p>
   </div>
-  <div class="section-actions">
-    {% if can_manage and not tracker.enabled %}<button type="button" class="btn primary" id="trkEnable">启用追踪表</button>{% endif %}
-    {% if can_manage and tracker.enabled %}
-    <details class="tracker-manage"><summary class="btn outline">管理追踪表</summary>
-      <div><a href="#trkConfigForm">抽取配置</a><button type="button" id="trkBackfill">补录已有文档</button><button type="button" id="trkDisable">停用</button></div>
-    </details>{% endif %}
-    <a class="btn outline" href="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/?xlsx=1">导出 Excel</a>
-  </div>
 </div>
-
-
 {% include "kb/_tracker_status_filters.html" %}
 {% if rows %}
 {# 表格布局：fixed 列宽 + 单元格省略号（悬停提示全文），点击行展开完整值明细；#}
 {# 首列/表头冻结，列多时横向滚动——不再出现逐字竖排撑爆行高 #}
+{% if can_manage %}
+<div class="trk-bulk" id="trkBulkActions">
+  <label><input type="checkbox" id="trkSelectPage"> 选择本页记录</label>
+  <span id="trkSelectedCount" aria-live="polite" hidden></span>
+  <button type="button" class="btn sm danger" id="trkDeleteSelected" disabled hidden>删除选中记录</button>
+</div>
+{% endif %}
 <div class="trk-table-wrap" role="region" aria-label="追踪记录" tabindex="0">
 <table class="trk-table" aria-label="追踪记录">
   <thead>
@@ -33,13 +30,6 @@
   </tbody>
 </table>
 </div>
-{% if can_manage %}
-<div class="trk-bulk" id="trkBulkActions">
-  <label><input type="checkbox" id="trkSelectPage"> 选择本页记录</label>
-  <span id="trkSelectedCount" aria-live="polite">已选 0 条</span>
-  <button type="button" class="btn sm danger" id="trkDeleteSelected" disabled>删除选中记录</button>
-</div>
-{% endif %}
 {% if paginator.num_pages > 1 %}
 {# 分页：默认每页 50 行，避开上千行整表渲染的卡顿；?per= 可改档位 #}
 <nav class="trk-pager" aria-label="追踪表分页">
@@ -64,7 +54,7 @@
 {% elif tracker.enabled %}
 <div class="empty">
   {% if selected_status != "all" %}当前状态下没有记录。{% elif can_manage %}
-  还没有追踪记录。在下方配置字段后，
+  还没有追踪记录。在「追踪表设置」中配置字段后，
   {% if completed_n %}点「补录已有文档」即可把库里 {{ completed_n }} 份已完成文档登记进来；{% endif %}
   之后新上传的文档会在入库完成时自动登记。
   {% else %}

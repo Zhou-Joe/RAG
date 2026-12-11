@@ -1,0 +1,60 @@
+/* The page action opens uploads. Keep a collapsed queue available while files are staged. */
+#uploadPanel{margin:0 0 16px;border:none}
+#uploadPanel:not([open]):not([data-staged]),#uploadPanel:not([open]) .upload-collapse,
+#uploadPanel[open] [data-staged-count],#uploadPanel .page-embed-opt[hidden],#openBulkDescriptions[hidden]{display:none}
+#uploadPanel>summary{padding:10px 0}
+#uploadPanel>summary .upload-collapse{float:right;color:var(--brand)}
+#uploadPanel .upload-area:has(#fileInput:focus-visible){outline:2px solid var(--brand);outline-offset:2px}
+#documents .page-actions{align-items:center}
+#documents .doc-view-toggle{flex-wrap:nowrap}
+#bulkDescriptionsDialog .bulk-description-scope{border:0;margin:0 0 16px;padding:0;min-width:0}
+.bulk-description-scope legend{font-size:var(--fs-xs);color:var(--dim);font-weight:550;padding:0}
+.bulk-description-scope label{display:inline-flex;align-items:center;gap:6px;padding:10px 0;margin-inline-end:14px;cursor:pointer;font-size:var(--fs-sm)}
+.bulk-description-scope input{margin:0;accent-color:var(--brand)}
+#bulkDescriptionsDialog .dialog-hint{margin:2px 0 0;line-height:1.55}
+#bulkOverwriteHint{color:var(--warn-text)}
+.bulk-description-scope:not(:has([value=all]:checked)) #bulkOverwriteHint,
+.bulk-description-scope:has([value=all]:checked) p:not(#bulkOverwriteHint){display:none}
+
+#docList .doc-more{position:relative;margin-inline-start:auto}
+#docList .doc-more summary{width:38px;min-height:38px;justify-content:center;padding:0}
+#docList .doc-more summary::after{content:none}
+#docList .doc-more[open] summary{background:var(--brand-soft);color:var(--brand)}
+#docList .doc-more summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+#docList .doc-item:has(.doc-more[open]){position:relative;z-index:3;transform:none}
+.doc-actions-panel{
+  position:absolute;top:calc(100% + 4px);right:0;z-index:1;display:grid;gap:2px;
+  width:min(17rem,calc(100vw - 32px));padding:6px;background:var(--surface);
+  border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);
+  overflow:auto;overscroll-behavior:contain;
+}
+.doc-actions-panel.above{top:auto;bottom:calc(100% + 4px)}
+#docList .doc-actions-panel .btn{
+  width:100%;height:auto;min-height:36px;white-space:normal;text-align:start;justify-content:flex-start;
+  border:0;box-shadow:none;background:none;color:var(--text);padding:8px 12px;
+}
+#docList .doc-actions-panel .btn.danger{color:var(--danger)}
+#docList .doc-actions-panel .btn:is(:hover,:focus-visible){background:var(--brand-soft);color:var(--brand)}
+#docList .doc-actions-panel .btn.danger:is(:hover,:focus-visible){background:var(--err-soft);color:var(--danger)}
+#docList .doc-actions-panel .doc-sheet-mode{
+  display:grid;gap:6px;padding:10px 12px;border-block:1px solid var(--rule-soft);font-size:13px;
+}
+#docList .doc-sheet-mode label{display:grid;gap:6px;min-width:0}
+#docList .doc-sheet-mode select{width:100%;font:inherit}
+#docList .doc-sheet-mode small{font-size:12px;color:var(--mute);line-height:1.5}
+#docList .doc-sheet-mode .btn{justify-content:center;background:var(--brand-soft);color:var(--brand)}
+#docList .doc-sheet-mode [role=alert]:empty{display:none}
+@media (pointer:coarse){
+  #docList .doc-actions-panel .btn,#docList .doc-more summary{min-height:44px}
+  #docList .doc-more summary{width:44px}
+}
+@media (max-width:600px){
+  #uploadPanel .upload-area{padding:18px 12px}
+  #uploadPanel .upload-pick-row{gap:6px}
+  #uploadPanel .uq-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;text-align:start}
+  #uploadPanel .uq-name{grid-column:1/-1;flex-wrap:wrap}
+  #uploadPanel .uq-name select{width:100%;min-height:36px}
+  #uploadPanel .uq-file-name,#uploadPanel .uq-state{white-space:normal;overflow-wrap:anywhere}
+  #uploadPanel .uq-file-name{flex:1;min-width:0}
+  #uploadPanel .uq-report-option{width:100%}
+}

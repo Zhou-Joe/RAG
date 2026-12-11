@@ -135,7 +135,9 @@
     const checks = [...document.querySelectorAll('.fkd-row-select')];
     const count = checks.filter(check => check.checked).length;
     $('feedKbSelectedCount').textContent = uiText(`已选 ${count} 条`);
-    $('feedKbDeleteSelected').disabled = count === 0;
+    $('feedKbSelectedCount').hidden = !count;
+    $('feedKbDeleteSelected').hidden = $('feedKbDeleteSelected').disabled = !count;
+    $('feedKbRecordActions').hidden = !checks.length;
     $('feedKbSelectLoaded').checked = checks.length > 0 && count === checks.length;
     $('feedKbSelectLoaded').indeterminate = count > 0 && count < checks.length;
   }
@@ -391,6 +393,8 @@
       if (typeof data.active_fields_all === 'boolean') panel.dataset.sourceField = String(data.active_fields_all);
       if (Array.isArray(data.fields)) syncFields(data.fields);
       showRun(data); renderRows(data, append);
+      panel.querySelector('[data-tracker-filter-toggle]').classList.toggle('has-filters',
+        ['field','value','from','to'].some(key => query.get(key)));
       const filters = Object.fromEntries(['scope','feed','q','field','value','from','to'].map(k => [k, query.get(k)]));
       if (filters.scope === 'latest') filters.batch = data.latest_success?.id;
       if (query.has('status')) filters.recordStatus = query.get('status');

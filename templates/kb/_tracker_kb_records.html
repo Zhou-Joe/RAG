@@ -2,20 +2,10 @@
 <section class="fkd-panel" id="feedKbData" data-url="{% url 'kb:tracker_kb_data' kb.slug %}" data-mode="tracker" data-ask-url="{% url 'kb:ask' %}" data-kb="{{ kb.slug }}" aria-labelledby="feedKbRowsHeading">
   <div class="section-bar"><div><h2 id="feedKbRowsHeading">{% if kb.table_query %}表格记录{% else %}追踪记录{% endif %}</h2><p>{% if kb.table_query %}浏览导入的表格记录，点击记录可展开全部字段。{% else %}点击记录可查看字段和来源文件。{% endif %}</p></div><span class="count-chip" id="feedKbMatchCount">{{ tracker_rows_count }} 条</span></div>
   {% if not kb.table_query %}{% include "kb/_tracker_status_filters.html" with dashboard=True %}<button type="button" class="btn sm outline" id="refreshTrackerRows" hidden>记录已更新，显示最新结果</button>{% endif %}
-  <form class="fkd-filters" id="feedKbFilters">
-    <input type="hidden" id="feedKbFeed" value="">
-    <input type="hidden" id="feedKbScope" value="history">
-    <label class="fkd-search">搜索记录<input id="feedKbSearch" type="search" maxlength="300" placeholder="文档名或字段内容"></label>
-    <label>筛选字段<select id="feedKbFilterField"><option value="">不限字段</option>{% for field in tracker_fields %}<option value="{{ field }}" translate="no">{{ field }}</option>{% endfor %}</select></label>
-    <label>包含<input id="feedKbFilterValue" type="text" maxlength="500" placeholder="输入筛选值"></label>
-    <label>{% if kb.table_query %}导入开始日期{% else %}开始日期{% endif %}<input id="feedKbFrom" type="date"></label>
-    <label>{% if kb.table_query %}导入结束日期{% else %}结束日期{% endif %}<input id="feedKbTo" type="date"></label>
-    <div class="fkd-filter-actions"><button class="btn primary" type="submit">应用筛选</button><button class="btn outline" type="button" id="feedKbReset">重置</button></div>
-  </form>
+  {% include "kb/_tracker_filters.html" %}
   <p class="fkd-message" id="feedKbError" role="alert" hidden></p>
-  {% if kb.table_query %}<p class="fkd-subnote">此处日期筛选按导入时间。</p>{% endif %}
   <label class="fkd-column-picker" id="feedKbColumnWrap" hidden>显示字段<select id="feedKbColumns"></select></label>
-  {% if can_manage %}<div class="fkd-record-actions" id="feedKbRecordActions"><label><input type="checkbox" id="feedKbSelectLoaded"> 选择已加载记录</label><span id="feedKbSelectedCount" aria-live="polite">已选 0 条</span><button type="button" class="btn sm danger" id="feedKbDeleteSelected" disabled>删除选中记录</button></div>{% endif %}
+  {% include "kb/_tracker_bulk.html" %}
   <div class="fkd-table-scroll" tabindex="0" aria-label="追踪记录表，可横向滚动"><table class="fkd-table"><thead id="feedKbRowsHead"></thead><tbody id="feedKbRowsBody"></tbody></table></div>
   <div class="fkd-footer"><span id="feedKbPageInfo"></span><button type="button" class="btn sm outline" id="feedKbMore" hidden>显示更多记录</button></div>
 </section>

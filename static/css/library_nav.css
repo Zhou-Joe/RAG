@@ -1,0 +1,36 @@
+/* Shared library navigation. Only library headers opt into the compact layout. */
+.page-head.library-head,
+.page-head.library-head:has(>.page-emblem){
+  padding:18px 22px;align-items:center;gap:12px 20px;margin-bottom:6px;
+}
+.page-head.library-head>.page-emblem{display:none}
+.library-head .page-head-main{flex-basis:280px}
+.library-head .page-back{max-width:100%;margin:0 0 7px;padding:0;border:0;background:none;box-shadow:none;overflow-wrap:anywhere}
+.library-head h1{font-size:clamp(1.2rem,2vw,1.65rem);overflow-wrap:anywhere}
+.library-head h1>span{max-width:100%}
+.library-head .page-desc{font-size:13px;line-height:1.5;margin-top:5px;overflow-wrap:anywhere}
+.library-head .library-actions{min-width:0;max-width:100%;gap:6px}
+.library-head .library-actions .btn{font-size:13px;padding-inline:12px}
+.library-nav{
+  display:flex;align-items:stretch;gap:18px;margin:0 0 20px;border-bottom:1px solid var(--rule);
+  max-width:100%;overflow-x:auto;scrollbar-width:thin;scroll-padding-inline:8px;
+}
+.library-nav>a{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;min-height:44px;
+  padding:8px 6px 6px;color:var(--dim);font-weight:550;font-size:14px;white-space:nowrap;
+  border-bottom:2px solid transparent;text-decoration:none;
+}
+.library-nav>a:hover{color:var(--brand)}
+.library-nav>a[aria-current=page]{color:var(--brand);border-color:currentColor;font-weight:650}
+.library-nav>a:focus-visible{outline:2px solid var(--brand);outline-offset:-3px;border-radius:6px}
+.library-nav~#documents{margin-top:16px}
+@media(max-width:760px){
+  .page-head.library-head,.page-head.library-head:has(>.page-emblem){padding:12px 14px;gap:10px;margin-bottom:2px}
+  .library-head .library-actions .btn{padding-inline:10px;min-height:38px}
+  .library-head .library-settings span{display:none}
+  .library-head .library-settings svg.ic{width:17px;height:17px}
+  .library-head .fkd-kicker{display:none}
+  .library-head .library-actions{gap:6px}
+  .library-nav{gap:6px;margin-bottom:14px}
+  .library-nav>a{font-size:13px;padding-inline:7px;flex:1 0 auto}
+}

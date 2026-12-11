@@ -178,6 +178,7 @@
     const url = new URL(location.pathname, location.origin);
     url.searchParams.set(id ? 'plan' : 'new', id || '1');
     if (document.querySelector('#reportMode [value="digest"]')?.checked) url.searchParams.set('edit', 'digest');
+    if (document.body.classList.contains('automation-embedded')) url.searchParams.set('embed', '1');
     location.assign(url);
   }
   window.TrackerDelivery = {sync, refresh, openPlan};

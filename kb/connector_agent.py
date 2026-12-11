@@ -977,6 +977,8 @@ def run(job_id) -> ConnectorDraft:
         system_instruction=INSTRUCTION+SOURCE_ACCESS_INSTRUCTION+TOOL_GUIDE+API_DISCOVERY_INSTRUCTION+RESPONSE_STYLE_INSTRUCTION+'\n\n'+language_instruction
         if timestamp_context:
             system_instruction += '\n记录时间字段、格式或历史回填的修改使用 preview_feed_timestamp。字段见 record_timestamp，使用留存值，不重跑采集。未要求更新历史时默认仅应用于今后。用户说新老数据一起改时传 update_history=true。报告中 _record_time 是业务记录时间，_collected_at 是实际采集时间。'
+        if job.collect_then_deliver and not context_feed:
+            system_instruction += '\n用户选择了采集并投递。先完成采集预览。用户确认启用采集后，会在下一步单独设置投递。'
         if job.tracker_plan_id or job.digest_requested:
             from django.urls import reverse
             report_instruction = TRACKER_REPORT_INSTRUCTION if job.tracker_plan_id else FEED_REPORT_INSTRUCTION

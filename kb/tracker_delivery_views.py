@@ -17,7 +17,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from . import access, collector_api, feed_reports, report_controls
+from . import access, collector_api, feed_reports, report_controls, chat_automation
 from .connector_views import _json, _response_language
 from .models import Document, FeedReportPlan, KbTracker, KnowledgeBase, KnowledgeFeed
 from .report_sources import TrackerReportSource, scope_accessible
@@ -60,10 +60,14 @@ def digest_start(request):
     scope = request.GET.get("kb")
     scoped = [source for source in sources if source["kb"] == scope]
     choices = scoped or sources
+    if request.GET.get("new") == "1" or request.GET.get("embed") == "1":
+        for choice in choices:
+            if choice["kind"] != "自动任务":
+                choice["url"] += "&new=1"
     cross_library = access.accessible_kbs(request.user).order_by().values('pk')[1:2].exists()
     if len(choices) == 1 and (scoped or not scope and not cross_library):
-        return redirect(choices[0]["url"])
-    return render(request, "kb/digest_sources.html", {"sources": choices, "cross_library": cross_library,
+        return chat_automation.builder_redirect(request, choices[0]["url"])
+    return chat_automation.render_builder(request, "kb/digest_sources.html", {"sources": choices, "cross_library": cross_library,
                   "other_sources": bool(scope and not scoped and choices)})
 
 
@@ -168,7 +172,8 @@ def page(request, slug):
                   feed__kb=kb, writes_tracker=False).select_related("feed").order_by("-updated_at"))
     outputs = (_plans(request.user).filter(Q(tracker__kb=kb) | Q(source_links__left=kb) |
                                            Q(source_links__right=kb)).distinct())
-    response = render(request, "kb/connector.html", {
+    response = chat_automation.render_builder(request, "kb/connector.html", {
+        "can_manage": True,
         "feed_plans": report_controls.with_last_result(feed_plans),
         "output_plans": report_controls.with_last_result(outputs), "teams_choices": choices_for(request.user),
         "can_cross_analyze": access.accessible_kbs(request.user).order_by().values("pk")[1:2].exists(),
@@ -225,10 +230,14 @@ def _change(request, slug, plan_id, data):
     job = plan.tracker_drafts.order_by("-created_at", "-pk").first()
     if job is not None:
         return {"ok": True, "job": _json(job), "resume": True}
+    chat = data.get("via_chat") is True
+    card = chat_automation.lock_action(request.user, data) if chat else None
     job = collector_api.create_draft(user=request.user, kb=tracker.kb, tracker_plan=plan,
+                                     created_via="chat" if chat else "web",
                                      requirement=data.get("prompt", ""), allow_private=False,
                                      conversation=True, response_language=_response_language(request),
                                      digest_requested=data.get("digest_requested"))
+    chat_automation.bind(card, job)
     return {"ok": True, "job": _json(job)}
 
 

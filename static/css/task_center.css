@@ -1,0 +1,99 @@
+/* The center shares the feed settings dialogs with the collection editor. */
+#feedPage {min-width:0; container:tasks / inline-size}
+#feedPage [hidden],#feedMessage:empty {display:none!important}
+#feedPage .ic {width:16px;height:16px;flex:none}
+#feedPage .page-head {overflow:visible;z-index:2}
+#feedPage .page-head::before {border-radius:inherit}
+#newTaskMenu {position:relative}
+#newTaskMenu summary {list-style:none;cursor:pointer}
+#newTaskMenu summary::-webkit-details-marker {display:none}
+.task-create-options {
+  position:absolute;inset-inline-end:0;top:calc(100% + 6px);z-index:12;display:grid;
+  width:max-content;min-width:176px;background:var(--surface);padding:5px;
+  border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);
+}
+.task-create-options {max-width:calc(100vw - 75px)}
+.task-create-options a {padding:10px 12px;border-radius:var(--radius);display:flex;align-items:center;gap:10px;color:var(--text);font-size:14px}
+.task-create-options a:hover,.task-create-options a:focus-visible {background:var(--brand-soft);color:var(--brand)}
+.task-toolbar,.task-footer,.task-tabs,.task-filters,#taskPages {display:flex;align-items:center;gap:8px}
+.task-toolbar,.task-footer {flex-wrap:wrap;justify-content:space-between;margin-block:18px 14px;gap:14px}
+.task-tabs {background:var(--surface-2);padding:3px;border-radius:var(--radius-lg);gap:2px;flex-wrap:wrap}
+.task-tabs button,.task-toggle,.task-settings {
+  color:var(--text);background:none;border:0;cursor:pointer;font:inherit;
+}
+.task-tabs button {font-size:13px;color:var(--dim);border-radius:var(--radius);padding:7px 12px;min-height:34px}
+.task-tabs button:hover {color:var(--brand)}
+.task-tabs [aria-pressed=true] {background:var(--surface);box-shadow:var(--shadow-sm);color:var(--text);font-weight:600}
+.task-filters {min-width:0;max-width:100%}
+.task-filters select {font:inherit;font-size:13px;background-color:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);color:var(--text);min-height:38px;max-width:220px;min-width:0;padding:6px 8px;overflow:hidden;text-overflow:ellipsis}
+#feedScheduler.offline::before {background:var(--danger);box-shadow:0 0 0 3px var(--err-soft)}
+#taskPages {font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+#feedList {background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-sm)}
+#feedList:empty {display:none}
+#feedList .feed-empty {text-align:center;margin:0}
+.task-row {font-size:13px;overflow-wrap:anywhere}
+.task-row+.task-row {border-top:1px solid var(--rule-soft)}
+.task-top {display:flex;align-items:center;gap:4px;padding-inline-end:10px}
+.task-top:hover,.task-top:has([aria-expanded=true]) {background:var(--surface-2)}
+.task-top:not(:has(.task-settings)) {padding-inline-end:50px}
+.task-toggle {
+  flex:1;min-width:0;display:grid;grid-template-columns:36px minmax(0,1fr) minmax(72px,auto) 195px 105px 20px;
+  text-align:start;align-items:center;gap:14px;padding:18px 8px 18px 18px;line-height:1.5;
+}
+.task-icon,.task-settings {display:grid;place-items:center;width:36px;height:36px;border-radius:10px;color:var(--dim)}
+.task-icon {color:var(--brand);background:var(--brand-soft)}
+#feedPage .task-icon .ic {width:19px;height:19px}
+.task-row[data-category="collection"] .task-icon {color:var(--ok);background:var(--ok-soft)}
+.task-row[data-category="analysis"] .task-icon {color:light-dark(#8754bd,#d4a6ff);background:color-mix(in srgb,#8b5cf6 12%,var(--surface))}
+.task-settings:hover {background:var(--brand-soft);color:var(--brand)}
+.task-toggle>.ic {color:var(--dim)}
+.task-toggle[aria-expanded=true]>.ic {transform:rotate(180deg);color:var(--brand)}
+.task-title {display:grid;gap:4px}
+.task-title strong {font-size:15px;font-weight:600}
+.task-title small,.task-timing small {font-size:12px;color:var(--dim)}
+.task-state {justify-self:start;white-space:normal;background:var(--surface-2);border-radius:12px;padding:3px 9px;font-size:12px;color:var(--dim);font-weight:500}
+.task-state[data-state="enabled"] {color:var(--ok);background:var(--ok-soft)}
+.task-state[data-state="draft"] {color:var(--brand);background:var(--brand-soft)}
+.task-timing {font-variant-numeric:tabular-nums;min-width:0}
+.task-timing small {display:block;margin-bottom:4px}
+.task-last-time {color:var(--dim);font-size:12px}
+.task-row [data-result="failed"],.task-row [data-result="unknown"] {color:var(--danger);font-weight:600}
+.task-links {display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.task-links a {color:var(--brand);font-size:13px}
+.task-links a:hover {text-decoration:underline}
+.task-details {padding:0 20px 20px;border-top:1px solid var(--rule-soft)}
+.task-history h3 {font-size:14px;font-weight:600;margin:18px 0 10px}
+.task-history table {min-width:480px}
+.task-history th,.task-history td:first-child {white-space:nowrap}
+.task-history td:last-child {width:100%}
+.task-history td:not(:last-child) {white-space:nowrap}
+.task-history .feed-runs {max-height:340px}
+@container tasks (max-width:890px) {
+  .task-toggle {grid-template-columns:34px minmax(0,1fr) auto 128px 92px 16px;gap:10px}
+  .task-last-time {display:none}
+}
+@container tasks (max-width:675px) {
+  .task-tabs,.task-filters {width:100%}
+  .task-tabs button {flex:auto;padding:6px;min-height:38px}
+  .task-filters select {flex:1;max-width:none;width:0;min-height:40px}
+  .task-toolbar {gap:10px}
+  #feedPage .page-actions {position:relative}
+  #newTaskMenu {position:static}
+  .task-create-options {inset-inline-end:0}
+  .task-toggle {grid-template-columns:30px minmax(0,1fr) auto 16px;gap:10px;padding:14px 5px 14px 12px;align-items:start}
+  .task-toggle>.ic {margin-top:4px}
+  .task-icon {width:30px;height:30px}
+  .task-toggle>.ic {grid-row:1;grid-column:4}
+  .task-timing {grid-column:2 / -1;font-size:12px}
+  .task-timing small {display:inline;margin-inline-end:8px}
+  .task-timing + .task-timing {margin-top:-6px}
+  .task-last-time {display:inline}
+  .task-details {padding:0 12px 12px}
+  .task-top {padding-inline-end:5px;align-items:flex-start;gap:0}
+  .task-top:not(:has(.task-settings)) {padding-inline-end:9px}
+  .task-settings {margin-top:8px}
+  .task-title strong {font-size:14px}
+  .task-state {padding:2px 6px;max-width:92px}
+  .task-history table {min-width:400px}
+  .task-footer {justify-content:center}
+}

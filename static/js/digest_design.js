@@ -206,7 +206,7 @@
         if (response.status === 202) {
           const target = new URL((await response.json()).url, location.href);
           if (target.origin !== location.origin) throw new Error('Invalid draft URL');
-          history.replaceState(null,'',target.pathname);
+          history.replaceState(null,'',target.pathname+target.search);
           response = await fetch(target,{cache:'no-store'});
         }
         await display(response,action);

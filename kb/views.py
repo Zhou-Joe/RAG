@@ -1533,7 +1533,7 @@ def doc_descriptions_batch(request, slug):
         count = enqueue_all_descriptions(documents, template)
     else:
         documents = documents.filter(kb__feed_record__isnull=True).exclude(kb__slug__startswith="syncitem-")
-        count = enqueue_missing_descriptions(documents)
+        count = enqueue_missing_descriptions(documents, template)
     if count:
         if os.environ.get("FOS_INGESTION_WORKER", "1") == "1":
             from .ingestion import start
@@ -3163,6 +3163,10 @@ async def chat_stream(request):
                 if complete and next_context:
                     Conversation.objects.filter(pk=conv.pk, user_id=request.user.pk).update(
                         agent_context=next_context)
+                if complete and agent_config.get("automation_kind"):
+                    from .models import ChatAutomation
+                    ChatAutomation.objects.get_or_create(answer_id=agent_config["answer_id"],
+                        defaults={"kind": agent_config["automation_kind"]})
             await sync_to_async(persist)()
         try:
             yield "event: attachments\ndata: " + json.dumps({
@@ -3216,6 +3220,9 @@ async def chat_stream(request):
                 else:
                     failure_reason = "模型结束了请求，但没有返回答案正文。"
             await save_snapshot()
+            if complete and agent_config.get("automation_kind"):
+                action = {"kind": agent_config["automation_kind"], "answer": agent_config["answer_id"]}
+                yield f"event: automation\ndata: {json.dumps(action)}\n\n"
             if not complete and not failed:
                 yield f"event: error\ndata: {json.dumps({'message': failure_reason}, ensure_ascii=False)}\n\n"
         except Exception:
@@ -3260,8 +3267,11 @@ def conversation_messages(request, thread_id):
     reconcile(list(conv.messages.filter(completion_status__in=ACTIVE)))
     active = conv.messages.filter(completion_status__in=ACTIVE).first()
     from .chat_attachments import attachment_info
-    records = conv.messages.prefetch_related("attachments").order_by("created_at", "pk")
+    records = conv.messages.select_related("chatautomation").prefetch_related("attachments").order_by("created_at", "pk")
     msgs = [{"role": item.role, "content": item.content, "citations": item.citations,
+             **({"automation": {"answer": item.pk, "kind": item.chatautomation.kind,
+                                "draft": str(item.chatautomation.design_id or item.chatautomation.draft_id or "")}}
+                if hasattr(item, "chatautomation") and item.completion_status == "complete" else {}),
              "completion_status": item.completion_status, "failure_reason": item.failure_reason,
              "attachments": [attachment_info(attachment) for attachment in item.attachments.all()]}
             for item in records]

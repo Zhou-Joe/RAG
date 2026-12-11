@@ -764,6 +764,7 @@ class FolderDocumentBrowserTests(StaticLiveServerTestCase):
                                           "value":self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
                 page.goto(root_url)
                 row = page.locator(f'.doc-item[data-doc-id="{doc.pk}"]')
+                row.locator(".doc-more summary").click()
                 row.get_by_role("button", name="更新描述").click()
                 dialog = page.locator("#documentDescriptionDialog")
                 dialog.get_by_role("button", name="AI 生成一句话").click()

@@ -6,6 +6,7 @@ import io
 import json
 import uuid
 import zipfile
+from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 
@@ -15,12 +16,12 @@ from django.core.exceptions import RequestDataTooBig
 from django.db import transaction
 from django.db.models import F
 from django.http import FileResponse, JsonResponse
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST,require_GET
 
-from . import access, collector_api
+from . import access, collector_api, chat_automation
 from fos_rag.interface_language import normalize_response_language
 from .feed_reports import delivery_context
 from .connector_agent import MAX_CALLS, MAX_TOOLS, MAX_SECONDS, authorize, recover_stale
@@ -36,11 +37,16 @@ def _response_language(request):
     return normalize_response_language(request.headers.get("X-Interface-Language") or getattr(request,"LANGUAGE_CODE",None))
 
 
-def _job(request, job_id):
+def _job(request, job_id, *, editing=False):
     _managed(request.user)
     try:uuid.UUID(str(job_id))
     except (ValueError,TypeError,AttributeError) as exc:raise ValueError('请选择有效的已保存任务。') from exc
     job = get_object_or_404(ConnectorDraft.objects.select_related('user','kb','feed'), pk=job_id, user=request.user)
+    if job.status == 'context_cleared':
+        if editing:
+            raise ValueError("该对话上下文已清空，请重新打开数据源继续修改。")
+        from django.http import Http404
+        raise Http404()
     authorize(job)
     return job
 
@@ -139,7 +145,18 @@ def index(request):
     libraries = _managed(request.user)
     recover_stale()
     feed=get_object_or_404(KnowledgeFeed,kb__in=libraries,pk=request.GET['feed']) if request.GET.get('feed') else None
-    return render(request,'kb/connector.html',{'libraries':libraries,'departments':access.all_departments(),
+    draft = None
+    if request.GET.get("draft"):
+        from django.http import Http404
+        try:
+            draft = _job(request, request.GET["draft"])
+        except ValueError as exc:
+            raise Http404() from exc
+        if draft.tracker_plan_id:
+            return chat_automation.builder_redirect(request, chat_automation.draft_url(draft))
+        feed = draft.feed
+    return chat_automation.render_builder(request,'kb/connector.html',{'libraries':libraries,'departments':access.all_departments(),
+        'resume_draft':draft,
         'is_global_admin':access.is_global_admin(request.user),
         'can_cross_analyze':bool(feed and access.accessible_kbs(request.user).order_by().values('pk')[1:2].exists()),
         'editing_feed':feed,'can_choose_digest':bool(feed and access.can_edit_feed(request.user, feed)),'drafts':[]})
@@ -244,10 +261,15 @@ def create(request):
         if url: validate_url(url,allow_fragment=True)
         kb = get_object_or_404(libraries,slug=data['kb']) if data.get('kb') else None
         credential,headers=_credentials(request,data,url)
-        job = collector_api.create_draft(user=request.user,requirement=data.get('prompt',''),api_url=url,
-            credential=credential,header_env=headers,allow_private=data.get('allow_private',True),
-            sample=data.get('sample'),kb=kb,created_via='web',conversation=True,response_language=_response_language(request),
-            digest_requested=data.get('digest_requested'))
+        chat = data.get('via_chat') is True
+        with transaction.atomic() if chat else nullcontext():
+            action = chat_automation.lock_action(request.user, data) if chat else None
+            job = collector_api.create_draft(user=request.user,requirement=data.get('prompt',''),api_url=url,
+                credential=credential,header_env=headers,allow_private=data.get('allow_private',True),
+                sample=data.get('sample'),kb=kb,created_via='chat' if chat else 'web',conversation=True,
+                collect_then_deliver=chat and data.get("collect_then_deliver") is True,
+                response_language=_response_language(request), digest_requested=data.get('digest_requested'))
+            chat_automation.bind(action, job)
         return JsonResponse({'ok':True,'job':_json(job)},status=202)
     except RequestDataTooBig: return JsonResponse({'ok':False,'error':'请求内容过大。'},status=413)
     except (ValueError,TypeError,AttributeError) as exc: return JsonResponse({'ok':False,'error':str(exc)},status=400)
@@ -277,7 +299,10 @@ def status(request,job_id):
 def thread(request,job_id):
     """对话页面回放：返回一条草稿从根到最新的完整链路。"""
     recover_stale()
-    return _thread_response(request,_job(request,job_id))
+    try:
+        return _thread_response(request,_job(request,job_id))
+    except ValueError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=403)
 
 
 def _thread_response(request,job):
@@ -285,12 +310,15 @@ def _thread_response(request,job):
     for _ in range(100):
         chain.append(job)
         if job.parent_id is None:break
-        job=ConnectorDraft.objects.select_related('user','kb','feed').filter(pk=job.parent_id,user=request.user).first()
+        job=ConnectorDraft.objects.exclude(status='context_cleared').select_related('user','kb','feed').filter(
+            pk=job.parent_id,user=request.user).first()
         if job is None:break
+        authorize(job)
     chain.reverse()
     seen={item.pk for item in chain}
     while chain and len(chain)<100:
-        child=ConnectorDraft.objects.select_related('user','kb','feed').filter(parent=chain[-1],user=request.user).order_by('-created_at').first()
+        child=ConnectorDraft.objects.exclude(status='context_cleared').select_related('user','kb','feed').filter(
+            parent=chain[-1],user=request.user).order_by('-created_at').first()
         if not child or child.pk in seen:break
         authorize(child);seen.add(child.pk);chain.append(child)
     response=JsonResponse({'ok':True,'thread':[_json(item) for item in chain]})
@@ -394,7 +422,7 @@ def cancel(request,job_id):
 def refine(request,job_id):
     """HTTP 外壳：页面可以先解析已存凭据（「saved」），其余规则在 `collector_api.refine_draft`。"""
     try:
-        previous=_job(request,job_id)
+        previous=_job(request,job_id,editing=True)
         data=json.loads(request.body)
         extra={}
         if 'api_url' in data or 'authentication' in data:
@@ -408,9 +436,16 @@ def refine(request,job_id):
         feed=source_feed(previous,required=False)
         if feed:remember_request_site(request.user,feed,request)
         feedback=data.get('feedback','')
-        job=collector_api.refine_draft(user=request.user,job=previous,requirement=feedback,
-            allow_private=data.get('allow_private',True),question_answers=data.get('question_answers'),response_language=_response_language(request),
-            digest_requested=data.get('digest_requested'),**extra)
+        chat = data.get("via_chat") is True
+        with transaction.atomic() if chat else nullcontext():
+            action = chat_automation.lock_action(request.user, data) if chat else None
+            if chat:
+                previous.created_via = "chat"
+                previous.retain_context = True
+            job=collector_api.refine_draft(user=request.user,job=previous,requirement=feedback,
+                allow_private=data.get('allow_private',True),question_answers=data.get('question_answers'),response_language=_response_language(request),
+                digest_requested=data.get('digest_requested'),**extra)
+            chat_automation.bind(action, job)
         return JsonResponse({'ok':True,'job':_json(job)},status=202)
     except (ValueError,TypeError,AttributeError) as exc:return JsonResponse({'ok':False,'error':str(exc)},status=400)
 

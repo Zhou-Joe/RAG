@@ -8,7 +8,8 @@ from django.core.paginator import Paginator
 from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Q
 from django.http import Http404, JsonResponse
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import get_object_or_404, redirect
+from .chat_automation import builder_redirect, render_builder, lock_action
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -67,7 +68,8 @@ def _history(user, page, allowed):
     return draft_page
 
 
-def _start(user, plan, token):
+@transaction.atomic
+def _start(user, plan, token, chat_answer=None):
     try:
         draft_id = uuid.UUID(token)
     except (ValueError, TypeError, AttributeError):
@@ -78,6 +80,11 @@ def _start(user, plan, token):
         draft, _ = DigestDesignDraft.objects.get_or_create(pk=draft_id, defaults={'owner': user})
     if draft.owner_id != user.pk or draft.plan_id != (plan.pk if plan else None):
         raise Http404()
+    if chat_answer:
+        card = lock_action(user, {"chat_answer": chat_answer})
+        card.kind = "cross"
+        card.design = draft
+        card.save(update_fields=["kind", "design"])
     return draft
 
 
@@ -102,6 +109,10 @@ def _cadence(schedule):
 @require_http_methods(['GET', 'POST'])
 def designer(request, draft_id=None, plan_id=None):
     user = request.user
+
+    def design_url(pk):
+        return reverse("kb:digest_design_draft", args=[pk],
+                       query={"embed": "1"} if request.GET.get("embed") == "1" else None)
     if not access.can_use_kbs(user):
         raise Http404()
     draft, plan = _resolve(user, draft_id, plan_id)
@@ -140,7 +151,7 @@ def designer(request, draft_id=None, plan_id=None):
             if draft and action == 'cancel':
                 if not activity.cancel(draft, request.POST.get('run')):
                     raise design.StaleDesign(design.STALE)
-                return redirect('kb:digest_design_draft', draft_id=draft.pk)
+                return redirect(design_url(draft.pk))
             if draft and draft.active_turn.get('status') == 'running':
                 raise design.StaleDesign(design.STALE)
             if draft and action == 'clear':
@@ -155,17 +166,17 @@ def designer(request, draft_id=None, plan_id=None):
                     current.applied_revision = current.revision
                     current.save(update_fields=['turns', 'active_turn', 'proposal', 'source_ids', 'revision',
                                                 'applied_revision', 'updated_at'])
-                return redirect('kb:digest_design_draft', draft_id=draft.pk)
+                return redirect(design_url(draft.pk))
             if action == 'talk':
                 if form.is_valid():
                     if not draft:
-                        draft = _start(user, plan, request.POST.get('token'))
+                        draft = _start(user, plan, request.POST.get('token'), request.POST.get("chat_answer"))
                     ids = [str(kb.pk) for kb in form.cleaned_data['libraries']]
                     if request.headers.get('X-Digest-Background') == '1':
                         activity.start(draft, revision, ids, form.cleaned_data['message'])
-                        return JsonResponse({'url': reverse('kb:digest_design_draft', args=[draft.pk])}, status=202)
+                        return JsonResponse({'url': design_url(draft.pk)}, status=202)
                     design.talk(draft, revision, ids, form.cleaned_data['message'])
-                    return redirect('kb:digest_design_draft', draft_id=draft.pk)
+                    return redirect(design_url(draft.pk))
                 status = 400
             elif manual:
                 manual_form = CreateForm(request.POST, user=user)
@@ -173,16 +184,18 @@ def designer(request, draft_id=None, plan_id=None):
                 if manual_form.is_valid():
                     data = manual_form.cleaned_data
                     if not draft:
-                        draft = _start(user, plan, data['token'].hex)
+                        draft = _start(user, plan, data['token'].hex, request.POST.get("chat_answer"))
                     ids = [str(kb.pk) for kb in data['libraries']]
                     design.manual(draft, revision, ids, data, request.POST.get('base_stamp', ''))
-                    return redirect('kb:digest_design_draft', draft_id=draft.pk)
+                    return redirect(design_url(draft.pk))
                 status = 400
             elif draft and action == 'preview':
                 sample = design.preview(draft, revision)
             elif draft and action == 'apply':
                 saved = design.apply(draft, revision)
                 messages.success(request, '跨库分析方案已保存。' if plan else '结果知识库已创建，跨库分析计划已启用。')
+                if request.GET.get("embed") == "1":
+                    return builder_redirect(request, reverse("kb:digest_design_edit", args=[saved.pk]))
                 return redirect('kb:digest_library_plan', plan_id=saved.pk)
             else:
                 raise Http404()
@@ -241,4 +254,6 @@ def designer(request, draft_id=None, plan_id=None):
         cadence, clock = _cadence(schedule)
         context.update(cadence=cadence, clock=clock, window=design.WINDOWS[proposal['tracker_window']],
                        next_example=schedule.next_after(timezone.now()).astimezone(schedule.zone))
-    return render(request, 'kb/digest_design.html', context, status=status)
+    if request.GET.get("embed") == "1":
+        context["draft_url"] += "?embed=1"
+    return render_builder(request, 'kb/digest_design.html', context, status=status)

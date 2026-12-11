@@ -67,7 +67,10 @@
       b.setAttribute('aria-pressed', String(sheet?.id === active?.id));
       (sheet === sheets[0] ? nav : archive).append(b);
     }
-    get('archive').open = active?.id !== sheets[0].id;
+    if (get('archive').open) {
+      get('archive').open = false;
+      get('archive').querySelector('summary').focus();
+    }
   }
   function closeEditor() {
     editorVersion++; filesVersion++; get('editor').hidden=true; get('controls').disabled=false; msg('progress');
@@ -116,8 +119,10 @@
     const id=++liveVersion, cfg=active.definition;
     clearTimeout(poll); msg('error');
     const flat=view==='detail';
-    for (const b of root.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view===view));
+    get('view-picker').value=view;
     get('sort-wrap').hidden=get('desc-wrap').hidden=!flat;
+    root.querySelector('[data-tracker-filter-toggle]').classList.toggle('has-filters',
+      Boolean(get('filter').value || (flat && (get('sort').value || get('desc').checked))));
     try {
       const params={sheet:active.id,page,column_page:colPage,detail:flat?'1':'0', ...projection.params(),
         q:get('search').value,field:get('filter').value,op:get('op').value,end:get('end').value,
@@ -291,6 +296,7 @@
     if(!canManage)return;
     closeEditor();editing=item;draft=null;examples=[];selected=new Map();filePage=1;msg('error');
     get('editor').hidden=false;get('source').disabled=!!item;
+    get('instruction').focus();
     get('source').value=item?.definition.source||'documents';
     get('source').querySelector('[value=records]').disabled=!rawFields.length;
     get('file-box').hidden=get('source').value!=='documents';
@@ -368,8 +374,8 @@
   get('draft').addEventListener('click',e=>{if(e.target.closest('[data-fields] button,[data-measures] button'))rearrange();});
   bind('file-prev',()=>{filePage--;return files();});bind('file-next',()=>{filePage++;return files();});
   get('file-find').oninput=()=>{clearTimeout(fileTimer);fileTimer=setTimeout(()=>{filePage=1;files();},200);};
-  for(const b of root.querySelectorAll('[data-view]')) b.addEventListener('click',()=>{
-    view=b.dataset.view; groupedSort='';projection.set(view); page=colPage=1; loadGrid();
+  get('view-picker').addEventListener('change',event=>{
+    view=event.target.value; groupedSort='';projection.set(view); page=colPage=1; loadGrid();
   });
   for(const [key,step] of [['prev',-1],['next',1]])bind(key,()=>{page+=step;return loadGrid();});
   for(const [key,step] of [['col-prev',-1],['col-next',1]])bind(key,()=>{colPage+=step;return loadGrid();});

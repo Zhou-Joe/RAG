@@ -2,7 +2,7 @@
 {% block title %}{{ kb.name }} · 数据分析{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261204">{% endblock %}
 {% block content %}
-<header class="page-head">
+<header class="page-head library-head">
   <div class="page-head-main">
     <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
     <h1>数据分析</h1>
@@ -20,9 +20,9 @@
     {% elif document_mode %}<p class="page-desc">知识库文档</p>
     {% elif tracker %}<p class="page-desc">{% if source.kb.pk != kb.pk %}<span translate="no">{{ source.kb.name }}</span>{% elif tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</p>{% endif %}
   </div>
-  <div class="page-actions"><a class="btn outline" href="{% url 'kb:ask' %}?scope_kb={{ kb.slug|urlencode }}">询问此知识库</a>
-    {% if tracker %}<a class="btn outline" href="{% if record_feed %}{% url 'kb:manage_detail' source.kb.slug %}{% else %}{% url 'kb:tracker' source.kb.slug %}{% endif %}{% if source.archived %}?tracker_view={{ source.sheet.pk|default:'archive' }}{% endif %}">追踪表</a>{% endif %}</div>
+  {% include "kb/_library_actions.html" with page_type="analysis" %}
 </header>
+{% include "kb/_library_nav.html" with current_tab="analysis" %}
 {% if has_data %}
   <aside class="analysis-context" id="analysisContext" hidden>
     <span><span id="analysisContextText" translate="no"></span><span id="analysisContextResults" translate="no"></span></span>

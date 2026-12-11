@@ -110,7 +110,18 @@ class ShellBrowserTests(StaticLiveServerTestCase):
             page.locator("#feedKbSearch").fill("剧场")
             page.locator("#feedKbFilters button[type=submit]").click()
             expect(page.locator("#feedKbMatchCount")).to_contain_text("1 ")
-            page.locator("#trackerLayout [data-mode=group]").click()
+            advanced = page.locator("#feedAdvancedFilters")
+            expect(advanced).to_be_hidden()
+            page.locator("#feedKbFilters [data-tracker-filter-toggle]").click()
+            expect(advanced).to_be_visible()
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 321)
+            page.locator("#feedKbFilters [data-tracker-filter-toggle]").click()
+            expect(page.locator("#feedKbDeleteSelected")).to_be_hidden()
+            page.locator(".fkd-row-select").first.check()
+            expect(page.locator("#feedKbDeleteSelected")).to_be_visible()
+            page.locator(".fkd-row-select").first.uncheck()
+            expect(page.locator("#feedKbDeleteSelected")).to_be_hidden()
+            page.locator("#trackerLayout [data-mode-picker]").select_option("group")
             expect(page.locator("[data-view-table] tbody tr")).to_have_count(1)
             page.locator("[data-analysis-link]").click()
             expect(page.locator("#feedKbSummaryBody td").last).to_have_text("1")
@@ -196,7 +207,7 @@ class ShellBrowserTests(StaticLiveServerTestCase):
         with self.workspace(1280, user=owner) as (page, _):
             page.goto(self.live_server_url + reverse("kb:manage_list"))
             actions = page.locator(".page-head .page-actions")
-            expect(actions.locator("a, button")).to_have_text(["个人 AI 服务", "自主数据引擎", "＋ 新建知识库"])
+            expect(actions.locator("a, button")).to_have_text(["个人 AI 服务", "自动任务", "＋ 新建知识库"])
             for width in (1280, 768, 390, 320):
                 with self.subTest(width=width):
                     page.set_viewport_size({"width": width, "height": 850})

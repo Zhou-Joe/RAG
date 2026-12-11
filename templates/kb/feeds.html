@@ -1,24 +1,50 @@
 {% extends "kb/_base.html" %}{% load static %}
-{% block title %}自主数据引擎 · EnGenie{% endblock %}
+{% block title %}自动任务 · EnGenie{% endblock %}
 {% block content %}
 <div id="feedPage" data-state-url="{% url 'kb:feed_state' %}" data-action-url="{% url 'kb:feed_action' %}" data-global="{{ is_global_admin|yesno:'true,false' }}">
   <header class="page-head">
     <div class="page-head-main">
       <a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>
-      <h1>自主数据引擎</h1>
-      <p class="page-desc">告诉 EnGenie 数据来源和更新时间，先查看采集样例，确认后自动更新到知识库。</p>
+      <h1>自动任务</h1>
     </div>
     <div class="page-actions">
-      <a class="btn outline" href="{% url 'kb:desktop_reports' %}">投递收件箱</a>
-      <a class="btn primary" href="{% url 'kb:connector_builder' %}">用 EnGenie 创建自动任务</a>
+      <a class="btn outline" href="{% url 'kb:desktop_reports' %}"><svg class="ic" aria-hidden="true"><use href="#i-inbox"/></svg>投递收件箱</a>
+      <details id="newTaskMenu">
+        <summary class="btn primary"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>新建任务<svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+        <div class="task-create-options">
+          <a data-automation-open href="{% url 'kb:connector_builder' %}?new=1"><svg class="ic" aria-hidden="true"><use href="#i-database-zap"/></svg>数据采集</a>
+          <a data-automation-open id="newDeliveryLink" href="{% url 'kb:digest_start' %}?new=1"><svg class="ic" aria-hidden="true"><use href="#i-inbox"/></svg>报告投递</a>
+          <a data-automation-open href="{% url 'kb:connector_builder' %}?new=1&amp;mode=collect_deliver"><svg class="ic" aria-hidden="true"><use href="#i-workflow"/></svg>采集并投递</a>
+          <a data-automation-open href="{% url 'kb:digest_design_new' %}"><svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>跨库分析</a>
+        </div>
+      </details>
     </div>
   </header>
-  <div class="feed-toolbar">
-    <p id="feedScheduler" class="feed-scheduler" role="status"></p>
-    <label>知识库 <select id="feedFilter"><option value="">全部</option>{% for kb in libraries %}<option value="{{ kb.slug }}" {% if selected_kb == kb.slug %}selected{% endif %}>{{ kb.name }}</option>{% endfor %}</select></label>
+  <div class="task-toolbar">
+    <div class="task-tabs" role="group" aria-label="任务类型">
+      <button type="button" data-kind="" aria-pressed="true">全部</button>
+      <button type="button" data-kind="collection" aria-pressed="false">数据采集</button>
+      <button type="button" data-kind="delivery" aria-pressed="false">报告投递</button>
+      <button type="button" data-kind="analysis" aria-pressed="false">跨库分析</button>
+    </div>
+    <div class="task-filters">
+      <select id="feedFilter" aria-label="知识库"><option value="">全部知识库</option>{% for kb in filter_libraries %}<option translate="no" value="{{ kb.slug }}" {% if selected_kb == kb.slug %}selected{% endif %}>{{ kb.name }}</option>{% endfor %}</select>
+      <select id="taskStatus" aria-label="任务状态">
+        <option value="">全部状态</option><option value="failed">最近失败</option><option value="enabled">已启用</option>
+        <option value="paused">已暂停</option><option value="draft">草稿</option><option value="manual">仅按需发送</option>
+      </select>
+    </div>
   </div>
   <p id="feedMessage" role="status" aria-live="polite"></p>
-  <div id="feedList"></div>
+  <div id="feedList"><p class="feed-empty">加载中…</p></div>
+  <footer class="task-footer">
+    <p id="feedScheduler" class="feed-scheduler" role="status"></p>
+    <div id="taskPages" hidden>
+      <button type="button" class="btn sm outline" id="taskPrevious">上一页</button>
+      <span id="taskCount" aria-live="polite"></span>
+      <button type="button" class="btn sm outline" id="taskNext">下一页</button>
+    </div>
+  </footer>
 </div>
 <dialog class="fos-dialog feed-dialog" id="feedEditor"><form id="feedForm">
   {% csrf_token %}<h2 id="feedEditorTitle">新建自动更新知识库</h2><input type="hidden" name="id">
@@ -28,7 +54,7 @@
   <div class="field"><label for="feedKbName">知识库名称</label><input id="feedKbName" name="kb_name" required maxlength="100" placeholder="例如：设备每日运行报告"><small>名称同时用于数据源和 M365 报告计划；修改后自动同步。</small></div>
   <div class="field"><label>接入方式</label><select name="mode"><option value="pull">定时拉取 API</option><option value="push">外部脚本推送</option></select></div>
   <div class="field"><label for="feedWriteMode">数据写入方式</label><select id="feedWriteMode" name="write_mode"><option value="append">追加新记录，保留全部历史（推荐）</option><option value="upsert">按相同 ID 覆盖当前记录</option></select><small>追加适合运营时间、价格、指标及同比分析，每次采集都保留快照；切换方式不会清除已有历史。</small></div>
-  <div class="field" id="feedTimestampEditor" hidden><label>记录时间</label><span id="feedTimestampField"></span><a class="btn sm outline" id="feedTimestampLink">用 EnGenie 调整时间戳</a></div>
+  <div class="field" id="feedTimestampEditor" hidden><label>记录时间</label><span id="feedTimestampField"></span><a class="btn sm outline" id="feedTimestampLink" data-automation-open>用 EnGenie 调整时间戳</a></div>
   <div class="feed-pull-fields">
     <div class="field"><label id="feedUrlLabel">标准数据 API 地址</label><input name="url" type="url" placeholder="https://example.com/reports/feed"></div>
     <p class="dialog-hint" id="feedSourceHint">API 返回 fos-rag-feed/v1 JSON。网页或其他接口格式可通过 EnGenie 创建自动采集任务。</p>
@@ -93,5 +119,6 @@
 </form></dialog>
 <dialog class="fos-dialog feed-dialog" id="feedToken"><h2>脚本推送接入</h2><p>此令牌只显示一次；生成后旧令牌立即失效。</p><label>推送地址<input id="feedIngestUrl" readonly></label><label>Bearer 令牌<textarea id="feedTokenValue" readonly rows="2"></textarea></label><p>将令牌放入脚本运行环境，按接入包示例调用。暂停数据源或轮换令牌可停用旧接入。</p><button type="button" class="btn outline" data-close="feedToken">已保存，关闭</button></dialog>
 <link rel="stylesheet" href="{% static 'css/feeds.css' %}?v=6-credential-profiles">
+<link rel="stylesheet" href="{% static 'css/task_center.css' %}?v=1">
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/feed_auth.js' %}?v=2-credential-profiles" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script><script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script src="{% static 'js/feeds.js' %}?v=20261207-2" defer></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/feed_auth.js' %}?v=2-credential-profiles" defer></script><script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script><script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script src="{% static 'js/feeds.js' %}?v=20261212-1" defer></script>{% endblock %}

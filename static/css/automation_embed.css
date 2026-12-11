@@ -1,0 +1,31 @@
+body.automation-embedded{padding:0;margin:0;background:var(--surface);min-height:0;display:block}
+.automation-embedded .fx-aurora,.automation-embedded .cx-header,.automation-embedded .tracker-plan-panels,.automation-embedded #digestSourceLink,.automation-embedded .digest-sources .page-back{display:none!important}
+.automation-embedded:has(#connectorPage) #pageContent,.automation-embedded #pageContent{display:block;padding:0;margin:0;min-height:0;width:100%;max-width:none;height:100dvh}
+.automation-embedded #connectorPage,.automation-embedded #pageContent .dg-designer{display:flex;flex-direction:column;height:100%;width:100%;max-width:none;min-height:0;gap:0;margin:0;padding:0}
+.automation-embedded #pageContent :is(#connectorPage,.dg-designer)>.cx-shell{border-radius:0;border:none;box-shadow:none;flex:1 0 240px;min-height:0;height:auto;width:100%;margin:0}
+.automation-embedded .cx-messages{padding:14px;min-width:0}
+.automation-embedded .cx-composer{padding:8px 12px;min-width:0}
+.automation-embedded .cx-welcome{min-height:min(310px,55dvh);height:auto;gap:8px;padding:12px 0}
+.automation-embedded .cx-prompts{margin-top:10px}
+.automation-embedded .cx-welcome h2{font-size:19px}
+.automation-embedded .cx-welcome-icon{width:56px;height:56px}
+.automation-embedded .tracker-delivery-settings,.automation-embedded .dg-threads{font-size:13px;flex:none;padding:9px 14px;margin:0;max-height:50dvh;overflow:auto;border-bottom:1px solid var(--rule-soft)}
+.automation-embedded .dg-saved-summary{display:flex;align-items:center;justify-content:space-between;padding:7px 12px;gap:8px;overflow-wrap:anywhere}
+.automation-embedded .digest-sources{padding:14px 16px}
+.automation-embedded .digest-sources .page-head{box-shadow:none;padding:0;border:0;background:none;margin-bottom:10px}
+.automation-embedded .digest-sources .page-head:before,.automation-embedded .digest-sources .page-head:after{display:none}
+.automation-embedded .digest-sources .page-head h1{font-size:16px}
+.automation-embedded .digest-source-list a{flex-wrap:wrap;overflow-wrap:anywhere}
+.automation-embedded #chatContinueDelivery:not([hidden]){margin-bottom:6px;color:var(--brand)}
+.automation-embedded #chatContinueDelivery[hidden]{display:none}
+.automation-embedded .cx-preview{overflow-wrap:anywhere;max-width:100%;overflow-x:auto}
+.automation-embedded .cx-composer textarea{min-width:0}
+.automation-embedded .cx-composer textarea:placeholder-shown{white-space:nowrap;text-overflow:ellipsis;overflow-x:hidden}
+.automation-embedded #connectorPage[data-readonly=true] .cx-header{display:block!important;margin:12px}
+.automation-embedded #connectorPage[data-readonly=true] .cx-assistant-open{display:none}
+@media(max-width:520px){
+  .automation-embedded .cx-messages{padding:10px}
+  .automation-embedded .cx-composer{padding-inline:8px}
+  .automation-embedded .cx-composer textarea{font-size:16px}
+  .automation-embedded .cx-hint{font-size:11px;line-height:1.45;overflow-wrap:anywhere;white-space:normal}
+}
