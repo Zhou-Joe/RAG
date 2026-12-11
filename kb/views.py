@@ -883,7 +883,8 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
     page_embed：视觉文档模式（图纸或图片型 PDF）——PDF 每页渲染成图入多模态
     向量库，OCR 文字少的图纸页也能被自然语言搜到。
     """
-    from django.db import transaction
+    from django.core.files.base import File
+    from django.core.files.uploadedfile import TemporaryUploadedFile
 
     fname = Path(upload.name).name
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
@@ -906,30 +907,52 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
             raise ValueError("请将旧版 Excel .xls 文件另存为 .xlsx 后上传。")
         raise ValueError("支持 PDF、Word（DOCX）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片（JPG/PNG/WebP）。")
 
-    with transaction.atomic():
-        if kb.is_folder:
-            target_kb = KnowledgeBase.objects.create(
-                name=fname[:80],
-                slug=child_slug or _derive_unique_slug(fname),
-                is_folder=False,
-                parent=kb,
-                category=kb.category,
-                table_query=table_query, purpose=kb.purpose, default_page_embed=kb.default_page_embed,
-                department=kb.department,  # 子库继承父库部门，保持检索可见性一致
-                created_by=user,
-            )
-        else:
-            target_kb = kb
-        return Document.objects.create(
-            kb=target_kb, uploaded_by=user,
-            original_name=fname,
-            file=upload,
-            file_type=MANUAL_FILE_TYPES[ext],
-            spreadsheet_mode=spreadsheet_mode,
-            split_pdf_reports=split_pdf_reports,
-            page_embed=bool(page_embed) and MANUAL_FILE_TYPES[ext] == "pdf",
-            status=Document.Status.PENDING,
-        )
+    # 展示名保留最后一个扩展名（包括原始大小写）。存储路径独立于文件名长度和点号数量。
+    if len(fname) > 255:
+        suffix = fname[fname.rfind("."):]
+        fname = fname[:255 - len(suffix)] + suffix
+    doc = Document(
+        id=uuid.uuid4(), kb=kb, uploaded_by=user, original_name=fname,
+        file_type=MANUAL_FILE_TYPES[ext],
+        spreadsheet_mode=spreadsheet_mode,
+        split_pdf_reports=split_pdf_reports,
+        page_embed=bool(page_embed) and MANUAL_FILE_TYPES[ext] == "pdf",
+        status=Document.Status.PENDING,
+    )
+    storage_name = f"{doc.id.hex}.{ext}"
+    if child_slug and child_slug.startswith("spfile-"):
+        revision = re.match(r"sharepoint/([0-9a-fA-F]{32})/", upload.name)
+        if revision:
+            # clean_interrupted_revision 依靠此目录前缀识别同步文件。
+            storage_name = f"sharepoint/{revision[1]}/{doc.id.hex[:12]}.{ext}"
+
+    # 文件系统默认会移走临时上传文件。用分块读写保留源文件，数据库锁冲突时可重试。
+    if isinstance(upload, TemporaryUploadedFile):
+        upload = File(upload)
+    doc.file.save(storage_name, upload, save=False)
+    try:
+        with transaction.atomic():
+            if kb.is_folder:
+                doc.kb = KnowledgeBase.objects.create(
+                    name=fname[:80],
+                    slug=child_slug or _derive_unique_slug(fname),
+                    is_folder=False,
+                    parent=kb,
+                    category=kb.category,
+                    table_query=table_query, purpose=kb.purpose, default_page_embed=kb.default_page_embed,
+                    department=kb.department,  # 子库继承父库部门，保持检索可见性一致
+                    created_by=user,
+                )
+            doc.save()
+    except Exception:
+        try:
+            doc.file.delete(save=False)
+        except Exception:
+            logger.exception("上传回滚时清理文件失败 doc=%s", doc.pk)
+        raise
+    return doc
+
+
 _is_staff = user_passes_test(lambda u: u.is_staff)
 _is_manager = user_passes_test(lambda u: getattr(u,'is_authenticated',False) and getattr(u,'is_active',False))
 

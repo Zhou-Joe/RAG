@@ -8,7 +8,6 @@ import contextlib
 import logging
 import math
 import re
-import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -20,11 +19,13 @@ from . import folder_vectors
 from .search_timing import counts, stage
 from .config import config_read_scope, embedding_settings, retrieval_settings
 from .pipeline import (
+    CHROMA_LOCK,
     _chroma_collection_name,
     _embeddings,
     _kb_persist_dir,
     chroma_client,
     chroma_settings,
+    closing_chroma,
 )
 
 # 进程级缓存：kb_slug -> Chroma，带上限的近似 LRU（末尾是最近使用）。Chroma 的
@@ -35,7 +36,7 @@ from .pipeline import (
 # 未用的被关掉；正被租用（kb_vectorstore）的不会在查询途中被关。
 _VS_CACHE_SIZE = 24
 _VS_CACHE: "OrderedDict[str, _CachedStore]" = OrderedDict()
-_VS_LOCK = threading.RLock()
+_VS_LOCK = CHROMA_LOCK
 # 缓存对应的 embedding 配置指纹（base_url + model）。设置页换了 embedding
 # 端点/模型后指纹变化，缓存全部失效——否则运行中的服务会继续拿【旧模型】
 # 编码查询向量去比【新模型】入库的向量，结果静默变成垃圾。
@@ -168,18 +169,18 @@ def close_chroma_handles() -> None:
     Windows 上删除/移动 Chroma 目录前必须调用本函数，否则 WinError 32；
     Linux 无此约束，调用亦无害。
     """
+    from chromadb.api.shared_system_client import SharedSystemClient
     with _VS_LOCK:
         instances = [cached.store for cached in _VS_CACHE.values()]
         _VS_CACHE.clear()
         _close_stores(instances)
-    from chromadb.api.shared_system_client import SharedSystemClient
-    # 调用方可能仍握有裸 PersistentClient（如测试）：直接 stop 其 System
-    for system in list(SharedSystemClient._identifier_to_system.values()):
-        try:
-            system.stop()
-        except Exception:
-            pass
-    SharedSystemClient.clear_system_cache()
+        # 调用方可能仍握有裸 PersistentClient（如测试）：直接 stop 其 System
+        for system in list(SharedSystemClient._identifier_to_system.values()):
+            try:
+                system.stop()
+            except Exception:
+                pass
+        SharedSystemClient.clear_system_cache()
 
 
 def reset_kb_collection(kb_slug: str) -> None:
@@ -223,7 +224,7 @@ def delete_doc_vectors(kb_slug: str, source: str) -> bool:
     # 都不放过关键词清理——否则已删文档在关键词路"复活"
     vectors_removed = True
     try:
-        with folder_vectors.source_write(kb_slug), contextlib.closing(chroma_client(kb_slug)) as client:
+        with folder_vectors.source_write(kb_slug), closing_chroma(chroma_client(kb_slug)) as client:
             try:
                 col = client.get_collection(coll_name)
             except NotFoundError:

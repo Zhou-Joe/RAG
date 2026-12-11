@@ -1,6 +1,6 @@
 """Derived Chroma index for a folder. Canonical document indices own the vectors."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import logging
@@ -12,7 +12,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.files import locks
 
-from .pipeline import _chroma_collection_name, chroma_client, chroma_settings
+from .pipeline import CHROMA_LOCK, _chroma_collection_name, chroma_client, chroma_settings, closing_chroma
 
 logger = logging.getLogger(__name__)
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="folder-vectors")
@@ -72,7 +72,8 @@ def _folder_lock(parent, flags):
 
 def _client(path):
     from chromadb import PersistentClient
-    return PersistentClient(path=str(path), settings=chroma_settings())
+    with CHROMA_LOCK:
+        return PersistentClient(path=str(path), settings=chroma_settings())
 
 
 def _manifest(path):
@@ -83,7 +84,7 @@ def _manifest(path):
 
 
 def _copy(slug, stamp, dim, target):
-    with closing(chroma_client(slug)) as source:
+    with closing_chroma(chroma_client(slug)) as source:
         collection = source.get_collection(_chroma_collection_name(slug), embedding_function=None)
         hnsw = (collection.configuration or {}).get("hnsw") or {}
         metric = (collection.metadata or {}).get("hnsw:space", hnsw.get("space", "l2"))
@@ -118,7 +119,7 @@ def refresh(parent, dim, sources):
         from .retriever import close_kb_vectorstore
         store_slug = path.relative_to(settings.CHROMA_ROOT).as_posix()
         close_kb_vectorstore(store_slug)
-        with closing(_client(path)) as client:
+        with closing_chroma(_client(path)) as client:
             col = client.get_or_create_collection(_chroma_collection_name(store_slug), embedding_function=None)
             manifest = _manifest(path)
             if manifest.get("collection") != str(col.id):
@@ -222,7 +223,7 @@ def discard(parent, slug=None):
             close_kb_vectorstore(store_slug)
             manifest = _manifest(path.parent)
             if slug is not None and slug in manifest.get("sources", {}):
-                with closing(_client(path.parent)) as client:
+                with closing_chroma(_client(path.parent)) as client:
                     client.get_collection(_chroma_collection_name(store_slug), embedding_function=None).delete(where={"folder_child": slug})
                 del manifest["sources"][slug]
                 manifest["generation"] = uuid4().hex

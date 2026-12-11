@@ -114,17 +114,19 @@ def _value(value):
 
 
 def drop_vector_index(doc):
-    from contextlib import closing
     from chromadb.errors import NotFoundError
     from . import folder_vectors, keyword_index
     from .index_batches import text_chunk_ids
-    from .pipeline import _chroma_collection_name, _kb_persist_dir, _md_for_embedding, _section_aware_chunk, chroma_client
+    from .pipeline import (
+        _chroma_collection_name, _kb_persist_dir, _md_for_embedding, _section_aware_chunk,
+        chroma_client, closing_chroma,
+    )
     from .spreadsheet_documents import spreadsheet_to_markdown
     from .models import ChunkProvenance
     slug, name = doc.kb.slug, doc.original_name
     shared = doc.kb.documents.filter(original_name=name).exclude(pk=doc.pk).exists()
     if (_kb_persist_dir(slug) / 'chroma.sqlite3').is_file():
-        with folder_vectors.source_write(slug), closing(chroma_client(slug)) as client:
+        with folder_vectors.source_write(slug), closing_chroma(chroma_client(slug)) as client:
             try:
                 col = client.get_collection(_chroma_collection_name(slug), embedding_function=None)
             except NotFoundError:

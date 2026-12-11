@@ -710,6 +710,20 @@ def _kb_persist_dir(kb_slug: str) -> Path:
     return d
 
 
+# SharedSystemClient 的注册与最后一次 close 必须串行，包括检索缓存的淘汰。
+# 先获取目录文件锁，再获取此锁。查询、复制和写入向量时不持有此锁。
+CHROMA_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def closing_chroma(client):
+    try:
+        yield client
+    finally:
+        with CHROMA_LOCK:
+            client.close()
+
+
 def chroma_settings():
     """全进程唯一权威的 Chroma Settings，所有客户端都必须用它。
 
@@ -726,7 +740,9 @@ def chroma_settings():
 def chroma_client(kb_slug: str):
     """打开该库的原生 Chroma 客户端（与 langchain 侧同一 Settings，可安全共存）。"""
     from chromadb import PersistentClient
-    return PersistentClient(path=str(_kb_persist_dir(kb_slug)), settings=chroma_settings())
+    path = _kb_persist_dir(kb_slug)
+    with CHROMA_LOCK:
+        return PersistentClient(path=str(path), settings=chroma_settings())
 
 
 @contextlib.contextmanager
@@ -738,19 +754,20 @@ def _chroma_writer(kb_slug: str):
     """
     from .folder_vectors import source_write
     with source_write(kb_slug):
-        vs = Chroma(
-            collection_name=_chroma_collection_name(kb_slug),
-            embedding_function=_embeddings(),
-            persist_directory=str(_kb_persist_dir(kb_slug)),
-            client_settings=chroma_settings(),
-        )
+        embeddings = _embeddings()
+        path = _kb_persist_dir(kb_slug)
+        with CHROMA_LOCK:
+            vs = Chroma(
+                collection_name=_chroma_collection_name(kb_slug),
+                embedding_function=embeddings,
+                persist_directory=str(path),
+                client_settings=chroma_settings(),
+            )
         try:
             yield vs
         finally:
-            try:
+            with CHROMA_LOCK, contextlib.suppress(Exception):
                 vs._client.close()
-            except Exception:
-                pass
 
 
 def _chroma_collection_name(kb_slug: str) -> str:
@@ -1101,7 +1118,7 @@ def _remove_page_chunks(kb_slug: str, doc_id) -> int:
     ids = list(pages.values_list("chunk_id", flat=True))
     if ids:
         from .folder_vectors import source_write
-        with source_write(kb_slug), contextlib.closing(chroma_client(kb_slug)) as client:
+        with source_write(kb_slug), closing_chroma(chroma_client(kb_slug)) as client:
             collection = client.get_collection(_chroma_collection_name(kb_slug))
             for start in range(0, len(ids), 500):
                 collection.delete(ids=ids[start:start + 500])

@@ -4,12 +4,13 @@
 约 11 个文件句柄，到第 95 个就把容器的 1024 句柄用光，此后全站 500。
 """
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, TestCase
 
-from kb import pipeline, retriever
+from kb import folder_vectors, pipeline, retriever
 
 
 class _Client:
@@ -60,6 +61,18 @@ def fake_chroma(api_key="a"):
          patch("kb.retriever._kb_persist_dir", return_value=Path("/nowhere")), \
          patch("kb.retriever.chroma_settings", return_value=None):
         yield
+
+
+def _try_cache_access(*, evict=False):
+    """在另一线程探测同一把 RLock，不靠 sleep 或调度时机判断锁是否被占用。"""
+    if not retriever._VS_LOCK.acquire(blocking=False):
+        return False
+    try:
+        if evict:
+            retriever.get_kb_vectorstore("replacement")
+        return True
+    finally:
+        retriever._VS_LOCK.release()
 
 
 class VectorStoreCacheTests(SimpleTestCase):
@@ -149,6 +162,35 @@ class VectorStoreCacheTests(SimpleTestCase):
             self.assertTrue(retriever.delete_doc_vectors("kb", "a.pdf"))
         self.assertTrue(raw.closed)
 
+    def test_folder_copy_serializes_client_lifecycle_with_cache_eviction(self):
+        self.assertIs(retriever._VS_LOCK, pipeline.CHROMA_LOCK)
+        access = {}
+        raw = Mock()
+        collection = raw.get_collection.return_value
+        collection.configuration = collection.metadata = {}
+
+        def open_client(**kwargs):
+            access["open"] = worker.submit(_try_cache_access).result(timeout=5)
+            return raw
+
+        def read(**kwargs):
+            access["read"] = worker.submit(_try_cache_access, evict=True).result(timeout=5)
+            return {"ids": []}
+
+        def close():
+            access["close"] = worker.submit(_try_cache_access).result(timeout=5)
+
+        collection.get.side_effect = read
+        raw.close.side_effect = close
+        with fake_chroma(), ThreadPoolExecutor(max_workers=1) as worker, \
+             patch("kb.retriever._VS_CACHE_SIZE", 1), \
+             patch("kb.pipeline._kb_persist_dir", return_value=Path("/nowhere")), \
+             patch("chromadb.PersistentClient", side_effect=open_client):
+            cached = retriever.get_kb_vectorstore("child")
+            self.assertTrue(folder_vectors._copy("child", "stamp", 2, Mock()))
+            self.assertEqual(access, {"open": False, "read": True, "close": False})
+            self.assertTrue(cached.client.closed)
+
 
 class SearchLeaseTests(TestCase):
     def test_search_keeps_its_client_across_the_remote_embedding_call(self):
@@ -189,3 +231,18 @@ class PipelineWriterTests(SimpleTestCase):
             with pipeline._chroma_writer("kb") as vs2:
                 raise ValueError("indexing failed")
         self.assertTrue(vs2.client.closed)
+
+    def test_writer_locks_client_creation_and_close_but_not_indexing(self):
+        access = []
+
+        def open_store(**kwargs):
+            access.append(worker.submit(_try_cache_access).result(timeout=5))
+            store = _Store(**kwargs)
+            store.client.close = lambda: access.append(worker.submit(_try_cache_access).result(timeout=5))
+            return store
+
+        with ThreadPoolExecutor(max_workers=1) as worker, \
+             patch("kb.pipeline.Chroma", side_effect=open_store):
+            with pipeline._chroma_writer("kb"):
+                access.append(worker.submit(_try_cache_access).result(timeout=5))
+        self.assertEqual(access, [False, True, False])
