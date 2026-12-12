@@ -7,7 +7,7 @@ from django.views.decorators.http import require_http_methods
 
 from accounts.teams_link import bind_owner, owner_user
 from . import teams_signin
-from .teams_owner import save_chats, watched_chats
+from .teams_owner import check_chats, save_chats, watched_chats
 from .views import _is_staff
 
 
@@ -28,7 +28,7 @@ def page(request):
 @require_http_methods(["GET", "POST"])
 def api(request):
     """GET: the current state. POST: start (a sign-in), signout, bind (the account itself asks as me), list (recent
-    chats) or chats (what to watch)."""
+    chats), chats (what to watch) or check (which watched chats cannot be read)."""
     if request.method == "GET":
         return JsonResponse(_state())
     action = request.POST.get("action")
@@ -47,6 +47,8 @@ def api(request):
             return JsonResponse({**_state(), "recent": teams_signin.list_chats()})
         if action == "chats":
             return JsonResponse({**_state(), "chats": save_chats(request.POST.get("chats", ""))})
+        if action == "check":
+            return JsonResponse({**_state(), "unreadable": check_chats(watched_chats())})
     except teams_signin.SignInError as exc:
         return JsonResponse({**_state(), "message": str(exc)}, status=409)
     except ValueError as exc:

@@ -23,15 +23,19 @@ python manage.py run_teams_bot
 
 三项缺任何一项都不启动；进程退出后 30 秒重启，容器日志里出现「Teams Socket Mode 区域已连接」才算连上。
 
+本地检查只验证配置与 SDK。看到「Teams Socket Mode 区域已连接」后再用 Teams 测试。机器人通过出站 HTTPS 和 WSS 连接，不需要开放新的入站端口、创建 Power Automate 工作流或运行采集调度器。微软将 [Socket Mode](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/agent-connectivity) 标为公开预览，适合开发和试用。该接入方式要求新建的机器人，租户须支持，离线时不保证补发。微软建议生产使用 HTTPS，Teams 商店发布要求 HTTPS。当前进程只支持 Socket Mode。详见[微软配置说明](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/configure-delivery-methods-for-agents)。
+
 ## 另一种接法：用本人账号收发（不注册机器人）
 
-站点所有者用自己的 Teams 账号登录一次，EnGenie 用这个账号在指定的几个聊天里收发消息。不需要机器人应用、密钥和应用审批，也不需要 WSS 长连接，只要有出站网络即可。代价是回答以这个账号的名义发出，所以每条回答都带 🤖 标签；也只有清单里的聊天会被读取。它可以和上面的机器人通道同时启用，也可以单独使用。两个通道的权限规则完全相同，都按提问者本人在 EnGenie 里的权限查询。
+站点所有者用自己的 Teams 账号登录一次，EnGenie 用这个账号在指定的几个聊天里收发消息。不需要机器人应用、密钥和应用审批，也不需要 WSS 长连接，只要有出站网络即可。回答以这个账号的名义发出，带「EnGenie：」文字署名，不显示进度，也不点表情；也只有清单里的聊天会被读取。它可以和上面的机器人通道同时启用，也可以单独使用。
+
+权限分两种。只有提问者和这个账号两个人的私聊，按提问者本人在 EnGenie 里的权限查询，和机器人通道一样。有别人的聊天（群聊，以及这个账号与别人的一对一对话）按这个账号本人的权限查询，群里所有人都看得到它能读到的内容，所以只把可以公开给这些人的聊天放进清单。
 
 ### 启用
 
 1. 在站点设置页（`/uc12/_settings/`）加上 `FOS_TEAMS_OWNER_EMAIL`，值是登录用的那个账号的邮箱，然后保存并重新部署。镜像构建时会把公司 Artifactory 上的 `teams` 命令行装进镜像；没装上时构建日志里有一行 `WARNING: the teams CLI was not installed`，这时通道用不了，其余功能不受影响。想换触发词，再加上 `FOS_TEAMS_OWNER_NAME`（默认 `EnGenie`）。
 2. 打开 **站点配置 → Teams 本人账号**（仅站点管理员）。点「登录」，在打开的微软页面输入页面上的登录码，用第 1 步的账号登录。登录码 5 分钟内有效，只能在公司网络内完成。登录的不是配置的账号时会被立刻退出。
-3. 点「列出最近的聊天」，把要监听的聊天加入清单并保存。也可以直接粘贴聊天 ID，每行一个，最多 50 个。
+3. 点「列出最近的聊天」，把要监听的聊天加入清单并保存。也可以直接粘贴聊天 ID，每行一个，最多 50 个。列表只给最近 25 个会话，一对一会话不显示名字。保存后点「检查清单」，确认清单里的聊天都读得到，读不到的从清单里删掉。
 4. 提问的人在 EnGenie **个人设置 → Teams 聊天** 生成绑定码，把页面上的命令（`Hi EnGenie link 绑定码`）发到自己与这个账号的 Teams 私聊里。这条私聊也要在监听清单中。同一个命令对机器人通道同样有效。
 
 进程已启动时，容器日志里是「Teams owner channel: configured, starting」。还没登录时进程空等，日志里是「等待在「站点配置 → Teams 本人账号」页登录」。
@@ -39,10 +43,10 @@ python manage.py run_teams_bot
 ### 使用
 
 - 监听的任何聊天里，包括私聊，都要以「Hi EnGenie」开头才会触发，例如 `Hi EnGenie 这台设备的保养周期是多久？`。私聊也一样，因为那是账号主人自己的对话，不能来一条答一条。
-- 回答以登录账号的名义发出，带 🤖 标签。回答前先显示「正在查询…」，回答后改成用时，并给提问点一个 👍。这个账号自己发的消息不点 👍。
-- 与这个账号的一对一私聊，使用提问者本人的知识库权限；其余聊天都按群聊处理，只用 `FOS_TEAMS_GROUP_KBS` 里向群成员开放的内容。未绑定的人只会收到绑定提示。
+- 回答以登录账号的名义发出，带「EnGenie：」署名，准备好才发出来，复杂问题可能要等几十秒。
+- 只有提问者和这个账号两个人的私聊，使用提问者本人的知识库权限。其余聊天都按这个账号本人的权限查询：先在「Teams 本人账号」页点「把我的 EnGenie 账号绑定到这个 Teams 账号」；没绑定时退回到 `FOS_TEAMS_GROUP_KBS` 里的群共享库。未绑定的人只会收到绑定提示。
 - `Hi EnGenie /new` 清除上下文，`Hi EnGenie /help` 查看说明。
-- 这个账号自己发的「Hi EnGenie …」也会回答。先在同一页面点「把我的 EnGenie 账号绑定到这个 Teams 账号」。在与自己的聊天（Teams 里点自己的名字）里提问，用本人权限，只有自己看得到；在有别人的聊天里提问，只使用群共享库。
+- 这个账号自己发的「Hi EnGenie …」也会回答，同样先在上面说的那一处绑定。在与自己的聊天（Teams 里点自己的头像）里提问，用本人权限，只有自己看得到；在有别人的聊天里提问，也用本人权限，群里所有人都看得到。
 - 只读取新消息，不补读聊天记录。每 5 秒检查一次，可用 `FOS_TEAMS_OWNER_POLL` 调整。
 
 ### 保存了什么
@@ -50,8 +54,6 @@ python manage.py run_teams_bot
 登录会话保存在数据目录的 `microsoft/` 文件夹里，等同于这个账号的登录凭据，请像对待密码一样对待数据目录。不需要时在页面上点「退出登录」即可作废。轮询进度保存在 `teams-owner/`。通道的日志只写固定的提示和异常类型，不写消息内容、登录码或令牌。
 
 `python manage.py run_teams_owner --check-config` 可以在不发消息的情况下检查登录账号、命令行、登录状态和监听清单。
-
-本地检查只验证配置与 SDK。看到「Teams Socket Mode 区域已连接」后再用 Teams 测试。机器人通过出站 HTTPS 和 WSS 连接，不需要开放新的入站端口、创建 Power Automate 工作流或运行采集调度器。微软将 [Socket Mode](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/agent-connectivity) 标为公开预览，适合开发和试用。该接入方式要求新建的机器人，租户须支持，离线时不保证补发。微软建议生产使用 HTTPS，Teams 商店发布要求 HTTPS。当前进程只支持 Socket Mode。详见[微软配置说明](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/configure-delivery-methods-for-agents)。
 
 ## 安装应用与绑定
 

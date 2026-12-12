@@ -5,7 +5,7 @@
 <header class="page-head"><div class="page-head-main">
   <a class="page-back" href="{% url 'kb:settings' %}">站点配置</a>
   <h1>Teams 本人账号</h1>
-  <p class="page-desc">用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，每条都带 🤖 标签。回答按提问者本人在 EnGenie 里的权限查询。</p>
+  <p class="page-desc">用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，带「EnGenie：」署名。只有你和提问者两个人的会话，按提问者本人在 EnGenie 里的权限查询；有别人的聊天，按这个账号本人的权限查询。</p>
 </div></header>
 <div class="teams-owner" data-api="{% url 'kb:teams_owner_api' %}" data-csrf="{{ csrf_token }}">
   <noscript><p class="card">此页面需要启用 JavaScript。</p></noscript>
@@ -26,7 +26,7 @@
       <button class="btn outline" type="button" data-act="signout" hidden>退出登录</button>
     </div>
     <div class="to-self">
-      <p class="profile-hint">这个账号自己发的「Hi <span translate="no">{{ name }}</span>」也会回答：在与自己的聊天里用你本人的知识库权限（只有你看得到），在有别人的聊天里只用群共享库。</p>
+      <p class="profile-hint">这个账号自己发的「Hi <span translate="no">{{ name }}</span>」也会回答：先在下面绑定，再在与自己的聊天里提问，用你本人的知识库权限，只有你看得到。</p>
       <p class="profile-hint">自己的消息绑定为：<strong data-bound></strong></p>
       <button class="btn outline" type="button" data-act="bind">把我的 EnGenie 账号绑定到这个 Teams 账号</button>
     </div>
@@ -40,7 +40,9 @@
     <div class="to-actions">
       <button class="btn primary" type="button" data-act="chats">保存清单</button>
       <button class="btn outline" type="button" data-act="list">列出最近的聊天</button>
+      <button class="btn outline" type="button" data-act="check">检查清单</button>
     </div>
+    <p class="profile-hint" data-check hidden></p>
     <table data-recent hidden>
       <thead><tr><th>聊天</th><th>类型</th><th>ID</th><th></th></tr></thead>
       <tbody></tbody>

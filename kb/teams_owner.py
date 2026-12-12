@@ -1,16 +1,16 @@
 """Teams「本人账号」通道：用已登录账号的 teams 命令行轮询指定聊天，回答「Hi EnGenie …」。
 
-平台 skills/teams 的接法：不注册机器人，消息以登录账号的名义发出，每条都带 🤖 标签。
-绑定、权限核对和回答全部沿用 Socket Mode 通道（kb/teams_chat.py），这里只换传输层：提问者是谁取自消息自带的
-Entra 对象 ID，查什么由提问者本人在 EnGenie 里的权限决定，和登录账号的权限无关。
+平台 skills/teams 的接法：不注册机器人，消息以登录账号的名义发出，带「EnGenie：」文字署名。
+绑定和回答沿用 Socket Mode 通道（kb/teams_chat.py），这里只换传输层：提问者是谁取自消息自带的
+Entra 对象 ID。查什么见 kb/teams_chat._scope：一对一会话按提问者本人的权限，有别人的聊天按登录账号本人的权限。
 """
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
 import re
 import tempfile
-import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,14 +22,11 @@ from accounts.teams_link import OWNER_CHANNEL
 from . import teams_chat, teams_signin
 
 logger = logging.getLogger(__name__)
-LABEL = "🤖"
 # A one-to-one chat is named after its two members; a group chat is 19:…@thread.v2.
 DIRECT = re.compile(r"19:([0-9a-f-]{36})_([0-9a-f-]{36})@unq\.gbl\.spaces", re.I)
 CHAT_ID = re.compile(r"^19:\S{5,200}$")
 SEPARATORS = re.compile(r"[\s,;，；]+")
 MAX_CHATS = 50
-# Questions answered without the model get no "working" message.
-QUICK = re.compile(r"^/?(?:link\b|new\b|help\b|$)", re.I)
 HINT = "本人账号通道：把命令写成「Hi {name} link 绑定码」，在与这个账号的私聊里发送。"
 SELF_HINT = "这个账号自己的消息：请在站点的「Teams 本人账号」页点「把我的 EnGenie 账号绑定到这个 Teams 账号」。"
 
@@ -83,6 +80,17 @@ def watched_chats(state_dir=None):
             if isinstance(item, str) and CHAT_ID.match(item)][:MAX_CHATS]
 
 
+def check_chats(chats):
+    """The ids in `chats` that the signed-in account cannot read now. One call to the command line each, four at a time."""
+    teams = Teams()
+
+    def readable(chat):
+        return chat, bool(teams.run("message", "list", "--chat-id=" + chat, "--limit=1", timeout=20))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        return [chat for chat, ok in pool.map(readable, chats) if not ok]
+
+
 class Teams:
     """The AIX teams CLI as the signed-in account. One failing call never stops the loop."""
 
@@ -108,16 +116,9 @@ class Teams:
         data = data if isinstance(data, dict) else {}
         return str(data.get("OriginalArrivalTime") or data.get("id") or data.get("messageId") or "")
 
-    def edit(self, chat, message_id, text):
-        return bool(self.run("message", "edit", "--chat-id=" + chat, "--message-id=" + message_id,
-                             "--content=" + text, "--content-type=markdown"))
-
-    def react(self, chat, message_id):
-        self.run("message", "react", "--chat-id=" + chat, "--message-id=" + message_id, "--emoji=like")
-
 
 class Channel:
-    """Watches the listed chats for one signed-in account and answers each question as its asker."""
+    """Watches the listed chats for one signed-in account and answers each question in its chat."""
 
     def __init__(self, teams=None, chat=None, state_dir=None):
         self.teams = teams or Teams()
@@ -126,6 +127,8 @@ class Channel:
         self.loop = asyncio.new_event_loop()
         self.state_dir = Path(state_dir or settings.TEAMS_OWNER_STATE)
         self.name = settings.TEAMS_OWNER_NAME
+        # Every answer is signed in words only, like something the account itself would write.
+        self.sign = self.name + "："
         # "Hi EnGenie …" / "@EnGenie …"; a Chinese question may follow the name without a space.
         self.trigger = re.compile(
             rf"^\s*(?:hi|hey|@)?[\s,，]*{re.escape(self.name)}(?![A-Za-z0-9_])[\s,，:：!！.。-]*", re.I)
@@ -171,7 +174,7 @@ class Channel:
     def handle(self, chat, message):
         """One Teams message: ignore it, or answer it in the same chat. → the reply, or None."""
         text = str(message.get("content") or "").strip()
-        if not text or (message.get("fromMe") and text.lstrip("*_ ").startswith(LABEL)):
+        if not text or (message.get("fromMe") and text.lstrip().startswith(self.sign)):
             return None   # never answer our own posts
         # The trigger is needed in a private chat too: that chat is the owner's own conversation with a person.
         hit = self.trigger.match(text)
@@ -201,16 +204,7 @@ class Channel:
             tag = f"<at>{self.name}</at>"
             activity["text"] = tag + " " + text
             activity["entities"] = [{"type": "mention", "text": tag, "mentioned": {"id": owner, "name": self.name}}]
-        started, working = time.monotonic(), ""
-        if not message.get("fromMe"):
-            threading.Thread(target=self.teams.react, args=(chat, mid), daemon=True).start()
-        if not QUICK.match(text):
-            working = self.teams.send(chat, f"**{LABEL} {self.name}** · 正在查询…")
-        try:
-            reply = self.loop.run_until_complete(self.chat(activity, bot=(OWNER_CHANNEL, owner)))
-        finally:
-            if working:
-                self.teams.edit(chat, working, f"**{LABEL} {self.name}** · ✓ 用时 {int(time.monotonic() - started)} 秒")
+        reply = self.loop.run_until_complete(self.chat(activity, bot=(OWNER_CHANNEL, owner)))
         if not reply:
             return None
         if reply == teams_chat.LINK and sender == owner:
@@ -220,8 +214,7 @@ class Channel:
         return reply if self.post(chat, reply) else None
 
     def post(self, chat, text):
-        label = f"**{LABEL} {self.name}**"
-        return self.teams.send(chat, f"{label} · {text}" if "\n" not in text else f"{label}\n\n{text}")
+        return self.teams.send(chat, self.sign + text)
 
     def run_forever(self):
         logger.info("Teams 本人账号通道：监听 %d 个聊天，触发词「Hi %s」。", len(self.chats()), self.name)

@@ -11,7 +11,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from accounts.teams_link import profile_context
-from kb import teams_signin, teams_owner_views
+from kb import teams_owner, teams_signin, teams_owner_views
 
 OWNER = "site-owner@example.com"
 STATE = {"installed": True, "version": "teams 0.53.0", "signed_in": False, "account": None, "name": None,
@@ -106,6 +106,14 @@ class OwnerPageTests(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertTrue(response.json()["message"])
         self.assertEqual(self.client.get(self.api).json()["chats"], body["chats"])
+
+    def test_the_check_names_the_watched_chats_that_cannot_be_read(self):
+        teams_owner_views.save_chats("19:good@thread.v2\n19:bad@thread.v2")
+        with patch.object(teams_owner, "Teams") as cli:
+            cli.return_value.run.side_effect = lambda *args, **kwargs: [] if "bad" in args[2] else [{"id": "1"}]
+            body = self.post(action="check").json()
+        self.assertEqual(body["unreadable"], ["19:bad@thread.v2"])
+        self.assertEqual(body["chats"], ["19:good@thread.v2", "19:bad@thread.v2"])
 
     def test_failures_are_one_sentence_answers(self):
         with patch.object(teams_owner_views.teams_signin, "start", side_effect=teams_signin.SignInError(teams_signin.MISSING)):

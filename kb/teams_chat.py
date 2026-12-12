@@ -129,6 +129,14 @@ def _scope(q):
         permitted = shared.filter(Q(pk__in=roots) | Q(parent__in=roots))
         slugs = sorted(access.model_source_libraries(permitted).values_list("slug", flat=True))
         departments = [DEPARTMENT_GENERAL]
+        # The owner channel answers as a signed-in account. In a chat with other people it reads what that
+        # account may read itself, the link being set by a site admin on the site page: everyone there can
+        # see the answer, so it is the account's choice what to bring in. Not linked: the group rule above stands.
+        if q.identity[0] == str(teams_link.OWNER_CHANNEL):
+            host = teams_link.owner_user()
+            if host and access.can_use_kbs(host):
+                user, departments = host, access.user_departments(host)
+                slugs = sorted(access.accessible_doc_slugs(host))
     else:
         slugs = sorted(access.accessible_doc_slugs(user))
         departments = access.user_departments(user)
