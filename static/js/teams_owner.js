@@ -81,11 +81,14 @@
     last.textContent = data.last ? t('上次登录') + '：' + data.last.message : '';
     if (document.activeElement !== area) area.value = (data.chats || []).join('\n');
     if (data.recent) show(data.recent, new Set(data.chats || []));
-    const check = q('[data-check]');
-    check.hidden = data.unreadable === undefined;
-    check.textContent = data.unreadable === undefined ? '' : data.unreadable.length
-      ? t('读不到这些聊天，请从清单里删掉：') + data.unreadable.join('，')
-      : t('清单里的聊天都能读。');
+    // What the last check found stays until the list is saved again.
+    if (data.unreadable !== undefined) {
+      const check = q('[data-check]');
+      check.hidden = false;
+      check.textContent = data.unreadable.length
+        ? t('读不到这些聊天，请从清单里删掉：') + data.unreadable.join('，')
+        : t('清单里的聊天都能读。');
+    }
     return data;
   }
 
@@ -113,6 +116,7 @@
       const data = await call(action, fields);
       if (version !== revision) return;
       display(data);
+      if (action === 'chats') q('[data-check]').hidden = true;
       say(action === 'chats' ? t('清单已保存。') : action === 'bind' ? t('已绑定。') : '');
     } catch (error) {
       if (version === revision) say(error.message);
