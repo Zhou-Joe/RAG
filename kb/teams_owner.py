@@ -31,6 +31,7 @@ MAX_CHATS = 50
 # Questions answered without the model get no "working" message.
 QUICK = re.compile(r"^/?(?:link\b|new\b|help\b|$)", re.I)
 HINT = "本人账号通道：把命令写成「Hi {name} link 绑定码」，在与这个账号的私聊里发送。"
+SELF_HINT = "这个账号自己的消息：请在站点的「Teams 本人账号」页点「把我的 EnGenie 账号绑定到这个 Teams 账号」。"
 
 
 def _write_json(path: Path, value) -> None:
@@ -181,9 +182,11 @@ class Channel:
         owner = teams_chat._uuid(self.owner.get("object_id"))
         if not sender or not owner:
             return None
-        # Private only when the chat is exactly the asker and the signed-in account; anything else answers as a group.
+        # Private only when nobody but the asker and the signed-in account is in the chat: their one-to-one, or the
+        # account's own chat with itself. Anything else answers as a group: other people can read it.
         pair = DIRECT.fullmatch(chat.lower())
-        direct = bool(pair and sender != owner and {part.lower() for part in pair.groups()} == {sender, owner})
+        members = {part.lower() for part in pair.groups()} if pair else set()
+        direct = bool(members) and members <= {sender, owner} and (sender != owner or members == {owner})
         activity = {
             "id": mid, "type": "message", "channelId": "msteams",
             "conversation": {"id": chat, "conversationType": "personal" if direct else "groupchat",
@@ -210,7 +213,9 @@ class Channel:
                 self.teams.edit(chat, working, f"**{LABEL} {self.name}** · ✓ 用时 {int(time.monotonic() - started)} 秒")
         if not reply:
             return None
-        if reply == teams_chat.HELP or teams_chat.LINK in reply:   # carries the pairing command: say how it is written here
+        if reply == teams_chat.LINK and sender == owner:
+            reply += "\n\n" + SELF_HINT   # the account itself is not linked: the pairing command is not for it
+        elif teams_chat.LINK in reply:   # carries the pairing command: say how it is written here
             reply += "\n\n" + HINT.format(name=self.name)
         return reply if self.post(chat, reply) else None
 

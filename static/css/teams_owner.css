@@ -10,6 +10,8 @@
 .to-signin code{display:block;font-size:26px;font-weight:600;letter-spacing:.08em;user-select:all}
 .to-last{margin:0 0 14px;font-size:13px;color:var(--mute)}
 .to-actions{display:flex;gap:10px;flex-wrap:wrap}
+.to-self{margin-top:16px;padding-top:14px;border-top:1px solid var(--rule-soft)}
+.to-self strong{font-weight:600}
 .teams-owner textarea{width:100%;box-sizing:border-box;font:13px/1.6 var(--fb);padding:10px 12px;border:1px solid var(--rule-soft);border-radius:8px;background:var(--paper);color:var(--text);margin-bottom:14px}
 .teams-owner table{width:100%;margin-top:14px;border-collapse:collapse;font-size:13px}
 .teams-owner th,.teams-owner td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule-soft);vertical-align:top}

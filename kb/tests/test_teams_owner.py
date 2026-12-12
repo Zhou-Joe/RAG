@@ -211,6 +211,42 @@ class OwnerChannelTests(TransactionTestCase):
             self.assertEqual(self.channel.poll_once(), 1)
             self.assertEqual(self.reply.call_args.args[1]["question"], question)
 
+    def test_the_owner_is_answered_privately_only_in_a_chat_with_itself(self):
+        me = get_user_model().objects.create_user("site-owner")
+        TeamsChatLink.objects.create(tenant_id=OWNER_CHANNEL, app_id=OWNER, object_id=OWNER, user=me,
+                                     linked_at=datetime.now(timezone.utc))
+        own, with_other = f"19:{OWNER}_{OWNER}@unq.gbl.spaces", f"19:{OWNER}_{NEWCOMER}@unq.gbl.spaces"
+        self.watch(GROUP, DIRECT, own, with_other)
+        self.channel.poll_once()
+        with patch("kb.teams_chat._scope", wraps=teams_chat._scope) as scope:
+            for chat, sender in ((GROUP, OWNER), (with_other, OWNER), (own, OWNER), (DIRECT, SENDER)):
+                self.teams.say(chat, "Hi EnGenie 问题", sender=sender, mine=sender == OWNER)
+            self.assertEqual(self.channel.poll_once(), 4)
+        self.assertEqual({(call.args[0].group, call.args[0].conversation) for call in scope.call_args_list},
+                         {(True, GROUP), (True, with_other), (False, own), (False, DIRECT)})
+        self.assertEqual(sorted(call.args[1]["user_id"] for call in self.reply.call_args_list),
+                         sorted([me.pk] * 3 + [self.user.pk]))
+
+    def test_an_unlinked_account_is_told_where_it_links_itself_and_pairs_only_with_itself(self):
+        own = f"19:{OWNER}_{OWNER}@unq.gbl.spaces"
+        self.watch(GROUP, DIRECT, own)
+        self.channel.poll_once()
+        self.teams.say(GROUP, "Hi EnGenie 订单状态", sender=OWNER, mine=True)
+        self.assertEqual(self.channel.poll_once(), 1)
+        self.reply.assert_not_awaited()
+        self.assertEqual(self.teams.sent()[-1], f"**🤖 EnGenie**\n\n{teams_chat.LINK}\n\n{teams_owner.SELF_HINT}")
+        person = get_user_model().objects.create_user("me")
+        code = _generate(person, owner_scope())
+        self.teams.say(GROUP, "Hi EnGenie link " + code, sender=OWNER, mine=True)
+        self.teams.say(DIRECT, "Hi EnGenie link " + code, sender=OWNER, mine=True)
+        self.assertEqual(self.channel.poll_once(), 2)
+        self.assertTrue(all("请勿在群里" in text for text in self.teams.sent()[-2:]))
+        self.assertIsNone(linked_user(str(OWNER_CHANNEL), OWNER, OWNER))
+        self.teams.say(own, "Hi EnGenie link " + code, sender=OWNER, mine=True)
+        self.assertEqual(self.channel.poll_once(), 1)
+        self.assertIn("已绑定", self.teams.sent()[-1])
+        self.assertEqual(linked_user(str(OWNER_CHANNEL), OWNER, OWNER), person)
+
     def test_the_read_position_survives_a_restart(self):
         self.watch(GROUP)
         self.channel.poll_once()

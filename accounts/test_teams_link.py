@@ -12,7 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import TeamsChatLink
-from .teams_link import OWNER_CHANNEL, consume, linked_user, profile_context
+from .teams_link import OWNER_CHANNEL, _generate, bind_owner, consume, linked_user, owner_user, profile_context
 
 TENANT, APP, SENDER, OTHER = (str(uuid4()) for _ in range(4))
 ACCOUNT, NEXT_ACCOUNT = str(uuid4()), str(uuid4())
@@ -205,11 +205,32 @@ class OwnerChannelLinkTests(TestCase):
 
     def setUp(self):
         self.owner = get_user_model().objects.create_user("site-owner")
+        self.other = get_user_model().objects.create_user("second-admin")
         self.client.force_login(self.owner)
         self.url = reverse("accounts:teams_link")
         signed = patch("kb.teams_signin.identity_file", return_value=dict(SIGNED))
         signed.start()
         self.addCleanup(signed.stop)
+
+    def test_the_signed_in_account_itself_asks_as_one_user(self):
+        self.assertIsNone(owner_user())
+        self.assertTrue(bind_owner(self.owner))
+        self.assertEqual(owner_user(), self.owner)
+        self.assertEqual(linked_user(str(OWNER_CHANNEL), ACCOUNT, ACCOUNT), self.owner)
+        context = profile_context(self.owner)
+        self.assertEqual((context["teams_chat_linked"], context["teams_chat_partial"]), (True, True))
+        self.assertTrue(bind_owner(self.owner))          # again: nothing changes
+        self.assertEqual(TeamsChatLink.objects.count(), 1)
+        self.assertFalse(bind_owner(self.other))         # this Teams account answers as one user only
+        self.assertFalse(bind_owner(AnonymousUser()))
+        self.client.post(self.url, {"action": "unlink"})
+        self.assertIsNone(owner_user())
+        third = get_user_model().objects.create_user("asker")
+        self.assertEqual(consume(_generate(third), str(OWNER_CHANNEL), ACCOUNT, SENDER), third)
+        self.assertFalse(bind_owner(third))              # one Teams identity per EnGenie account on a channel
+        with patch("kb.teams_signin.identity_file", return_value={}):
+            self.assertIsNone(owner_user())
+            self.assertFalse(bind_owner(self.owner))
 
     def generate(self):
         response = self.client.post(self.url, {"action": "generate"})

@@ -69,6 +69,8 @@
     q('[data-cli]').textContent = data.installed ? (data.version || t('已安装')) : t('未安装。镜像构建时没能下载，本人账号通道用不了。');
     q('[data-signed]').textContent = data.signin ? t('等待登录…') : data.signed_in ? t('已登录为') + ' ' + data.account : data.error || t('未登录');
     q('[data-act=signout]').hidden = !(data.signed_in || data.signin);
+    q('[data-act=bind]').disabled = !data.signed_in;
+    q('[data-bound]').textContent = data.bound || t('未绑定');
     q('[data-code]').hidden = !data.signin;
     if (data.signin) {
       link(q('[data-url]'), data.signin.verification_uri);
@@ -106,7 +108,7 @@
       const data = await call(action, fields);
       if (version !== revision) return;
       display(data);
-      say(action === 'chats' ? t('清单已保存。') : '');
+      say(action === 'chats' ? t('清单已保存。') : action === 'bind' ? t('已绑定。') : '');
     } catch (error) {
       if (version === revision) say(error.message);
     } finally {

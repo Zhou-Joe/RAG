@@ -4,11 +4,13 @@ import shutil
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
+from accounts.teams_link import profile_context
 from kb import teams_signin, teams_owner_views
 
 OWNER = "site-owner@example.com"
@@ -32,9 +34,27 @@ class OwnerPageTests(TestCase):
         state = patch.object(teams_owner_views.teams_signin, "status", return_value=dict(STATE))
         self.status = state.start()
         self.addCleanup(state.stop)
+        # Nobody has signed in on this machine's own data folder: the tests say so themselves.
+        signed = patch("kb.teams_signin.identity_file", return_value={})
+        signed.start()
+        self.addCleanup(signed.stop)
 
     def post(self, **fields):
         return self.client.post(self.api, fields)
+
+    def test_the_account_itself_is_linked_to_the_admin_who_asks_for_it(self):
+        self.assertEqual(self.post(action="bind").status_code, 409)   # nobody signed in: nothing to link to
+        self.assertEqual(self.client.get(self.api).json()["bound"], "")
+        account = {"account": OWNER, "name": "Site Owner", "object_id": str(uuid4())}
+        with patch("kb.teams_signin.identity_file", return_value=account):
+            body = self.post(action="bind").json()
+            self.assertEqual(body["bound"], "site-admin")
+            self.assertEqual(self.client.get(self.api).json()["bound"], "site-admin")
+            self.assertTrue(profile_context(self.admin)["teams_chat_linked"])
+            self.client.force_login(get_user_model().objects.create_user("other-admin", is_staff=True))
+            response = self.post(action="bind")
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()["bound"], "site-admin")
 
     def test_only_site_admins_reach_the_page_and_nothing_is_cached(self):
         # The staff check of every site page: whoever fails it is sent to the sign-in page.
@@ -56,7 +76,7 @@ class OwnerPageTests(TestCase):
         self.assertIn("no-store", self.client.get(self.api).headers["Cache-Control"])
 
     def test_the_state_is_read_without_changing_anything(self):
-        self.assertEqual(self.client.get(self.api).json(), {**STATE, "last": None, "chats": []})
+        self.assertEqual(self.client.get(self.api).json(), {**STATE, "last": None, "chats": [], "bound": ""})
         self.status.assert_called_with()
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertIsNone(teams_signin.last_result())

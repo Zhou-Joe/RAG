@@ -49,6 +49,33 @@ def owner_scope():
     return {"tenant_id": OWNER_CHANNEL, "app_id": app} if app else None
 
 
+def _owner_itself():
+    """The signed-in account as a sender: the owner asking in Teams is addressed by its own object ID."""
+    scope = owner_scope()
+    return {**scope, "object_id": scope["app_id"]} if scope else None
+
+
+def owner_user():
+    """The EnGenie user the signed-in account itself asks as, or None."""
+    row = TeamsChatLink.objects.select_related("user").filter(**(_owner_itself() or {"pk": -1}),
+                                                            user__is_active=True).first()
+    return row.user if row and row.linked_at else None
+
+
+def bind_owner(user):
+    """The signed-in account itself asks as this EnGenie user (done on the site page by a site admin).
+    → False while nobody is signed in, or when either side is already linked to another identity."""
+    sender, user = _owner_itself(), user
+    if not sender or not getattr(user, "is_authenticated", False) or not user.is_active:
+        return False
+    try:
+        with transaction.atomic():
+            TeamsChatLink.objects.get_or_create(user=user, **sender, defaults={"linked_at": timezone.now()})
+    except IntegrityError:
+        return False
+    return True
+
+
 def channels():
     """The channels this site has: the configured bot, and the signed-in owner account."""
     return [scope for scope in (_scope(), owner_scope()) if scope]

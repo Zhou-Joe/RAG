@@ -25,6 +25,11 @@
       <button class="btn primary" type="button" data-act="start">登录</button>
       <button class="btn outline" type="button" data-act="signout" hidden>退出登录</button>
     </div>
+    <div class="to-self">
+      <p class="profile-hint">这个账号自己发的「Hi <span translate="no">{{ name }}</span>」也会回答：在与自己的聊天里用你本人的知识库权限（只有你看得到），在有别人的聊天里只用群共享库。</p>
+      <p class="profile-hint">自己的消息绑定为：<strong data-bound></strong></p>
+      <button class="btn outline" type="button" data-act="bind">把我的 EnGenie 账号绑定到这个 Teams 账号</button>
+    </div>
     <p class="profile-hint">只能在公司网络内登录。会话保存在数据目录的 microsoft 文件夹里，相当于这个账号的登录凭据；点「退出登录」即可作废。</p>
   </section>
 
