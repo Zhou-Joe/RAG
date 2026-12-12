@@ -324,7 +324,7 @@ def save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, 
         if existing:
             item, text, kind = existing, existing.text, existing.kind
     saved = _save(user_id, text, Entry.Kind.PREFERENCE if preferred_name(text) else (kind or Entry.Kind.KNOWLEDGE),
-                  item=item, source=source if source.pk else None)   # a turn that is not stored cannot be pointed at
+                  item=item, source=source if source.pk else (item.source_message if item else None))
     return entry_snapshot(saved)
 
 

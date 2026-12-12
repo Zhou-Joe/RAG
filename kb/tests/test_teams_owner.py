@@ -147,7 +147,7 @@ class OwnerChannelTests(TransactionTestCase):
             self.assertEqual(self.channel.poll_once(), 1)
         self.assertTrue(scope.call_args.args[0].group)
 
-    def test_memory_is_saved_only_where_the_asker_alone_reads_and_groups_follow_the_speaking_account(self):
+    def test_memory_is_saved_where_the_asker_alone_reads_and_by_the_speaking_account_itself(self):
         host = get_user_model().objects.create_user("site-owner")
         TeamsChatLink.objects.create(tenant_id=OWNER_CHANNEL, app_id=OWNER, object_id=OWNER, user=host,
                                      linked_at=datetime.now(timezone.utc))
@@ -155,13 +155,18 @@ class OwnerChannelTests(TransactionTestCase):
         self.channel.poll_once()
         self.teams.say(GROUP, "Hi EnGenie 群里的问题")
         self.teams.say(DIRECT, "Hi EnGenie 私聊里的问题")
-        self.assertEqual(self.channel.poll_once(), 2)
-        group, private = self.reply.call_args_list[0].args[1], self.reply.call_args_list[1].args[1]
+        self.teams.say(GROUP, "Hi EnGenie 记住：交接在青栎厅", sender=OWNER, mine=True)
+        self.assertEqual(self.channel.poll_once(), 3)
+        group, own, private = (call.args[1] for call in self.reply.call_args_list)   # chat by chat, as polled
         self.assertEqual((group["user_id"], group["use_personal_memory"], group.get("memory_preferences_only"),
                           group.get("memory_external")), (host.pk, True, True, None))
         self.assertEqual((private["user_id"], private["use_personal_memory"], private.get("memory_preferences_only"),
                           private.get("memory_external"), private["memory_input"]),
                          (self.user.pk, True, None, True, "私聊里的问题"))
+        # The account's own words in a chat with other people: kept in its own memory, nothing of it read back there.
+        self.assertEqual((own["user_id"], own["use_personal_memory"], own.get("memory_preferences_only"),
+                          own.get("memory_external"), own["memory_input"]), (host.pk, True, True, True, "记住：交接在青栎厅"))
+        self.assertEqual([cfg["llm"]["teams_memory"] for cfg in (group, own, private)], ["others", "host", "private"])
 
     def test_it_never_answers_its_own_posts_and_the_owner_may_ask(self):
         person = get_user_model().objects.create_user("owner")

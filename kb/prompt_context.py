@@ -20,11 +20,14 @@ MEMORY_START = "【当前账号的个人记忆】\n"
 MEMORY_END = "\n【个人记忆结束】"
 CATALOG_START = "【当前账号可用知识库】\n"
 CATALOG_END = "\n【知识库清单结束】"
-# What a Teams turn says about personal memory when it carries no memory tools. With tools, their own
-# instructions follow; nothing is added for a conversation the asker alone can read.
+# What a Teams turn says about personal memory in a chat with other people. A turn the asker alone can read
+# adds nothing: there the tools' own instructions are enough.
 CHAT_MEMORY = {
     "others": "这次对话有其他人在场：这里不能保存个人记忆，也不要提起任何人的记忆内容，回答习惯照已注入的偏好来。"
               "用户让你记住什么时候，用一句话说明这里不能保存，到一对一私聊或网页里说一次即可。",
+    "host": "这次对话有其他人在场，回答大家都看得到。说话的是你自己的账号：它让记住的内容存进它自己的记忆，"
+            "只存明确让记的；别人在这里说的话不存。回答时不提起记忆里已有的条目，回答习惯照已注入的偏好来，"
+            "存完用一句话确认即可。",
 }
 
 

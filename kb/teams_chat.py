@@ -174,15 +174,22 @@ def _prepare(q, previous):
     # signed-in account its answers go out under, and the bot brings nothing personal into a group.
     if not q.group:
         cfg.update(use_personal_memory=True, memory_external=True, memory_input=q.text)
-    elif q.identity[0] == str(teams_link.OWNER_CHANNEL) and user.pk == _host_pk():
-        cfg.update(use_personal_memory=True, memory_preferences_only=True)
+    else:
+        host, oid = _host()
+        if host and user.pk == host.pk and q.identity[0] == str(teams_link.OWNER_CHANNEL):
+            cfg.update(use_personal_memory=True, memory_preferences_only=True)
+            if q.identity[2] == oid:
+                # That account itself is speaking in a chat with other people. What it asks to remember goes
+                # into its own memory, as it would on the website; what anyone else says there is kept by nobody.
+                cfg.update(memory_external=True, memory_input=q.text)
+                cfg["llm"]["teams_memory"] = "host"
     return stamp, cfg, kept
 
 
-def _host_pk():
-    """The EnGenie user of the owner channel's signed-in account, the one whose name group answers go out under."""
-    host = teams_link.owner_user()
-    return host.pk if host else None
+def _host():
+    """The owner channel's signed-in account: the EnGenie user a site admin linked it to, and its own object ID."""
+    scope = teams_link.owner_scope()
+    return teams_link.owner_user(), (str(scope["app_id"]) if scope else "")
 
 
 def _publishable(q, stamp, turns):
