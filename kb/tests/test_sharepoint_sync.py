@@ -19,6 +19,8 @@ from django.utils import timezone
 from kb import sharepoint_sync as sync
 from kb.models import Document, KbTracker, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, TrackerItem, TrackerRow
 from kb.sharepoint_client import FolderClient, FolderError, flow_url, form_config, folder_head, only_files, pack, remote_file, run_cap, selection, unpack
+from kb.tests.presentation_samples import pptx_bytes
+from kb.tests.test_ppt_binary import ppt_payload
 
 LIST = "https://sample.environment.api.powerplatform.com/powerautomate/automations/direct/workflows/abc/triggers/manual/paths/invoke?api-version=1"
 READ = LIST.replace("/abc/", "/def/")
@@ -35,6 +37,32 @@ def reply(value, status=200):
 
 
 class ClientTests(SimpleTestCase):
+    def test_presentation_format_and_size_checks_for_native_and_wrapped_responses(self):
+        client = FolderClient(CONFIG, "bearer")
+        for provider, name, raw in [
+            ("onedrive", "Legacy.PPT", ppt_payload()),
+            ("sharepoint", "Report.PPTX", pptx_bytes("Opening hours")),
+        ]:
+            with self.subTest(provider=provider):
+                file = remote_file({"Id": "file", "Name": name}, provider)
+                self.assertTrue(file.supported)
+                self.assertFalse(remote_file({"Id": "temp", "Name": "~$" + name}, provider).supported)
+                self.assertEqual(file.max_bytes, 100 * 1024 * 1024)
+                file.check_size(file.max_bytes)
+                with self.assertRaisesRegex(FolderError, "100 MB"):
+                    file.check_size(file.max_bytes + 1)
+                with patch("kb.sharepoint_client.read_url", side_effect=[
+                        reply(raw), reply(base64.b64encode(raw)), reply(b"wrong file")]):
+                    self.assertEqual(client.content(file), raw)
+                    self.assertEqual(client.content(file), raw)
+                    with self.assertRaises(FolderError):
+                        client.content(file)
+                # A listing can omit Size. Check the actual content after decoding.
+                with patch("kb.sharepoint_client.PPT_MAX_BYTES", len(raw) - 1), \
+                        patch("kb.sharepoint_client.read_url", return_value=reply(base64.b64encode(raw))):
+                    with self.assertRaisesRegex(FolderError, "100 MB"):
+                        client.content(file)
+
     def test_scope_native_metadata_and_cursor_stay_on_same_endpoint(self):
         client = FolderClient(CONFIG, "bearer")
         more = {**ROW, "Id": "other", "Path": "/Contracts-old/else.txt"}
@@ -250,6 +278,31 @@ class SyncTests(TestCase):
         self.assertEqual((run.counts["removed"], self.source.files.count()), (1, 0))
         self.assertTrue(Document.objects.filter(pk=manual.pk).exists())
 
+    def test_pinned_digest_follows_only_the_published_revision_of_the_same_remote_file(self):
+        from kb.digest_libraries import create_plan
+        other = KnowledgeBase.objects.create(name='Other', slug='other', created_by=self.owner, visibility='individual')
+        self.scan(reply([ROW]), reply(b"first"))
+        first = self.source.files.get().pending
+        self.index(first)
+        key = str(self.kb.pk)
+        # An unrelated file with exactly the same filename must not be remapped.
+        sibling = KnowledgeBase.objects.create(name='Manual', slug='manual-other', parent=self.kb)
+        same_name = Document.objects.create(kb=sibling, original_name=first.original_name,
+                                            status='completed', md_content='unrelated')
+        unrelated = create_plan(self.owner, [self.kb, other], 'Manual terms', 'Check terms', ['Value'], 7,
+                                '0 8 * * *', 'Asia/Shanghai', document_ids={key: [str(same_name.pk)]})
+        plan = create_plan(self.owner, [self.kb, other], 'Overview', 'Check terms', ['Value'], 7,
+                           '0 8 * * *', 'Asia/Shanghai', document_ids={key: [str(first.pk)]})
+        self.scan(reply([{**ROW, "ETag": "v2"}]), reply(b"later"))
+        second = self.source.files.get().pending
+        plan.refresh_from_db()
+        self.assertEqual(plan.spec['document_ids'], {key: [str(first.pk)]})
+        self.index(second)
+        plan.refresh_from_db()
+        self.assertEqual(plan.spec['document_ids'], {key: [str(second.pk)]})
+        unrelated.refresh_from_db()
+        self.assertEqual(unrelated.spec['document_ids'], {key: [str(same_name.pk)]})
+
     def test_replacement_keeps_corrected_record_and_proposes_changes(self):
         from kb.tracker import run_extraction
         tracker = KbTracker.objects.create(kb=self.kb, fields=[{"label": "Expiry"}], enabled=True)
@@ -325,6 +378,19 @@ class SyncTests(TestCase):
         self.assertLessEqual(len(updates), 3)
         self.assertLessEqual(sum(q["sql"].startswith("SELECT ") for q in queries), 5)
         self.assertEqual((run.counts["unchanged"], http.call_count), (25, 1))
+
+    def test_oversized_presentations_do_not_block_later_files_in_the_same_scan(self):
+        data = pptx_bytes("Annual review", "Planned shutdown 10:30")
+        rows = [{"Id": f"large-{i}", "Name": f"{i}.ppt", "Size": 101 * 1024 * 1024} for i in range(10)]
+        rows.append({"Id": "real", "Name": "annual.review.pptx", "Size": len(data), "ETag": "v4"})
+        run, http = self.scan(reply(rows), reply({"$content": base64.b64encode(data).decode()}))
+        self.assertEqual((run.counts["failed"], run.counts["created"], http.call_count), (10, 1, 2))
+        self.assertIn("100 MB", run.error)
+        item = self.source.files.get()
+        self.assertEqual(item.pending.file_type, "pptx")
+        self.index(item.pending)
+        item.refresh_from_db()
+        self.assertIn("Planned shutdown 10:30", item.current.md_content)
 
     def test_binary_file_preserved_and_failure_keeps_current_version(self):
         binary = b"%PDF-1.7\nfixture\x00\xff"

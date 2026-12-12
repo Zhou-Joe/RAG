@@ -138,7 +138,7 @@ function fileSize(bytes) {
 function fileColor(ext) {
   if (['CSV','XLSX','XLS','TSV'].includes(ext)) return 'aqua';
   if (['JPG','JPEG','PNG','HEIC','WEBP','GIF'].includes(ext)) return 'rose';
-  if (['ZIP','7Z','RAR'].includes(ext)) return 'amber';
+  if (['ZIP','7Z','RAR','PPT','PPTX'].includes(ext)) return 'amber';
   return ext === 'PDF' ? 'lilac' : 'sky';
 }
 function row(job, staged) {

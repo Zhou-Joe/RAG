@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ kb.name }} · 知识库管理{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/kb_document_actions.css' %}?v=1">{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/kb_document_actions.css' %}?v=1">{% endblock %}
 {% block content %}
 <svg aria-hidden="true" class="kb-icon-defs" xmlns="http://www.w3.org/2000/svg">
   <symbol id="kb-i-sparkles" viewBox="0 0 24 24"><path d="m12 2 1.7 6.3L20 10l-6.3 1.7L12 18l-1.7-6.3L4 10l6.3-1.7L12 2ZM19 17l.6 1.4L21 19l-1.4.6L19 21l-.6-1.4L17 19l1.4-.6L19 17Z"/></symbol>
@@ -11,7 +11,7 @@
 <header class="page-head library-head">
   <div class="page-head-main">
     <a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>
-    <h1 data-i18n-preserve-text>{{ kb.name }} <span class="dept-badge" id="kbAccessBadge">{{ kb.access_label }}</span>{% if kb.table_query %} <span class="kb-purpose-badge">表格查询</span>{% elif kb.purpose %} <span class="kb-purpose-badge">{{ kb.get_purpose_display }}</span>{% endif %}{% if can_upload and not can_manage %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="ro-badge" title="此库为只读。需上传或修改文档，请联系知识库管理员。">只读</span>{% endif %}{% if not kb.table_query and kb.embedding_label %} <span class="emb-badge"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-sparkles"></use></svg>{{ kb.embedding_label }}</span>{% endif %}</h1>
+    <h1 data-i18n-preserve-text><span data-editor-name translate="no">{{ kb.name }}</span> <span class="dept-badge" id="kbAccessBadge">{{ kb.access_label }}</span>{% if kb.table_query %} <span class="kb-purpose-badge">表格查询</span>{% elif kb.purpose %} <span class="kb-purpose-badge">{{ kb.get_purpose_display }}</span>{% endif %}{% if can_upload and not can_manage %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="ro-badge" title="此库为只读。需上传或修改文档，请联系知识库管理员。">只读</span>{% endif %}{% if not kb.table_query and kb.embedding_label %} <span class="emb-badge"><svg class="kb-ui-icon" aria-hidden="true" focusable="false"><use href="#kb-i-sparkles"></use></svg>{{ kb.embedding_label }}</span>{% endif %}</h1>
     <p class="page-desc"><span id="kbDescText" data-value="{{ kb.description }}"{% if kb.description %} translate="no"{% endif %}>{% if kb.description %}{{ kb.description }}{% else %}（无描述）{% endif %}</span>
       · 文档 <span id="kbDocCount">{{ doc_list_count }}</span>
       {% if not kb.table_query or chunks_total %}· 向量块 <span id="kbChunkCount">{{ chunks_total }}</span>{% endif %}</p>
@@ -82,38 +82,7 @@
 #uploadSkipped ul{max-height:12rem;overflow:auto;overflow-wrap:anywhere}
 </style>
 {% if can_manage %}
-<dialog id="kbEditDialog" class="fos-dialog">
-  <form id="descForm">
-    {% csrf_token %}
-    <div class="dialog-title">管理知识库</div>
-    {% include "kb/_library_management.html" %}
-    <h3 class="workspace-subhead">编辑知识库</h3>
-    <div class="field"><label>名称</label>
-      <input name="name" value="{{ kb.name }}" required></div>
-    <div class="field kb-query-mode-info"><span class="kb-query-mode-label">用途</span><strong>{% if kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}文档知识问答{% endif %}</strong></div>
-    {% if not kb.parent_id and kb.purpose != 'gallery' %}
-    <div class="field"><label for="sheetDefault">表格默认入库方式</label>
-      <select id="sheetDefault" name="spreadsheet_default">{% include "kb/_spreadsheet_options.html" with mode=kb.spreadsheet_default_mode %}</select>
-      <small>修改后，跟随知识库的现有表格会从原件重新处理。</small>
-    </div>{% endif %}
-    {% if digest_plan_id %}<div class="field"><span>访问范围</span><strong>个人（仅本人）</strong></div>
-    {% else %}{% include "kb/_access_fields.html" with scope_edit=True %}{% endif %}
-    {% url 'kb:kb_description_draft' kb.slug as kb_draft_url %}
-    {% include "kb/_description_field.html" with input_id="kbEditDescription" value=kb.description draft_url=kb_draft_url %}
-    {% include "kb/_active_fields.html" %}
-    {% if not kb.table_query %}<div class="field"><label style="display:flex;align-items:center;gap:10px">
-      <input type="hidden" name="tracker_present" value="1"><!-- 取消勾选时 checkbox 不发包，靠它识别"表单带了开关" -->
-      <span class="trk-switch fos-switch"><input type="checkbox" name="tracker_enabled"
-        {% if kb.tracker.enabled %}checked{% endif %}><span class="sl fos-switch-track" aria-hidden="true"></span></span>
-      启用追踪表</label></div>{% endif %}
-    <div class="dialog-hint">名称用于按名称自动定位知识库；留空描述即清除</div>
-    <div class="dialog-err" id="kbEditErr" hidden></div>
-    <div class="dialog-actions">
-      <button type="button" class="btn outline" id="descCancelBtn">取消</button>
-      <button type="submit" class="btn primary" id="descSaveBtn">保存</button>
-    </div>
-  </form>
-</dialog>
+{% include "kb/_library_editor.html" %}
 <dialog id="bulkDescriptionsDialog" class="fos-dialog" aria-labelledby="bulkDescriptionsTitle">
   <form method="post" action="{% url 'kb:doc_descriptions_batch' kb.slug %}">
     {% csrf_token %}
@@ -153,9 +122,9 @@
 <div class="upload-area">
   <form method="post" enctype="multipart/form-data" id="uploadForm">
     {% csrf_token %}
-    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF / Word DOCX / Excel XLSX·XLSM / CSV·TSV / 邮件 EML·MSG / Markdown·TXT / 图片；文件保存在当前知识库，可多选或拖入文件夹。{% endif %}</span></label>
+    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF、Word（DOCX）、PowerPoint（PPT/PPTX，最大 100 MB）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片。可多选或拖入文件夹。{% endif %}</span></label>
     <input type="file" name="file" id="fileInput" multiple
-           accept="{% if kb.table_query %}.xlsx,.xlsm,.csv,.tsv{% elif kb.purpose == "gallery" %}.jpg,.jpeg,.png,.webp,.pdf{% else %}.pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.xlsm,.docx,.eml,.msg,.jpg,.jpeg,.png,.webp{% endif %}{% if item_upload %},.zip{% endif %}">
+           accept="{% if kb.table_query %}.xlsx,.xlsm,.csv,.tsv{% elif kb.purpose == "gallery" %}.jpg,.jpeg,.png,.webp,.pdf{% else %}.pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.xlsm,.docx,.ppt,.pptx,.eml,.msg,.jpg,.jpeg,.png,.webp{% endif %}{% if item_upload %},.zip{% endif %}">
     <input type="file" id="dirInput" webkitdirectory multiple hidden{% if kb.table_query %} accept=".xlsx,.xlsm,.csv,.tsv"{% endif %}>
     <div class="upload-pick-row">
       <button type="button" class="btn sm outline" id="pickDirBtn"><svg class="kb-ui-icon upload-folder-icon" aria-hidden="true" focusable="false"><use href="#kb-i-folder"></use></svg>选择整个文件夹</button>
@@ -202,85 +171,46 @@
 
 {% endblock %}
 
-{% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
-{% if can_manage %}<script src="{% static 'js/kb_document_actions.js' %}?v=2" defer></script>
-<script src="{% static 'js/kb_descriptions.js' %}?v=4" defer></script>{% endif %}
-<script>
-// ── 名称/描述 编辑弹窗（POST kb_rename，AJAX；与全站 fos-dialog 同款）──
-(function(){
-  const btn = document.getElementById('descEditBtn'), dlg = document.getElementById('kbEditDialog');
-  const form = document.getElementById('descForm'), txt = document.getElementById('kbDescText');
-  const err = document.getElementById('kbEditErr'), save = document.getElementById('descSaveBtn');
-  if (!btn || !dlg) return;
-  btn.addEventListener('click', () => {
-    err.hidden = true;
-    form.description.value = form.description.defaultValue;
-    const toggle = form.elements.tracker_enabled;
-    if (toggle) toggle.checked = toggle.defaultChecked;
-    dlg.showModal();
-    form.elements.namedItem('name').focus();
-  });
-  if (btn.hasAttribute('data-open-management')) btn.click();
-  document.getElementById('descCancelBtn').addEventListener('click', () => dlg.close());
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    err.hidden = true;
-    save.disabled = true; save.textContent = '保存中…';
-    try {
-      const fd = new FormData(form);
-      if (form.description.value === form.description.defaultValue) fd.delete('description');
-      const r = await fetch(`${window.APP_BASE}/kb/manage/${encodeURIComponent(KB_SLUG)}/rename/`, {
-        method: 'POST',
-        headers: { 'X-CSRFToken': getCSRFToken(), 'X-Requested-With': 'XMLHttpRequest' },
-        body: fd,
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!data.ok) { err.textContent = data.message || '保存失败'; err.hidden = false; return; }
-      if (data.spreadsheet_changed) {
-        // Update inherited options without rebuilding the staged upload queue.
-        const label = fd.get('spreadsheet_default') === 'rows' ? '跟随知识库（按行追踪）' : '跟随知识库（向量索引）';
-        const template = document.getElementById('sheetUploadOptions');
-        if (template) template.content.querySelector('option[value=""]').textContent = label;
-        document.querySelectorAll('#uploadQueue option[value=""],.doc-sheet-mode option[value=""]')
-          .forEach(option => { option.textContent = label; });
-        schedulePoll(0);
-      }
-      document.querySelector('h1').childNodes[0].textContent = data.name + ' ';
-      if (data.description) txt.setAttribute('translate', 'no');
-      else txt.removeAttribute('translate');
-      txt.dataset.value = data.description;
-      txt.textContent = data.description || '（无描述）';
-      form.description.defaultValue = form.description.value = data.description;
-      document.getElementById('kbAccessBadge').textContent=data.access_label||data.department;
-      document.dispatchEvent(new CustomEvent('fos:activefieldschange'));
-      if (typeof data.tracker_enabled === 'boolean') {
-        const enabled = data.tracker_enabled;
-        form.elements.tracker_enabled.defaultChecked = enabled;
-        form.elements.tracker_enabled.checked = enabled;
-        if (typeof data.record_options_html === 'string') setRecordUploadOptions(data.record_options_html);
-        else if (enabled) refreshRecordUploadOptions();
-        else setRecordUploadOptions('');
-        {% if not is_document_feed %}
-        const entry = document.getElementById('trkEntry');
-        if (entry && !enabled) entry.remove();
-        if (!entry && enabled) {
-          const link = document.createElement('a');
-          link.id = 'trkEntry';
-          link.href = "{% url 'kb:tracker' kb.slug %}";
-          link.textContent = window.FOSI18n?.t('追踪表') || '追踪表';
-          document.getElementById('libraryNavAnalysis').before(link);
-        }
-        {% endif %}
-      }
-      dlg.close();
-      if (window.fosToast) fosToast('已保存', 'ok');
-    } catch(ex) {
-      err.textContent = '请求失败：' + ex; err.hidden = false;
-    } finally {
-      save.disabled = false; save.textContent = '保存';
+{% block scripts %}
+{% if can_manage %}<script data-library-script src="{% static 'js/kb_document_actions.js' %}?v=tabs-1" defer></script>{% endif %}
+<script data-library-script>
+(() => {
+const tabSignal = window.FosLibrary?.signal;
+// Keep the staged upload queue mounted when library defaults change.
+document.getElementById('descForm')?.addEventListener('kb:updated', ({detail:data}) => {
+  const txt = document.getElementById('kbDescText');
+  if (data.spreadsheet_changed) {
+    // Update inherited options without rebuilding the staged upload queue.
+    const label = document.getElementById('sheetDefault').value === 'rows' ? '跟随知识库（按行追踪）' : '跟随知识库（向量索引）';
+    const template = document.getElementById('sheetUploadOptions');
+    if (template) template.content.querySelector('option[value=""]').textContent = label;
+    document.querySelectorAll('#uploadQueue option[value=""],.doc-sheet-mode option[value=""]')
+      .forEach(option => { option.textContent = label; });
+    schedulePoll(0);
+  }
+  if (data.description) txt.setAttribute('translate', 'no');
+  else txt.removeAttribute('translate');
+  txt.dataset.value = data.description;
+  txt.textContent = data.description || '（无描述）';
+  document.getElementById('kbAccessBadge').textContent=data.access_label||data.department;
+  if (typeof data.tracker_enabled === 'boolean') {
+    const enabled = data.tracker_enabled;
+    if (typeof data.record_options_html === 'string') setRecordUploadOptions(data.record_options_html);
+    else if (enabled) refreshRecordUploadOptions();
+    else setRecordUploadOptions('');
+    {% if not is_document_feed %}
+    const entry = document.getElementById('trkEntry');
+    if (entry && !enabled) entry.remove();
+    if (!entry && enabled) {
+      const link = document.createElement('a');
+      link.id = 'trkEntry';
+      link.href = "{% url 'kb:tracker' kb.slug %}";
+      link.textContent = window.FOSI18n?.t('追踪表') || '追踪表';
+      document.getElementById('libraryNavAnalysis').before(link);
     }
-  });
-})();
+    {% endif %}
+  }
+});
 
 // PDF 的整页画面检索开关。
 const visualUpdates = new Map();
@@ -313,6 +243,7 @@ const visualUpdates = new Map();
         body: new URLSearchParams({ enable: turningOn ? '1' : '0' }),
       });
       const data = await r.json().catch(() => ({}));
+      if (tabSignal?.aborted) return;
       if (!r.ok || !data.ok) throw new Error(data.message || '保存失败');
       if (turningOn) {
         btn.dataset.on = '1'; btn.textContent = '关闭视觉模式';
@@ -388,7 +319,7 @@ async function refreshRecordUploadOptions(){
     const response = await fetch(url, {cache: 'no-store', headers: {'Accept': 'application/json'}});
     if (!response.ok || response.status === 204) return;
     const data = await response.json();
-    if (version !== recordOptionsVersion || typeof data.record_options_html !== 'string') return;
+    if (tabSignal?.aborted || version !== recordOptionsVersion || typeof data.record_options_html !== 'string') return;
     setRecordUploadOptions(data.record_options_html);
     const toggle = document.getElementById('descForm')?.elements.tracker_enabled;
     if (toggle) {
@@ -467,6 +398,10 @@ function addFiles(list, skipped = []){
     const identity = fileIdentity(file);
     if (!extensions.has(ext) || known.has(identity)) {
       skipped.push([displayPath(file), extensions.has(ext) ? '已在队列中' : '不支持此文件类型']);
+      continue;
+    }
+    if ((ext === '.ppt' || ext === '.pptx') && file.size > 100 * 1024 * 1024) {
+      skipped.push([displayPath(file), 'PowerPoint 文件不能超过 100 MB，请拆分后上传。']);
       continue;
     }
     known.add(identity);
@@ -610,7 +545,7 @@ function scanEntry(entry, skipped, prefix = ''){
   });
   revealAnchor();
   setExpanded();
-  window.addEventListener('hashchange', revealAnchor);
+  window.addEventListener('hashchange', revealAnchor, {signal:tabSignal});
   const workspace = document.getElementById('pageContent');
   ['dragenter','dragover'].forEach(ev => workspace.addEventListener(ev, e => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
@@ -645,7 +580,7 @@ document.getElementById('recordUploadSlot').addEventListener('input', syncUpload
 document.getElementById('recordUploadSlot').addEventListener('change', syncUploadChoices);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && pendingFiles.length) refreshRecordUploadOptions();
-});
+}, {signal:tabSignal});
 syncUploadChoices();
 fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
 pickDirBtn.addEventListener('click', () => dirInput.click());
@@ -833,6 +768,7 @@ async function deleteDoc(btn){
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.message || ('HTTP ' + resp.status));
     if (data.ok === false) throw new Error(data.message || '删除失败');
+    if (tabSignal?.aborted) return;
     if (data.redirect) { location.assign(data.redirect); return; }
     schedulePoll(0);
   } catch(err) {
@@ -899,6 +835,7 @@ function updateDocumentList(data) {
 // Keep one polling loop. A missing or expired cursor returns a complete snapshot.
 let pollCursor = '{{ document_poll_cursor|escapejs }}', pollTimer, polling = false, refreshPending = false;
 function schedulePoll(delay) {
+  if (tabSignal?.aborted) return;
   clearTimeout(pollTimer);
   if (polling && !delay) { refreshPending = true; return; }
   pollTimer = setTimeout(poll, delay);
@@ -910,12 +847,12 @@ async function poll() {
     const url = new URL("{% url 'kb:doc_status' kb.slug %}", location.origin);
     url.searchParams.set('listing', '1');
     if (pollCursor) url.searchParams.set('cursor', pollCursor);
-    const resp = await fetch(url, {cache: 'no-store'});
+    const resp = await fetch(url, {cache: 'no-store', signal:tabSignal});
     if (resp.redirected) { location.assign(resp.url); return; }
     if (resp.status === 403 || resp.status === 404) { location.replace("{% url 'kb:manage_list' %}"); return; }
     if (!resp.ok) throw new Error(String(resp.status));
     const data = await resp.json();
-    if (refreshPending) return; // A change was saved while this older snapshot was in flight.
+    if (tabSignal?.aborted || refreshPending) return; // A change was saved while this older snapshot was in flight.
     updateDocumentList(data);
     const description = document.getElementById('kbDescText'), field = document.getElementById('kbEditDescription');
     if (description && description.dataset.value !== data.kb_description) {
@@ -945,6 +882,12 @@ async function poll() {
   }
 }
 
+window.schedulePoll = schedulePoll;
+tabSignal?.addEventListener('abort', () => {
+  clearTimeout(pollTimer);
+  delete window.schedulePoll;
+});
 if (pollCursor) schedulePoll(2000);
+})();
 </script>
 {% endblock %}

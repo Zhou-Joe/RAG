@@ -1,6 +1,7 @@
 /* Keep the analysis link in step with the data actually rendered on screen. */
-(() => {
+function bindAnalysisLink() {
   'use strict';
+  const signal = window.FosLibrary?.signal;
   const link = document.querySelector('[data-analysis-link]');
   if (link) {
     const href = link.href;
@@ -24,10 +25,14 @@
           && !document.getElementById('feedKbData')) { link.href=href; return; }
       scopes[detail.kind] = detail.filters || {};
       update();
-    });
-    new MutationObserver(update).observe(document.documentElement, {attributes:true, attributeFilter:['data-tracker-mode']});
+    }, {signal});
+    const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, {attributes:true, attributeFilter:['data-tracker-mode']});
+    signal?.addEventListener('abort', () => observer.disconnect());
   }
-})();
+}
+bindAnalysisLink();
+document.addEventListener('library:mount', bindAnalysisLink);
 
 (() => {
   const form = document.querySelector('#catalogFilter');

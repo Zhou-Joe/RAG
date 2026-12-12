@@ -42,6 +42,7 @@ urlpatterns = [
     path('feeds/builder/',connector_views.index,name='connector_builder'),
     path('reports/digest/', tracker_delivery_views.digest_start, name='digest_start'),
     path('reports/digest/libraries/', digest_library_views.index, name='digest_libraries'),
+    path('reports/digest/libraries/design/documents/', digest_design_views.documents, name='digest_design_documents'),
     path('reports/digest/libraries/design/', digest_design_views.designer, name='digest_design_new'),
     path('reports/digest/libraries/design/<uuid:draft_id>/', digest_design_views.designer, name='digest_design_draft'),
     path('reports/digest/libraries/<uuid:plan_id>/design/', digest_design_views.designer, name='digest_design_edit'),

@@ -19,7 +19,7 @@ function fixture() {
 }
 
 test('accepted extensions are case-insensitive and image previews preserve original File objects', () => {
-  for (const ext of ['jpg','jpeg','png','webp','pdf','docx','txt','md','csv','tsv','xlsx','xlsm']) {
+  for (const ext of ['jpg','jpeg','png','webp','pdf','docx','ppt','pptx','txt','md','csv','tsv','xlsx','xlsm']) {
     const f = fixture(), original = file('Report.' + ext.toUpperCase());
     assert.equal(f.queue.add([original]), true, ext);
     const entry = f.queue.items()[0];
@@ -38,6 +38,37 @@ test('per-file size includes exactly 10 MiB and rejects oversize, negative, and 
   f.queue.add([boundary, file('large.pdf', 10 * MIB + 1), file('negative.txt', -1), file('nan.txt', NaN)]);
   assert.deepEqual(f.queue.items().map(entry => entry.file), [boundary]);
   assert.equal(f.errors.length, 3);
+});
+
+test('PowerPoint accepts exactly 100 MiB and rejects larger decks and extra bytes', () => {
+  for (const ext of ['PPT', 'pptx']) {
+    const f = fixture(), deck = file('slides.' + ext, 100 * MIB);
+    assert.equal(f.queue.add([file('oversized.' + ext, deck.size + 1)]), false);
+    assert.match(f.errors.pop(), /PowerPoint.*100 MB/);
+    assert.equal(f.queue.add([deck]), true);
+    assert.equal(f.queue.add([file('extra.pptx', 1), file('extra.pdf', 1)]), false);
+    assert.deepEqual(f.queue.items().map(entry => entry.file), [deck]);
+    assert.equal(f.errors.length, 2);
+    assert.ok(f.errors.every(message => message.includes('100 MB')));
+    f.queue.remove(f.queue.items()[0].id);
+    assert.equal(f.queue.add([file('ordinary.pdf', 10 * MIB + 1)]), false);
+  }
+});
+
+test('mixed messages preserve the non-PowerPoint subtotal regardless of selection order', () => {
+  const deck = file('briefing.PpTx', 75 * MIB);
+  const other = [file('A.pdf', 10 * MIB), file('B.pdf', 10 * MIB), file('C.txt', 5 * MIB)];
+  for (const batch of [[deck, ...other], [...other, deck]]) {
+    const f = fixture();
+    f.queue.add(batch);
+    assert.deepEqual(f.queue.items().map(entry => entry.file), batch);
+    assert.equal(f.queue.add([file('overflow.ppt', 1)]), false);
+    assert.match(f.errors.pop(), /100 MB/);
+    f.queue.remove(f.queue.items().find(entry => entry.file === deck).id);
+    f.queue.add([file('small.ppt', MIB)]);
+    assert.equal(f.queue.add([file('overflow.txt', 1)]), false);
+    assert.match(f.errors.pop(), /25 MB/);
+  }
 });
 
 test('selection enforces five files and a 25 MiB aggregate limit without discarding valid files', () => {

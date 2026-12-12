@@ -1,6 +1,7 @@
 (() => {
   const dialog = document.getElementById('trackerCellDialog');
   if (!dialog) return;
+  const tabSignal = window.FosLibrary?.signal;
   const form = document.getElementById('trackerCellForm');
   const field = document.getElementById('trackerCellField');
   const value = document.getElementById('trackerCellValue');
@@ -53,6 +54,7 @@
         value: value.value, expected_value: JSON.stringify(editing.values[field.value] ?? null)};
       if (editing.expectedUpdatedAt) payload.expected_updated_at = editing.expectedUpdatedAt;
       const data = await post(payload);
+      if (tabSignal?.aborted) return;
       const done = resolveEdit;
       resolveEdit = null;
       dialog.close();
@@ -67,6 +69,11 @@
     }
   });
 
+  tabSignal?.addEventListener('abort', () => {
+    resolveEdit?.(null);
+    resolveEdit = null;
+    delete window.trackerRecordEditor;
+  });
   window.trackerRecordEditor = {
     open({rowId, recordName, fields, selectedField, expectedUpdatedAt}) {
       if (dialog.open || !Number.isSafeInteger(Number(rowId))) return Promise.resolve(null);
@@ -96,13 +103,14 @@
       const accepted = window.fosConfirm
         ? await window.fosConfirm({title: t('删除追踪表记录'), message: t(message), confirmText: t('删除记录'), danger: true})
         : window.confirm(t(message));
-      if (!accepted) return null;
+      if (!accepted || tabSignal?.aborted) return null;
       try {
         const data = await post({action: 'rows_delete', row_ids: JSON.stringify(ids)});
+        if (tabSignal?.aborted) return null;
         if (window.fosToast) window.fosToast(t(data.message || '记录已删除'), 'ok');
         return data;
       } catch (reason) {
-        if (window.fosToast) window.fosToast(t(reason.message), 'err');
+        if (!tabSignal?.aborted && window.fosToast) window.fosToast(t(reason.message), 'err');
         return null;
       }
     },

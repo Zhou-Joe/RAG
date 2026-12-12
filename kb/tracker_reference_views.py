@@ -25,14 +25,16 @@ def selection(tracker, user):
     detail = {}
     for doc in docs:
         if compatible(user,tracker.kb,doc.kb):
-            detail[f"document:{doc.pk}"] = {"name":doc.original_name, "library":access.root_kb(doc.kb).name,
+            root = access.root_kb(doc.kb)
+            detail[f"document:{doc.pk}"] = {"name":doc.original_name, "library":root.name, "library_id":str(root.pk),
                                              "spreadsheet":doc.is_spreadsheet, "direct_allowed":not doc.is_spreadsheet and doc.has_body}
     enabled = set(str(k) for k in KbTracker.objects.filter(kb__in=roots,enabled=True).values_list("kb_id",flat=True))
     for lib in roots:
         if not compatible(user,tracker.kb,lib): continue
         pk = str(lib.pk)
-        if pk in config.get("libraries",[]): detail[f"library:{pk}"] = {"name":lib.name}
-        if pk in config.get("trackers",[]) and pk in enabled: detail[f"tracker:{pk}"] = {"name":lib.name}
+        source = {"name": lib.name, "library": lib.name, "library_id": pk}
+        if pk in config.get("libraries",[]): detail[f"library:{pk}"] = source
+        if pk in config.get("trackers",[]) and pk in enabled: detail[f"tracker:{pk}"] = source
     return {"config":config,"sources":detail,"names":{k.split(":",1)[1]:v["name"] for k,v in detail.items()},
             "limits":limits(),"version":tracker.reference_version}
 

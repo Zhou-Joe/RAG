@@ -2,6 +2,7 @@
 (function(){
   const dlg = document.getElementById('trkConfirmDialog');
   if (!dlg) return;
+  const tabSignal = window.FosLibrary?.signal;
   const body = document.getElementById('trkCfBody');
   const err = document.getElementById('trkCfErr');
   let current = null;
@@ -14,13 +15,14 @@
     try {
       if (btn.dataset.payload) current = JSON.parse(btn.dataset.payload);
       else {
-        const response = await fetch(btn.dataset.reviewUrl, {cache: 'no-store'});
+        const response = await fetch(btn.dataset.reviewUrl, {cache: 'no-store', signal: tabSignal});
         const data = await response.json();
         if (!response.ok || !data.review) throw new Error();
         current = data.review;
       }
-    } catch { fosToast('记录数据解析失败，请刷新页面', 'err'); return; }
+    } catch { if (tabSignal?.aborted) return; fosToast('记录数据解析失败，请刷新页面', 'err'); return; }
     finally { btn.disabled = false; }
+    if (tabSignal?.aborted) return;
     document.getElementById('trkCfDoc').textContent = current.doc;
     err.hidden = true;
     body.innerHTML = '';
@@ -47,7 +49,7 @@
       body.appendChild(tr);
     });
     dlg.showModal();
-  });
+  }, {signal: tabSignal});
 
   function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
 
@@ -67,9 +69,10 @@
         method: 'POST',
         body: new URLSearchParams({action: 'row_confirm', row_id: current.row,
                                    expected_updated_at: current.updated_at || '', choices: JSON.stringify(choices)}),
-        headers: {'X-CSRFToken': getCSRFToken(), 'X-Requested-With': 'XMLHttpRequest'},
+        headers: {'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value, 'X-Requested-With': 'XMLHttpRequest'},
       });
       const data = await r.json();
+      if (tabSignal?.aborted) return;
       if (!data.ok) { err.textContent = data.message || '确认失败'; err.hidden = false; return; }
       dlg.close();
       fosToast(data.message, 'ok');

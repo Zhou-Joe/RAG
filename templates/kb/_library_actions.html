@@ -19,9 +19,9 @@
     {% endif %}
   {% elif digest_plan_id %}
     <a class="btn outline" href="{% url 'kb:digest_library_plan' digest_plan_id %}">跨库分析计划</a>
-    {% if can_manage %}{% include "kb/_manage_digest_link.html" %}{% endif %}
+    {% if can_manage %}{% include "kb/_manage_digest_link.html" with in_place=True %}{% endif %}
   {% elif can_manage and not maintenance %}
-    <a class="btn outline library-settings" href="{% url 'kb:manage_detail' kb.slug %}?manage=1" aria-label="管理知识库" title="管理知识库">
+    <a class="btn outline library-settings" id="descEditBtn" aria-haspopup="dialog" href="{% url 'kb:manage_detail' kb.slug %}?manage=1" aria-label="管理知识库" title="管理知识库">
       <svg class="ic" aria-hidden="true"><use href="#i-settings-2"/></svg><span>管理知识库</span>
     </a>
   {% endif %}

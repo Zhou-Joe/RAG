@@ -5,7 +5,9 @@
     "添加照片或文件": "Attach Photos or Files",
     "待发送附件": "Pending Attachments",
     "移除附件": "Remove Attachment",
-    "不支持此文件类型。请选择图片、PDF、Word、文本或表格。": "Unsupported file type. Choose an image, PDF, Word document, text file, or spreadsheet.",
+    "不支持此文件类型。请选择图片、PDF、Word、PowerPoint、文本或表格。": "Unsupported file type. Choose an image, PDF, Word document, PowerPoint presentation, text file, or spreadsheet.",
+    "含 PowerPoint 的消息附件合计不能超过 100 MB。": "Messages with PowerPoint attachments can include up to 100 MB of files in total.",
+    "除 PowerPoint 外，其他附件合计不能超过 25 MB。": "Files other than PowerPoint presentations must total 25 MB or less.",
     "每个附件不能超过 10 MB。": "Each attachment must be 10 MB or smaller.",
     "每次最多添加 5 个附件。": "Attach up to 5 files per message.",
     "附件总大小不能超过 25 MB。": "Attachments must total 25 MB or less.",
@@ -24,7 +26,7 @@
     "每条消息最多上传 5 个附件。": "Upload up to 5 attachments per message.",
     "每条消息的附件合计不能超过 25 MB。": "Attachments per message must total 25 MB or less.",
     "附件文件名无效或过长。": "The attachment filename is invalid or too long.",
-    "附件支持 JPEG、PNG、WebP、PDF、DOCX、TXT、Markdown、Excel 和 CSV/TSV。": "Attachments support JPEG, PNG, WebP, PDF, DOCX, TXT, Markdown, Excel, and CSV/TSV.",
+    "附件支持 JPEG、PNG、WebP、PDF、DOCX、PPT/PPTX、TXT、Markdown、Excel 和 CSV/TSV。": "Attachments support JPEG, PNG, WebP, PDF, DOCX, PPT/PPTX, TXT, Markdown, Excel, and CSV/TSV.",
     "图片附件需要启用支持图片的多模态模型。": "Image attachments require a model with image support.",
     "附件文字合计超过 120000 字符，请拆分发送或上传到知识库后查询。": "Attachment text exceeds 120,000 characters. Send smaller files separately or upload them to a knowledge base for querying.",
     "每条消息最多包含 8 张图片或 PDF 页面，请拆分发送。": "Each message supports up to 8 images or PDF pages. Split them across messages.",
@@ -49,7 +51,7 @@
     "附件来源已变化，请重新上传。": "The attachment source has changed. Upload it again.",
     "附件来源标识或内容已变化，请重新上传。": "The attachment source ID or content has changed. Upload it again.",
     "附件来源已删除、变化或无权访问。": "The attachment source was deleted, changed, or is inaccessible.",
-    "可添加照片或文件，仅用于本次对话；最多 5 个，每个 10 MB，总计 25 MB。": "Attach photos or files for this conversation: up to 5 files, 10 MB each, 25 MB total.",
+    "附件仅用于本次对话。每条消息最多 5 个附件，合计最多 100 MB。PowerPoint 文件最大 100 MB，其他文件每个最大 10 MB、合计最多 25 MB。": "Attach up to 5 files per message for this conversation only. PowerPoint files can be up to 100 MB. Other files are limited to 10 MB each and 25 MB combined. The total limit is 100 MB per message.",
     "Please review the attached files.": "Please review the attached files."
   },
   "patterns": [

@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from cryptography.fernet import InvalidToken
 
+from .document_formats import PPT_MAX_BYTES, PPT_SIZE_ERROR, PRESENTATION_TYPES
 from .feed_credentials import _cipher
 from .feed_http import read_url
 from .tracker_archives import MANUAL_FILE_TYPES
@@ -227,6 +228,18 @@ class RemoteFile:
     def supported(self):
         return not self.name.startswith("~$") and PurePosixPath(self.name).suffix[1:].lower() in MANUAL_FILE_TYPES
 
+    @property
+    def is_presentation(self):
+        return PurePosixPath(self.name).suffix[1:].lower() in PRESENTATION_TYPES
+
+    @property
+    def max_bytes(self):
+        return PPT_MAX_BYTES if self.is_presentation else MAX_FILE
+
+    def check_size(self, size):
+        if size is not None and size > self.max_bytes:
+            raise FolderError(PPT_SIZE_ERROR if self.is_presentation else "文件超过 50 MiB 同步上限。")
+
 
 def _hash(*values):
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
@@ -236,8 +249,9 @@ def _usable(file, mime, raw):
     """The body is the file itself: right type and size, with the right signature for Office and PDF files."""
     ext = PurePosixPath(file.name).suffix.lower()
     signatures = {".docx": b"PK", ".xlsx": b"PK", ".xlsm": b"PK", ".png": b"\x89PNG\r\n\x1a\n",
+                  ".pptx": b"PK\x03\x04", ".ppt": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
                   ".jpg": b"\xff\xd8", ".jpeg": b"\xff\xd8"}
-    return bool(raw) and len(raw) <= MAX_FILE and "text/html" not in mime and (
+    return bool(raw) and len(raw) <= file.max_bytes and "text/html" not in mime and (
         ext not in signatures or raw.startswith(signatures[ext])) and (
         ext != ".pdf" or b"%PDF-" in raw[:1024]) and (file.size is None or len(raw) == file.size)
 
@@ -366,13 +380,12 @@ class FolderClient:
 
     def content(self, file):
         check_config(self.config, self.mode)
-        if file.size is not None and file.size > MAX_FILE:
-            raise FolderError("文件超过 50 MiB 同步上限。")
+        file.check_size(file.size)
         url = self.config["content_url"] if self.config["layout"] == "separate" else self.config["list_url"]
         body = {"operation": "content", "id": file.identifier}
         if file.item_id is not None:
             body["itemId"] = file.item_id
-        mime, raw = self._call(url, body, (MAX_FILE * 4 // 3) + 65536)
+        mime, raw = self._call(url, body, (file.max_bytes * 4 // 3) + 65536)
         # An existing list-only flow may return its manifest even for a content request.
         looks_json = raw[:128].lstrip().startswith((b"{", b"["))
         if "json" in mime or looks_json:
@@ -393,6 +406,7 @@ class FolderClient:
             # The body itself always wins; a base64 decode is only taken when it holds the right file.
             decoded = _base64_text(raw)
             if decoded is None or not _usable(file, mime, decoded):
+                file.check_size(len(decoded if decoded is not None else raw))
                 raise FolderError("文件为空、大小不符或响应类型有误，请检查内容工作流。")
             raw = decoded
         return raw

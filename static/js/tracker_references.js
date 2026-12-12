@@ -1,4 +1,5 @@
 (() => {
+  const tabSignal = window.FosLibrary?.signal;
   const t = text => window.FOSI18n?.t(text) || text;
   const kinds = {libraries:['library','整库文档'], trackers:['tracker','追踪表'], documents:['document','指定文档']};
   const empty = () => ({documents:[], trackers:[], libraries:[], direct_documents:[], table_documents:[],
@@ -13,6 +14,72 @@
     const el = k => root.querySelector('[data-ref-'+k+']'), create=root.hasAttribute('data-create');
     let config=empty(), info={}, limits={sources:16}, version=null;
     let library=null, next=null, ticket=0, timer, loading, ready=create, busy=false, baseline=null;
+    tabSignal?.addEventListener('abort', () => clearTimeout(timer));
+    const target=el('graph-target'), saved=new Map();
+    if (create) {
+      const name=root.closest('form').elements.namedItem('name');
+      function rename() {
+        const value=name.value.trim();
+        target.translate=!value;
+        target.textContent=value || t('待命名的知识库');
+      }
+      name.addEventListener('input',rename);
+      name.form.addEventListener('reset',()=>queueMicrotask(rename));
+      root.addEventListener('toggle',rename);
+      rename();
+    } else {
+      document.getElementById('descForm')?.addEventListener('kb:updated',event=>{
+        target.textContent=event.detail.name;
+      },{signal:tabSignal});
+    }
+    // Match TrackerReferenceLink's one edge per source library, independent of lookup modes and PDF review.
+    function graph(justSaved=false,focusId=null) {
+      const groups=new Map(), list=el('graph-sources');
+      let missing=false;
+      for(const [kind,[type]] of Object.entries(kinds)) for(const id of config[kind]) {
+        const key=type+':'+id, source=info[key], libraryId=source?.library_id;
+        if(!libraryId){missing=true;continue;}
+        if(!groups.has(libraryId)) groups.set(libraryId,{name:source.library,keys:new Set(),documents:0});
+        const group=groups.get(libraryId);
+        group.keys.add(key);
+        if(kind==='documents') group.documents++;
+      }
+      if(justSaved) {
+        saved.clear();
+        for(const [id,group] of groups) saved.set(id,group);
+      }
+      el('graph-count').textContent=groups.size;
+      el('graph-missing').hidden=!missing;
+      el('graph-empty').hidden=missing || !!(groups.size || saved.size);
+      const labels={added:'待新增',removed:'待移除',saved:'已关联',changed:'待更新'};
+      const fragment=document.createDocumentFragment();
+      let focus;
+      for(const id of new Set([...groups.keys(),...saved.keys()])) {
+        const current=groups.get(id), original=saved.get(id), group=current || original;
+        const state=!current ? 'removed' : !original ? 'added' :
+          (group.keys.size!==original.keys.size || [...group.keys].some(key=>!original.keys.has(key))) ? 'changed' : 'saved';
+        const item=el('graph-node').content.firstElementChild.cloneNode(true);
+        item.dataset.sourceId=id;
+        item.dataset.state=state;
+        item.dataset.documentCount=group.documents;
+        item.querySelector('strong').textContent=group.name;
+        const tracker=group.keys.has('tracker:'+id), types=[];
+        if(group.keys.has('library:'+id)) types.push(t('整库文档'));
+        if(tracker) types.push(t('追踪表'));
+        if(group.documents) types.push(t('指定文档')+' · '+group.documents);
+        item.querySelector('use').setAttribute('href',tracker?'#i-table':'#i-file-text');
+        item.querySelector('small').textContent=types.join(' / ');
+        item.querySelector('.tr-graph-state').textContent=t(labels[state]);
+        if(id===focusId) focus=item;
+        fragment.append(item);
+      }
+      list.replaceChildren(fragment);
+      if(focus) {
+        const bounds=list.getBoundingClientRect(), row=focus.getBoundingClientRect();
+        if(row.bottom>bounds.bottom) list.scrollTop+=row.bottom-bounds.bottom;
+        else if(row.top<bounds.top) list.scrollTop-=bounds.top-row.top;
+      }
+    }
     const notice = msg => { el('notice').textContent=t(msg); };
     function button(label, action, literal=false) {
       const b=node('button',literal ? label : t(label),'btn sm outline'); b.type='button';
@@ -23,7 +90,7 @@
       const url=new URL(root.dataset.url,location.href);
       if (root.dataset.target) url.searchParams.set('target',root.dataset.target);
       for (const [k,v] of Object.entries(params)) url.searchParams.set(k,v);
-      const opts=body===undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json',
+      const opts=body===undefined ? {signal:tabSignal} : {method:'POST',headers:{'Content-Type':'application/json',
         'X-CSRFToken':document.querySelector('[name=csrfmiddlewaretoken]').value},body:JSON.stringify(body)};
       const res=await fetch(url,{...opts,headers:{Accept:'application/json',...opts.headers}});
       const data=await res.json();
@@ -51,9 +118,9 @@
       delete config.source_notes[key];
       if(kind==='libraries') delete config.library_modes[id];
       if(kind==='documents') for(const list of ['direct_documents','table_documents']) setMember(list,id,false);
-      paint();markPicked();
+      paint(false,info[key]?.library_id);markPicked();
     }
-    function paint() {
+    function paint(justSaved=false,focusId=null) {
       const box=el('chips');box.replaceChildren();
       for(const [kind,[type,label]] of Object.entries(kinds)) for(const id of config[kind]) {
         const key=type+':'+id, details=info[key], name=details?.name || t('来源不可用');
@@ -61,7 +128,7 @@
         const title=node('span',undefined,'tr-source-title'), titleText=node('b',name);
         titleText.translate=false;
         title.append(node('span',t(label),'tr-badge'),titleText);
-        if(details?.library) {const sub=node('small',details.library);sub.translate=false;title.append(sub);}
+        if(kind==='documents' && details?.library) {const sub=node('small',details.library);sub.translate=false;title.append(sub);}
         const del=button('移除',()=>remove(kind,id));del.className='btn sm ghost';del.disabled=busy||!ready;
         del.setAttribute('aria-label',t('移除')+' '+name);
         head.append(title,del);card.append(head);
@@ -102,13 +169,14 @@
           else delete config.source_notes[key];sync();};
         input.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};use.append(input);card.append(use);box.append(card);
       }
-      sync();
+      sync();graph(justSaved,focusId);
     }
     function add(kind,item) {
       if(!ready||busy||config[kind].includes(item.id))return;
       if(count()>=limits.sources){notice('已达到参考资料的总数上限。');return;}
-      config[kind].push(item.id);info[kinds[kind][0]+':'+item.id]={...item};
-      paint();markPicked();notice('已选择');
+      const source=kind==='documents'?library:item;
+      config[kind].push(item.id);info[kinds[kind][0]+':'+item.id]={...item,library:source.name,library_id:source.id};
+      paint(false,source.id);markPicked();notice('已选择');
     }
     function markPicked(){
       for(const b of el('options').querySelectorAll('[data-doc-id]')) {
@@ -126,7 +194,7 @@
         if(token!==ticket)return;
         el('add-table').hidden=!here||!data.has_tracker;
         for(const item of data.items) {
-          const b=button(item.name,()=>{if(here)add('documents',{...item,library:here.name});
+          const b=button(item.name,()=>{if(here)add('documents',item);
             else{library=item;el('query').value='';setLocation();list();}},true);
           if(here)b.dataset.docId=item.id;el('options').append(b);
         }
@@ -141,7 +209,7 @@
     function loadConfig(data){
       config={...empty(),...data.config};info=data.sources||{};version=data.version;ready=true;baseline=JSON.stringify(config);
       root.toggleAttribute('data-has-external',Object.keys(kinds).some(k=>config[k].length));
-      el('pdf').checked=config.pdf_images;el('instruction').value=config.instruction;paint();markPicked();
+      el('pdf').checked=config.pdf_images;el('instruction').value=config.instruction;paint(true);markPicked();
     }
     function init(){
       if(ready)return Promise.resolve();

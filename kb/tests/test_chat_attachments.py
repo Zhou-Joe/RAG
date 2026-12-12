@@ -5,11 +5,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
+from zipfile import ZipFile
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
-from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.files.uploadedfile import SimpleUploadedFile, TemporaryUploadedFile
 from django.db import transaction
+from django.db.models.fields.files import FieldFile
 from django.test import TestCase, override_settings
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from PIL import Image
@@ -21,6 +23,7 @@ from kb.chat_attachments import (
 )
 from kb.models import ChatAttachment, Conversation, Message
 from kb.tests.pdf_samples import build_pdf, encrypted_pdf
+from kb.tests.presentation_samples import pptx_bytes
 
 
 class ChatAttachmentTests(TestCase):
@@ -186,6 +189,73 @@ class ChatAttachmentTests(TestCase):
         with self.assertRaisesRegex(ValueError, '25'):
             prepare_uploads(uploads, vision=False)
         self.assertFalse(ChatAttachment.objects.exists())
+
+    def test_presentation_and_other_files_have_separate_message_limits(self):
+        mb = 1024 * 1024
+        cases = [
+            ([('a.PPT', 100 * mb + 1)], 'PowerPoint 文件不能超过 100 MB'),
+            ([('a.pptx', 100 * mb + 1)], 'PowerPoint 文件不能超过 100 MB'),
+            ([('a.ppt', 100 * mb), ('b.txt', 1)], '含 PowerPoint 的消息附件合计不能超过 100 MB'),
+            ([('a.pptx', 55 * mb), ('b.ppt', 46 * mb)], '含 PowerPoint 的消息附件合计不能超过 100 MB'),
+            ([('a.ppt', 1), ('b.pdf', 10 * mb + 1)], '每个附件不能超过 10 MB'),
+            ([('a.PPTX', 20 * mb), ('b.pdf', 10 * mb), ('c.pdf', 10 * mb), ('d.txt', 5 * mb + 1)],
+             '除 PowerPoint 外，其他附件合计不能超过 25 MB'),
+        ]
+        for specs, message in cases:
+            uploads = []
+            for name, size in specs:
+                upload = SimpleUploadedFile(name, b'invalid')
+                upload.size = size
+                uploads.append(upload)
+            with self.subTest(specs=specs), self.assertRaisesRegex(ValueError, message):
+                prepare_uploads(uploads, vision=False)
+        self.assertFalse(ChatAttachment.objects.exists())
+
+    def test_actual_presentation_sizes_checked_even_when_declared_size_is_wrong(self):
+        slides = pptx_bytes('Schedule')
+        with patch('kb.chat_attachments.PPT_MAX_BYTES', len(slides)):
+            prepare_uploads([SimpleUploadedFile('ok.pptx', slides)], vision=False)
+            large = SimpleUploadedFile('large.pptx', slides + b'x')
+            large.size = 1
+            with self.assertRaisesRegex(ValueError, 'PowerPoint 文件不能超过 100 MB'):
+                prepare_uploads([large], vision=False)
+            deck = SimpleUploadedFile('slides.pptx', slides)
+            deck.size = 1
+            with self.assertRaisesRegex(ValueError, '含 PowerPoint 的消息附件合计不能超过 100 MB'):
+                prepare_uploads([deck, SimpleUploadedFile('notes.txt', b'a')], vision=False)
+
+    def test_large_spooled_presentation_replays_and_verifies_without_reading_it_into_memory(self):
+        mb = 1024 * 1024
+        upload = TemporaryUploadedFile('deck.PPTX', 'application/octet-stream', 0, None)
+        self.addCleanup(upload.close)
+        upload.write(pptx_bytes('Slide with media'))
+        with ZipFile(upload, 'a') as archive, archive.open('ppt/media/video.mp4', 'w') as media:
+            for _ in range(26):
+                media.write(b'x' * mb)
+        upload.size = upload.tell()
+        upload.seek(0)
+        attachment, = self.save([upload], vision=False)
+        self.assertEqual(attachment.size, upload.size)
+        self.assertGreater(attachment.size, 25 * mb)
+        self.assertEqual(Path(attachment.file.path).stat().st_size, attachment.size)
+
+        def bounded_read(field, size=-1):
+            self.assertTrue(0 < size <= mb, size)
+            return field.file.read(size)
+
+        with patch.object(FieldFile, 'read', bounded_read):
+            snapshot, = evidence_for_attachments([str(attachment.pk)], user_id=self.owner.pk,
+                                                 conversation_id=self.conversation.pk)
+            self.assertTrue(snapshot_current(snapshot, self.owner.pk))
+            self.assertIn('Slide with media', str(verification_blocks(snapshot, self.owner.pk)))
+            replay, = self.hydrate([self.human([attachment])], vision=False)
+            self.assertIn('Slide with media', str(replay.content))
+            with Path(attachment.file.path).open('r+b') as stored:
+                stored.seek(25 * mb)
+                stored.write(b'y')
+            self.assertFalse(snapshot_current(snapshot, self.owner.pk))
+            with self.assertRaises(ValueError):
+                self.hydrate([self.human([attachment])], vision=False)
 
     def test_spreadsheet_attachment_keeps_actual_cells_and_formula_as_source_text(self):
         from openpyxl import Workbook

@@ -2,6 +2,7 @@
   'use strict';
   const page = document.querySelector('#connectorPage[data-tracker-plan]');
   if (!page) return;
+  const tabSignal = window.FosLibrary?.signal;
   const get = id => document.getElementById(id);
   const selector = get('trackerPlanSelect'), toggle = get('trackerDeliveryToggle');
   const deleteForm = get('trackerPlanDelete');
@@ -134,7 +135,7 @@
   function setOption() {
     const url = new URL(location.href);
     if (url.searchParams.get('plan') !== planId) {
-      url.searchParams.delete('new'); url.searchParams.set('plan', planId); history.replaceState(null, '', url);
+      url.searchParams.delete('new'); url.searchParams.set('plan', planId); history.replaceState(history.state, '', url);
     }
     let option = [...selector.options].find(item => item.value === planId);
     if (!option) { option = new Option('', planId); selector.add(option); }
@@ -142,13 +143,13 @@
     selector.value = planId;
   }
   async function refresh(before = null) {
-    if (!saved || (before && busy)) return;
+    if (tabSignal?.aborted || !saved || (before && busy)) return;
     const ticket = ++sequence;
     busy = true; more.disabled = refreshButton.disabled = true; get('trackerRunsFeedback').textContent = '';
     try {
       const url = new URL(page.dataset.activityUrl, location.href);
       if (before) url.searchParams.set('before', before);
-      const response = await fetch(url, {cache:'no-store', headers:{Accept:'application/json'}});
+      const response = await fetch(url, {cache:'no-store', headers:{Accept:'application/json'}, signal:tabSignal});
       if (!response.ok) throw Error(t('无法读取投递记录，请重试。'));
       const data = await response.json();
       if (ticket !== sequence) return;
@@ -166,6 +167,7 @@
   }
   const version = data => [data.plan_revision, data.next_run_at, data.last_run_id, data.last_status].join('|');
   function sync(next, job) {
+    if (tabSignal?.aborted) return;
     const changed = !saved || version(state) !== version(next);
     const preview = job?.spec?.kind === 'report' ? job.id + ':' + job.status : '';
     const newPreview = preview && preview !== lastPreview;
@@ -189,9 +191,14 @@
     const running = runs.items.some(run => ['pending','preparing','sending'].includes(run.status));
     if (!document.hidden && saved && !busy && !olderLoaded && (state.enabled || running)) void refresh();
   }
-  document.addEventListener('visibilitychange', checkWhenVisible);
+  document.addEventListener('visibilitychange', checkWhenVisible, {signal:tabSignal});
   const timer = setInterval(checkWhenVisible, 60000);
-  window.addEventListener('pagehide', event => { if (!event.persisted) clearInterval(timer); });
+  window.addEventListener('pagehide', event => { if (!event.persisted) clearInterval(timer); }, {signal:tabSignal});
+  tabSignal?.addEventListener('abort', () => {
+    sequence++;
+    clearInterval(timer);
+    if (window.TrackerDelivery?.sync === sync) delete window.TrackerDelivery;
+  }, {once:true});
   async function change(payload, button) {
     button.disabled = true; feedback.textContent = '';
     try {
@@ -219,8 +226,8 @@
   });
   document.addEventListener('click', event => {
     if (settings && event.target.closest('a[href="#deliverySettings"]')) { settings.open = true; form.elements.email_workflow_url.focus(); }
-  });
+  }, {signal:tabSignal});
   if (settings && location.hash === '#deliverySettings') settings.open = true;
-  document.addEventListener('fos:languagechange', () => { drawPlan(); drawRuns(); });
+  document.addEventListener('fos:languagechange', () => { drawPlan(); drawRuns(); }, {signal:tabSignal});
   drawPlan(); drawRuns();
 })();

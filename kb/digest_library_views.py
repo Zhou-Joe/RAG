@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from . import access, report_controls
+from . import access, digest_documents, report_controls
 from .digest_libraries import DEFAULT_GRAIN, create_plan, sources
 from .digest_design import validate_fields
 from .feed_cron import CronSchedule
@@ -97,7 +97,8 @@ def index(request):
         try:
             plan = create_plan(request.user, data['libraries'], data['name'], data['instructions'], data['fields'],
                 data['days'], data['cron'], data['zone'], data['totals_only'],
-                tracker_window=data['tracker_window'], plan_id=data['token'], row_grain=data['row_grain'] or DEFAULT_GRAIN)
+                tracker_window=data['tracker_window'], plan_id=data['token'], row_grain=data['row_grain'] or DEFAULT_GRAIN,
+                document_ids=digest_documents.posted(request.POST, {}))
         except ValueError as exc:
             form.add_error(None, str(exc))
         except IntegrityError:
@@ -137,7 +138,9 @@ def _change(user, plan_id, action, form, token):
         if action != 'settings' or plan.enabled:
             if not plan.tracker.enabled:
                 raise ValueError('请先启用结果追踪表。')
-            sources(user, plan.spec['sources'])
+            inputs = sources(user, plan.spec['sources'])
+            if action in ('resume', 'run'):
+                digest_documents.validate(user, inputs, plan.spec.get('document_ids', {}))
         if action == 'run':
             if not plan.enabled:
                 raise ValueError('请先恢复计划再运行。')
@@ -185,5 +188,10 @@ def detail(request, plan_id):
         return render(request, 'kb/_digest_library_history.html', context)
     available = access.accessible_kbs(request.user).filter(pk__in=plan.spec['sources'])
     by_id = {str(kb.pk): kb for kb in available}
+    for key, ids in plan.spec.get('document_ids', {}).items():
+        if key in by_id:
+            kb = by_id[key]
+            names = digest_documents.labels(request.user, kb, ids)
+            kb.pinned_documents = [names.get(pk) for pk in ids]
     context.update(form=form, can_manage_kb=access.can_manage_kb(request.user, plan.tracker.kb), libraries=[by_id.get(key) for key in plan.spec['sources']], run_token=uuid.uuid4())
     return render(request, 'kb/digest_library_plan.html', context)

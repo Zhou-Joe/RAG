@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ kb.name }} · 自动采集知识库{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261201"><link rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261201"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">{% endblock %}
 {% block content %}
 <header class="page-head library-head">
   <div class="page-head-main">
@@ -10,8 +10,10 @@
     <p class="page-desc"><span id="feedKbDescription"{% if kb.description %} translate="no"{% endif %}>{{ kb.description|default:"自动采集的数据会在这里持续更新。" }}</span> · <span id="feedKbTotal">{{ total_rows }}</span> 条采集记录</p>
   </div>
   {% include "kb/_library_actions.html" with page_type="feed" %}
-  {% if can_manage and request.GET.manage == '1' %}<script>
-    document.addEventListener('DOMContentLoaded', () => document.getElementById('feedKbEdit').click());
+  {% if can_manage and request.GET.manage == '1' %}<script data-library-script>
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => document.getElementById('feedKbEdit').click());
+    } else document.getElementById('feedKbEdit').click();
   </script>{% endif %}
 </header>
 {% include "kb/_library_nav.html" with current_tab="tracker" %}
@@ -66,9 +68,9 @@
 
 {% endblock %}
 {% block scripts %}
-{% if can_manage %}<script src="{% static 'js/kb_descriptions.js' %}?v=1" defer></script>{% endif %}
-<script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
-{% if can_manage %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>{% endif %}
-{% if is_document_feed and can_manage %}<script src="{% static 'js/tracker_review.js' %}?v=2-field-sources" defer></script>{% endif %}
-<script src="{% static 'js/feed_kb_detail.js' %}?v=4" defer></script>
+{% if can_manage %}<script data-library-script src="{% static 'js/kb_descriptions.js' %}?v=1" defer></script>{% endif %}
+<script data-library-script src="{% static 'js/kb_access.js' %}?v=tabs-1" defer></script>
+{% if can_manage %}<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=tabs-1" defer></script>{% endif %}
+{% if is_document_feed and can_manage %}<script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>{% endif %}
+<script data-library-script src="{% static 'js/feed_kb_detail.js' %}?v=tabs-1" defer></script>
 {% endblock %}

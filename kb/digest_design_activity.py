@@ -90,7 +90,7 @@ def cancel(draft, key):
 
 
 @transaction.atomic
-def start(draft, revision, ids, message):
+def start(draft, revision, ids, message, *, document_ids=None):
     from . import digest_design as design
     current = DigestDesignDraft.objects.select_for_update(of=('self',)).select_related('plan__tracker__kb').get(pk=draft.pk)
     design.require_revision(current, revision)
@@ -98,6 +98,8 @@ def start(draft, revision, ids, message):
         raise design.StaleDesign(design.STALE)
     run = {'id': uuid.uuid4().hex, 'status': 'running', 'phase': 'queued', 'user': message,
            'sources': ids, 'events': [], 'revision': revision, 'stamp': design.stamp(current.plan)}
+    if document_ids:
+        run['document_ids'] = document_ids
     current.active_turn = run
     current.save(update_fields=['active_turn', 'updated_at'])
     transaction.on_commit(lambda: _pool.submit(_execute, current.pk, run['id']))
@@ -120,7 +122,8 @@ def _execute(pk, key):
             if (not draft.owner.is_active or not access.can_use_kbs(draft.owner)
                     or run['stamp'] != design.stamp(draft.plan) or run['revision'] != draft.revision):
                 raise design.StaleDesign(design.STALE)
-            design.talk(draft, draft.revision, run['sources'], run['user'], progress=Progress(draft, run))
+            design.talk(draft, draft.revision, run['sources'], run['user'], progress=Progress(draft, run),
+                        document_ids=run.get('document_ids', {}))
         except Cancelled:
             return
         except ValueError as exc:

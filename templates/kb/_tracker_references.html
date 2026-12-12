@@ -1,7 +1,8 @@
 {% load static %}
-<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}?v=2">
+<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}?v=3-graph">
 <details class="tracker-refs" data-tracker-references data-url="{% url 'kb:tracker_reference_options' %}" {% if creating %}data-create{% else %}data-target="{{ kb.slug }}"{% if tracker.reference_config.documents or tracker.reference_config.trackers or tracker.reference_config.libraries %} data-has-external{% endif %}{% endif %}>
   <summary>登记参考资料与 PDF 原页</summary>
+  <div class="tr-workspace">
   <div class="tr-body">
     <p>可以从同一个或多个知识库添加参考。为每项选择查阅方式，并说明它用来填写哪些字段。</p>
     <div data-ref-chips class="tr-sources"></div>
@@ -23,5 +24,29 @@
     {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}<div><button type="button" data-ref-save class="btn sm outline" disabled>保存登记参考</button> <small data-ref-dirty hidden>有未保存的更改。保存后，设计与登记才会使用这些参考。</small></div>{% endif %}
     <small role="status" data-ref-notice></small>
   </div>
+  <aside class="tr-graph" data-ref-graph aria-label="知识图谱预览">
+    <header>
+      <svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>
+      <strong>知识图谱预览</strong>
+      <span><span>已选来源</span> <b data-ref-graph-count>0</b></span>
+    </header>
+    <div class="tr-graph-canvas">
+      <div class="tr-graph-target">
+        <span class="tr-graph-icon"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg></span>
+        <strong data-ref-graph-target{% if creating %}>待命名的知识库{% else %} translate="no">{{ kb.name }}{% endif %}</strong>
+      </div>
+      <ul data-ref-graph-sources aria-live="polite" aria-label="来源知识库"></ul>
+      <p data-ref-graph-empty>选择文档、追踪表或整库后，在这里预览关联。</p>
+      <p data-ref-graph-missing hidden>部分参考来源不可用，请移除后重新选择。</p>
+      <template data-ref-graph-node>
+        <li>
+          <span class="tr-graph-icon"><svg class="ic" aria-hidden="true"><use/></svg></span>
+          <div><strong translate="no"></strong><small></small></div>
+          <span class="tr-graph-state"></span>
+        </li>
+      </template>
+    </div>
+  </aside>
+  </div>
 </details>
-<script src="{% static 'js/tracker_references.js' %}?v=3" defer></script>
+<script data-library-script src="{% static 'js/tracker_references.js' %}?v=3-graph" defer></script>

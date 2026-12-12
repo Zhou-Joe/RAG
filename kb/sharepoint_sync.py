@@ -18,7 +18,7 @@ from . import access
 from .db_retry import retry_on_db_lock
 from .models import DescriptionState
 from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, KbTracker, TrackerRow
-from .sharepoint_client import MAX_FILE, FolderClient, FolderError, WorkflowUnavailable, selected, selection
+from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable, selected, selection
 from .sharepoint_entra import runtime_config
 from .tracker_evidence import compact_field_sources
 
@@ -149,6 +149,8 @@ def publish(doc):
         transfer_batch_request(old, doc)
         from .tracker_reference_config import replace_document
         replace_document(old, doc)
+        from . import digest_documents
+        digest_documents.replace_document(item.source.kb_id, old, doc)
         _transfer_tracker_records(old, doc)
         from .tracker_sheet_ingestion import transfer
         transfer(old, doc)
@@ -340,7 +342,7 @@ def execute(source_id):
                 # Ten unreadable files in a row means the content path itself is broken: a workflow
                 # that lists the library but fails every read. Stop with the cause instead of spending
                 # hours on the remaining files. A file rejected locally for its size never reached it.
-                if file.size is None or file.size <= MAX_FILE:
+                if file.size is None or file.size <= file.max_bytes:
                     streak, first_failure = streak + 1, first_failure or f"{file.name} · {exc}"
                     if streak >= STOP_AFTER_FAILURES:
                         error = f"连续 {streak} 个文件读取失败，已停止本轮：{first_failure}"

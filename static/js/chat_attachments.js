@@ -1,7 +1,9 @@
 (function (root) {
   'use strict';
   const MAX_FILES = 5, MAX_FILE_SIZE = 10 * 1024 * 1024, MAX_TOTAL_SIZE = 25 * 1024 * 1024;
-  const EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf', 'docx', 'txt', 'md', 'csv', 'tsv', 'xlsx', 'xlsm']);
+  const MAX_POWERPOINT_SIZE = 100 * 1024 * 1024;
+  const POWERPOINT = new Set(['ppt', 'pptx']);
+  const EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf', 'docx', ...POWERPOINT, 'txt', 'md', 'csv', 'tsv', 'xlsx', 'xlsm']);
   const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp']);
   const FALLBACK_MESSAGE = 'Please review the attached files.';
 
@@ -17,12 +19,25 @@
       if (activeUpload) return false;
       let added = false;
       for (const file of Array.from(files || [])) {
-        if (!EXTENSIONS.has(extension(file))) { onError('不支持此文件类型。请选择图片、PDF、Word、文本或表格。'); continue; }
-        if (!Number.isFinite(file.size) || file.size < 0 || file.size > MAX_FILE_SIZE) { onError('每个附件不能超过 10 MB。'); continue; }
+        const ext = extension(file), presentation = POWERPOINT.has(ext);
+        if (!EXTENSIONS.has(ext)) { onError('不支持此文件类型。请选择图片、PDF、Word、PowerPoint、文本或表格。'); continue; }
+        if (!Number.isFinite(file.size) || file.size < 0 || file.size > (presentation ? MAX_POWERPOINT_SIZE : MAX_FILE_SIZE)) {
+          onError(presentation ? 'PowerPoint 文件不能超过 100 MB，请拆分后上传。' : '每个附件不能超过 10 MB。');
+          continue;
+        }
         if (entries.some(entry => entry.key === fileKey(file))) continue;
         if (entries.length >= MAX_FILES) { onError('每次最多添加 5 个附件。'); continue; }
-        if (entries.reduce((total, entry) => total + entry.size, 0) + file.size > MAX_TOTAL_SIZE) { onError('附件总大小不能超过 25 MB。'); continue; }
-        const kind = IMAGE_EXTENSIONS.has(extension(file)) ? 'image' : 'document';
+        let total = file.size, other = presentation ? 0 : file.size;
+        for (const entry of entries) {
+          total += entry.size;
+          if (!POWERPOINT.has(extension(entry))) other += entry.size;
+        }
+        if (other > MAX_TOTAL_SIZE) {
+          onError(total === other ? '附件总大小不能超过 25 MB。' : '除 PowerPoint 外，其他附件合计不能超过 25 MB。');
+          continue;
+        }
+        if (total > MAX_POWERPOINT_SIZE) { onError('含 PowerPoint 的消息附件合计不能超过 100 MB。'); continue; }
+        const kind = IMAGE_EXTENSIONS.has(ext) ? 'image' : 'document';
         entries.push({id: 'pending-' + (++serial), key: fileKey(file), file, name: file.name, size: file.size,
           mime_type: file.type || '', kind, previewURL: kind === 'image' ? urlAPI.createObjectURL(file) : ''});
         added = true;
@@ -149,7 +164,7 @@
       renderMessage(container, attachments, options) { renderMessage(container, attachments, {...options, document}); }};
   }
 
-  const api = {createQueue, create, buildBody, renderMessage, protectedURL, FALLBACK_MESSAGE, MAX_FILES, MAX_FILE_SIZE, MAX_TOTAL_SIZE};
+  const api = {createQueue, create, buildBody, renderMessage, protectedURL, FALLBACK_MESSAGE, MAX_FILES, MAX_FILE_SIZE, MAX_TOTAL_SIZE, MAX_POWERPOINT_SIZE};
   root.FosChatAttachments = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
 })(globalThis);

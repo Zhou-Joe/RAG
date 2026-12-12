@@ -1,9 +1,10 @@
 {% load static library_nav %}
 {% library_navigation kb current_tab as sections %}
-<link rel="stylesheet" href="{% static 'css/library_nav.css' %}?v=1">
-<nav class="library-nav" aria-label="知识库工具">
+<link rel="stylesheet" href="{% static 'css/library_nav.css' %}?v=2">
+<nav class="library-nav" aria-label="知识库工具" data-user="{{ request.user.pk }}" data-section="{{ kb.pk }}:{{ current_tab }}">
   {% if sections.documents %}<a href="{{ sections.documents }}"{% if current_tab == "documents" %} aria-current="page"{% endif %}>文档</a>{% endif %}
   {% if sections.tracker %}<a id="trkEntry" href="{{ sections.tracker }}"{% if current_tab == "tracker" %} aria-current="page"{% endif %}>追踪表</a>{% endif %}
   <a id="libraryNavAnalysis" href="{% url 'kb:kb_analysis' kb.slug %}"{% if current_tab == "analysis" %} aria-current="page"{% elif current_tab == "tracker" %} data-analysis-link data-library="{{ kb.slug }}"{% endif %}>数据分析</a>
   {% if sections.can_manage %}<a id="trackerDeliveryEntry" href="{% url 'kb:tracker_delivery' kb.slug %}"{% if current_tab == "delivery" %} aria-current="page"{% endif %}>投递计划</a>{% endif %}
 </nav>
+<script src="{% static 'js/library_nav.js' %}?v=2"></script>

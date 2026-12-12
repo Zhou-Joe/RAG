@@ -26,17 +26,24 @@
     if (url.pathname.includes('/digest/') || url.pathname.endsWith('/delivery/') || url.searchParams.get('edit')==='digest') return 'delivery';
     return 'collect';
   }
+  function sizeForDesign(designing) {
+    if (window.parent !== window) {
+      parent.postMessage({type:'rag-chat:designer', visible:designing && !pane.hidden}, location.origin);
+    }
+  }
   function back(focus=true) {
     if (pane.hidden) return false;
     pane.hidden=true;
+    sizeForDesign(false);
     chat.inert=false;
     if (focus) (originControl?.isConnected ? originControl : get('input')).focus();
     return true;
   }
-  function show() {
+  function show(kind) {
     if(menu.open)menu.close();
     if (pane.hidden) originControl = document.activeElement;
     pane.hidden=false;
+    sizeForDesign(kind==='cross');
     chat.inert=true;
     get('chatTaskBack').focus();
   }
@@ -47,10 +54,10 @@
     const key = opts.answer ? 'turn-'+opts.answer : url.href + ':' + kind;
     // Explicit resumes can reuse the open frame. A New action must never edit a submitted task.
     if(active?.key===key && !active.failed && (opts.answer || opts.draft || active.dirty)){
-      show();return;
+      show(active.kind);return;
     }
     if(active?.dirty && !confirm(tr('切换任务会清空未发送的内容，继续吗？')))return;
-    show();
+    show(kind);
     const frame=document.createElement('iframe');
     frame.title = tr(labels[kind]);
     frame.setAttribute('allow','clipboard-write');
@@ -74,7 +81,10 @@
       if(!here)return;
       doc.documentElement.dataset.theme=document.documentElement.dataset.theme || 'light';
       if (doc.querySelector('.digest-sources'))return;
-      if (doc.querySelector('.dg-designer'))active.kind='cross';
+      if (doc.querySelector('.dg-designer')) {
+        if (active.kind!=='cross') sizeForDesign(true);
+        active.kind='cross';
+      }
       if (doc.querySelector('[data-tracker-plan]'))active.kind='delivery';
       const title=doc.querySelector('[data-tracker-plan] .page-back')?.textContent.trim();
       get('chatTaskHeading').textContent=tr(labels[active.kind])+(title?' · '+title:'');

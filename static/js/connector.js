@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const page = document.getElementById('connectorPage'); if (!page) return;
+  const tabSignal = window.FosLibrary?.signal;
   const messages = document.getElementById('connectorMessages'), welcome = document.getElementById('connectorWelcome');
   const composer = document.getElementById('composerForm');
   const prompt = document.getElementById('connectorPrompt'), send = document.getElementById('connectorSend'), hint = document.getElementById('connectorHint');
@@ -21,7 +22,7 @@
       prompt.dispatchEvent(new Event('input'));
     }
     syncComposer(thread.at(-1));
-  });
+  }, {signal:tabSignal});
   handoff?.addEventListener('click',()=>{
     const current=thread.at(-1);
     if (current?.status !== 'enabled' || !current.feed_id || prompt.disabled) return;
@@ -50,6 +51,10 @@
   if (new URLSearchParams(location.search).get('edit') === 'digest') digestOption.checked = true;
   const clearContext = document.getElementById('connectorClearContext');
   let thread = [], timer = null, generation = 0, submitting=false, stopping=false, confirming=false, clearing=false;
+  tabSignal?.addEventListener('abort', () => {
+    generation++;
+    clearTimeout(timer);
+  }, {once:true});
   const detailStates=new Map(),toolDisclosures=new Map();
   const writeModes=new Map(),ingestModes=new Map();
   const fieldSelections=new Map();
@@ -87,7 +92,10 @@
       'X-Interface-Language': window.FOSI18n?.language || document.documentElement.dataset.language || 'zh-hans' };
     const options = { headers, cache: 'no-store', signal: AbortSignal.timeout(15000) };
     if (data !== undefined) { options.method = 'POST'; headers['Content-Type'] = 'application/json'; headers['X-CSRFToken'] = csrf(); options.body = JSON.stringify(data); }
+    // Cancel polling on tab changes. Let already submitted writes finish on the server.
+    if (data === undefined && tabSignal && AbortSignal.any) options.signal = AbortSignal.any([options.signal, tabSignal]);
     const response = await fetch(url, options), payload = await response.json();
+    tabSignal?.throwIfAborted();
     if (!response.ok || !payload.ok) throw new Error(payload.error || '请求失败，请重试。');
     return payload;
   }
@@ -317,17 +325,18 @@
     for(const node of old)if(!thread.some(job=>job.id===node.dataset.jobId))node.remove();
     messages.scrollTop=nearBottom?messages.scrollHeight:scroll;
   }
-  document.addEventListener('fos:languagechange',()=>{render();syncComposer(thread.at(-1));});
+  document.addEventListener('fos:languagechange',()=>{render();syncComposer(thread.at(-1));}, {signal:tabSignal});
   reportMode.addEventListener('change', () => {
     const url = new URL(location.href);
     if (digestOption.checked) url.searchParams.set('edit', 'digest');
     else if (thread.at(-1)?.status === 'needs_info') url.searchParams.set('edit', 'auto');
     else url.searchParams.delete('edit');
-    history.replaceState(null, '', url);
+    history.replaceState(history.state, '', url);
     syncComposer(thread.at(-1));
     prompt.focus();
   });
   function syncComposer(job) {
+    if (tabSignal?.aborted) return;
     if (reviewPreview) {
       reviewPreview.hidden = !(job?.status === 'ready' && job.spec?.kind === 'report' && job.preview?.valid && job.spec.schedule);
       reviewPreview.disabled = submitting || confirming;
@@ -378,13 +387,14 @@
     if(last)poll(thread.at(-1),generation);
   }
   async function poll(job, gen) {
+    if (tabSignal?.aborted) return;
     clearTimeout(timer);
     try {
       const url=new URL(job.status_url,location.origin);if(job.event_cursor)url.searchParams.set('after',job.event_cursor);
       const data = await request(url);
       if (gen !== generation) return;
       thread[thread.length - 1] = mergeJob(data.job); render(); syncComposer(data.job);
-      if(data.job.status==='enabled'&&data.job.feed_id){page.dataset.feedId=data.job.feed_id;const url=new URL(location.href);url.searchParams.set('feed',data.job.feed_id);history.replaceState(null,'',url);}
+      if(data.job.status==='enabled'&&data.job.feed_id){page.dataset.feedId=data.job.feed_id;const url=new URL(location.href);url.searchParams.set('feed',data.job.feed_id);history.replaceState(history.state,'',url);}
       timer = setTimeout(() => poll(data.job, gen), data.job.has_more_events?100:data.job.status==='running'||data.job.first_run?.status==='running'?1500:15000);
     } catch (error) { if (gen === generation){hint.textContent='进度连接中断，正在重连；不会重新启动任务。'+error.message;timer = setTimeout(() => poll(job, gen), 4000);} }
   }
@@ -465,7 +475,7 @@
     if(newTask.disabled)return;
     if(trackerPlan){window.TrackerDelivery.openPlan('');return;}
     newTask.disabled=true;
-    try{const response=await forget();if(response&&!response.ok)throw new Error('临时记录清理失败，请稍后重试。');generation++;clearTimeout(timer);thread=[];eventCache.clear();detailStates.clear();toolDisclosures.clear();completedTools.clear();writeModes.clear();page.dataset.feedId='';prompt.value='';const url=new URL(location.href);url.searchParams.delete('feed');url.searchParams.delete('edit');history.replaceState(null,'',url);page.querySelector('.cx-heading h1').textContent='EnGenie · 自动任务';page.querySelector('.cx-heading p').textContent='告诉我数据在哪，剩下的我们一起完成。';render();syncComposer(null);prompt.focus();}
+    try{const response=await forget();if(response&&!response.ok)throw new Error('临时记录清理失败，请稍后重试。');generation++;clearTimeout(timer);thread=[];eventCache.clear();detailStates.clear();toolDisclosures.clear();completedTools.clear();writeModes.clear();page.dataset.feedId='';prompt.value='';const url=new URL(location.href);url.searchParams.delete('feed');url.searchParams.delete('edit');history.replaceState(history.state,'',url);page.querySelector('.cx-heading h1').textContent='EnGenie · 自动任务';page.querySelector('.cx-heading p').textContent='告诉我数据在哪，剩下的我们一起完成。';render();syncComposer(null);prompt.focus();}
     catch(error){hint.textContent=error.message;newTask.disabled=false;return;}
     autoOption.checked = true;
   });
@@ -481,7 +491,7 @@
     }catch(error){failure=error.message;const last=thread.at(-1);if(last)poll(last,generation);}
     finally{clearing=false;syncComposer(thread.at(-1));hint.textContent=failure||message;prompt.focus();}
   });
-  window.addEventListener('pagehide',()=>{forget().catch(()=>{});});
+  window.addEventListener('pagehide',()=>{forget().catch(()=>{});}, {signal:tabSignal});
   syncComposer(null);
   if(page.dataset.feedId||page.dataset.threadUrl){
     submitting=true;syncComposer(null);hint.textContent=trackerPlan?'正在读取投递计划…':'正在恢复任务对话与采集脚本…';

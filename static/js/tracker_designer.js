@@ -2,6 +2,7 @@
   'use strict';
   const root = document.getElementById('trackerDesigner');
   if (!root) return;
+  const tabSignal = window.FosLibrary?.signal;
   const get = key => root.querySelector('[data-' + key + ']');
   const t = value => window.FOSI18n?.t(value) || value;
   const node = (tag, value) => {
@@ -35,11 +36,13 @@
       opt.headers['X-CSRFToken'] = root.querySelector('[name=csrfmiddlewaretoken]').value;
       opt.body = JSON.stringify({action, ...values});
     } else {
+      opt.signal = tabSignal;
       url.searchParams.set('action', action);
       for (const [k,v] of Object.entries(values)) if (v !== null && v !== undefined) url.searchParams.set(k, v);
     }
     const response = await fetch(url, opt);
     const result = await response.json().catch(() => ({}));
+    tabSignal?.throwIfAborted();
     if (!response.ok) throw new Error(result.error || t('读取失败，请重试。'));
     return result;
   }
@@ -47,6 +50,12 @@
   let sheets = [], rawFields = [], active = null, editing = null, draft = null, examples = [];
   let selected = new Map(), filePage = 1, page = 1, colPage = 1, view = 'saved';
   let filesVersion = 0, liveVersion = 0, editorVersion = 0, poll, searchTimer, fileTimer, canManage = false;
+  tabSignal?.addEventListener('abort', () => {
+    clearTimeout(poll);
+    clearTimeout(searchTimer);
+    clearTimeout(fileTimer);
+    delete document.documentElement.dataset.designedSheet;
+  });
   const types = [['text','文本'],['number','数值'],['date','日期'],['time','时间']].map(([k,v])=>[k,t(v)]);
   const ops = [['last','最后非空值'],['count','记录数'],['sum','求和'],['avg','平均值'],['min','最小值'],['max','最大值']].map(([k,v])=>[k,t(v)]);
   const fieldInputs = new Map(), measureInputs = new Map();
@@ -385,7 +394,7 @@
   for(const key of ['filter','op','sort','desc'])get(key).onchange=()=>{updateFilter();page=colPage=1;
     if(get('end-wrap').hidden||get('end').value)loadGrid();};
   bind('retry',async()=>{await api('retry',{sheet:active.id},true);await loadGrid();});
-  document.addEventListener('tracker:reviewed',()=>{if(active?.definition.source==='records')loadGrid();});
+  document.addEventListener('tracker:reviewed',()=>{if(active?.definition.source==='records')loadGrid();}, {signal: tabSignal});
   document.getElementById('feedKbFeed')?.addEventListener('change',()=>{page=colPage=1;loadGrid();});
   function requestedSheet(){
     const params = new URL(location.href).searchParams;
@@ -404,9 +413,10 @@
     if (document.getElementById('trkRecords')) window.addEventListener('popstate', () => {
       const sheet = requestedSheet();
       if (sheet?.id !== active?.id) selectSheet(sheet, false);
-    });
+    }, {signal: tabSignal});
   }
   initialize().catch(err=>{
+    if (tabSignal?.aborted) return;
     document.documentElement.dataset.designedSheet = '';
     msg('error', err.message);
   });

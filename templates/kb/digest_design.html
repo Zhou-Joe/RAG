@@ -2,11 +2,14 @@
 {% block title %}跨库分析追踪表 · EnGenie Digest{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=unified-2">
-<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261207-chat1">
+<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261212-documents">
 {% endblock %}
 {% block content %}
 <section class="dg-page dg-designer">
   {{ proposal_sources|json_script:"dgSourceIds" }}
+  {{ proposal_document_ids|json_script:"dgProposalFiles" }}
+  {{ saved_document_ids|json_script:"dgSavedFiles" }}
+  {{ document_labels|json_script:"dgFileLabels" }}
   {{ activity_log|json_script:"dgActivity" }}
   {{ active_turn|json_script:"dgActive" }}
   <header class="page-head cx-header" data-tone="teal"><div class="page-head-main cx-heading">
@@ -22,6 +25,7 @@
     {% include "kb/_digest_draft_list.html" %}
     {% if draft and not is_running %}<button id="dgClear" class="btn sm ghost" type="button">清空当前对话</button>{% endif %}
   </details>{% endif %}
+  <div class="dg-workspace">
   <section class="cx-shell dg-chat" aria-labelledby="dgConversation">
     <div class="cx-messages" id="dgMessages" aria-live="polite">
       {% if not turns and not active_turn and not proposal %}
@@ -64,11 +68,12 @@
       {% if not is_running %}
   {% if proposal %}<section class="dg-panel dg-proposal" id="dgProposal" aria-labelledby="dgPlanTitle">
     <div class="dg-proposal-head"><span class="dg-eyebrow">{% if can_apply or stale %}待确认方案{% else %}已保存方案{% endif %}</span><h2 translate="no" id="dgPlanTitle" tabindex="-1">{{ proposal.name }}</h2></div>
-    <dl><dt>来源知识库</dt><dd class="dg-chips">{% for kb in source_labels %}{% if kb %}<span translate="no">{{ kb.name }}</span>{% else %}<span>来源已删除或无法访问</span>{% endif %}{% endfor %}</dd>
+    <dl><dt>来源知识库</dt><dd class="dg-chips">{% for kb in source_labels %}{% if kb %}<span><bdi translate="no">{{ kb.name }}</bdi>{% if kb.pinned_count %} · <small>指定文档</small> {{ kb.pinned_count }}{% endif %}</span>{% else %}<span>来源已删除或无法访问</span>{% endif %}{% endfor %}</dd>
       <dt>每行代表</dt><dd translate="no">{{ proposal.row_grain }}</dd>
       <dt>结果列</dt><dd class="dg-chips">{% for col in proposal.fields %}<span translate="no">{{ col }}</span>{% endfor %}</dd>
       <dt>分析要求</dt><dd class="dg-preserve" translate="no">{{ proposal.instructions }}</dd>
       <dt>数据范围</dt><dd><span>回看天数</span> {{ proposal.days }} · {{ window }}{% if proposal.totals_only %} · <span>仅使用追踪表汇总统计</span>{% endif %}</dd>
+      {% if proposal_document_ids %}<dt>指定文档</dt><dd>每次运行都读取这些文件，不受回看天数限制。</dd>{% endif %}
       <dt>运行周期</dt><dd><span>{{ cadence }}</span> <span translate="no">{{ clock }} · {{ proposal.zone }}</span> <code translate="no">{{ proposal.cron }}</code></dd>
       <dt>下次匹配时间</dt><dd><time translate="no">{% timezone proposal.zone %}{{ next_example|date:"Y-m-d H:i" }}{% endtimezone %}</time></dd>
     </dl>
@@ -93,9 +98,10 @@
         <input type="hidden" name="action" value="{% if manual %}manual{% else %}talk{% endif %}"><input type="hidden" name="token" value="{{ token }}">
         <input type="hidden" name="revision" value="{{ draft.revision|default:0 }}">
         <input type="hidden" name="base_stamp" value="{{ base_stamp }}">
+        <input type="hidden" name="document_ids" value="{{ document_ids_json|default:'{}' }}">
         {% if not enough_sources %}<p class="dg-note">跨库分析至少需要两个可读知识库。</p>{% endif %}
         <div class="dg-options">
-          <details class="dg-source-picker"{% if not turns and not active_turn or form.libraries.errors or manual_form.libraries.errors or source_lost %} open{% endif %}>
+          <details class="dg-source-picker"{% if not turns and not active_turn or form.libraries.errors or manual_form.libraries.errors or source_lost or error %} open{% endif %}>
             <summary>选择来源知识库 <span id="dgSelected" aria-live="polite"></span></summary>
             <fieldset class="dg-editor" {% if is_running %}disabled{% endif %}>
               <label class="field dg-search" for="dgFilter"><span class="cx-sr-only">筛选来源</span><input type="search" id="dgFilter" placeholder="筛选来源" autocomplete="off"></label>
@@ -125,9 +131,76 @@
       <p class="cx-hint">{% if turns %}<span>对话已保存</span> · {% endif %}<span>先查看样例，再确认启用 · Enter 发送，Shift+Enter 换行</span></p>
     </div>
   </section>
+  <aside class="dg-graph" id="dgGraph" aria-labelledby="dgGraphTitle" hidden>
+    {{ graph_preview|json_script:"dgGraphData" }}
+    <header class="dg-graph-head">
+      <svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>
+      <h2 id="dgGraphTitle">知识图谱预览</h2>
+      <span class="dg-graph-count" aria-live="polite" aria-atomic="true"><span>已选来源</span> <b id="dgGraphCount">0</b></span>
+      <button type="button" id="dgGraphToggle" aria-controls="dgGraphBody" aria-expanded="false" aria-labelledby="dgGraphTitle">
+        <svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+      </button>
+    </header>
+    <div id="dgGraphBody">
+      <div class="dg-graph-canvas" tabindex="0" role="region" aria-labelledby="dgGraphTitle">
+        <div class="dg-graph-result">
+          <span class="dg-node-icon"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg></span>
+          <div><small>结果追踪表</small><strong id="dgGraphTarget" translate="no"></strong></div>
+        </div>
+        <div class="dg-graph-branch"><span>依赖</span></div>
+        <ul id="dgGraphSources"></ul>
+        <template id="dgGraphNode">
+          <li>
+            <span class="dg-node-icon"><svg class="ic" aria-hidden="true"><use/></svg></span>
+            <div><strong translate="no"></strong><small></small></div>
+            <span class="dg-node-state"></span>
+          </li>
+        </template>
+      </div>
+      <footer>
+        <p id="dgGraphNotice" role="status"></p>
+        {% if graph_preview.missing %}<p class="dg-error">来源已删除或无法访问</p>{% endif %}
+        {% if plan %}<a href="{% url 'kb:graph' %}?focus={{ plan.tracker.kb.slug|urlencode }}" target="_blank" rel="noopener">
+          <span>查看已保存的图谱</span><svg class="ic" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
+        </a>{% endif %}
+      </footer>
+    </div>
+  </aside>
+  </div>
+  <dialog class="fos-dialog dg-documents" id="dgDocuments" aria-labelledby="dgDocumentTitle dgDocumentLibrary"
+          aria-describedby="dgDocumentHelp" data-url="{% url 'kb:digest_design_documents' %}">
+    <header>
+      <h2 id="dgDocumentTitle">指定文档</h2>
+      <strong id="dgDocumentLibrary" translate="no"></strong>
+    </header>
+    <p id="dgDocumentHelp">默认优先使用追踪表。指定文档后，每次只读取勾选的文件，不受回看天数限制。</p>
+    <div class="field">
+      <input type="search" id="dgDocumentSearch" placeholder="搜索文件名" aria-label="搜索文件名" autocomplete="off" autofocus>
+    </div>
+    <div class="dg-doc-tools">
+      <label><input type="checkbox" id="dgDocumentsPage">全选本页</label>
+      <button type="button" class="btn sm ghost" id="dgDocumentsSelected" aria-pressed="false">
+        <span>只看已选</span><b aria-live="polite">0</b>
+      </button>
+    </div>
+    <p id="dgDocumentMissing" role="alert" hidden>部分文档已不可用，请在“只看已选”中移除。</p>
+    <div id="dgDocumentList"></div>
+    <div class="dg-doc-pager">
+      <button type="button" class="btn sm outline" id="dgDocumentsPrev">上一页</button>
+      <span id="dgDocumentStatus" role="status"></span>
+      <button type="button" class="btn sm ghost" id="dgDocumentsRetry" hidden>重试</button>
+      <button type="button" class="btn sm outline" id="dgDocumentsNext">下一页</button>
+    </div>
+    <footer>
+      <button type="button" class="btn ghost" id="dgDocumentsAuto">恢复自动</button>
+      <button type="button" class="btn outline" id="dgDocumentsCancel">取消</button>
+      <button type="button" class="btn primary" id="dgDocumentsConfirm">确认选择</button>
+    </footer>
+  </dialog>
 </section>
 {% endblock %}
 {% block scripts %}
 <script src="{% static 'js/tool_disclosure.js' %}?v=6-digest-design" defer></script>
-<script src="{% static 'js/digest_design.js' %}?v=20261212-drafts" defer></script>
+<script src="{% static 'js/digest_documents.js' %}?v=20261212-documents" defer></script>
+<script src="{% static 'js/digest_design.js' %}?v=20261212-documents" defer></script>
 {% endblock %}

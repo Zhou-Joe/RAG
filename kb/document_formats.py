@@ -1,4 +1,4 @@
-"""Offline Word and email extraction; no network requests or attachment execution.
+"""Offline Word, presentation and email extraction; no network requests or attachment execution.
 
 Limits are checked explicitly. Oversized or unreadable content fails ingestion
 instead of silently producing a partial document.
@@ -20,6 +20,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+PRESENTATION_TYPES = frozenset({'ppt', 'pptx'})
+PPT_MAX_BYTES = 100 * 1024 * 1024
+PPT_SIZE_ERROR = 'PowerPoint 文件不能超过 100 MB，请拆分后上传。'
 MAX_INPUT_BYTES = 25 * 1024 * 1024
 MAX_TEXT_CHARS = 5_000_000
 MAX_DOCX_EXPANDED_BYTES = 100 * 1024 * 1024
@@ -36,15 +39,6 @@ def _checked_text(text):
     if not text.strip():
         raise ValueError('文件没有可读取的文字或图片。')
     return text.strip()
-
-
-def _payload(path):
-    if path.stat().st_size > MAX_INPUT_BYTES:
-        raise ValueError('Word 或邮件文件不能超过 25 MB，请拆分后上传。')
-    raw = path.read_bytes()
-    if not raw:
-        raise ValueError('文件为空。')
-    return raw
 
 
 class _HTMLText(HTMLParser):
@@ -343,9 +337,22 @@ def _read_msg(raw):
         return _email_markdown(headers, body, attachments)
 
 
-def office_email_to_markdown(path: Path, file_type: str):
-    """Return Markdown and protected embedded DOCX image assets."""
-    raw = _payload(path)
+def office_email_to_markdown(path: Path, file_type: str, *, include_images=True):
+    """Read large presentations from disk. Text-only PPTX requests return an image presence flag."""
+    size = path.stat().st_size
+    if not size:
+        raise ValueError('文件为空。')
+    if file_type in PRESENTATION_TYPES:
+        if size > PPT_MAX_BYTES:
+            raise ValueError(PPT_SIZE_ERROR)
+        if file_type == 'pptx':
+            from .pptx_reader import read_pptx
+            return read_pptx(path, include_images=include_images)
+        from .ppt_binary import read_ppt
+        return read_ppt(path)
+    if size > MAX_INPUT_BYTES:
+        raise ValueError('Word 或邮件文件不能超过 25 MB，请拆分后上传。')
+    raw = path.read_bytes()
     if file_type == 'docx':
         return _read_docx(raw)
     if file_type == 'eml':

@@ -15,6 +15,8 @@ from PIL import Image
 
 from kb.models import ChatAttachment, Conversation, Message
 from kb.tests.test_conversation_context import ConversationModel
+from kb.tests.presentation_samples import pptx_bytes
+from kb.tests.test_ppt_binary import ppt_payload
 
 
 def photo():
@@ -100,6 +102,47 @@ class ChatAttachmentFlowTests(TransactionTestCase):
         self.assertIn('inspection interval is daily', str(human.content))
         self.assertFalse(any(block.get('type') == 'image_url' for block in human.content))
         self.assertEqual(ChatAttachment.objects.get().kind, 'document')
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_powerpoint_text_reaches_chat_and_download_preserves_original(self):
+        slides = pptx_bytes('Maintenance plan', '复查时间 09:15', png=photo().read())
+        upload = SimpleUploadedFile('计划.v2.PPTX', slides, content_type='application/octet-stream')
+        response, wire = self.ask('What time?', files=[upload], vision=False)
+        self.assertEqual(response.status_code, 200, wire)
+        human = next(message for message in self.model.seen[-1] if isinstance(message, HumanMessage))
+        self.assertIn('Maintenance plan', str(human.content))
+        self.assertIn('复查时间 09:15', str(human.content))
+        self.assertIn('PPTX embedded images are not included', str(human.content))
+        self.assertNotIn('images/', str(human.content))
+        self.assertFalse(any(block.get('type') == 'image_url' for block in human.content))
+        history = self.client.get(reverse('kb:conv_messages', args=['chat-attachment-flow'])).json()
+        attachment = history['messages'][0]['attachments'][0]
+        self.assertEqual(attachment['name'], '计划.v2.PPTX')
+        download = self.client.get(attachment['url'])
+        self.assertEqual(download['Content-Type'], 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+        self.assertEqual(b''.join(download.streaming_content), slides)
+        download.close()
+        response, wire = self.ask('Check the previous presentation.', vision=False)
+        self.assertEqual(response.status_code, 200, wire)
+        self.assertTrue(any(isinstance(m, HumanMessage) and '复查时间 09:15' in str(m.content)
+                            for m in self.model.seen[-1]))
+
+    def test_binary_powerpoint_uses_legacy_reader_and_correct_mime(self):
+        response, wire = self.ask('Summarize this.', files=[SimpleUploadedFile('archive.PPT', ppt_payload())])
+        self.assertEqual(response.status_code, 200, wire)
+        human = next(message for message in self.model.seen[-1] if isinstance(message, HumanMessage))
+        self.assertIn('报告', str(human.content))
+        self.assertIn('结束', str(human.content))
+        self.assertEqual(ChatAttachment.objects.get().content_type, 'application/vnd.ms-powerpoint')
+
+    def test_invalid_presentations_are_rejected_before_saving_messages(self):
+        for name in ('invalid.ppt', 'invalid.pptx', 'macro.pptm'):
+            with self.subTest(name=name):
+                response, _ = self.ask(files=[SimpleUploadedFile(name, b'invalid')], vision=False)
+                self.assertEqual(response.status_code, 400)
+        self.assertFalse(ChatAttachment.objects.exists())
+        self.assertFalse(Conversation.objects.exists())
+        self.assertEqual(self.model.seen, [])
 
     def test_memory_tool_sees_only_typed_teaching_even_when_the_model_can_read_an_attachment(self):
         from kb.models import PersonalMemoryEntry

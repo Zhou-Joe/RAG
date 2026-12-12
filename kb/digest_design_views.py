@@ -1,4 +1,5 @@
 """Owner-scoped web interface for the Digest tracker designer."""
+import json
 import uuid
 
 from django import forms
@@ -15,11 +16,11 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from . import access, digest_design as design, digest_design_activity as activity
+from . import access, digest_design as design, digest_design_activity as activity, digest_documents
 from .db_retry import retry_on_db_lock
 from .digest_library_views import CreateForm, _plans, _schedule_initial
 from .feed_cron import CronSchedule
-from .models import DigestDesignDraft, KnowledgeBase
+from .models import DigestDesignDraft, KnowledgeBase, KnowledgeBaseLink
 
 
 class TurnForm(forms.Form):
@@ -37,6 +38,35 @@ class TurnForm(forms.Form):
         if len(result) < 2:
             raise forms.ValidationError('请选择至少两个来源知识库。')
         return result
+
+
+@login_required
+@never_cache
+@require_http_methods(['GET'])
+def documents(request):
+    """Page through eligible files without loading their text or exposing other libraries."""
+    user = request.user
+    if not access.can_use_kbs(user):
+        return JsonResponse({'error': '无法访问此来源库。'}, status=404)
+    try:
+        library = uuid.UUID(request.GET.get('library', ''))
+        page = int(request.GET.get('page', 1))
+        if page < 1 or page > (2**63 - 2) // 30:
+            raise ValueError()
+    except ValueError:
+        return JsonResponse({'error': '来源库或页码无效。'}, status=400)
+    kb = access.accessible_kbs(user).filter(pk=library).first()
+    if not kb:
+        return JsonResponse({'error': '无法访问此来源库。'}, status=404)
+    docs = digest_documents.selectable(user, kb)
+    query = request.GET.get('q', '').strip()
+    if query:
+        docs = docs.filter(Q(original_name__icontains=query) | Q(description__icontains=query))
+    start = (page - 1) * 30
+    rows = list(docs.order_by('-created_at', 'pk').values_list('pk', 'original_name', 'created_at')[start:start + 31])
+    return JsonResponse({'documents': [{'id': str(pk), 'name': name, 'added': added.isoformat()}
+                                       for pk, name, added in rows[:30]],
+                         'next_page': page + 1 if len(rows) > 30 else None})
 
 
 def _drafts(user):
@@ -88,6 +118,23 @@ def _start(user, plan, token, chat_answer=None):
     return draft
 
 
+def _graph_preview(plan, choices, allowed):
+    """Mirror sync_source_links, without disclosing the rest of the user's graph."""
+    links = {}
+    if plan:
+        output = plan.tracker.kb_id
+        pairs = KnowledgeBaseLink.objects.filter(Q(left_id=output) | Q(right_id=output))
+        for left, right, owner in pairs.values_list('left_id', 'right_id', 'digest_plan_id'):
+            other = str(right if left == output else left)
+            if other in allowed:
+                links[other] = 'saved' if owner == plan.pk else 'conflict'
+    return {
+        'links': links,
+        'trackers': [str(pk) for pk in choices.filter(tracker__enabled=True).values_list('pk', flat=True)],
+        'missing': bool(plan and not set(plan.spec['sources']) <= allowed),
+    }
+
+
 def _cadence(schedule):
     if len(schedule.hours) != 1 or len(schedule.minutes) != 1:
         return '自定义周期', ''
@@ -126,7 +173,7 @@ def designer(request, draft_id=None, plan_id=None):
     if run_lost:
         run = {}
     if request.method == 'GET' and draft and request.GET.get('activity') == '1':
-        return JsonResponse({'turn': run, 'revision': draft.revision})
+        return JsonResponse({'turn': {k: v for k, v in run.items() if k != 'document_ids'}, 'revision': draft.revision})
     if request.method == 'GET' and request.headers.get('X-Digest-Drafts') == '1':
         return render_builder(request, 'kb/_digest_draft_list.html', {
             'draft': draft, 'drafts': _history(user, request.GET.get('draft_page'), allowed),
@@ -137,9 +184,11 @@ def designer(request, draft_id=None, plan_id=None):
     manual = request.method == 'POST' and request.POST.get('action') == 'manual'
     if manual:
         source_ids = request.POST.getlist('libraries')
+    selections = design.selected_documents(draft, plan)
     initial_turn = {'libraries': source_ids}
     if run and request.method == 'GET':
         initial_turn['libraries'] = run['sources']
+        selections = run.get('document_ids', {})
         if run['status'] in ('failed', 'cancelled'):
             initial_turn['message'] = run['user']
     form = TurnForm(request.POST if talking else None, choices=choices, initial=initial_turn)
@@ -158,6 +207,8 @@ def designer(request, draft_id=None, plan_id=None):
                 return redirect(design_url(draft.pk))
             if draft and draft.active_turn.get('status') == 'running':
                 raise design.StaleDesign(design.STALE)
+            if talking or manual:
+                selections = digest_documents.posted(request.POST, selections)
             if draft and action == 'clear':
                 with transaction.atomic():
                     current = _drafts(user).select_for_update(of=('self',)).get(pk=draft.pk)
@@ -173,13 +224,14 @@ def designer(request, draft_id=None, plan_id=None):
                 return redirect(design_url(draft.pk))
             if action == 'talk':
                 if form.is_valid():
+                    selections = digest_documents.validate(user, form.cleaned_data['libraries'], selections)
                     if not draft:
                         draft = _start(user, plan, request.POST.get('token'), request.POST.get("chat_answer"))
                     ids = [str(kb.pk) for kb in form.cleaned_data['libraries']]
                     if request.headers.get('X-Digest-Background') == '1':
-                        activity.start(draft, revision, ids, form.cleaned_data['message'])
+                        activity.start(draft, revision, ids, form.cleaned_data['message'], document_ids=selections)
                         return JsonResponse({'url': design_url(draft.pk)}, status=202)
-                    design.talk(draft, revision, ids, form.cleaned_data['message'])
+                    design.talk(draft, revision, ids, form.cleaned_data['message'], document_ids=selections)
                     return redirect(design_url(draft.pk))
                 status = 400
             elif manual:
@@ -187,10 +239,11 @@ def designer(request, draft_id=None, plan_id=None):
                 manual_form.fields['libraries'].queryset = choices
                 if manual_form.is_valid():
                     data = manual_form.cleaned_data
+                    selections = digest_documents.validate(user, data['libraries'], selections)
                     if not draft:
                         draft = _start(user, plan, data['token'].hex, request.POST.get("chat_answer"))
                     ids = [str(kb.pk) for kb in data['libraries']]
-                    design.manual(draft, revision, ids, data, request.POST.get('base_stamp', ''))
+                    design.manual(draft, revision, ids, data, request.POST.get('base_stamp', ''), document_ids=selections)
                     return redirect(design_url(draft.pk))
                 status = 400
             elif draft and action == 'preview':
@@ -224,7 +277,17 @@ def designer(request, draft_id=None, plan_id=None):
     stale = proposed and draft.base_stamp != design.stamp(plan)
     proposal = draft.proposal if proposed else (design.active_proposal(plan) if plan else None)
     ids = draft.source_ids if proposed else plan.spec['sources'] if plan else []
-    readable = {str(kb.pk): kb for kb in choices.filter(pk__in=ids)}
+    def permitted_scopes(scopes):
+        return {key: value for key, value in scopes.items() if key in allowed}
+
+    saved = permitted_scopes(plan.spec.get('document_ids', {})) if plan else {}
+    proposal_docs = permitted_scopes(design.selected_documents(draft, plan)) if proposed else saved
+    selections = permitted_scopes(selections)
+    readable = {str(kb.pk): kb for kb in choices.filter(pk__in=set(ids) | selections.keys())}
+    for key, kb in readable.items():
+        kb.pinned_count = len(proposal_docs.get(key, []))
+    labels = {key: digest_documents.labels(user, readable[key], values)
+              for key, values in selections.items() if key in readable}
     # Behind a prefix-stripping gateway the ASGI request path is internal.
     # Reverse every form target so the browser posts to the public mount.
     if draft:
@@ -246,10 +309,15 @@ def designer(request, draft_id=None, plan_id=None):
         manual_form = CreateForm(user=user, initial=initial)
     context = {'manual_form': manual_form, 'manual': manual, 'base_stamp': design.stamp(plan),
                'enough_sources': len(allowed) >= 2, 'form': form, 'plan': plan, 'draft': draft, 'turns': turns, 'proposal': proposal,
-               'source_labels': [readable.get(key) for key in ids], 'proposal_sources': ids,
+               'source_labels': [readable.get(key) for key in ids],
+               'proposal_sources': [key for key in ids if key in allowed],
+               'proposal_document_ids': proposal_docs, 'saved_document_ids': saved,
+               'document_ids': selections, 'document_ids_json': json.dumps(selections, separators=(',', ':')),
+               'document_labels': labels,
+               'graph_preview': _graph_preview(plan, choices, allowed),
                'can_apply': proposed and not stale, 'stale': stale, 'preview': sample, 'error': error,
                'source_lost': run_lost or bool(draft and draft.source_ids and not permitted),
-               'active_turn': run, 'is_running': run.get('status') == 'running',
+               'active_turn': {k: v for k, v in run.items() if k != 'document_ids'}, 'is_running': run.get('status') == 'running',
                'activity_log': [turn.get('events', []) for turn in turns],
                'token': draft.pk if draft else uuid.uuid4(), 'draft_url': draft_url,
                'drafts': draft_page}

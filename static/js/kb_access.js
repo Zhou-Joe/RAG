@@ -13,7 +13,7 @@
   const editForm=document.getElementById('descForm')||document.getElementById('feedKbEditForm');
   const dialog=editForm?.closest('dialog'),actions=editForm?.querySelector('.dialog-actions');
   const csrf=editForm?.querySelector('[name=csrfmiddlewaretoken]');
-  const libraryPath=global.location.pathname;
+  const libraryPath=editForm?.getAttribute('data-library-path')||global.location.pathname;
   if(!opener||!dialog||!actions||!csrf||!/\/kb\/manage\/[-\w]+\/$/.test(libraryPath))return;
 
   // Separate form: deleting must never submit or validate unsaved edits.
@@ -26,7 +26,7 @@
   button.type='submit';button.className='btn danger kb-edit-delete';button.setAttribute('form',deletion.id);
   button.textContent='删除知识库';
   function confirmMessage(){
-   const heading=document.getElementById('feedKbName')||document.querySelector('.page-head-main h1')?.firstChild;
+   const heading=document.getElementById('feedKbName')||document.querySelector('[data-editor-name]')||document.querySelector('.page-head-main h1')?.firstChild;
    const name=heading?.textContent.trim()||editForm.querySelector('[name=name]')?.value||'';
    const message=`确定删除「${name}」？该知识库的所有文档、记录、索引和关联自动任务将被永久删除，不可恢复。`;
    deletion.setAttribute('data-confirm',global.FOSI18n?global.FOSI18n.t(message):message);
@@ -65,6 +65,6 @@
  }
  function init(){for(const root of document.querySelectorAll('[data-kb-access]')){const form=root.closest('form'),field=root.querySelector('[data-access-level]');if(!form||!field)continue;field.addEventListener('change',()=>sync(form));sync(form);}initDelete();initSections();}
  global.KBAccessFields={sync,initDelete,initSections};
- document.addEventListener('kb-libraries-changed',initSections);
+ document.addEventListener('kb-libraries-changed',initSections,{signal:global.FosLibrary?.signal});
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })(window);

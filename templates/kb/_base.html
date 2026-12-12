@@ -26,7 +26,7 @@
 <link rel="icon" href="{% static 'vehicle_tracker/icons/brand-mickey-light.svg' %}" type="image/svg+xml">
 <title>{% block title %}EnGenie{% endblock %}</title>
 <link rel="preload" href="{% static 'fonts/inter/InterVariable-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261206-sync-icon">
+<link rel="stylesheet" href="{% static 'css/fos.css' %}?v=20261212-ppt">
 <link rel="stylesheet" href="{% static 'css/fos_shell.css' %}?v=20261201-unified-2">
 <link rel="stylesheet" href="{% static 'css/fos_fx.css' %}?v=20261201-unified-2">
 <script src="{% static 'js/fos_vibe.js' %}?v=20261201-unified-2" defer></script>
@@ -34,8 +34,8 @@
 <link rel="stylesheet" href="{% static 'css/workspace.css' %}?v=20261207-2">
 <link rel="stylesheet" href="{% static 'css/table_views.css' %}">
 <script src="{% static 'js/table_sort.js' %}" defer></script>
-{% if tracker or tracker_fields %}<script src="{% static 'js/tracker_views.js' %}?v=sort1" defer></script>{% endif %}
-<script src="{% static 'js/workspace.js' %}?v=nav1" defer></script>
+{% if tracker or tracker_fields %}<script data-library-script src="{% static 'js/tracker_views.js' %}?v=sort1" defer></script>{% endif %}
+<script src="{% static 'js/workspace.js' %}?v=nav2" defer></script>
 <script src="{% static 'js/fos_shell.js' %}?v=nav1" defer></script>
 <link rel="stylesheet" href="{% static 'css/genie_arrival.css' %}?v=3">
 <script src="{% static 'js/genie_arrival.js' %}?v=3" defer></script>

@@ -905,7 +905,11 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
             raise ValueError("请将旧版 Word .doc 文件另存为 .docx 后上传。")
         if ext == "xls":
             raise ValueError("请将旧版 Excel .xls 文件另存为 .xlsx 后上传。")
-        raise ValueError("支持 PDF、Word（DOCX）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片（JPG/PNG/WebP）。")
+        raise ValueError("支持 PDF、Word（DOCX）、PowerPoint（PPT/PPTX）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片（JPG/PNG/WebP）。")
+
+    from .document_formats import PPT_MAX_BYTES, PPT_SIZE_ERROR, PRESENTATION_TYPES
+    if ext in PRESENTATION_TYPES and upload.size > PPT_MAX_BYTES:
+        raise ValueError(PPT_SIZE_ERROR)
 
     # 展示名保留最后一个扩展名（包括原始大小写）。存储路径独立于文件名长度和点号数量。
     if len(fname) > 255:
@@ -1216,6 +1220,16 @@ def manage_list(request):
     })
 
 
+def _library_editor_fields(user, kb, tracker):
+    from . import access as kb_access
+    return {
+        "kb_shared": kb.shared_department_names,
+        "active_field_options": field_options(kb, tracker),
+        "active_fields_all": kb.active_fields is None,
+        **kb_access.access_form_fields(user, kb),
+    }
+
+
 @_is_manager
 @login_required
 def manage_detail(request, slug):
@@ -1324,17 +1338,16 @@ def manage_detail(request, slug):
         else:
             total_rows = TrackerRow.objects.filter(feed__kb=kb, status=TrackerRow.Status.DONE).count()
         return render(request, "kb/manage_feed_detail.html", {
-            "kb_shared": kb.shared_department_names, "kb": kb, "feeds": kb.feeds.order_by("created_at"),
+            "kb": kb, "feeds": kb.feeds.order_by("created_at"),
             "is_document_feed": document_feed, "tracker": tracker, "total_rows": total_rows,
             "tracker_rows_count": counts.get("all", 0), "status_counts": counts,
             "selected_status": request.GET.get("status") if request.GET.get("status") in counts else "all",
             "tracker_fields": visible_fields(kb, tracker),
             "has_tracker_rows": bool(tracker and (tracker.enabled or can_manage) and tracker.has_fields_or_items),
-            "active_field_options": field_options(kb, tracker), "active_fields_all": kb.active_fields is None,
             "tracker_enabled": bool(tracker and tracker.enabled), "tracker_designs": sheet_catalog(tracker, can_manage),
             "can_manage": can_manage,
             "can_manage_contributors": can_manage_contributors and (document_feed or kb.contributors.exists()),
-            **kb_access.access_form_fields(request.user, kb),
+            **_library_editor_fields(request.user, kb, tracker),
         })
     docs = _scope_docs(kb, request.user, include_disabled=can_manage)
     feed_owned_child_ids = _feed_owned_child_ids(kb, request.user)
@@ -1352,7 +1365,6 @@ def manage_detail(request, slug):
             raise Http404("找不到可以补充材料的记录。")
         append_row = get_object_or_404(appendable_rows(tracker, docs), pk=request.GET["append_to"])
     return render(request, "kb/manage_detail.html", {
-        "kb_shared": kb.shared_department_names,
         "kb": kb,
         "document_entries": entries.values(),
         "document_poll_cursor": poll_cursor,
@@ -1362,11 +1374,9 @@ def manage_detail(request, slug):
         "can_manage_contributors": can_manage_contributors,
         "tracker": tracker, "item_upload": item_upload, "append_row": append_row, "upload_key": uuid.uuid4(),
         "is_document_feed": document_feed,
-        "active_field_options": field_options(kb, tracker),
-        "active_fields_all": kb.active_fields is None,
         "doc_list_count": len(entries),
         "can_manage": can_manage, "digest_plan_id": digest_plan_id,
-        **kb_access.access_form_fields(request.user, kb),
+        **_library_editor_fields(request.user, kb, tracker),
     })
 
 
@@ -1850,6 +1860,8 @@ def tracker_view(request, slug):
         return render(request, "kb/spreadsheet_tracker.html", {
             "kb": kb, "tracker": tr, "can_manage": can_manage, "tracker_fields": displayed_fields,
             "tracker_designs": sheet_catalog(tr, can_manage), "has_tracker_rows": tr.has_fields_or_items,
+            "can_manage_contributors": kb_access.can_manage_contributors(request.user, kb),
+            **(_library_editor_fields(request.user, kb, tr) if can_manage else {}),
         })
 
     # 回收卡死的行：daemon 线程随进程退出被杀，行会永久停在 running。
@@ -2366,6 +2378,9 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
                    fields_text="\n".join(f["label"] for f in tracker.fields if not f.get("spreadsheet")))
     if kb.category == 'business':
         context['digest_plan_id'] = tracker.report_plans.filter(writes_tracker=True, created_by=request.user).values_list('pk', flat=True).first()
+    if can_manage and (not context['maintenance'] or context.get('digest_plan_id')):
+        context.update(_library_editor_fields(request.user, kb, tracker))
+        context["can_manage_contributors"] = access.can_manage_contributors(request.user, kb)
     context["instruction_text"] = tracker.instruction
     if config_error:
         context.update(config_error=config_error, instruction_text=request.POST.get("instruction", ""),

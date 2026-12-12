@@ -32,6 +32,38 @@ class TrackerDigestNavigationTests(StaticLiveServerTestCase):
         page.evaluate('window.originalPage = true')
         return page
 
+    def test_tracker_menu_handles_parent_focus_before_a_pointer_click(self):
+        path = reverse('kb:tracker', args=[self.kb.slug])
+        page = self.open_page(path)
+        # WebKit may focus the nearest focusable parent instead of a clicked
+        # button or link. Reproduce its mousedown sequence in Chromium too.
+        page.evaluate("""() => {
+            document.querySelector('.tracker-manage > div').addEventListener('mousedown', event => {
+                event.preventDefault();
+                document.getElementById('pageContent').focus({preventScroll:true});
+            });
+        }""")
+        menu = page.locator('.tracker-manage')
+        trigger = menu.locator('summary')
+        for item, target in [('a[href="#trkConfigForm"]', '#trackerFields'),
+                             ('[data-open-references]', '[data-ref-query]'),
+                             ('[data-new]', '[data-editor] [data-instruction]')]:
+            trigger.click()
+            menu.locator(item).click()
+            expect(page.locator(target)).to_be_focused()
+            expect(menu.locator('div')).to_be_hidden()
+
+        trigger.click()
+        page.locator('#trackerFields').focus()
+        expect(menu.locator('div')).to_be_hidden()
+        trigger.click()
+        trigger.press('Escape')
+        expect(menu.locator('div')).to_be_hidden()
+        expect(trigger).to_be_focused()
+        trigger.click()
+        menu.locator('#trkMonitorBtn').click()
+        expect(page).to_have_url(self.live_server_url + reverse('kb:tracker_history', args=[self.kb.slug]))
+
     def test_tracker_filters_sort_and_paging_keep_the_editor_and_ignore_a_late_poll(self):
         TrackerRow.objects.bulk_create([
             TrackerRow(tracker=self.tracker, status='done', values={'Reading': f'{i:02}'}) for i in range(26)

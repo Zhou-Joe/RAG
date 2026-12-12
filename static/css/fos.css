@@ -422,6 +422,7 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:1.6e
 /* 文件类型徽章 */
 .ftype{font-family:var(--fm);font-size:9px;font-weight:700;letter-spacing:.05em;padding:3px 6px;border-radius:4px;flex-shrink:0}
 .ftype-pdf{background:rgba(213,73,65,.12);color:var(--danger)}
+.ftype-ppt{background:var(--warn-soft);color:var(--warn-text)}
 .ftype-doc{background:var(--brand-soft);color:var(--brand)}
 .ftype-mail{background:var(--brand-soft);color:var(--brand)}
 .ftype-xls{background:var(--ok-soft);color:var(--ok)}

@@ -73,14 +73,15 @@ def run_ocr_with_images(file_path: Path, file_type: str, on_progress=None) -> tu
     content_list 仅 PDF 有（chunk 溯源用；服务端未返回时为 None）。
     on_progress 仅对 PDF / 大图有效。
     """
+    from .document_formats import PRESENTATION_TYPES, office_email_to_markdown
+
     if file_type in ("md", "markdown", "txt"):
         if on_progress:
             on_progress("正在读取文本文件…")
         return file_path.read_text(encoding="utf-8", errors="ignore"), {}, None
-    elif file_type in ("docx", "eml", "msg"):
+    elif file_type in PRESENTATION_TYPES or file_type in ("docx", "eml", "msg"):
         if on_progress:
-            on_progress("正在读取 Word 或邮件文件…")
-        from .document_formats import office_email_to_markdown
+            on_progress("正在读取 PowerPoint 幻灯片…" if file_type in PRESENTATION_TYPES else "正在读取 Word 或邮件文件…")
         md, images = office_email_to_markdown(file_path, file_type)
         return md, images, None
     elif file_type in ("csv", "tsv", "xlsx", "xlsm"):
@@ -929,7 +930,7 @@ def _index_image_chunks(vs, img_items: list[tuple[Any, Path]], kb_slug: str,
     import base64 as b64mod
 
     def _data_url(p: Path) -> str:
-        mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+        mime = {".png": "image/png", ".webp": "image/webp"}.get(p.suffix.lower(), "image/jpeg")
         return f"data:{mime};base64," + b64mod.b64encode(p.read_bytes()).decode()
 
     def _raw_b64(p: Path) -> str:

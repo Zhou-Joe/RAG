@@ -1,4 +1,5 @@
 (() => {
+  const tabSignal = window.FosLibrary?.signal;
   const $ = id => document.getElementById(id);
   const edit = $('feedKbEdit');
   if (edit) {
@@ -19,6 +20,7 @@
           headers: {'X-Requested-With': 'XMLHttpRequest'},
         });
         const data = await response.json();
+        if (tabSignal?.aborted) return;
         if (!response.ok || !data.ok) throw new Error(data.message || '保存失败');
         $('feedKbName').textContent = data.name;
         if (data.description) $('feedKbDescription').setAttribute('translate', 'no');
@@ -31,7 +33,7 @@
         dialog.close();
         document.dispatchEvent(new CustomEvent('fos:activefieldschange'));
         if (window.fosToast) fosToast('已保存', 'ok');
-      } catch (error) { $('feedKbEditError').textContent = error.message; $('feedKbEditError').hidden = false; }
+      } catch (error) { if (tabSignal?.aborted) return; $('feedKbEditError').textContent = error.message; $('feedKbEditError').hidden = false; }
       finally { save.disabled = false; }
     });
   }
@@ -43,6 +45,10 @@
   const statusNav = panel.querySelector('.tracker-status-filters');
   let selectedStatus = statusNav?.querySelector('[aria-current]')?.dataset.statusFilter || 'all';
   let queueRevision = '', queueTimer, queueHasWork = false, queueDelay = 2200, rowQuery = '';
+  tabSignal?.addEventListener('abort', () => {
+    state.rowToken++;
+    clearTimeout(queueTimer);
+  });
   const editable = Boolean($('feedKbRecordActions') && window.trackerRecordEditor);
   const uiText = source => window.FOSI18n?.t(source) || source;
   const formatTime = value => value ? new Date(value).toLocaleString(document.documentElement.lang || 'zh-CN') : '—';
@@ -96,7 +102,7 @@
 
   async function readRows(query, token) {
     const url = `${endpoint}?${query}`;
-    const get = () => fetch(url, {headers: {'Accept': 'application/json'}, cache: 'no-store'});
+    const get = () => fetch(url, {headers: {'Accept': 'application/json'}, cache: 'no-store', signal: tabSignal});
     // Retry a transient read once. Never retry permissions, redirects or writes.
     let response = await get();
     if (!response.redirected && [500, 502, 503, 504].includes(response.status)) {
@@ -242,7 +248,7 @@
 
   function scheduleQueue() {
     clearTimeout(queueTimer);
-    if (queueHasWork && !document.hidden && navigator.onLine) queueTimer = setTimeout(checkQueue, queueDelay);
+    if (!tabSignal?.aborted && queueHasWork && !document.hidden && navigator.onLine) queueTimer = setTimeout(checkQueue, queueDelay);
   }
 
   async function checkQueue() {
@@ -320,13 +326,14 @@
             retry.disabled = true;
             try {
               const response = await fetch(dialog.dataset.endpoint, {method: 'POST',
-                headers: {'X-CSRFToken': getCSRFToken(), 'X-Requested-With': 'XMLHttpRequest'},
+                headers: {'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value, 'X-Requested-With': 'XMLHttpRequest'},
                 body: new URLSearchParams({action: 'row_retry', row_id: record.row_id})});
               const data = await response.json();
+              if (tabSignal?.aborted) return;
               if (!response.ok || !data.ok) throw new Error(data.message || uiText('操作失败'));
               window.fosToast?.(data.message, 'ok');
               await loadRows();
-            } catch (error) { window.fosToast?.(error.message, 'err'); retry.disabled = false; }
+            } catch (error) { if (tabSignal?.aborted) return; window.fosToast?.(error.message, 'err'); retry.disabled = false; }
           });
           status.append(retry);
         }
@@ -341,7 +348,7 @@
         if (detail.hidden || detail.dataset.loaded) return;
         detail.dataset.loaded = 'loading';
         try {
-          const response = await fetch(recordUrl(record.row_id));
+          const response = await fetch(recordUrl(record.row_id), {signal: tabSignal});
           const full = await response.json();
           if (!response.ok || !full.ok) throw new Error(full.message || `HTTP ${response.status}`);
           const list = detail.querySelector('dl');
@@ -383,6 +390,7 @@
   }
 
   async function loadRows(append = false) {
+    if (tabSignal?.aborted) return;
     const token = ++state.rowToken;
     $('feedKbError').hidden = true;
     $('feedKbMore').disabled = true;
@@ -406,11 +414,11 @@
 
   if (statusNav) {
     $('refreshTrackerRows').addEventListener('click', () => void loadRows());
-    document.addEventListener('visibilitychange', scheduleQueue);
-    window.addEventListener('online', scheduleQueue);
-    window.addEventListener('offline', scheduleQueue);
-    window.addEventListener('pagehide', () => clearTimeout(queueTimer));
-    window.addEventListener('pageshow', scheduleQueue);
+    document.addEventListener('visibilitychange', scheduleQueue, {signal: tabSignal});
+    window.addEventListener('online', scheduleQueue, {signal: tabSignal});
+    window.addEventListener('offline', scheduleQueue, {signal: tabSignal});
+    window.addEventListener('pagehide', () => clearTimeout(queueTimer), {signal: tabSignal});
+    window.addEventListener('pageshow', scheduleQueue, {signal: tabSignal});
   }
   statusNav?.addEventListener('click', event => {
     const link = event.target.closest('[data-status-filter]');
@@ -421,10 +429,10 @@
     link.setAttribute('aria-current', 'true');
     const url = new URL(location.href);
     url.searchParams.set('status', selectedStatus);
-    history.replaceState(null, '', url);
+    history.replaceState(history.state, '', url);
     void loadRows();
   });
-  document.addEventListener('tracker:reviewed', () => void loadRows());
+  document.addEventListener('tracker:reviewed', () => void loadRows(), {signal: tabSignal});
   $('feedKbFilters').addEventListener('submit', event => { event.preventDefault(); void loadRows(); });
   $('feedKbReset').addEventListener('click', () => {
     $('feedKbFilters').reset(); void loadRows();
@@ -443,6 +451,7 @@
     $('feedKbDeleteSelected').addEventListener('click', async () => {
       $('feedKbDeleteSelected').disabled = true;
       const deleted = await window.trackerRecordEditor.remove([...state.selectedRows]);
+      if (tabSignal?.aborted) return;
       if (deleted) void loadRows(); else updateSelection();
     });
   }
@@ -454,6 +463,6 @@
     $('feedKbFilterField').value = '';
     $('feedKbColumns').value = '0';
     void loadRows();
-  });
+  }, {signal: tabSignal});
   void loadRows();
 })();

@@ -1,4 +1,5 @@
 (() => {
+  const signal = window.FosLibrary?.signal;
   const list = document.getElementById('docList');
   if (!list) return;
   const opened = () => list.querySelector('.doc-more[open]');
@@ -23,7 +24,7 @@
     }
     position(menu);
   }, true);
-  window.addEventListener('resize', () => { const menu = opened(); if (menu) position(menu); });
+  window.addEventListener('resize', () => { const menu = opened(); if (menu) position(menu); }, {signal});
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     const menu = opened();
@@ -31,13 +32,14 @@
       event.preventDefault();
       close(menu, true);
     }
-  });
+  }, {signal});
   function dismissOutside(event) {
     const menu = opened();
+    if (event.type === 'focusin' && menu && event.target.contains(menu)) return;
     if (menu && !menu.contains(event.target)) close(menu);
   }
-  document.addEventListener('click', dismissOutside, true);
-  document.addEventListener('focusin', dismissOutside);
+  document.addEventListener('click', dismissOutside, {capture:true, signal});
+  document.addEventListener('focusin', dismissOutside, {signal});
   // Return focus to the row action before one of the individual dialogs opens.
   list.addEventListener('click', event => {
     const button = event.target.closest('.desc-edit-btn,.page-embed-btn,.doc-del-btn');
@@ -69,6 +71,7 @@
         method: 'POST', body, headers: {'X-Requested-With': 'XMLHttpRequest'},
       });
       const data = await response.json().catch(() => ({}));
+      if (signal?.aborted) return;
       if (!response.ok || !data.ok) {
         if ([403, 404, 409].includes(response.status)) window.schedulePoll(0);
         throw new Error(data.message || data.error || '保存失败');

@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const options = {signal:window.FosLibrary?.signal};
   for (const menu of document.querySelectorAll('.tracker-toolbar details')) {
     const trigger = menu.querySelector('summary');
     document.addEventListener('click', event => {
@@ -13,15 +14,17 @@
         panel.open = true;
         panel.querySelector('[data-ref-query]').focus();
       } else if (item.matches('#trkBackfill,#trkDisable')) trigger.focus();
-    });
+    }, options);
     menu.addEventListener('keydown', event => {
       if (event.key !== 'Escape') return;
       menu.open = false;
       trigger.focus();
     });
     document.addEventListener('focusin', event => {
-      if (!menu.contains(event.target)) menu.open = false;
-    });
+      // On WebKit, pressing a menu item can focus #pageContent before the
+      // click. Keep the item under the pointer until the click can run.
+      if (menu.open && !menu.contains(event.target) && !event.target.contains(menu)) menu.open = false;
+    }, options);
   }
 
   for (const toggle of document.querySelectorAll('[data-tracker-filter-toggle]')) {

@@ -2,6 +2,7 @@
 (() => {
   const root = document.getElementById('trkRecords');
   if (!root) return;
+  const tabSignal = window.FosLibrary?.signal;
   let cursor = root.dataset.cursor;
   let processing = root.dataset.processing === 'true';
   let timer, inFlight, held, requested = false, suspended = false, generation = 0;
@@ -194,7 +195,7 @@
   window.addEventListener('popstate', () => {
     if (document.documentElement.dataset.designedSheet === 'active') return;
     if (location.search !== displayedSearch || root.hasAttribute('aria-busy')) check(new URL(location.href));
-  });
+  }, {signal: tabSignal});
   document.addEventListener('tracker:scope', ({detail}) => {
     if (detail.kind !== 'sheet' || detail.filters) return;
     if (detail.sheet) {
@@ -207,25 +208,30 @@
     } else if (displayedSearch !== location.search) {
       refresh();
     } else schedule(0);
-  });
+  }, {signal: tabSignal});
   document.addEventListener('selectionchange', () => {
     if (held && !selectionTouches(held)) {
       patch(held);
       held = null;
       schedule(delay);
     }
-  });
-  document.addEventListener('visibilitychange', () => schedule(0));
-  window.addEventListener('online', () => schedule(0));
-  window.addEventListener('offline', () => clearTimeout(timer));
-  window.addEventListener('pagehide', () => {
+  }, {signal: tabSignal});
+  document.addEventListener('visibilitychange', () => schedule(0), {signal: tabSignal});
+  window.addEventListener('online', () => schedule(0), {signal: tabSignal});
+  window.addEventListener('offline', () => clearTimeout(timer), {signal: tabSignal});
+  function suspend() {
     suspended = true;
     clearTimeout(timer);
     inFlight?.abort();
+  }
+  tabSignal?.addEventListener('abort', () => {
+    suspend();
+    delete window.trackerLive;
   });
+  window.addEventListener('pagehide', suspend, {signal: tabSignal});
   window.addEventListener('pageshow', event => {
     suspended = false;
     if (event.persisted) refresh();
-  });
+  }, {signal: tabSignal});
   schedule(delay);
 })();

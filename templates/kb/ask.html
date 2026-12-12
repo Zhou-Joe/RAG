@@ -36,7 +36,7 @@
 </div></template>
 {% endif %}
 <link rel="stylesheet" href="{% static 'css/chat_automation.css' %}?v=1">
-<script src="{% static 'js/chat_automation.js' %}?v=1" defer></script>
+<script src="{% static 'js/chat_automation.js' %}?v=20261212-graph" defer></script>
 <div class="qa-layout">
   <!-- 左侧：会话历史（手机上收进抽屉） -->
   <div class="conv-scrim" id="convScrim"></div>
@@ -88,8 +88,8 @@
       <div class="composer chat-composer-with-attachments">
         <div class="chat-attachment-tray" id="chatAttachmentPending" aria-label="待发送附件" aria-live="polite" hidden></div>
         <button id="chatTasks" type="button" aria-haspopup="dialog" aria-label="自动任务" title="自动任务"><svg class="ic" aria-hidden="true"><use href="#i-workflow"/></svg><span>任务</span></button>
-        <button class="chat-attach-button" id="chatAttachBtn" type="button" aria-label="添加照片或文件" title="可添加照片或文件，仅用于本次对话；最多 5 个，每个 10 MB，总计 25 MB。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 12 5.8-5.8a3 3 0 0 1 4.2 4.2l-8.1 8.1a5 5 0 0 1-7.1-7.1L12 3.3a1 1 0 0 1 1.4 1.4L5.3 12.8a3 3 0 0 0 4.2 4.2l8.1-8.1a1 1 0 0 0-1.4-1.4L10.4 13a1 1 0 0 0 1.4 1.4l4.1-4.1"/></svg></button>
-        <input type="file" id="chatAttachmentPicker" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.txt,.md,.csv,.tsv,.xlsx,.xlsm" multiple hidden>
+        <button class="chat-attach-button" id="chatAttachBtn" type="button" aria-label="添加照片或文件" title="附件仅用于本次对话。每条消息最多 5 个附件，合计最多 100 MB。PowerPoint 文件最大 100 MB，其他文件每个最大 10 MB、合计最多 25 MB。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 12 5.8-5.8a3 3 0 0 1 4.2 4.2l-8.1 8.1a5 5 0 0 1-7.1-7.1L12 3.3a1 1 0 0 1 1.4 1.4L5.3 12.8a3 3 0 0 0 4.2 4.2l8.1-8.1a1 1 0 0 0-1.4-1.4L10.4 13a1 1 0 0 0 1.4 1.4l4.1-4.1"/></svg></button>
+        <input type="file" id="chatAttachmentPicker" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.ppt,.pptx,.txt,.md,.csv,.tsv,.xlsx,.xlsm" multiple hidden>
         <textarea id="input" rows="1" aria-label="向 EnGenie 提问"></textarea>
         <button class="btn primary" id="sendBtn" aria-label="发送" title="发送"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg></button>
         <button class="btn primary" id="stopBtn" type="button" aria-label="停止回答" title="停止回答" style="display:none" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg></button>
@@ -112,7 +112,7 @@
 <script src="{% static 'js/chat_visualizations.js' %}?v=20261117-label"></script>
 <script src="{% static 'js/chat_table_cards.js' %}?v=2-expanded-tables"></script>
 <script src="{% static 'js/chat_citations.js' %}?v=20261129-page-sources"></script>
-<script src="{% static 'js/chat_attachments.js' %}?v=2"></script>
+<script src="{% static 'js/chat_attachments.js' %}?v=4"></script>
 <script src="{% static 'js/chat_drafts.js' %}?v=20261207-2"></script>
 <script src="{% static 'js/chat_stream.js' %}?v=20261202-ack"></script>
 <script src="{% static 'js/tool_disclosure.js' %}?v=20261129-memory-search"></script>

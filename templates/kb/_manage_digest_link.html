@@ -1,1 +1,1 @@
-<a class="btn outline" href="{% url 'kb:manage_detail' kb.slug %}?view=documents&amp;manage=1" aria-haspopup="dialog">管理知识库</a>
+<a class="btn outline{% if in_place %} library-settings{% endif %}"{% if in_place %} id="descEditBtn" aria-label="管理知识库"{% endif %} href="{% url 'kb:manage_detail' kb.slug %}?view=documents&amp;manage=1" aria-haspopup="dialog">管理知识库</a>

@@ -106,6 +106,7 @@
 
 (()=>{
  'use strict';const page=document.getElementById('connectorPage');if(!page)return;
+ const tabSignal=globalThis.FosLibrary?.signal;
  const messages=document.getElementById('connectorMessages'),composer=document.getElementById('composerForm');
  const prompt=document.getElementById('connectorPrompt'),send=document.getElementById('connectorSend'),hint=document.getElementById('connectorHint');
  const csrf=()=>composer.querySelector('[name=csrfmiddlewaretoken]').value;
@@ -144,6 +145,7 @@
    const type=reply.headers?.get('content-type');
    if(type&&!type.includes('application/json'))throw Error('会话已失效或请求被拒绝，请刷新页面后重试。');
    const data=await reply.json();
+   if(tabSignal?.aborted)return;
    if(data.status)globalThis.TrackerDelivery?.refresh?.();
    if(data.desktop_delivered&&!data.ok){
     state.desktop=true;state.accepted=true;button.textContent='报告已送达桌面';hint.textContent=data.error||data.message;return;

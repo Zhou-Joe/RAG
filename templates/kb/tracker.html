@@ -1,16 +1,17 @@
 {% extends "kb/_base.html" %}
-{% load static %}{% block extra_head %}<link rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">{% endblock %}
+{% load static %}{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">{% endblock %}
 {% block title %}{{ kb.name }} · 追踪表{% endblock %}
 {% block content %}
 <header class="page-head library-head">
   <div class="page-head-main">
     <a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>
-    <h1>{{ kb.name }} <span class="dept-badge">{% if maintenance %}维护记录{% else %}追踪表{% endif %}</span>{% if can_contribute %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
+    <h1><span data-editor-name translate="no">{{ kb.name }}</span> <span class="dept-badge">{% if maintenance %}维护记录{% else %}追踪表{% endif %}</span>{% if can_contribute %} <span class="dept-badge">贡献者</span>{% elif not can_manage %} <span class="dept-badge">只读</span>{% endif %}</h1>
     {% if not can_manage and not can_contribute %}<p class="page-desc">此追踪表为只读：可核对记录与导出 Excel，字段配置、补录与删除由库的管理员维护。</p>{% endif %}
   </div>
   {% include "kb/_library_actions.html" with page_type="tracker" %}
 </header>
 {% include "kb/_library_nav.html" with current_tab="tracker" %}
+{% if can_manage and not maintenance or can_manage and digest_plan_id %}{% include "kb/_library_editor.html" %}{% endif %}
 
 {% if maintenance %}<p class="workspace-note">这里显示全部原始记录，可补录、重试或调整抽取配置。</p>{% endif %}
 <div class="tracker-board">
@@ -86,13 +87,16 @@
 {% include "kb/_tracker_confirm.html" %}
 {% include "kb/_tracker_record_editor.html" %}
 
-{% load static %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>
-<script src="{% static 'js/tracker_live.js' %}?v=5" defer></script>
-<script src="{% static 'js/tracker_review.js' %}?v=2-field-sources" defer></script>
+{% load static %}<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=tabs-1" defer></script>
+<script data-library-script src="{% static 'js/tracker_live.js' %}?v=tabs-1" defer></script>
+<script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>
 
-<script>
+<script data-library-script>
+(() => {
+const main = document.getElementById('pageContent');
+const tabSignal = window.FosLibrary?.signal;
 /* 点击行 → 展开/收起紧随的完整值明细行（按钮/表单点击不触发） */
-document.addEventListener('click', (e) => {
+main.addEventListener('click', (e) => {
   if (!e.target.closest('.trk-expand') && e.target.closest('button, a, form, input')) return;
   const row = e.target.closest('tr.trk-row');
   if (!row) return;
@@ -100,7 +104,7 @@ document.addEventListener('click', (e) => {
   if (!detail?.classList.contains('trk-detail')) return;
   detail.hidden = !detail.hidden;
   row.querySelector('.trk-expand').setAttribute('aria-expanded', String(!detail.hidden));
-});
+}, {signal:tabSignal});
 /* 追踪表动作：补录 / 重试 / 编辑字段 / 单条及批量删除。 */
 function getCSRFToken(){
   const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
@@ -118,10 +122,11 @@ async function trkPost(params){
   } catch (ex) {
     data = {ok: false, message: '网络错误：' + ex};
   }
+  if (tabSignal?.aborted) return {ok:false};
   fosToast(data.message || (data.ok ? '已提交' : '操作失败'), data.ok ? 'ok' : 'err');
   return data;
 }
-document.addEventListener('click', async (e) => {
+main.addEventListener('click', async (e) => {
   const config = e.target.closest('.tracker-manage a[href="#trkConfigForm"]');
   if (config) {
     e.preventDefault();
@@ -137,14 +142,14 @@ document.addEventListener('click', async (e) => {
     catch (ex) { fosToast('记录数据解析失败，请刷新页面', 'err'); return; }
     const fields = payload.fields.map((name, index) => ({name, value: payload.old[index]}));
     const data = await window.trackerRecordEditor.open({rowId: payload.row, recordName: payload.doc, fields, expectedUpdatedAt: edit.dataset.updatedAt});
-    if (data) window.trackerLive.refresh(payload.row);
+    if (data && !tabSignal?.aborted) window.trackerLive.refresh(payload.row);
     return;
   }
   const remove = e.target.closest('.trk-delete');
   if (remove) {
     remove.disabled = true;
     const data = await window.trackerRecordEditor.remove([remove.dataset.row], remove.dataset.name);
-    if (data) window.trackerLive.refresh();
+    if (data && !tabSignal?.aborted) window.trackerLive.refresh();
     else remove.disabled = false;
     return;
   }
@@ -172,8 +177,8 @@ document.addEventListener('click', async (e) => {
     rt.textContent = '已排队…';
     window.trackerLive.refresh(rt.dataset.row);
   }
-});
-document.addEventListener('tracker:reviewed', event => window.trackerLive.refresh(event.detail));
+}, {signal:tabSignal});
+document.addEventListener('tracker:reviewed', event => window.trackerLive.refresh(event.detail), {signal:tabSignal});
 function trkUpdateSelection(){
   const selectPage = document.getElementById('trkSelectPage');
   if (!selectPage) return;
@@ -186,21 +191,24 @@ function trkUpdateSelection(){
   selectPage.checked = count > 0 && count === items.length;
   selectPage.indeterminate = count > 0 && count < items.length;
 }
-document.addEventListener('change', event => {
+main.addEventListener('change', event => {
   if (event.target.id === 'trkSelectPage') {
     document.querySelectorAll('.trk-row-select').forEach(item => { item.checked = event.target.checked; });
   } else if (!event.target.matches('.trk-row-select')) return;
   trkUpdateSelection();
-});
-document.addEventListener('click', async event => {
+}, {signal:tabSignal});
+main.addEventListener('click', async event => {
   const button = event.target.closest('#trkDeleteSelected');
   if (!button) return;
   const ids = [...document.querySelectorAll('.trk-row-select:checked')].map(item => item.value);
   button.disabled = true;
   const data = await window.trackerRecordEditor.remove(ids);
-  if (data) window.trackerLive.refresh();
+  if (data && !tabSignal?.aborted) window.trackerLive.refresh();
   else trkUpdateSelection();
-});
+}, {signal:tabSignal});
+window.trkUpdateSelection = trkUpdateSelection;
+tabSignal?.addEventListener('abort', () => { delete window.trkUpdateSelection; });
+})();
 </script>
 
 {% endblock %}

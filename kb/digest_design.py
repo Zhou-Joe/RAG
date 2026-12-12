@@ -10,7 +10,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
-from . import access, digest_libraries as engine
+from . import access, digest_documents, digest_libraries as engine
 from .active_fields import available_fields, visible_fields
 from .db_retry import retry_on_db_lock
 from .digest_design_activity import Cancelled, Progress
@@ -87,14 +87,24 @@ def readable_turns(draft, allowed):
     return [turn for turn in draft.turns if set(turn['sources']) <= allowed]
 
 
-def source_metadata(user, libraries):
+def selected_documents(draft, plan):
+    """The selection belongs to the revision, even when the assistant asked a question."""
+    if draft and draft.turns and draft.revision > draft.applied_revision:
+        return draft.turns[-1].get('document_ids', {})
+    return plan.spec.get('document_ids', {}) if plan else {}
+
+
+def source_metadata(user, libraries, document_ids):
     query = TrackerQuery(lambda kb: access.kb_accessible(user, kb),
                          source_libraries=KnowledgeBase.objects.filter(access.kb_q(user)))
     result = []
     for kb in libraries:
         tracker = getattr(kb, 'tracker', None)
         item = {'name': kb.name, 'description': kb.description[:240], 'source': 'documents'}
-        if tracker and tracker.enabled:
+        if pinned := document_ids.get(str(kb.pk)):
+            # Keep large selections out of the prompt. Only the server chooses the source IDs.
+            item.update(pinned_documents=len(pinned))
+        elif tracker and tracker.enabled:
             sheet = query.resolve_sheet(kb.slug, tables=[tracker])
             labels = [field['label'] for field in sheet.definition['fields']] if sheet else visible_fields(kb, tracker)
             item.update(source='tracker', fields=labels[:80])
@@ -116,7 +126,8 @@ Choose fields suited to filtering and aggregation. Include the key for each row 
 Instructions are a string defining joins, filters, calculations and missing data. Do not invent amounts or replace missing values
 with zero without an explicit rule. One result per matching entity/group and period unless one overall total is requested.
 Use tracker details for per-entity analysis. days is an integer from 1 to 366. tracker_window is added, updated or all.
-Document sources always use documents added within the lookback. If unspecified, choose seven days, added rows, details and
+A source with pinned_documents uses only that fixed selection, even for older files or when a tracker exists.
+Other document sources use files added within the lookback. If unspecified, choose seven days, added rows, details and
 08:00 daily in default_zone. The system adds the run timestamp. Use a five-field cron and an IANA timezone.
 When needed, instead of a proposal request one read-only tool as JSON:
 {"tool":"compare_source_fields"} checks common join keys, {"tool":"preview_schedule","cron":"0 8 * * *","zone":"Asia/Shanghai"}
@@ -188,7 +199,7 @@ def _read_tool(request, sources, history, progress):
     raise ValueError('只允许调用跨库方案的只读工具。')
 
 
-def talk(draft, revision, ids, message, *, progress=None):
+def talk(draft, revision, ids, message, *, progress=None, document_ids=None):
     require_revision(draft, revision)
     progress = progress or Progress()
     plan = draft.plan
@@ -197,7 +208,8 @@ def talk(draft, revision, ids, message, *, progress=None):
         inputs = engine.sources(draft.owner, ids)
         if plan and str(plan.tracker.kb_id) in ids:
             raise ValueError('结果知识库不能用作自己的来源。')
-        metadata = source_metadata(draft.owner, inputs)
+        document_ids = digest_documents.validate(draft.owner, inputs, document_ids if document_ids is not None else {})
+        metadata = source_metadata(draft.owner, inputs, document_ids)
         step['message'] = f'{len(inputs)} accessible libraries · {sum(len(s.get("fields", ())) for s in metadata)} fields'
     allowed = {str(pk) for pk in access.accessible_kbs(draft.owner).values_list('pk', flat=True)}
     history = readable_turns(draft, allowed)
@@ -205,7 +217,8 @@ def talk(draft, revision, ids, message, *, progress=None):
     if before == draft.base_stamp and draft.revision != draft.applied_revision:
         previous = next((t['proposal'] for t in reversed(history) if t.get('proposal')), {})
     context = {'default_zone': settings.TIME_ZONE, 'sources': metadata,
-               'sources_changed': bool(draft.source_ids and set(ids) != set(draft.source_ids)),
+               'sources_changed': bool(draft.source_ids and set(ids) != set(draft.source_ids))
+                                  or document_ids != selected_documents(draft, plan),
                'current_plan': active_proposal(plan), 'draft': previous,
                'conversation': _context_messages(history), 'history_count': len(history), 'request': message}
     messages = [{'role': 'system', 'content': DESIGN_PROMPT},
@@ -235,10 +248,10 @@ def talk(draft, revision, ids, message, *, progress=None):
                 messages.append({'role': 'user', 'content': 'Return the final proposal or question now. No more tools.'})
         else:
             raise ValueError('这轮工具调用已达上限，请简化要求后重试。')
-    _save_turn(draft, revision, ids, message, reply, proposal, before, progress=progress)
+    _save_turn(draft, revision, ids, message, reply, proposal, before, progress=progress, document_ids=document_ids)
 
 
-def manual(draft, revision, ids, proposal, base_stamp):
+def manual(draft, revision, ids, proposal, base_stamp, *, document_ids=None):
     require_revision(draft, revision)
     if stamp(draft.plan) != base_stamp:
         raise StaleDesign(STALE)
@@ -248,11 +261,11 @@ def manual(draft, revision, ids, proposal, base_stamp):
     with progress.tool('validate_digest_design', 'Checked fields and schedule'):
         proposal = checked(proposal)
     _save_turn(draft, revision, ids, '手动编辑方案', '已保存为待确认方案。', proposal, base_stamp,
-               manual=True, progress=progress)
+               manual=True, progress=progress, document_ids=document_ids)
 
 
 @retry_on_db_lock(base_delay=0.04, message=STALE)
-def _save_turn(draft, revision, ids, message, reply, proposal, before, *, progress, manual=False):
+def _save_turn(draft, revision, ids, message, reply, proposal, before, *, progress, manual=False, document_ids=None):
     with transaction.atomic():
         current = DigestDesignDraft.objects.select_for_update(of=('self',)).select_related('plan__tracker__kb').get(pk=draft.pk)
         require_revision(current, revision)
@@ -263,8 +276,11 @@ def _save_turn(draft, revision, ids, message, reply, proposal, before, *, progre
             raise StaleDesign(STALE)
         if current.plan_id != draft.plan_id or stamp(current.plan) != before:
             raise StaleDesign(STALE)
-        engine.sources(draft.owner, ids, lock=True)
+        libraries = engine.sources(draft.owner, ids, lock=True)
+        scoped = digest_documents.validate(draft.owner, libraries, document_ids if document_ids is not None else {})
         entry = {'user': message, 'reply': reply.strip(), 'sources': ids, **progress.summary()}
+        if scoped:
+            entry['document_ids'] = scoped
         if manual:
             entry['manual'] = True
         if proposal:
@@ -287,8 +303,8 @@ def pending(draft, revision):
     return checked(draft.proposal)
 
 
-def run_spec(proposal, ids):
-    return {'kind': 'kb_digest', 'sources': ids,
+def run_spec(proposal, ids, document_ids):
+    return {'kind': 'kb_digest', 'sources': ids, **({'document_ids': document_ids} if document_ids else {}),
             **{k: proposal[k] for k in ('instructions', 'row_grain', 'days', 'tracker_window', 'totals_only')}}
 
 
@@ -298,7 +314,7 @@ def preview(draft, revision):
 
     proposal = pending(draft, revision)
     plan = SimpleNamespace(created_by=draft.owner, created_by_id=draft.owner_id, timezone=proposal['zone'],
-                           spec=run_spec(proposal, draft.source_ids))
+                           spec=run_spec(proposal, draft.source_ids, selected_documents(draft, draft.plan)))
     at = timezone.now()
     progress = Progress()
     with progress.tool('read_digest_sources', f'{len(draft.source_ids)} libraries'):
@@ -356,6 +372,7 @@ def apply(draft, revision):
     config = pending(current, revision)
     ids = current.source_ids
     libraries = engine.sources(draft.owner, ids, lock=True)
+    document_ids = digest_documents.validate(draft.owner, libraries, selected_documents(current, plan))
     if plan:
         check_dependencies(tracker.kb_id, ids)
         engine.sync_source_links(plan, libraries)
@@ -368,14 +385,15 @@ def apply(draft, revision):
             tracker.fields = [previous.get(key, {'label': key}) for key in keys]
             tracker.schema_version += 1
             tracker.save(update_fields=['fields', 'schema_version', 'updated_at'])
-        plan.spec = run_spec(config, ids)
+        plan.spec = run_spec(config, ids, document_ids)
         plan.cron, plan.timezone = config['cron'], config['zone']
         plan.next_run_at = CronSchedule(plan.cron, plan.timezone).next_after(timezone.now()) if plan.enabled else None
         plan.save(update_fields=['spec','cron','timezone','next_run_at','updated_at'])
     else:
         plan = engine.create_plan(draft.owner, libraries, config['name'], config['instructions'], config['fields'],
                                   config['days'], config['cron'], config['zone'], config['totals_only'],
-                                  tracker_window=config['tracker_window'], row_grain=config['row_grain'])
+                                  tracker_window=config['tracker_window'], row_grain=config['row_grain'],
+                                  document_ids=document_ids)
     current.plan, current.applied_revision = plan, revision
     current.base_stamp = stamp(plan)
     current.save(update_fields=['plan','applied_revision','base_stamp','updated_at'])

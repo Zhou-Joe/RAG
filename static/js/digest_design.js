@@ -67,6 +67,75 @@
     if (status === 408 || status === 504) reason = '请求超时，请先查看草稿，避免重复提交。';
     return t(reason) + ' (HTTP ' + status + ')';
   }
+  // Compare drafts against the real diagram until the user confirms the plan.
+  function bindGraph(page, checkboxes, manual, documents) {
+    const graph = page.querySelector('#dgGraph');
+    const data = JSON.parse(graph.querySelector('#dgGraphData').textContent);
+    const trackers = new Set(data.trackers);
+    const target = graph.querySelector('#dgGraphTarget');
+    const name = manual.querySelector('[name=name]');
+    const proposal = page.querySelector('#dgPlanTitle')?.textContent.trim();
+    const sources = graph.querySelector('#dgGraphSources');
+    const template = graph.querySelector('#dgGraphNode');
+    const notice = graph.querySelector('#dgGraphNotice');
+    const toggle = graph.querySelector('#dgGraphToggle');
+    const states = {added:'待新增', saved:'已关联', changed:'待更新', removed:'待移除', conflict:'关联冲突'};
+    toggle.addEventListener('click', () => {
+      toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+    });
+    function showName() {
+      const value = manual.hidden ? proposal : name.value.trim();
+      target.setAttribute('translate', value ? 'no' : 'yes');
+      target.textContent = value || '待命名的结果库';
+    }
+    function draw(changed) {
+      let count = 0, conflict = false, pending = false, focus;
+      const list = document.createDocumentFragment();
+      for (const input of checkboxes) {
+        const id = input.value, saved = data.links[id];
+        if (!input.checked && saved !== 'saved') continue;
+        const state = !input.checked ? 'removed' : saved === 'saved' && documents.modified(id) ? 'changed' : saved || 'added';
+        if (input.checked) count++;
+        if (state === 'conflict') conflict = true;
+        if (state !== 'saved') pending = true;
+        const item = template.content.firstElementChild.cloneNode(true);
+        item.dataset.sourceId = id;
+        item.dataset.state = state;
+        item.querySelector('strong').textContent = input.closest('label').textContent.trim();
+        const files = documents.count(id);
+        item.querySelector('use').setAttribute('href', trackers.has(id) && !files ? '#i-table' : '#i-file-text');
+        item.querySelector('small').textContent = files ? '指定文档 · ' + files : trackers.has(id) ? '追踪表' : '文档';
+        item.querySelector('.dg-node-state').textContent = states[state];
+        if (input === changed) focus = item;
+        list.append(item);
+      }
+      for (let i = count; i < 2; i++) {
+        const slot = document.createElement('li');
+        slot.className = 'dg-graph-slot';
+        slot.textContent = i ? '选择另一个来源库' : '选择第一个来源库';
+        list.append(slot);
+      }
+      sources.replaceChildren(list);
+      graph.querySelector('#dgGraphCount').textContent = count;
+      notice.classList.toggle('dg-error', conflict);
+      notice.textContent = conflict ? '结果库与所选来源已有其他关联，请更换来源或在图谱中处理。'
+        : count < 2 ? '请选择至少两个来源知识库。'
+        : pending ? '确认方案后，图谱关联才会更新。' : '来源关联与已保存的计划一致。';
+      // Scroll just the diagram, keeping the source picker in place.
+      if (focus) {
+        const canvas = sources.parentElement;
+        const bounds = canvas.getBoundingClientRect(), row = focus.getBoundingClientRect();
+        if (row.bottom > bounds.bottom) canvas.scrollTop += row.bottom - bounds.bottom + 10;
+        else if (row.top < bounds.top) canvas.scrollTop -= bounds.top - row.top + 10;
+      }
+    }
+    graph.hidden = false;
+    showName();
+    draw();
+    name.addEventListener('input', showName);
+    return {showName, draw};
+  }
+
   function bind(page) {
     draftRequest?.abort();
     draftRequest = null;
@@ -130,6 +199,8 @@
       if (canonical.origin !== location.origin) throw new Error('Invalid form origin');
       if (!page.isConnected) return;
       history.replaceState(null, '', canonical.pathname+canonical.search);
+      const expanded = page.querySelector('#dgGraphToggle').getAttribute('aria-expanded');
+      fresh.querySelector('#dgGraphToggle').setAttribute('aria-expanded', expanded);
       page.replaceWith(fresh);
       window.FOSI18n?.render(fresh);
       bind(fresh);
@@ -201,6 +272,11 @@
     let busy = false;
     const manual = page.querySelector('#dgManual'), chat = page.querySelector('#dgChat');
     const mode = page.querySelector('#dgMode');
+    const documents = window.bindDigestDocuments(page, checkboxes, input => {
+      graph.draw(input);
+      changed();
+    });
+    const graph = bindGraph(page, checkboxes, manual, documents);
     function edit(open) {
       if (open) page.querySelector('.dg-source-picker').open = false;
       manual.hidden = manual.disabled = !open;
@@ -208,6 +284,7 @@
       compose.elements.namedItem('action').value = open ? 'manual' : 'talk';
       mode.setAttribute('aria-expanded', String(open));
       mode.textContent = t(open ? '返回设计对话' : '手动编辑方案');
+      graph.showName();
       changed();
       (open ? manual.querySelector('input') : message).focus();
     }
@@ -216,8 +293,9 @@
       const selected = checkboxes.filter(input => input.checked);
       page.querySelector('#dgSelected').textContent = ' · ' + selected.length;
       const dirty = !manual.hidden || message.value.trim() || selected.length !== original.length ||
-        selected.some(input => !original.includes(input.value));
+        selected.some(input => !original.includes(input.value) || documents.changed(input.value));
       for (const button of review) button.disabled = busy || !!dirty;
+      return dirty;
     }
     compose.addEventListener('input', changed);
     page.querySelector('#dgFilter').addEventListener('input', event => {
@@ -248,6 +326,7 @@
     }
     for (const form of page.querySelectorAll('form')) form.addEventListener('submit', async event => {
       if (busy || active) { event.preventDefault(); return; }
+      if (form !== compose && changed()) { event.preventDefault(); return; }
       const action = form.elements.namedItem('action').value;
       const data = new FormData(form);
       if ((action === 'manual' || action === 'talk') && data.getAll('libraries').length < 2) {

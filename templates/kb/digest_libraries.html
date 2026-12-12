@@ -16,6 +16,7 @@
   {% if not plans %}<p class="dg-note">还没有跨库分析计划。</p>{% endif %}
   {% if form.is_bound %}
   <form method="post" class="dg-panel dg-form">{% csrf_token %}{{ form.token }}{{ form.token.errors }}{{ form.non_field_errors }}
+    {% if request.POST.document_ids %}<input type="hidden" name="document_ids" value="{{ request.POST.document_ids }}">{% endif %}
     <h2>新建跨库分析</h2>
     <fieldset><legend>{{ form.libraries.label }}</legend>
       <p class="dg-note">至少选择两个库。已启用追踪表的库使用当前表，其余库读取所选期间入库的文档。</p>

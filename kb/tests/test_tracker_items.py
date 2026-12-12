@@ -13,6 +13,8 @@ from django.urls import reverse
 from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRow
 from kb.tracker import backfill_async, run_extraction
 from kb.tracker_items import source_failed
+from kb.tests.presentation_samples import pptx_bytes
+from kb.tests.test_ppt_binary import ppt_payload
 
 
 class GroupedRecordTests(TestCase):
@@ -376,6 +378,22 @@ class GroupedRecordTests(TestCase):
         self.assertEqual({d.original_name: Path(d.file.path).read_text() for d in sources},
                          {'方案 — 说明.txt': '初稿', '现场 — 说明.txt': '实录'})
         self.assertEqual(self.tr.items.get(name='项目复盘').documents.get().original_name, '会议纪要.md')
+
+    def test_zip_with_slides_preserves_types_and_rejects_oversized_presentations_atomically(self):
+        data = pptx_bytes('Inspection summary')
+        members = [('Notes.txt', 'Agenda'), ('Meeting.v1.PPTX', data), ('archive.ppt', ppt_payload())]
+        with patch('kb.tracker_archives.PPT_MAX_BYTES', len(data) - 1):
+            result = self.post_files([self.archive('Minutes.zip', members)]).json()
+            self.assertFalse(result['ok'])
+            self.assertFalse(Document.objects.exists())
+        result = self.post_files([self.archive('Minutes.zip', members)]).json()
+        self.assertTrue(result['ok'], result)
+        documents = self.tr.items.get(name='Minutes').documents
+        self.assertEqual(documents.count(), 3)
+        self.assertEqual(documents.get(file_type='ppt').original_name, 'archive.ppt')
+        deck = documents.get(file_type='pptx')
+        self.assertEqual(deck.original_name, 'Meeting.v1.PPTX')
+        self.assertEqual(Path(deck.file.path).read_bytes(), data)
 
     def test_zip_can_supplement_or_be_grouped_with_loose_files(self):
         result = self.post_files([self.archive('申请.zip', [('说明.txt', '用途')]),

@@ -332,7 +332,7 @@ class Document(models.Model):
 
     # 文件类型徽章：按扩展名归类（pdf 红 / doc 蓝 / xls 绿 / txt 灰 / img 紫 / 其它 琥珀）
     _BADGE_KINDS = {
-        "pdf": "pdf", "doc": "doc", "docx": "doc",
+        "pdf": "pdf", "doc": "doc", "docx": "doc", "ppt": "ppt", "pptx": "ppt",
         "xls": "xls", "xlsx": "xls", "xlsm": "xls", "csv": "xls", "tsv": "xls",
         "md": "txt", "markdown": "txt", "txt": "txt",
         "eml": "mail", "msg": "mail",
@@ -347,7 +347,7 @@ class Document(models.Model):
 
     @property
     def badge_label(self) -> str:
-        return {"pdf": "PDF", "doc": "DOC", "xls": "XLS", "txt": "TXT",
+        return {"pdf": "PDF", "doc": "DOC", "ppt": "PPT", "xls": "XLS", "txt": "TXT",
                 "img": "IMG", "mail": "MAIL"}.get(self.badge_kind, "FILE")
 
 

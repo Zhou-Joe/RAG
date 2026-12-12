@@ -2,6 +2,7 @@
   'use strict';
   const root = document.getElementById('trackerLayout');
   if (!root) return;
+  const tabSignal = window.FosLibrary?.signal;
   const el = selector => root.querySelector(selector);
   const picker = el('[data-mode-picker]');
   const settings = el('#tlSettings'), matrix = el('[data-matrix]'), metrics = el('[data-metrics]');
@@ -9,6 +10,10 @@
   const error = el('[data-error]'), status = el('[data-status]');
   const t = text => globalThis.FOSI18n?.t(text) || text;
   let fields = [], layout, draftMode, result, page = 1, busy = false, pending, findTimer;
+  tabSignal?.addEventListener('abort', () => {
+    clearTimeout(findTimer);
+    pending?.abort();
+  });
   span.value = window.matchMedia('(max-width:600px)').matches ? '1' : '3';
 
   function message(node, text = '') {
@@ -30,6 +35,7 @@
     }
     const response = await fetch(url, options);
     const json = await response.json().catch(() => ({}));
+    tabSignal?.throwIfAborted();
     if (!response.ok) throw new Error(json.error || json.message || t('读取失败，请重试。'));
     return json;
   }
@@ -75,7 +81,7 @@
     if (event.detail.kind!=='rows') return;
     applied=event.detail.filters;
     if(!projected.hidden) {viewPage=viewColumn=1; loadProjection();}
-  });
+  }, {signal: tabSignal});
   async function loadProjection(){
     if (projected.hidden) return;
     pending?.abort();
@@ -233,9 +239,9 @@
   }
   el('[data-back]').addEventListener('click', () => {if(result && result.page>1){page=result.page-1;load();}});
   el('[data-more]').addEventListener('click', () => {if(result && result.page<result.pages){page=result.page+1;load();}});
-  document.addEventListener('tracker:reviewed', load);
+  document.addEventListener('tracker:reviewed', load, {signal: tabSignal});
   setBusy(true);
-  request(root.dataset.url).then(data => {
+  request(root.dataset.url, null, tabSignal).then(data => {
     fields = data.fields; layout = data.layout;
     projection.reset(fields.map(label=>({label, type:'auto'})));
     if (new URL(location.href).searchParams.has('record')) layout = {...layout, mode:'records'};

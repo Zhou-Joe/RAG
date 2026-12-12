@@ -6,6 +6,17 @@ from django.test import SimpleTestCase, override_settings
 
 
 class OfflineBoundaryTests(SimpleTestCase):
+    @override_settings(LOCAL_ONLY=True)
+    def test_local_restrictions_preserve_the_document_sandbox(self):
+        from django.http import HttpResponse
+        from fos_rag.local_middleware import LocalResourcePolicy
+
+        policy = "default-src 'none'; sandbox"
+        response = LocalResourcePolicy(lambda request: HttpResponse(headers={'Content-Security-Policy': policy}))(None)
+        document, local = response['Content-Security-Policy'].split(', ')
+        self.assertEqual(document, policy)
+        self.assertIn("connect-src 'self'", local)
+
     def test_process_boundary_in_child_without_disabling_machine_network(self):
         code = '''
 from fos_rag.offline import install

@@ -34,3 +34,5 @@
   .library-nav{gap:6px;margin-bottom:14px}
   .library-nav>a{font-size:13px;padding-inline:7px;flex:1 0 auto}
 }
+.library-nav[aria-busy=true] a {cursor:progress}
+.library-nav>a.is-loading {color:var(--brand);border-bottom-color:var(--brand);border-bottom-style:dashed}

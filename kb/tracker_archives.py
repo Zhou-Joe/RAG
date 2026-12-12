@@ -8,6 +8,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 from django.core.files.uploadedfile import TemporaryUploadedFile
 
+from .document_formats import PPT_MAX_BYTES, PPT_SIZE_ERROR, PRESENTATION_TYPES
 
 MAX_FILES = 100
 MAX_BYTES = 256 * 1024 * 1024
@@ -16,6 +17,7 @@ MANUAL_FILE_TYPES = {
     "pdf": "pdf", "md": "md", "markdown": "md", "txt": "txt",
     "csv": "csv", "tsv": "tsv", "xlsx": "xlsx", "xlsm": "xlsm",
     "docx": "docx", "eml": "eml", "msg": "msg",
+    **{ext: ext for ext in PRESENTATION_TYPES},
     "jpg": "image", "jpeg": "image", "png": "image", "webp": "image",
 }
 
@@ -76,8 +78,11 @@ def expanded_uploads(files):
                         if (info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)
                                 or path in paths):
                             raise ValueError("请使用未加密的 ZIP，内含普通文件且文件路径各不相同。")
-                        if path.suffix[1:].lower() not in MANUAL_FILE_TYPES:
+                        extension = path.suffix[1:].lower()
+                        if extension not in MANUAL_FILE_TYPES:
                             raise ValueError(f"ZIP 内含不支持的文件：{path.name}")
+                        if extension in PRESENTATION_TYPES and info.file_size > PPT_MAX_BYTES:
+                            raise ValueError(PPT_SIZE_ERROR)
                         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                             raise ValueError("无法读取 ZIP，请检查压缩包是否完整并使用标准 ZIP 压缩格式。")
                         count += 1

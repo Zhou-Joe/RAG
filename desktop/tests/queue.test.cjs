@@ -35,6 +35,17 @@ test('a confirmed combined PDF retains its option on restart and sends it only f
   assert.match(requests[0],/name="split_pdf_reports"\r\n\r\n1\r\n/);
   assert.doesNotMatch(requests[1],/name="split_pdf_reports"/);
 });
+test('desktop drops keep PowerPoint files intact without offering PDF report splitting', () => {
+  const {queue} = setup();
+  const decks = ['Training.PPT', 'Q2.summary.pptx'].map(name => ({name, path: '/' + name, size: 128, mtime: 1}));
+  queue.stageFiles(decks);
+  const ids = queue.jobs.map(job => job.id);
+  const accountWithPdf = {...account, libraries: [{...account.libraries[0], split_pdf_reports: true}]};
+  for (const id of ids) assert.throws(() => queue.confirm(ids, base, accountWithPdf, 'manual', null, [id]), /PDF/);
+  queue.confirm(ids, base, accountWithPdf, 'manual');
+  assert.deepEqual(queue.jobs.map(job => job.name), decks.map(deck => deck.name));
+  assert.ok(queue.jobs.every(job => job.state === 'queued' && !job.splitReports));
+});
 function setup() {
   const queue = new Queue([],()=>{},()=>{});
   const remote = {base, progress:async () => ({uploads:{}}), post:async () => {}};

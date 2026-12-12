@@ -4,7 +4,7 @@
  const close=document.getElementById('ragChatClose'),expand=document.getElementById('ragChatExpand'),body=document.getElementById('ragChatBody'),loading=document.getElementById('ragChatLoading');
  const badge=document.getElementById('ragChatBadge'),live=document.getElementById('ragChatLive'),key='rag-assistant-ui-'+root.dataset.user;
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')||{};}catch(_){}
- let pendingBuilder='';
+ let pendingBuilder='', beforeDesign=null;
  let opened=false,expanded=saved.expanded===true,busy=saved.busy===true,unread=saved.unread===true,frame=null,ready=false,pendingThread='',pendingNew=false,pendingAsk=null,evidencePromise=null,pollTimer;
  let panelMotion=null,motionVersion=0,returnFocusTo=null;
  let sourceEntry = root.dataset.autoOpen === 'true' ? new URL(location.href) : null;
@@ -19,7 +19,7 @@
   const nav=document.querySelector('.fos-sidebar .rag-chat-nav');if(nav){nav.classList.add('active');nav.setAttribute('aria-current','page');}
  }
  const mobile=()=>matchMedia('(max-width:620px)').matches,modal=()=>!dock&&(expanded||mobile());
- function store(){try{sessionStorage.setItem(key,JSON.stringify({open:dock?saved.open===true:opened,expanded:dock?saved.expanded===true:expanded,busy,unread}));}catch(_){}}
+ function store(){try{sessionStorage.setItem(key,JSON.stringify({open:dock?saved.open===true:opened,expanded:dock?saved.expanded===true:(beforeDesign??expanded),busy,unread}));}catch(_){}}
  function tell(data){if(frame&&ready)frame.contentWindow.postMessage(data,location.origin);}
  function signal(){launcher.classList.toggle('is-busy',busy);badge.hidden=!unread;launcher.setAttribute('aria-label',busy?'EnGenie 正在回答，点击打开':unread?'EnGenie 有新回答，点击打开':'打开 EnGenie 工程助手');document.getElementById('ragChatLauncherStatus').textContent=busy?'正在回答…':unread?'有一条新回答':'随时提问';store();}
  function theme(){tell({type:'rag-chat:theme',theme:document.documentElement.dataset.theme||'light'});}
@@ -89,6 +89,10 @@
    ready=true;loading.hidden=true;theme();layout();
    if(pendingBuilder){tell({type:'rag-chat:automation',url:pendingBuilder});pendingBuilder='';}
    if(pendingNew){tell({type:'rag-chat:new'});pendingNew=false;}if(pendingThread){tell({type:'rag-chat:thread',thread:pendingThread});pendingThread='';}if(pendingAsk){tell(pendingAsk);pendingAsk=null;}if(opened&&!mobile())tell({type:'rag-chat:focus'});
+  }else if(data.type==='rag-chat:designer'&&!dock){
+   // Give the designer room for the graph without changing the saved chat size.
+   if(data.visible===true&&beforeDesign===null){beforeDesign=expanded;expanded=true;layout();}
+   else if(data.visible===false&&beforeDesign!==null){expanded=beforeDesign;beforeDesign=null;layout();}
   }else if(data.type==='rag-chat:ask-result'){
    if(typeof data.text==='string')root.dispatchEvent(new CustomEvent('fos:question-result',{bubbles:true,detail:data}));
   }else if(data.type==='rag-chat:state'){

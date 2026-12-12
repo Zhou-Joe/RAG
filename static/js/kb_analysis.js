@@ -719,7 +719,6 @@ export function initAnalysis(root, signal) {
   }
 
   async function loadAnalysis(append = false) {
-    const token = ++state.summaryToken;
     const period = periodMode();
     const signature = params(period ? 'trend' : 'summary', 0).toString();
     if (append && (state.analysisDirty || state.appliedSignature !== signature)) return;
@@ -729,6 +728,7 @@ export function initAnalysis(root, signal) {
     const operation = $('feedKbOperation').value;
     const snapshot = {group: $('feedKbSummaryGroup').value, operation,
       temporal: ['min', 'max'].includes(operation) && state.temporalFields.includes($('feedKbMeasure').value)};
+    const token = ++state.summaryToken;
     state.analysisLoading = true; updateApplyState();
     $('feedKbSummaryMore').disabled = true;
     $('feedKbAggregateNote').textContent = period ? '正在计算周期趋势…' : '正在计算汇总…';
@@ -865,7 +865,18 @@ export function initAnalysis(root, signal) {
   ['feedKbAnalysisFrom', 'feedKbAnalysisTo'].forEach(id => $(id).addEventListener('change', () => {
     $('feedKbAnalysisPreset').value = 'custom'; syncPeriodControls(); markAnalysisChanged(); void loadOptions();
   }));
-  $('feedKbAnalysisForm').addEventListener('submit', event => { event.preventDefault(); setObjectOpen(false); void loadAnalysis(); });
+  $('feedKbAnalysisForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    setObjectOpen(false);
+    // Apply can beat the filter debounce. Finish that refresh now so it cannot
+    // replace the next selection or disable Apply under a second click.
+    if (filterTimer) {
+      clearTimeout(filterTimer);
+      filterTimer = null;
+      if (!await loadOptions()) return;
+    }
+    if (!signal.aborted) await loadAnalysis();
+  });
   $('feedKbLegend').addEventListener('click', event => {
     const chip = event.target.closest('.fkd-legend-item');
     if (!chip) return;
@@ -888,7 +899,10 @@ export function initAnalysis(root, signal) {
     markAnalysisChanged();
     ++state.optionsToken;
     clearTimeout(filterTimer);
-    filterTimer = setTimeout(() => void loadOptions(), 240);
+    filterTimer = setTimeout(() => {
+      filterTimer = null;
+      void loadOptions();
+    }, 240);
   }
   $('feedKbSearch').addEventListener('input', filterChanged);
   $('feedKbFilterField').addEventListener('change', filterChanged);
