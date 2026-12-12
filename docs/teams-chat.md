@@ -16,6 +16,8 @@ python manage.py run_teams_bot --check-config
 python manage.py run_teams_bot
 ```
 
+容器部署（用例 12）不用手动装依赖和起进程：镜像已经带上这组依赖，`scripts/docker_start.sh` 会在后台拉起机器人进程。在站点设置页（`/uc12/_settings/`）加上 `FOS_TEAMS_APP_ID`、`FOS_TEAMS_TENANT_ID` 和 `FOS_TEAMS_CLIENT_SECRET_FILE=/data/secrets/teams-client-secret.txt`，把密钥值写进数据卷上的 `secrets/teams-client-secret.txt`（放在 `data/` 之外，不随备份包走），然后重新部署一次。三项缺任何一项都不启动；进程退出后 30 秒重启，容器日志里出现「Teams Socket Mode 区域已连接」才算连上。
+
 本地检查只验证配置与 SDK。看到「Teams Socket Mode 区域已连接」后再用 Teams 测试。机器人通过出站 HTTPS 和 WSS 连接，不需要开放新的入站端口、创建 Power Automate 工作流或运行采集调度器。微软将 [Socket Mode](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/agent-connectivity) 标为公开预览，适合开发和试用。该接入方式要求新建的机器人，租户须支持，离线时不保证补发。微软建议生产使用 HTTPS，Teams 商店发布要求 HTTPS。当前进程只支持 Socket Mode。详见[微软配置说明](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/configure-delivery-methods-for-agents)。
 
 ## 安装应用与绑定

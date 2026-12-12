@@ -45,6 +45,16 @@ ENV FOS_BROWSER_EXECUTABLE=/usr/bin/chromium \
 # 装完点一次浏览器（scripts/browser_smoke.py）：起不来就让构建失败，别等数据源定时采集时才发现。
 RUN python /tmp/browser_smoke.py /usr/bin/chromium /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
 
+# Teams 机器人（python manage.py run_teams_bot）用的可选依赖，单独一层，放在依赖和浏览器之后：
+# 这一层变了，上面两层照旧复用缓存。主依赖层已经装好的版本全部钉住（-c pip freeze），这一层只会新增包；
+# 装不上也不挡网页部署，机器人进程启动时会写明缺这组依赖。
+COPY requirements-teams.txt /app/requirements-teams.txt
+RUN pip freeze --all > /tmp/pinned.txt; \
+    ok=0; for index in $(python /tmp/pip_mirror.py /tmp/pip-teams-mirror-probe.json); do \
+    echo "pip index: $index"; \
+    pip install --no-cache-dir --index-url "$index" -c /tmp/pinned.txt -r /app/requirements-teams.txt && ok=1 && break; \
+done; [ "$ok" = 1 ] || echo "WARNING: the Teams SDK (requirements-teams.txt) was not installed; the Teams bot cannot start"
+
 # 代码
 COPY . /app
 RUN python manage.py collectstatic --noinput

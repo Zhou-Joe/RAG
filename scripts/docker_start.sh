@@ -16,4 +16,19 @@ while true; do
     python manage.py run_feed_scheduler --interval 30 || echo "feed scheduler exited (code $?), restarting in 5s" >&2
     sleep 5
 done &
+
+# Teams 机器人（Socket Mode 只走出站连接，不监听端口；docs/teams-chat.md）是独立进程，和网页共用数据目录、
+# 数据库和推理服务。三项配置齐了才启动：FOS_TEAMS_APP_ID、FOS_TEAMS_TENANT_ID，以及密钥
+# （FOS_TEAMS_CLIENT_SECRET，或 FOS_TEAMS_CLIENT_SECRET_FILE 指向 /data 下的文件）；缺任何一项就不启动。
+# 进程退出后 30 秒拉起；密钥不会进日志（run_teams_bot 和 kb/teams_socket.py 只写固定的提示）。
+if [ -n "${FOS_TEAMS_APP_ID:-}" ] && [ -n "${FOS_TEAMS_TENANT_ID:-}" ] && \
+   { [ -n "${FOS_TEAMS_CLIENT_SECRET:-}" ] || { [ -n "${FOS_TEAMS_CLIENT_SECRET_FILE:-}" ] && [ -r "$FOS_TEAMS_CLIENT_SECRET_FILE" ]; }; }; then
+    echo "Teams bot: configured, starting" >&2
+    while true; do
+        python manage.py run_teams_bot || echo "Teams bot exited (code $?), restarting in 30s" >&2
+        sleep 30
+    done &
+else
+    echo "Teams bot: not configured (needs FOS_TEAMS_APP_ID, FOS_TEAMS_TENANT_ID and a client secret), not started" >&2
+fi
 exec daphne -b 0.0.0.0 -p 8080 fos_rag.container_asgi:application
