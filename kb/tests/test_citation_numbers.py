@@ -78,6 +78,18 @@ class CitationNumberTests(TestCase):
         self.assertIn('AVAILABLE CITATION SOURCES', prepared.system_message.content)
         self.assertTrue(all(row['citation_inline'] for row in rows))
 
+    def test_an_answer_shown_without_sources_is_not_asked_to_mark_them(self):
+        rows = [tracker()]
+        request = ModelRequest(model=None, messages=[HumanMessage(content='Ask')], tools=[],
+                               system_message=SystemMessage(content='Base rules'))
+        content = CitationGuide(rows, numbered=False).prepare(request).system_message.content
+        self.assertTrue(content.startswith('Base rules'))
+        self.assertIn('no [N] markers', content)
+        self.assertNotIn('AVAILABLE CITATION SOURCES', content)
+        self.assertEqual(rows[0]['citation_number'], 1)   # numbered all the same: the checks downstream need them
+        self.assertNotIn('citation_inline', rows[0])
+        self.assertIn('AVAILABLE CITATION SOURCES', CitationGuide(rows).prepare(request).system_message.content)
+
     def test_deduped_display_still_checks_every_underlying_tracker_snapshot(self):
         rows = [tracker(version='one'), tracker(version='two')]
         annotate_citations(rows)

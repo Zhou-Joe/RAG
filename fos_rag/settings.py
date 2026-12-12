@@ -36,6 +36,8 @@ FORCE_SCRIPT_NAME = os.environ.get("APP_BASE_PATH") or None
 TEAMS_TENANT_ID = os.environ.get("FOS_TEAMS_TENANT_ID", "").strip()
 TEAMS_APP_ID = os.environ.get("FOS_TEAMS_APP_ID", "").strip()
 TEAMS_GROUP_KBS = tuple(s.strip() for s in os.environ.get("FOS_TEAMS_GROUP_KBS", "").split(",") if s.strip())
+# Teams 回答带不带来源：开着时正文里有 [n] 编号、末尾列来源；设为 0 两者都不写。
+TEAMS_SHOW_SOURCES = os.environ.get("FOS_TEAMS_SHOW_SOURCES", "1").strip().lower() in ("1", "true", "yes")
 
 
 def _seconds(name: str, default: float) -> float:

@@ -265,6 +265,38 @@ class AgentBridgeTests(TestCase):
             with patch("kb.agent.run_agent_stream", fail):
                 self.assertIsNone(await chat._answer("abc", {"question": "hi", "llm": {}}))
 
+    @override_settings(TEAMS_SHOW_SOURCES=False)
+    async def test_an_answer_shown_without_sources_carries_no_marker_and_no_list(self):
+        async def stream(*args):
+            yield "token", {"text": "Hello [1] and [2][3], see [4, 5] and [6-7]."}
+            yield "citations", {"replace": True, "citations": [
+                {"doc_id": "1", "source": "guide.pdf", "citation_number": 1}]}
+        with patch("kb.agent.run_agent_stream", stream):
+            reply, citations = await chat._answer("abc", {"question": "question", "llm": {"teams_chat": True}})
+        self.assertEqual(reply, "Hello and, see and.")
+        self.assertEqual(len(citations), 1)   # still handed back: publishing keeps checking them
+
+    def test_the_teams_prompt_asks_for_short_answers_and_follows_the_sources_switch(self):
+        from kb.prompt_context import chat_instructions
+        with_sources = chat_instructions(text_only=True)
+        self.assertIn("一般不超过 200 字", with_sources)
+        self.assertIn("直接写出数值、单位和依据编号", with_sources)
+        without = chat_instructions(text_only=True, sources=False)
+        self.assertIn("一般不超过 200 字", without)
+        self.assertIn("不写依据编号，也不列来源", without)
+        self.assertNotIn("一般不超过 200 字", chat_instructions())   # the web chat keeps its full answers
+
+    @override_settings(TEAMS_SHOW_SOURCES=False)
+    def test_the_agent_of_a_chat_is_wired_to_answer_without_sources(self):
+        from kb.agent import _build_agent
+        user = get_user_model().objects.create_user("wired")
+        with patch("langchain.agents.create_agent") as create, patch("kb.agent._get_llm"):
+            _build_agent("", "teams", {"teams_chat": True, "teams_sources": False}, 5, None,
+                         relationship_user_id=user.pk, retrieval_state={}, allowed_kb_slugs=[], department=[])
+        middleware = create.call_args.kwargs["middleware"]
+        self.assertFalse(next(m for m in middleware if type(m).__name__ == "CitationGuide").numbered)
+        self.assertIn("不写依据编号，也不列来源", create.call_args.kwargs["system_prompt"])
+
     @override_settings(TEAMS_TENANT_ID=TENANT, TEAMS_APP_ID=APP_ID)
     def test_command_passes_credentials_only_to_socket(self):
         out = StringIO()

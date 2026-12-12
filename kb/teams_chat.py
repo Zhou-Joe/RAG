@@ -37,6 +37,8 @@ HISTORY_SECONDS = 1800
 MAX_THREADS = 128
 MAX_HISTORY_BYTES = 256 * 1024
 MAX_EVENTS = 4096
+# "[1]", "[1][2]", "[1, 2]", "[1-2]" left in an answer that is shown without sources.
+CITED = re.compile(r"\s*\[\d+(?:\s*[,，\-–]\s*\d+)*\]")
 # "Hi EnGenie …" in private chat: the greeting is dropped, so the pairing command the profile page shows
 # works on the bot channel and on the owner channel (kb/teams_owner.py), which needs it.
 GREETING = re.compile(r"^\s*(?:hi|hey)[\s,，]*@?engenie(?![A-Za-z0-9_])[\s,，:：!！.。-]*", re.I)
@@ -158,7 +160,7 @@ def _prepare(q, previous):
         if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
             kept = previous[2]
     cfg = {
-        "llm": {**llm_settings(), "teams_chat": True},
+        "llm": {**llm_settings(), "teams_chat": True, "teams_sources": settings.TEAMS_SHOW_SOURCES},
         "top_k": retrieval_settings()["top_k"],
         "allowed_kb_slugs": slugs, "department": departments, "user_id": user.pk,
         "use_personal_memory": False, "question": q.text,
@@ -202,13 +204,19 @@ async def _answer(thread, cfg):
     answer = "".join(pieces).strip()
     if not answer or verified is False or (cfg["llm"].get("qa_enhance") and not verified):
         return None
-    labels = []
-    for item in source_map(citations):
-        name = item["kb_name"] if item["kind"] == "tracker" else item["source"]
-        if name:
-            labels.append(f"[{item['number']}] {name}")
-    if labels:
-        answer += "\n\n" + "\n".join(labels)
+    if settings.TEAMS_SHOW_SOURCES:
+        labels = []
+        for item in source_map(citations):
+            name = item["kb_name"] if item["kind"] == "tracker" else item["source"]
+            if name:
+                labels.append(f"[{item['number']}] {name}")
+        if labels:
+            answer += "\n\n" + "\n".join(labels)
+    else:
+        # Shown without sources: the model was told to leave the numbers out; nothing is left pointing at one.
+        answer = CITED.sub("", answer).strip()
+        if not answer:
+            return None
     if len(answer) > MAX_CHARS * 3:
         answer = answer[:MAX_CHARS * 3 - 40] + "\n（回答较长，已截短。请分段追问。）"
     return answer, citations
