@@ -1,6 +1,7 @@
 """A repeated field stays searchable on the tracker, including after a saved schema change."""
 import json
 from contextlib import contextmanager
+from urllib.parse import parse_qs
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -48,14 +49,12 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
             page.locator('[data-sub-add]').click()
             page.locator('[data-sub-name]').select_option('Readings')
-            page.locator('[data-sub-date]').select_option('Day')
-            page.locator('[data-sub-suggest]').click()
-            expect(page.locator('[data-sub-column-name]')).to_have_count(2)
-            expect(page.locator('[data-sub-column-type]').nth(1)).to_have_value('number')
+            expect(page.locator('[data-sub-instruction]')).to_have_value('')
+            expect(page.locator('[data-sub-date], [data-sub-column-name], [data-sub-design]')).to_have_count(0)
             with page.expect_navigation():
                 page.locator('#trkConfigForm [type=submit]').click()
             expect(page.locator('[data-sub-name]')).to_have_value('Readings')
-            expect(page.locator('[data-sub-date]')).to_have_value('Day')
+            expect(page.locator('[data-sub-labels]')).to_contain_text('Metric')
             page.locator('.trk-row [data-detail-index]').click()
             dialog = page.locator('#trackerDetailDialog')
             expect(dialog.locator('tbody tr')).to_have_count(85)
@@ -70,51 +69,31 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             page.locator('#trackerCellField').select_option('Day')
             expect(page.locator('#trackerCellValue')).to_have_attribute('maxlength','2000')
 
-    def test_design_is_opt_in_and_preserves_manual_columns_in_both_editors(self):
+    def test_prompt_alone_updates_existing_table_without_resubmitting_schema(self):
         kb = KnowledgeBase.objects.create(name='Checks', slug='subtable-design', is_folder=True,
                                           visibility='individual', created_by=self.owner)
-        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{'label':'Date'}, {'label':'Checks'}])
-        calls = []
-
-        def respond(route):
-            calls.append(route.request.post_data_json)
-            route.fulfill(json={'ok':True, 'fields':[{'label':'Item','type':'number'},
-                                                      {'label':'Value','type':'number'}]})
-
-        with self.browser_page(reverse('kb:manage_list')) as page:
-            page.route('**' + reverse('kb:subtable_suggest'), respond)
-            for existing in (False, True):
-                if existing:
-                    page.goto(self.live_server_url + reverse('kb:tracker', args=[kb.slug]))
-                    page.locator('.tracker-manage summary').click()
-                    page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
-                else:
-                    page.locator('#openKbCreate').click()
-                    page.locator('[name=purpose][value=records]').check()
-                    page.locator('#kbCreateNext').click()
-                    page.locator('#kbRecordFields').fill('Date,Checks')
-                page.locator('[data-sub-add]').click()
-                page.locator('[data-sub-name]').select_option('Checks')
-                page.locator('[data-sub-column-name]').fill('Item')
-                page.locator('[data-sub-design]').click()
-                page.locator('[data-sub-generate]').click()
-                expect(page.locator('[data-sub-error]')).to_be_visible()
-                page.locator('[data-sub-instruction]').fill('One row per finding')
-                self.assertEqual(len(calls), int(existing))
-                page.locator('[data-sub-generate]').click()
-                expect(page.locator('[data-sub-column-name]')).to_have_count(2)
-                expect(page.locator('[data-sub-column-name]').last).to_have_value('Value')
-                expect(page.locator('[data-sub-column-type]').first).to_have_value('text')
-                expect(page.locator('[data-sub-column-type]').last).to_have_value('number')
-                expect(page.locator('[data-sub-notice]')).to_be_visible()
-                expected = {'label':'Checks','instruction':'One row per finding','parents':['Date','Checks']}
-                if existing:
-                    expected['kb_slug'] = kb.slug
-                self.assertEqual(calls[-1], expected)
+        columns = [{'label':'Item', 'type':'text'}, {'label':'Value', 'type':'number'}]
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[
+            {'label':'Date'}, {'label':'Checks', 'type':'subtable', 'fields':columns, 'date_field':'Date'}])
+        hint = 'Always include units.'
+        with self.browser_page(reverse('kb:tracker', args=[kb.slug])) as page:
+            page.locator('.tracker-manage summary').click()
+            page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
+            expect(page.locator('[data-sub-labels]')).to_have_text('Item · Value')
+            expect(page.locator('.trk-sub-card select')).to_have_count(1)
+            expect(page.locator('.trk-sub-card input')).to_have_count(0)
+            page.locator('[data-sub-instruction]').fill(hint)
+            with page.expect_request(lambda req: req.method == 'POST' and '/tracker/' in req.url) as post:
+                with page.expect_navigation():
+                    page.locator('#trkConfigForm [type=submit]').click()
+            specs = json.loads(parse_qs(post.value.post_data)['subtable_specs'][0])
+            self.assertEqual(specs, [{'label':'Checks', 'type':'subtable', 'auto':True, 'instruction':hint}])
+            expect(page.locator('[data-sub-instruction]')).to_have_value(hint)
         tracker.refresh_from_db()
-        self.assertEqual(tracker.fields, [{'label':'Date'}, {'label':'Checks'}])
+        self.assertEqual(tracker.fields[-1]['fields'], columns)
+        self.assertEqual(tracker.fields[-1]['date_field'], 'Date')
 
-    def test_create_multiple_detail_tables_and_validate_names(self):
+    def test_create_multiple_automatic_detail_tables_with_optional_prompts(self):
         with self.browser_page(reverse('kb:manage_list')) as page:
             page.locator('#openKbCreate').click()
             page.locator('[name=purpose][value=records]').check()
@@ -126,16 +105,18 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
                 page.locator('[data-sub-add]').click()
                 card = page.locator('.trk-sub-card').last
                 card.locator('[data-sub-name]').select_option(field)
-                card.locator('[data-sub-date]').select_option('Date')
-                card.locator('[data-sub-column-name]').fill('Item')
-            card.locator('[data-sub-add-column]').click()
-            card.locator('[data-sub-column-name]').last.fill('Date')
+            expect(page.locator('[data-sub-instruction]')).to_have_count(2)
+            expect(page.locator('[data-sub-date], [data-sub-column-name], [data-sub-design]')).to_have_count(0)
+            expect(card.locator('[data-sub-name] option[value=Readings]')).to_have_count(0)
+            card.locator('[data-sub-instruction]').fill('Include the part number.')
+            page.locator('#kbRecordFields').fill('Date,Readings')
             page.locator('#kbCreateSubmit').click()
             expect(page.locator('[data-sub-error]')).to_be_visible()
-            card.locator('[data-sub-column-name]').last.fill('Count')
-            card.locator('[data-sub-column-type]').last.select_option('number')
+            page.locator('#kbRecordFields').fill('Date,Readings,Parts')
             page.locator('#kbCreateSubmit').click()
             expect(page.locator('#kbCreateDialog')).to_be_hidden()
         tracker = KbTracker.objects.get(kb__name='Daily checks')
-        self.assertEqual([f['label'] for f in tracker.fields if f.get('type')=='subtable'], ['Readings','Parts'])
-        self.assertEqual(tracker.fields[-1]['fields'][-1], {'label':'Count','type':'number'})
+        details = [f for f in tracker.fields if f.get('type') == 'subtable']
+        self.assertEqual([f['label'] for f in details], ['Readings','Parts'])
+        self.assertTrue(all(f['auto'] and not f.get('fields') for f in details))
+        self.assertEqual([f.get('instruction', '') for f in details], ['', 'Include the part number.'])

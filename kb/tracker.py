@@ -109,15 +109,19 @@ def parse_llm_json(text: str) -> dict:
 
 def extract_parts(parts, fields, prior, read, *, progress=None):
     """Merge one record from disjoint text windows. Never send earlier detail rows back to the model."""
-    from .tracker_subtables import normalize_detail
+    from copy import deepcopy
+    from .tracker_subtables import learn_columns, normalize_detail
 
+    # Keep discovered names between text windows, only publish after the entire row succeeds.
+    fields = deepcopy(fields)
+    parents = {f["label"] for f in fields}
     details = {f["label"]: f for f in fields if f.get("type") == "subtable"}
     existing = {k: v for k, v in (prior or {}).items() if k not in details}
     values, rows = {}, {}
     for i, part in enumerate(parts):
         if i and progress:
             progress()
-        cells = read(part, existing, values.copy())
+        cells = read(part, existing, values.copy(), fields)
         if not isinstance(cells, dict) or (cells and not any(f["label"] in cells for f in fields)):
             raise ValueError("请返回本报告的登记字段及其值。")
         for field in fields:
@@ -125,7 +129,9 @@ def extract_parts(parts, fields, prior, read, *, progress=None):
             value = cells.get(label)
             if label in details:
                 if value not in (None, ""):
-                    rows.setdefault(label, []).extend(json.loads(normalize_detail(value, field)))
+                    batch = json.loads(normalize_detail(value, field, parents))
+                    learn_columns(field, batch)
+                    rows.setdefault(label, []).extend(batch)
             elif value not in (None, ""):
                 values[label] = value
             elif label not in values:
@@ -140,9 +146,9 @@ def _extract_document(doc, tracker, prior, progress):
     if len(body) > _MAX_CONTENT_CHARS and any(f.get("type") == "subtable" for f in tracker.fields):
         from .tracker_sheet_ingestion import pieces
 
-        def read(part, existing, previous):
+        def read(part, existing, previous, fields):
             rules = tracker.instruction + "\n分段读取同一份文档。每张明细子表只输出本段中的行，保留重复出现的项目。"
-            prompt = build_extraction_prompt(doc.kb.name, tracker.fields, part, rules, {**existing, **previous})
+            prompt = build_extraction_prompt(doc.kb.name, fields, part, rules, {**existing, **previous})
             return parse_llm_json(_llm_invoke(prompt))
 
         return extract_parts(pieces(body, size=_MAX_CONTENT_CHARS), tracker.fields, prior, read, progress=progress)
@@ -424,13 +430,14 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         else:
             data = _extract_document(doc, tracker, prior, keep_alive)
         values = {}
+        parents = {f["label"] for f in tracker.fields}
         for f in tracker.fields:
             v = data.get(f["label"])
             if f.get("type") == "subtable":
                 from .tracker_subtables import normalize_detail
                 if v in (None, ""):
                     v = (prior or {}).get(f["label"], [])
-                values[f["label"]] = normalize_detail(v, f)
+                values[f["label"]] = normalize_detail(v, f, parents)
             elif isinstance(v,(dict,list)):
                 text=json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
                 if len(text)>_MAX_CELL_CHARS:
@@ -483,14 +490,19 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
                 return bool(n)
             from .feed_timestamps import time_values
             timestamp = time_values(values, record.feed.timestamp_rule) if record and tracker.kb_id == record.feed.kb_id else {}
-            n = active.update(
-                **timestamp, values=values, field_sources=field_sources, proposed_values={}, proposed_sources={},
+            from .tracker_subtables import write_approved
+            n = write_approved(
+                tracker, active, values, live=live, learn_labels=data.keys(),
+                **timestamp, field_sources=field_sources, proposed_values={}, proposed_sources={},
                 status=TrackerRow.Status.DONE,
                 schema_version=tracker.schema_version,
                 error="", updated_at=_tz.now())
             return bool(n)
 
         result = save_result()
+        if result and report is not None and any(f.get("type") == "subtable" for f in tracker.fields):
+            # Subsequent reports in this PDF use the same tracker instance.
+            tracker.refresh_from_db(fields=["fields"])
         trace.finish()
         return result
     except Exception as e:  # noqa: BLE001 —— 失败要落到行上可见可重试

@@ -193,11 +193,11 @@ def extract_report(lines, fields, instruction, prior=None, *, progress=None):
     """Carry extracted fields forward on long reports; never emit one row per text window."""
     from .tracker_subtables import detail_instructions
 
-    if details := detail_instructions(fields):
-        instruction += "\n" + details + "\n明细子表只输出当前正文段落中的行，系统会按顺序拼接所有段落。"
-
-    def read(body, existing, previous):
-        result = invoke(REPORT_FIELDS, {"fields": fields, "instruction": instruction, "existing": existing,
+    def read(body, existing, previous, current_fields):
+        rules = instruction
+        if details := detail_instructions(current_fields):
+            rules += "\n" + details + "\n明细子表只输出当前正文段落中的行，系统会按顺序拼接所有段落。"
+        result = invoke(REPORT_FIELDS, {"fields": current_fields, "instruction": rules, "existing": existing,
                                        "prior_part": previous, "text": body})
         return result.get("values")
 

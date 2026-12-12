@@ -1,10 +1,9 @@
-<section class="trk-subtables" data-subtables data-parent-input="{% if creating %}kbRecordFields{% else %}trackerFields{% endif %}"
-  data-sub-url="{% url 'kb:subtable_suggest' %}"{% if not creating %} data-sub-slug="{{ kb.slug }}"{% endif %}>
+<section class="trk-subtables" data-subtables data-parent-input="{% if creating %}kbRecordFields{% else %}trackerFields{% endif %}">
   {% if not creating %}{{ subtable_specs|json_script:"trackerSubtableSpecs" }}{% endif %}
   <input type="hidden" name="subtable_specs" disabled>
   <div class="trk-sub-head">
     <button type="button" class="btn sm outline" data-sub-add><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>添加明细子表</button>
-    <span>同一字段有多项内容时，每项单独一行，方便筛选和比较。</span>
+    <span>EnGenie 自动识别列名，每项明细单独一行。</span>
   </div>
   <div data-sub-list></div>
   <p role="alert" data-sub-error hidden></p>
@@ -16,39 +15,14 @@
       </div>
       <div class="trk-sub-options">
         <label><span>对应字段</span><select data-sub-name></select></label>
-        <label><span>统计日期</span><select data-sub-date></select></label>
-      </div>
-      <div class="trk-sub-head">
-        <span>每项抽取的列</span>
-        <div class="trk-sub-actions">
-          {% if not creating %}<button type="button" class="btn sm outline" data-sub-suggest>从已有记录识别列</button>{% endif %}
-          <button type="button" class="btn sm primary" aria-expanded="false" data-sub-design>让 EnGenie 设计</button>
-        </div>
-      </div>
-      <div class="trk-sub-prompt" data-sub-prompt hidden>
-        <label><span>每行要记录什么？</span>
-          <textarea data-sub-instruction maxlength="1500" rows="2" placeholder="例如，每项体检指标一行，保留结果、单位和参考范围"></textarea>
+        <label><span>补充提示（可选）</span>
+          <textarea data-sub-instruction maxlength="1500" rows="2" placeholder="例如，每项指标必须包含检测结果和单位"></textarea>
         </label>
-        <div class="trk-sub-head">
-          <span>{% if not creating %}会参考本库可用的文档片段。{% endif %}保留已有列，核对建议后再保存。</span>
-          <button type="button" class="btn sm primary" data-sub-generate>生成建议</button>
-        </div>
       </div>
-      <p role="status" data-sub-notice hidden></p>
-      <div data-sub-columns></div>
-      <button type="button" class="btn sm outline" data-sub-add-column><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>添加列</button>
+      <div class="trk-sub-detected" data-sub-detected hidden>
+        <span>已有列</span>
+        <span data-sub-labels translate="no"></span>
+      </div>
     </section>
-  </template>
-  <template data-sub-column-template>
-    <div class="trk-sub-column">
-      <input type="text" aria-label="列名" placeholder="列名" maxlength="80" data-sub-column-name>
-      <select aria-label="列类型" data-sub-column-type>
-        <option value="text">文本</option>
-        <option value="number">数字</option>
-        <option value="date">日期</option>
-        <option value="time">时间</option>
-      </select>
-      <button type="button" class="icon-btn" data-sub-remove-column aria-label="删除列"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
-    </div>
   </template>
 </section>

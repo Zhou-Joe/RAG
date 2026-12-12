@@ -1,7 +1,7 @@
 {% extends "kb/_base.html" %}
 {% load static %}{% block extra_head %}
 <link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">
-<link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=1">
+<link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">
 {% endblock %}
 {% block title %}{{ kb.name }} · 追踪表{% endblock %}
 {% block content %}
@@ -107,9 +107,9 @@
   </div>
 </dialog>
 
-<script data-library-script src="{% static 'js/tracker_subtables.js' %}?v=1" defer></script>
+<script data-library-script src="{% static 'js/tracker_subtables.js' %}?v=2" defer></script>
 <script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=details-1" defer></script>
-<script data-library-script src="{% static 'js/tracker_live.js' %}?v=fields-1" defer></script>
+<script data-library-script src="{% static 'js/tracker_live.js' %}?v=fields-2" defer></script>
 <script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>
 
 <script data-library-script>

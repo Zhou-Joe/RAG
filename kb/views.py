@@ -1942,7 +1942,7 @@ def tracker_view(request, slug):
             try:
                 fields = configure([{"label": x} for x in labels] + sheet_fields,
                                    request.POST.get("subtable_specs"), tr.fields)
-                invalid = save_configuration(tr, fields, instruction)
+                invalid = save_configuration(tr, fields, instruction, eligible_rows=scoped_rows)
             except ValueError as exc:
                 if request.headers.get("x-requested-with") == "XMLHttpRequest":
                     return JsonResponse({"ok": False, "message": str(exc)}, status=400)
@@ -1995,9 +1995,11 @@ def tracker_view(request, slug):
                         rule = source_rule
                 timestamp = time_values(merged, rule)
                 from .tracker_evidence import compact_field_sources
-                n = TrackerRow.objects.filter(
-                    id=row.id, status=TrackerRow.Status.PROPOSED, updated_at=row.updated_at, event_time_rule=row.event_time_rule).update(
-                    **timestamp, values=merged, field_sources=compact_field_sources(row, sources), proposed_values={}, proposed_sources={},
+                from .tracker_subtables import write_approved
+                target = TrackerRow.objects.filter(
+                    id=row.id, status=TrackerRow.Status.PROPOSED, updated_at=row.updated_at, event_time_rule=row.event_time_rule)
+                n = write_approved(tr, target, merged, learn_labels={k for k, choice in choices.items() if choice == "new"},
+                    **timestamp, field_sources=compact_field_sources(row, sources), proposed_values={}, proposed_sources={},
                     status=TrackerRow.Status.DONE,
                     schema_version=tr.schema_version, error="",
                     updated_at=_tz.now())
@@ -2043,7 +2045,7 @@ def tracker_view(request, slug):
             detail = next((f for f in specs(tr.fields) if f["label"] == field), None)
             if detail and value is not None:
                 try:
-                    value = normalize_detail(value, detail)
+                    value = normalize_detail(value, detail, {f["label"] for f in tr.fields})
                 except ValueError as exc:
                     return JsonResponse({"ok": False, "message": str(exc)}, status=400)
             expected_updated_at = request.POST.get("expected_updated_at", "")
@@ -2095,10 +2097,13 @@ def tracker_view(request, slug):
                         sources = dict(row.field_sources)
                         if current_cell != value:
                             sources[field] = None
-                        n = TrackerRow.objects.filter(
+                        from .tracker_subtables import write_approved
+                        target = TrackerRow.objects.filter(
                             pk=row.pk, tracker=tr, status=TrackerRow.Status.DONE,
                             updated_at=row.updated_at, values=row.values,
-                        ).update(**timestamp, values=values, field_sources=compact_field_sources(row, sources))
+                        )
+                        n = write_approved(tr, target, values, learn_labels={field}, **timestamp,
+                                           field_sources=compact_field_sources(row, sources))
                         if n:
                             ok, msg = True, "单元格已更新。"
                             response_data = {"row_id": row.pk, "field": field,
@@ -2358,7 +2363,9 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     has_upload_form = kb.category != "business" or not has_feeds or document_feed
     can_submit = tracker.enabled and (can_manage or can_contribute) and has_upload_form
     can_add_sources = can_manage and accepts_items(kb, tracker, has_feeds=has_feeds)
-    layout_fields = (ids, paginator.count, page.number, per_page, fields, sort, descending, tracker.schema_version,
+    detail_layout = {f["label"]: [c["label"] for c in f["fields"]]
+                     for f in tracker.fields if f.get("type") == "subtable" and f["label"] in fields}
+    layout_fields = (ids, paginator.count, page.number, per_page, fields, sort, descending, tracker.schema_version, detail_layout,
                      tracker.enabled, can_manage, can_contribute, can_add_sources, can_submit, show_analysis, selected, focus_id)
     layout_key = blake2s(repr(layout_fields).encode(), digest_size=12).hexdigest()
     state_key = blake2s(repr(versions).encode(), digest_size=12).hexdigest()
@@ -2416,6 +2423,8 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
         update["records_html" if layout else "rows_html"] = render_to_string(template, context, request=request)
         if layout:
             update["extraction_fields"] = context["extraction_fields"]
+            if can_manage:
+                update["detail_columns"] = detail_layout
         update.update(changed=wanted, missing=missing, total=paginator.count)
         if len(rows) != len(wanted):
             update.update(cursor="", processing=True)
@@ -2436,7 +2445,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
             labels = [s.strip() for s in request.POST.get("fields_text", "").splitlines() if s.strip()]
             from .tracker_subtables import configure
             if "subtable_specs" in request.POST:
-                context["subtable_specs"] = specs(configure([{"label": s} for s in labels], request.POST["subtable_specs"]))
+                context["subtable_specs"] = specs(configure([{"label": s} for s in labels], request.POST["subtable_specs"], tracker.fields))
         except ValueError:
             pass  # Invalid schema: preserve the last saved fields.
         context.update(config_error=config_error, instruction_text=request.POST.get("instruction", ""),

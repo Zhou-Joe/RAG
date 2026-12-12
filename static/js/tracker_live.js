@@ -39,6 +39,9 @@
       if (Array.isArray(data.extraction_fields)) {
         document.dispatchEvent(new CustomEvent('tracker:extraction-fields', {detail:data.extraction_fields}));
       }
+      if (data.detail_columns) {
+        document.dispatchEvent(new CustomEvent('tracker:detail-columns', {detail:data.detail_columns}));
+      }
       root.querySelectorAll('tr.trk-row').forEach(row => {
         if (expanded.has(row.dataset.rowId)) row.nextElementSibling.hidden = false;
         const box = row.querySelector('.trk-row-select');

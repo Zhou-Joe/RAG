@@ -4,29 +4,22 @@
 .trk-sub-head {justify-content:space-between;color:var(--dim);font-size:12px;line-height:1.5}
 .trk-subtables>.trk-sub-head {justify-content:flex-start;gap:8px 14px}
 .trk-sub-head strong {color:var(--text);font-size:13px;font-weight:600}
-.trk-sub-actions {display:flex;gap:6px;flex-wrap:wrap}
-.trk-sub-prompt {background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius);padding:10px}
-.trk-sub-prompt label {display:block;color:var(--text);font-size:13px}
-.trk-sub-prompt textarea {display:block;width:100%;margin:6px 0 10px;resize:vertical}
-.trk-sub-prompt .trk-sub-head>span {flex:1 1 150px}
 .trk-sub-head .ic,.trk-detail-open .ic {width:16px;height:16px;color:var(--brand)}
 .trk-sub-card {
   display:grid;grid-template-columns:minmax(0,1fr);gap:10px;
   margin-top:12px;padding:14px;background:var(--surface-2);border:1px solid var(--rule);border-radius:var(--radius);
 }
 .trk-sub-remove {cursor:pointer;color:var(--dim);background:transparent;border:0;font:inherit;padding:4px}
-.trk-sub-remove:hover,.trk-sub-card .icon-btn:hover {color:var(--danger)}
-.trk-sub-options,.trk-sub-column {display:grid;align-items:end;gap:8px}
-.trk-sub-options {grid-template-columns:repeat(2,minmax(0,1fr))}
-.trk-sub-options label {color:var(--dim);font-size:12px}
+.trk-sub-remove:hover {color:var(--danger)}
+.trk-sub-options {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);align-items:start;gap:12px}
+.trk-sub-options label {color:var(--dim);font-size:12px;min-width:0}
 .trk-sub-options span {display:block;margin-bottom:5px}
-.trk-sub-column {align-items:center;grid-template-columns:minmax(0,1fr) minmax(96px,28%) 34px}
-.trk-sub-column+.trk-sub-column {margin-top:6px}
-.trk-sub-card>button {justify-self:start}
-.trk-sub-card :is(input,select) {width:100%;min-width:0;min-height:36px;font-size:13px}
+.trk-sub-options :is(select,textarea) {display:block;box-sizing:border-box;width:100%;min-width:0;min-height:36px;font-size:13px}
+.trk-sub-options textarea {resize:vertical}
+.trk-sub-detected {font-size:12px;color:var(--dim);line-height:1.6;overflow-wrap:anywhere;max-height:6.4em;overflow:auto}
+.trk-sub-detected [data-sub-labels] {color:var(--text);margin-inline-start:6px}
 .trk-sub-card [aria-invalid=true] {border-color:var(--danger)}
-.trk-sub-card [data-sub-notice],.trk-subtables [data-sub-error] {color:var(--dim);font-size:12px;line-height:1.5;margin:0}
-.trk-subtables [data-sub-error] {margin-top:10px;color:var(--danger)}
+.trk-subtables [data-sub-error] {font-size:12px;line-height:1.5;margin:10px 0 0;color:var(--danger)}
 .trk-detail-invalid {color:var(--warn);font-size:12px}
 .trk-detail-open {
   display:inline-flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;
@@ -46,11 +39,10 @@
 .trk-detail-data td {border-top:1px solid var(--rule-soft)}
 .trk-detail-data tbody tr:hover {background:var(--surface-2)}
 .trk-detail-data [data-detail-empty] {text-align:center;font-size:13px;padding:16px;color:var(--dim)}
-@container subtables (max-width:420px) {
-  .trk-sub-options {grid-template-columns:minmax(0,1fr)}
+@container subtables (max-width:500px) {
+  .trk-sub-options {grid-template-columns:minmax(0,1fr);gap:10px}
   .trk-sub-card {padding:10px}
-  .trk-sub-column {gap:5px;grid-template-columns:minmax(0,1fr) minmax(82px,32%) 34px}
-  .trk-sub-card .btn,.trk-sub-card .icon-btn {min-height:36px}
+  .trk-sub-remove {min-height:36px}
 }
 @media(max-width:600px) {
   #trackerDetailDialog {padding:12px}
