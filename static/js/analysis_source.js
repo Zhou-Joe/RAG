@@ -1,4 +1,4 @@
-import {initAnalysis} from './kb_analysis.js?v=20261212-tabs';
+import {initAnalysis} from './kb_analysis.js?v=20261212-detail';
 import {initTrackerAnalysis} from './tracker_analysis.js?v=20261212';
 import {initOriginalTables} from './original_tables.js?v=20261212';
 

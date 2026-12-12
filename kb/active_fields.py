@@ -34,6 +34,15 @@ def visible_fields(kb, tracker) -> list[str]:
             and (own_selected is None or label in own_selected)]
 
 
+def extraction_fields(kb, tracker) -> list[str]:
+    """The visible fields filled by document extraction, excluding imported spreadsheet headers."""
+    if not tracker or not tracker.enabled:
+        return []
+    extracted = {field.get("label") for field in tracker.fields
+                 if isinstance(field, dict) and not field.get("spreadsheet") and isinstance(field.get("label"), str)}
+    return [label for label in visible_fields(kb, tracker) if label in extracted]
+
+
 def field_options(kb, tracker) -> list[dict]:
     """编辑器总能列出隐藏字段，供管理员重新启用。"""
     selected = set(visible_fields(kb, tracker))

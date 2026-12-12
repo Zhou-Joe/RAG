@@ -24,7 +24,7 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.shortcuts import get_object_or_404, redirect, render
 
 from .models import Conversation, DescriptionState, Document, KnowledgeBase, KnowledgeFeed, Message
-from .active_fields import field_options, validate_selection, visible_fields
+from .active_fields import extraction_fields, field_options, validate_selection, visible_fields
 from .feed_timestamps import display_time, mapped_time, record_time
 from .db_retry import BUSY_MESSAGE, is_lock_error, retry_on_db_lock
 
@@ -737,9 +737,22 @@ def _derive_unique_slug(original_name: str) -> str:
     return slug
 
 
-def _record_upload_options(tracker):
+def _record_upload_context(kb, tracker):
+    from hashlib import blake2s
+    from .tracker_sheets import readable_sheets
+
+    # Designs can start or stop accepting new documents without a raw schema change.
+    raw = extraction_fields(kb, tracker)
+    designs = readable_sheets(tracker.sheets.filter(auto_include=True, definition__source="documents"))
+    designed = [field["label"] for sheet in designs for field in sheet.definition["fields"]]
+    schema = blake2s(repr((raw, designed)).encode(), digest_size=12).hexdigest()
+    return {"upload_key": uuid.uuid4(), "upload_schema": schema, "has_design_fields": bool(designed),
+            "has_raw_fields": bool(raw), "extraction_fields": list(dict.fromkeys(raw + designed))}
+
+
+def _record_upload_options(context):
     from django.template.loader import render_to_string
-    return render_to_string("kb/_record_upload_options.html", {"tracker": tracker, "upload_key": uuid.uuid4()})
+    return render_to_string("kb/_record_upload_options.html", context)
 
 
 def _scope_docs(kb: KnowledgeBase,user=None, *, include_disabled=False):
@@ -1309,11 +1322,13 @@ def manage_detail(request, slug):
     # A staged upload can outlive a tracker change in another tab.
     tracker = getattr(kb, "tracker", None)
     item_upload = can_upload and accepts_items(kb, tracker)
+    upload_context = _record_upload_context(kb, tracker) if item_upload else {}
     if request.method == "GET" and request.GET.get("upload_options") == "1":
-        if item_upload == (request.GET.get("shown") == "1"):
+        if item_upload == (request.GET.get("shown") == "1") and (
+                not item_upload or request.GET.get("schema") == upload_context["upload_schema"]):
             response = HttpResponse(status=204)
         else:
-            html = _record_upload_options(tracker) if item_upload else ""
+            html = _record_upload_options(upload_context) if item_upload else ""
             response = JsonResponse({"record_options_html": html, "tracker_enabled": bool(tracker and tracker.enabled)})
         response["Cache-Control"] = "private, no-store"
         return response
@@ -1342,7 +1357,7 @@ def manage_detail(request, slug):
             "is_document_feed": document_feed, "tracker": tracker, "total_rows": total_rows,
             "tracker_rows_count": counts.get("all", 0), "status_counts": counts,
             "selected_status": request.GET.get("status") if request.GET.get("status") in counts else "all",
-            "tracker_fields": visible_fields(kb, tracker),
+            "tracker_fields": visible_fields(kb, tracker), "extraction_fields": extraction_fields(kb, tracker),
             "has_tracker_rows": bool(tracker and (tracker.enabled or can_manage) and tracker.has_fields_or_items),
             "tracker_enabled": bool(tracker and tracker.enabled), "tracker_designs": sheet_catalog(tracker, can_manage),
             "can_manage": can_manage,
@@ -1372,7 +1387,7 @@ def manage_detail(request, slug):
         "chunks_total": chunks_total,
         "can_upload": can_upload,
         "can_manage_contributors": can_manage_contributors,
-        "tracker": tracker, "item_upload": item_upload, "append_row": append_row, "upload_key": uuid.uuid4(),
+        "tracker": tracker, "item_upload": item_upload, "append_row": append_row, **upload_context,
         "is_document_feed": document_feed,
         "doc_list_count": len(entries),
         "can_manage": can_manage, "digest_plan_id": digest_plan_id,
@@ -1506,7 +1521,8 @@ def kb_rename(request, slug):
         if saved_tracker is not None:
             from .tracker_items import accepts_items
             result["tracker_enabled"] = saved_tracker.enabled
-            result["record_options_html"] = _record_upload_options(saved_tracker) if accepts_items(kb, saved_tracker) else ""
+            result["record_options_html"] = (_record_upload_options(_record_upload_context(kb, saved_tracker))
+                                             if accepts_items(kb, saved_tracker) else "")
         return JsonResponse(result)
     messages.success(request, f"已更新「{kb.name}」。")
     return redirect("kb:manage_list")
@@ -1900,6 +1916,15 @@ def tracker_view(request, slug):
         elif action == "disable":
             tr.set_enabled(False)
             ok, msg = True, "追踪表已停用（已登记的记录保留，可随时重新启用）。"
+        elif action == "subtable_suggest":
+            from .tracker_subtables import infer_fields
+            field = request.POST.get("field", "")
+            try:
+                if field not in extraction_fields(kb, tr):
+                    raise ValueError("请选择已保存的抽取字段。")
+                return JsonResponse({"ok": True, "fields": infer_fields(scoped_rows, field)})
+            except ValueError as exc:
+                return JsonResponse({"ok": False, "message": str(exc)}, status=400)
         elif action == "config_save":
             instruction = (request.POST.get("instruction") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
             if len(instruction) > tr.INSTRUCTION_LIMIT:
@@ -1913,15 +1938,23 @@ def tracker_view(request, slug):
             labels = list(dict.fromkeys(label for label in cleaned if label))
             old_labels = [f["label"] for f in tr.fields if not f.get("spreadsheet")]
             sheet_fields = [f for f in tr.fields if f.get("spreadsheet") and f["label"] not in labels]
-            tr.fields = [{"label": x} for x in labels] + sheet_fields
-            tr.instruction = instruction
-            if labels != old_labels:
-                tr.schema_version += 1  # 老行落版本 → 页面打「字段已变更」标
-            tr.save()
+            from .tracker_subtables import configure, save_configuration
+            try:
+                fields = configure([{"label": x} for x in labels] + sheet_fields,
+                                   request.POST.get("subtable_specs"), tr.fields)
+                invalid = save_configuration(tr, fields, instruction)
+            except ValueError as exc:
+                if request.headers.get("x-requested-with") == "XMLHttpRequest":
+                    return JsonResponse({"ok": False, "message": str(exc)}, status=400)
+                tr.refresh_from_db()
+                return _tracker_page(request, kb, tr, docs_qs, scoped_rows, displayed_fields,
+                                     can_manage, config_error=str(exc))
             if tr.enabled and labels and labels != old_labels:
                 transaction.on_commit(lambda: tracker_svc.backfill_async(tr, reports_only=True), robust=True)
             ok, msg = True, "追踪表配置已保存。"
-            if labels and request.POST.get("suggest_layout") == "1":
+            if invalid:
+                msg += f"有 {invalid} 个单元格的明细格式不匹配，已保留原值，请检查后再做统计。"
+            if labels and not invalid and request.POST.get("suggest_layout") == "1":
                 from .tracker_layout import recommend_initial
                 if not recommend_initial(request.user, tr):
                     msg = "追踪字段已保存。EnGenie 暂时无法推荐布局，可在「调整布局」中重试。"
@@ -2004,8 +2037,15 @@ def tracker_view(request, slug):
         elif action == "cell_edit":
             from .tracker_query import cell as tracker_cell
 
+            from .tracker_subtables import specs, normalize_detail
             field = request.POST.get("field", "")
             value = request.POST.get("value")
+            detail = next((f for f in specs(tr.fields) if f["label"] == field), None)
+            if detail and value is not None:
+                try:
+                    value = normalize_detail(value, detail)
+                except ValueError as exc:
+                    return JsonResponse({"ok": False, "message": str(exc)}, status=400)
             expected_updated_at = request.POST.get("expected_updated_at", "")
             expected_value_supplied = "expected_value" in request.POST
             expected_value_invalid = False
@@ -2023,7 +2063,7 @@ def tracker_view(request, slug):
             if (row_id is None or field not in [f["label"] for f in tr.fields]
                     or value is None or expected_value_invalid):
                 ok, msg, error_status = False, "记录、字段或值无效。", 400
-            elif len(value) > 2000:
+            elif not detail and len(value) > 2000:
                 ok, msg, error_status = False, "单元格内容不能超过 2000 字符。", 400
             else:
                 with transaction.atomic():
@@ -2203,6 +2243,8 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
     from .pdf_reports import source_link
 
     from .tracker_evidence import field_links
+    from .tracker_subtables import specs, display_detail
+    details = {f["label"]: f for f in specs(tracker.fields)}
     rows = []
     for r in records:
         members = {str(d.pk): d for d in r.item.documents.all()} if r.item_id else {}
@@ -2217,6 +2259,8 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
             has_value = v is not None and v != ""
             changed = r.status == TrackerRow.Status.PROPOSED and pv is not None and pv != "" and pv != v
             pair = {"label": k, "value": v if has_value else pv, "changed": changed}
+            if k in details:
+                pair["detail"] = display_detail(pair["value"], details[k])
             links = old_links.get(k) if has_value else new_links.get(k)
             if links:
                 pair["links"] = links
@@ -2353,6 +2397,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
                "missing_n": missing, "total_rows": paginator.count, "can_submit": can_submit,
                "status_counts": counts, "selected_status": selected, "focus_row": focus_id}
     if layout:
+        context["extraction_fields"] = extraction_fields(kb, tracker)
         from urllib.parse import urlencode
         base = _qs_without(request, "page", "updates", "cursor", "rows", "sort", "desc")
         context["sortable_headers"] = [
@@ -2369,6 +2414,8 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     if polling:
         template = "kb/_tracker_records.html" if layout else "kb/_tracker_rows.html"
         update["records_html" if layout else "rows_html"] = render_to_string(template, context, request=request)
+        if layout:
+            update["extraction_fields"] = context["extraction_fields"]
         update.update(changed=wanted, missing=missing, total=paginator.count)
         if len(rows) != len(wanted):
             update.update(cursor="", processing=True)
@@ -2381,8 +2428,17 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     if can_manage and (not context['maintenance'] or context.get('digest_plan_id')):
         context.update(_library_editor_fields(request.user, kb, tracker))
         context["can_manage_contributors"] = access.can_manage_contributors(request.user, kb)
+    from .tracker_subtables import specs
+    context["subtable_specs"] = specs(tracker.fields)
     context["instruction_text"] = tracker.instruction
     if config_error:
+        try:
+            labels = [s.strip() for s in request.POST.get("fields_text", "").splitlines() if s.strip()]
+            from .tracker_subtables import configure
+            if "subtable_specs" in request.POST:
+                context["subtable_specs"] = specs(configure([{"label": s} for s in labels], request.POST["subtable_specs"]))
+        except ValueError:
+            pass  # Invalid schema: preserve the last saved fields.
         context.update(config_error=config_error, instruction_text=request.POST.get("instruction", ""),
                        fields_text=request.POST.get("fields_text", ""))
     return render(request, "kb/tracker.html", context, status=400 if config_error else 200)

@@ -400,6 +400,9 @@
       if (token !== state.rowToken) return;
       if (typeof data.active_fields_all === 'boolean') panel.dataset.sourceField = String(data.active_fields_all);
       if (Array.isArray(data.fields)) syncFields(data.fields);
+      if (Array.isArray(data.extraction_fields)) {
+        document.dispatchEvent(new CustomEvent('tracker:extraction-fields', {detail:data.extraction_fields}));
+      }
       showRun(data); renderRows(data, append);
       panel.querySelector('[data-tracker-filter-toggle]').classList.toggle('has-filters',
         ['field','value','from','to'].some(key => query.get(key)));

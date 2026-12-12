@@ -3,6 +3,7 @@
     "创建交互式数据视图…": "Create Interactive Data View…"
   },
   "englishSource": {
+    "Choose either a detail table or a designed sheet.": "明细子表和设计表只能选择一个。",
     "Visualization settings must be an object.": "可视化设置必须为对象。",
     "Visualization settings contain an unsupported option.": "可视化设置包含不支持的选项。",
     "Use progress, sparkline, heatmap, pareto, timeline or table.": "请选择 progress、sparkline、heatmap、pareto、timeline 或 table。",

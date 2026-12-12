@@ -55,6 +55,7 @@ TOOLS = (save_tool(),) + tuple(_tool(*spec) for spec in (
         "direction": {"type": "string", "enum": ["prev", "next", "both"]}}, ("source",)),
     ("query_tracker", "Filter or aggregate table rows. Use schema_only for more headers or table names.", {
         "source": _S, "document": _DOC, "dataset": {"type":"string","enum":["auto","worksheets","embedded","tracker"]},
+        "subtable": {**_S, "description": "Optional tracker detail table name. Use its columns and inherited parent fields."},
         "worksheet": _S, "table": _S, "schema_only": {"type":"boolean"}, "query": _S,
         "field_offset": {"type":"integer"}, "sheet_offset": {"type":"integer"}, "offset": {"type":"integer"},
         "filters": {"type":"array","items":{"type":"object"},"description":"Each filter has field, op and value."},
@@ -326,7 +327,9 @@ class Research:
         return current, refs
 
     def run(self, fields, values, *, name, instruction, seed):
-        self.rules = "\n".join(s for s in (instruction,self.sources.config.get("instruction","")) if s)
+        from .tracker_subtables import detail_instructions
+        self.rules = "\n".join(s for s in (instruction, self.sources.config.get("instruction", ""),
+                                           detail_instructions(fields)) if s)
         self.field_rules = {f["label"]:str(f.get("hint") or f.get("description") or "") for f in fields}
         self.anchor = seed
         if seed:
@@ -362,6 +365,7 @@ class Research:
             if self.anchor:
                 task["record_anchor"] = self.anchor
         task["fields"] = [{"label": f["label"], "hint": self.field_rules[f["label"]],
+                           **({"type": "subtable", "fields": f["fields"]} if f.get("type") == "subtable" else {}),
                            **({"prior": values[f["label"]]} if values.get(f["label"]) not in ("", None) else {})}
                           for f in fields]
         self.log.append(("task",json.dumps(task,ensure_ascii=False)))

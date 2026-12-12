@@ -580,6 +580,7 @@ export function initAnalysis(root, signal) {
     const records = series.reduce((sum, item) => sum + item.points.reduce((total, point) => total + point.records, 0), 0);
     const info = [data.period_label || '', `${series.length} 个对象`, `${points.length} 个周期`,
       `${records} 条记录`, data.timezone];
+    if (data.measure_unit) info.push(data.measure_unit);
     $('feedKbSummaryInfo').replaceChildren(...info.flatMap((part, index) =>
       [...(index ? [document.createTextNode(' · ')] : []), element('span', '', uiText(part))]));
     $('feedKbAggregateNote').textContent = periodScopeNote;
@@ -914,7 +915,14 @@ export function initAnalysis(root, signal) {
     setRangePreset($('feedKbAnalysisPreset').value);
     renderChips();
     await loadAnalysis();
-    if (!signal.aborted && await loadOptions() && $('feedKbAnalysisPreset').value === 'all') setRangePreset('all');
+    if (!signal.aborted && await loadOptions() && $('feedKbAnalysisPreset').value === 'all') {
+      // Many detail histories span years. Avoid opening them with more than 500 daily buckets.
+      if (panel.dataset.source?.startsWith('subtable:') && !periodMode() && !state.customPeriod) {
+        const days = (Date.parse(state.dataTo) - Date.parse(state.dataFrom)) / 86400000;
+        if (days >= 499) $('feedKbGroup').value = days > 14900 ? '$period:year' : '$period:month';
+      }
+      setRangePreset('all');
+    }
   }
   signal.addEventListener('abort', () => {
     ++state.summaryToken;

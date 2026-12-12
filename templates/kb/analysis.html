@@ -11,7 +11,7 @@
       <label for="kbAnalysisSource">分析来源</label>
       <select id="kbAnalysisSource" name="source" aria-controls="kbAnalysisPanel">
         {% for choice in sources %}
-        <option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}{% if choice.kb.pk != kb.pk or choice.sheet %} translate="no"{% endif %}>{% if choice.archived %}归档 · {% if choice.kb.pk != kb.pk %}{{ choice.kb.name }} · {% endif %}{{ choice.sheet.definition.name|default:"原始记录" }}{% elif not choice.tracker %}知识库文档{% elif choice.kb.pk != kb.pk %}{{ choice.kb.name }}{% if choice.sheet %} · {{ choice.sheet.definition.name }}{% endif %}{% elif choice.sheet %}{{ choice.sheet.definition.name }}{% elif choice.tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</option>
+        <option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}{% if choice.kb.pk != kb.pk or choice.sheet %} translate="no"{% endif %}>{% if choice.subtable %}{% if choice.kb.pk != kb.pk %}{{ choice.kb.name }} · {% endif %}明细子表 · {{ choice.subtable.label }}{% elif choice.archived %}归档 · {% if choice.kb.pk != kb.pk %}{{ choice.kb.name }} · {% endif %}{{ choice.sheet.definition.name|default:"原始记录" }}{% elif not choice.tracker %}知识库文档{% elif choice.kb.pk != kb.pk %}{{ choice.kb.name }}{% if choice.sheet %} · {{ choice.sheet.definition.name }}{% endif %}{% elif choice.sheet %}{{ choice.sheet.definition.name }}{% elif choice.tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</option>
         {% endfor %}
       </select>
       <noscript><button class="btn sm" type="submit">切换</button></noscript>
@@ -29,6 +29,6 @@
 {% block scripts %}
 {% if has_data %}
 <script data-library-script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script>
-<script data-library-script type="module" src="{% static 'js/analysis_source.js' %}?v=tabs-1"></script>
+<script data-library-script type="module" src="{% static 'js/analysis_source.js' %}?v=detail-1"></script>
 {% endif %}
 {% endblock %}

@@ -10,10 +10,9 @@ from datetime import date
 
 from django.db.models import Avg, Case, Count, Exists, Expression, F, FloatField, IntegerField, JSONField, Max, Min, OuterRef, Q, Sum, TextField, Value, When
 from django.db.models.fields.json import KeyTextTransform
-from django.db.models.functions import Cast, Coalesce, Substr
+from django.db.models.functions import Cast, Coalesce, Substr, Trim
 
 from .models import KbTracker, KnowledgeBase, TrackerItem, TrackerRow, TrackerSheet, TrackerSheetEntry
-from .active_fields import visible_fields
 from .feed_timestamps import mapped_time, record_time
 
 RESPONSE_CHARS = 24000
@@ -318,7 +317,8 @@ class TrackerQuery:
         return [table for table in tables if self.allowed(table.kb)]
 
     def lookup_fields(self, table):
-        return visible_fields(table.kb, table)
+        from .tracker_subtables import inherited_fields
+        return inherited_fields(table)
 
     def _rows(self, tables, joined=True):
         from .models import Document
@@ -447,28 +447,64 @@ class TrackerQuery:
                           source_row=F('position'), external_id=Cast('source__document_id', TextField()),
                           event_time_text=Value(None, TextField()), event_time_rule=Value({}, JSONField())))
 
-    def preview(self, kb_slug='', offset=0, field_offset=0, cap=RESPONSE_CHARS):
+    def detail_data(self, kb_slug, subtable):
+        """Only expose children of the same visible, approved records as a raw tracker query."""
+        from .models import TrackerDetail
+        from .tracker_subtables import available_details, inherited_fields
+        table = next((t for t in self.tables(kb_slug) if t.kb.slug == kb_slug), None)
+        spec = next((f for f in available_details(table) if f['label'] == subtable), None)
+        if not spec:
+            raise ValueError('明细子表不可用，请用所属库的 kb_slug 和 tracker_preview 返回的子表名称。')
+        inherited = inherited_fields(table)
+        labels = [f['label'] for f in spec['fields']] + inherited
+        day = spec.get('date_field', '')
+        parents = self._rows([table]).filter(status='done')
+        # A narrower per-document whitelist must never be bypassed through the joined projection.
+        from .models import Document
+        restricted = Document.objects.filter(tracker_item__tracker=table, kb__active_fields__isnull=False).exclude(kb=table.kb)
+        parents = parents.exclude(item_id__in=restricted.values('tracker_item_id')).exclude(
+            document__kb__active_fields__isnull=False, document__kb__parent=table.kb)
+        rows = (TrackerDetail.objects.filter(label=subtable, row_id__in=parents.order_by().values('pk'))
+                .annotate(tracker_id=F('row__tracker_id'), library_slug=Value(kb_slug),
+                          record_title=Coalesce('row__item__name', 'row__document__original_name',
+                                                'row__external_id', output_field=TextField()),
+                          updated_at=F('row__updated_at'), status=F('row__status'),
+                          record_at=Coalesce('row__event_at','row__updated_at'),
+                          source_sheet=F('label'), source_row=F('position'),
+                          external_id=F('row__external_id'), event_time_text=F('row__event_time_text'),
+                          event_time_rule=F('row__event_time_rule')))
+        return rows, labels, day if day in inherited else ''
+
+    def preview(self, kb_slug='', offset=0, field_offset=0, cap=RESPONSE_CHARS, subtable=''):
         integer(offset, 'offset', 0, 1000000)
         integer(field_offset, 'field_offset', 0, 10000)
         tables = self.tables(kb_slug)
         result = {'kind': 'tracker_preview', 'total_tables': len(tables), 'tables': [], 'next_offset': None,
                   'notice': '样例仅帮助理解字段，不代表全量数据。正式查询请使用 tracker_lookup；默认只查已完成记录。'}
+        from .tracker_subtables import available_details
+        if subtable:
+            rows, labels, day = self.detail_data(kb_slug, subtable)
         for table in tables[offset:offset+3]:
-            sheet = self.resolve_sheet(table.kb.slug, tables=[table])
+            sheet = None if subtable else self.resolve_sheet(table.kb.slug, tables=[table])
             types = {f['label']: f.get('type', 'text') for f in sheet.definition['fields']} if sheet else {}
-            labels = list(types) if sheet else visible_fields(table.kb, table)
-            rows = (self.sheet_data(sheet, [table]) if sheet else
-                    self._rows([table]).annotate(record_at=record_time(mapped_time(labels))))
-            if sheet:
+            details = {f['label']:f for f in available_details(table)}
+            if subtable:
+                types = {f['label']:f.get('type', 'text') for f in details[subtable]['fields']}
+            else:
+                labels = list(types) if sheet else self.lookup_fields(table)
+                rows = (self.sheet_data(sheet, [table]) if sheet else
+                        self._rows([table]).annotate(record_at=record_time(mapped_time(labels))))
+            if sheet or subtable:
                 from django.utils.timezone import get_default_timezone
                 from .tracker_sheets import business_date_field
                 from .tracker_sheet_analysis import with_business_date
-                day = business_date_field(sheet.definition)
+                if sheet:
+                    day = business_date_field(sheet.definition)
                 rows = with_business_date(rows, day, get_default_timezone())
             stats = rows.aggregate(total=Count('pk'), completed=Count('pk', filter=Q(status='done')),
                                    data_from=Min('record_at', filter=Q(status='done')),
                                    data_to=Max('record_at', filter=Q(status='done')))
-            if sheet and day:
+            if (sheet or subtable) and day:
                 for bound in ('data_from', 'data_to'):
                     if stats[bound]:
                         stats[bound] = stats[bound].astimezone(get_default_timezone()).date()
@@ -484,6 +520,12 @@ class TrackerQuery:
                     'next_field_offset': field_offset+len(fields) if field_offset+len(fields)<len(labels) else None,
                     'samples': [{'row_id': row['id'], 'values': {f['label']: cell(row['values'].get(f['label']), 100)
                                  for f in fields[:6]}} for row in sample]}
+            if subtable:
+                info.update(subtable=subtable, date_field=day, parent_key='$parent_id')
+                for field in info['fields']:
+                    field['type'] = types.get(field['name'], 'date' if field['name']==day else 'text')
+            elif details:
+                info['subtables'] = list(details)
             if sheet:
                 info['current_sheet'] = {'sheet_id': sheet.pk, 'name': sheet.definition['name'],
                                          'grain': sheet.definition['grain'], 'date_field': day}
@@ -506,7 +548,8 @@ class TrackerQuery:
     def lookup(self, kb_slug='', query='', columns=None, filters=None, order_by=None, metrics=None,
                group_by=None, limit=20, offset=0, status='done', cell_chars=CELL_CHARS, cap=RESPONSE_CHARS,
                _export=False, _matching_ids=False, presentation='text', card_title='', unit='',
-               card_field='', card_row_id=None, presentation_version=1, sheet_id=CURRENT_SHEET, _row_ids=None, _view_order=None):
+               card_field='', card_row_id=None, presentation_version=1, sheet_id=CURRENT_SHEET, _row_ids=None, _view_order=None,
+               subtable=''):
         if presentation not in ('auto', 'text'):
             raise ValueError('presentation 使用 auto 或 text。')
         if not isinstance(card_title, str) or len(card_title) > 160 or not isinstance(unit, str) or len(unit) > 40:
@@ -557,9 +600,11 @@ class TrackerQuery:
         mapped = Q(pk__in=[])
         for table_id, fields in table_fields.items():
             mapped |= Q(tracker_id=table_id) & mapped_time(fields)
-        sheet = self.resolve_sheet(kb_slug, sheet_id, tables)
+        if subtable and sheet_id is not CURRENT_SHEET and sheet_id is not None:
+            raise ValueError('明细子表按所属库查询，不能同时指定 sheet_id。')
+        sheet = None if subtable else self.resolve_sheet(kb_slug, sheet_id, tables)
         # Tracker records name their tracker in a column; a designed sheet names it in a value.
-        record_rows = sheet is None or sheet.definition['source'] == 'records'
+        record_rows = not subtable and (sheet is None or sheet.definition['source'] == 'records')
 
         def titled(query):
             """The columns a returned row needs."""
@@ -570,7 +615,7 @@ class TrackerQuery:
                                   record_at=record_time(mapped_time(labels)))
 
         check = None
-        if (self.memo is not None and self.row_scope is None and _row_ids is None and not _matching_ids
+        if (not subtable and self.memo is not None and self.row_scope is None and _row_ids is None and not _matching_ids
                 and cap <= CHECKED_LARGEST):
             check = self._check(tables, sheet, {
                 'kb_slug': kb_slug, 'query': query, 'columns': columns, 'filters': filters, 'order_by': order_by,
@@ -581,7 +626,15 @@ class TrackerQuery:
                 'sheet': 'current' if sheet_id is CURRENT_SHEET else sheet_id})
             if check is not None and check[0] is not None:
                 return json.loads(check[0])
-        if sheet is not None:
+        if subtable:
+            detail_rows, labels, day = self.detail_data(kb_slug, subtable)
+            if day:
+                from django.utils.timezone import get_default_timezone
+                from .tracker_sheet_analysis import with_business_date
+                detail_rows = with_business_date(detail_rows, day, get_default_timezone())
+            table_fields = {tables[0].pk: set(labels)}
+            rows = RowSet(detail_rows)
+        elif sheet is not None:
             labels = [f['label'] for f in sheet.definition['fields']]
             table_fields = {sheet.tracker_id: set(labels)}
             rows = RowSet(self.sheet_data(sheet, [sheet.tracker]))
@@ -599,6 +652,8 @@ class TrackerQuery:
             metadata = {'$row_id':'id', '$source_id':'external_id', '$updated_at':'updated_at', '$record_time':'record_at',
                         '$status':'status', '$document_name':'record_title',
                         '$source_sheet':'source_sheet', '$source_row':'source_row'}
+            if subtable:
+                metadata['$parent_id'] = 'row_id'
             if not isinstance(field,str) or field not in labels and field not in metadata:
                 raise ValueError(f'未知字段「{str(field)[:100]}」，请先用 tracker_preview 查看实际字段。')
             if kind not in ('text', 'number', 'date'):
@@ -608,7 +663,7 @@ class TrackerQuery:
                 return aliases[key]
             raw = f'tq_{len(aliases)}_raw'
             if field in metadata:
-                if sheet is None:
+                if sheet is None and not subtable:
                     # Counting needs the record time and the record title only when a question asks about them.
                     if metadata[field] == 'record_at':
                         rows = RowSet(rows.full, rows.light.annotate(record_at=record_time(mapped)))
@@ -652,11 +707,11 @@ class TrackerQuery:
         if query.strip():
             if len(labels)>80:
                 raise ValueError('跨库关键词查询涉及过多字段，请指定更小的 kb_slug 或使用 filters 精确筛选。')
-            if sheet is None:
+            if sheet is None and not subtable:
                 # The record title is looked up only for a keyword.
                 rows = RowSet(rows.full, rows.light.annotate(record_title=item_name_expression()))
             condition = Q(record_title__icontains=query) | Q(external_id__icontains=query)
-            if record_rows and any(table_fields.values()):
+            if (record_rows or subtable) and any(table_fields.values()):
                 rows = rows.annotate(tq_keyword=ValueKeyword(table_fields, query))
                 condition |= Q(tq_keyword=1)
             else:
@@ -701,9 +756,11 @@ class TrackerQuery:
                    'metrics':metrics or [], 'group_by':group_by or []}
         if sheet:
             applied['sheet_id'] = sheet.pk
+        if subtable:
+            applied.update(subtable=subtable, date_field=day)
         if metrics or group_by:
             answer = present(self.summary(expression, lambda: rows.light, rows.light.count(), metrics, group_by, limit, offset, cap, applied,
-                                          exporting=_export, sheet=sheet))
+                                          exporting=_export, sheet=sheet, detail_fields=labels if subtable else ()))
             if check is not None:
                 keep_answer(check[1], check[2], encode(answer))
             return answer
@@ -751,6 +808,8 @@ class TrackerQuery:
             total = rows.light.count()
         fields = ('id', 'tracker_id', 'library_slug', 'status', 'updated_at', 'record_at', 'event_time_text',
                   'event_time_rule', 'external_id', 'record_title', 'source_sheet', 'source_row', 'values')
+        if subtable:
+            fields += ('row_id',)
         selected = candidate_page if candidate_page is not None else page
         records = selected.values(*fields)[offset:offset+limit]
         if candidate_page is not None and len(records) < min(limit, max(0, total - offset)):
@@ -768,7 +827,10 @@ class TrackerQuery:
                       'source_sheet':row['source_sheet'], 'source_row':row['source_row'],
                       'values':{column:cell(row['values'].get(column), cell_chars) for column in columns
                                 if column in table_fields[row['tracker_id']]}}
-            if row['event_time_text'] is not None and row['event_time_rule'].get('field') in table_fields[row['tracker_id']]:
+            if subtable:
+                record['parent_id'] = row['row_id']
+                record['record_at'] = row['record_at'].isoformat() if row['record_at'] else None
+            elif row['event_time_text'] is not None and row['event_time_rule'].get('field') in table_fields[row['tracker_id']]:
                 record['record_time'] = row['event_time_text']
                 record['record_at'] = row['record_at'].isoformat() if row['record_at'] else None
             if len(encode({**result, 'rows':result['rows']+[record]}))>data_cap-300:
@@ -785,7 +847,7 @@ class TrackerQuery:
         return answer
 
     @staticmethod
-    def summary(expression, get_rows, total, metrics, group_by, limit, offset, cap, applied, *, exporting=False, sheet=None):
+    def summary(expression, get_rows, total, metrics, group_by, limit, offset, cap, applied, *, exporting=False, sheet=None, detail_fields=()):
         """所有过滤后记录参与数据库汇总，分页仅限制返回的分组，不影响统计。"""
         metrics = metrics or [{'op':'count','as':'count'}]
         applied = {**applied,'metrics':metrics}
@@ -794,6 +856,8 @@ class TrackerQuery:
             raise ValueError('metrics 支持1至6项，group_by 最多3项。')
         aggregates = {}; names = {}; groups = {}; numeric = {}
         types = {f['label']: f.get('type') for f in sheet.definition['fields']} if sheet else {}
+        if applied.get('subtable') and applied.get('date_field'):
+            types[applied['date_field']] = 'date'
         for i, rule in enumerate(metrics):
             if not isinstance(rule,dict) or not rule.keys()<={'op','field','as'}:
                 raise ValueError('metrics 使用 op/field/as。')
@@ -830,6 +894,21 @@ class TrackerQuery:
             field = expression(rule.get('field'), 'date' if rule.get('period','value')!='value' else 'text')
             groups[f'group_{i}'] = (rule['field'], Substr(F(field),1,{'day':10,'month':7,'year':4}[rule['period']])
                                   if rule.get('period','value')!='value' else F(field))
+        if applied.get('subtable') and numeric:
+            # A numeric value only has meaning within its unit. Counts are dimensionless.
+            unit = next((f for f in detail_fields if f.strip().casefold() in
+                         {"单位", "计量单位", "检测单位", "unit", "units"}), None)
+            if unit and unit not in {label for label, _ in groups.values()}:
+                alias = Coalesce(Trim(F(expression(unit))), Value(''), output_field=TextField())
+                grouping = {key: val[1] for key, val in groups.items()}
+                by_unit = get_rows().order_by().annotate(**grouping)
+                if grouping:
+                    by_unit = by_unit.values(*grouping).annotate(n_units=Count(alias, distinct=True))
+                    mixed = by_unit.filter(n_units__gt=1).exists()
+                else:
+                    mixed = by_unit.aggregate(n=Count(alias, distinct=True))['n'] > 1
+                if mixed:
+                    raise ValueError(f'明细包含不同单位，请按「{unit}」筛选或分组后统计。')
         rows = get_rows()
         result = {'kind':'tracker_summary', 'applied_query':applied, 'total_matched':total, 'offset':offset, 'groups':[],
                   'total_groups':1, 'has_more':False, 'next_offset':None,

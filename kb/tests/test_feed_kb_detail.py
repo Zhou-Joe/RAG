@@ -198,6 +198,7 @@ class FeedKnowledgeBaseDetailTests(TestCase):
         row.save(update_fields=["values"])
         page = self.client.get(self.url, {"column_offset": 12}).json()
         self.assertEqual(page["columns"][0], "字段9")
+        self.assertEqual(page["extraction_fields"], [field["label"] for field in self.tracker.fields])
         self.assertNotIn("景点", page["columns"])
         expanded = self.client.get(self.url, {"kind": "record", "row": row.pk}).json()
         self.assertEqual(expanded["values"]["字段12"], "展开后可见")

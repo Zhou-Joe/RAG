@@ -314,7 +314,9 @@ async function refreshRecordUploadOptions(){
   const version = ++recordOptionsVersion;
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set('upload_options', '1');
-  url.searchParams.set('shown', document.getElementById('recordMode') ? '1' : '0');
+  const mode = document.getElementById('recordMode');
+  url.searchParams.set('shown', mode ? '1' : '0');
+  if (mode) url.searchParams.set('schema', mode.dataset.schema);
   try {
     const response = await fetch(url, {cache: 'no-store', headers: {'Accept': 'application/json'}});
     if (!response.ok || response.status === 204) return;
@@ -339,8 +341,26 @@ function setRecordUploadOptions(html){
     document.getElementById('kbUploadEntry').hidden = Boolean(html);
   }
   const slot = document.getElementById('recordUploadSlot');
-  if (!slot || Boolean(html) === Boolean(slot.querySelector('#recordMode'))) return;
+  if (!slot) return;
+  const current = slot.querySelector('#recordMode');
+  if (current && html) {
+    // A field edit must not reset the chosen files, group name, append target or upload key.
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const updated = template.content.querySelector('#recordMode');
+    if (current.dataset.schema === updated.dataset.schema) return;
+    current.dataset.schema = updated.dataset.schema;
+    current.dataset.hasFields = updated.dataset.hasFields;
+    current.dataset.hasDesign = updated.dataset.hasDesign;
+    slot.querySelector('[data-extraction-bar]').replaceWith(template.content.querySelector('[data-extraction-bar]'));
+    current.querySelector('#groupUploadHelp').textContent = updated.querySelector('#groupUploadHelp').textContent;
+    window.FOSI18n?.render(slot);
+    syncUploadChoices();
+    return;
+  }
+  if (!current && !html) return;
   slot.innerHTML = html;
+  window.FOSI18n?.render(slot);
   const extensions = fileInput.accept.split(',').filter(ext => ext !== '.zip');
   if (html) extensions.push('.zip');
   fileInput.accept = extensions.join(',');
@@ -374,8 +394,10 @@ function syncUploadChoices(){
     preview.querySelector('[data-preview-files]').textContent = ui(pendingFiles.length + ' 个文件');
     const count = grouped || append ? 1 : choices.dataset.hasFields === 'true'
       ? pendingFiles.length : pendingFiles.filter(file => /\.zip$/i.test(file.name)).length;
-    preview.querySelector('[data-preview-records]').textContent = ui(splitting ? '按 OCR 识别出的报告数登记' : count + ' 条记录');
-    document.getElementById('separateUploadHelp').hidden = splitting || mode !== 'individual' || count === pendingFiles.length;
+    const designed = mode === 'individual' && choices.dataset.hasDesign === 'true';
+    preview.querySelector('[data-preview-records]').textContent = ui(splitting ? '按 OCR 识别出的报告数登记'
+      : designed ? '设计表按文件内容生成记录' : count + ' 条记录');
+    document.getElementById('separateUploadHelp').hidden = designed || splitting || mode !== 'individual' || count === pendingFiles.length;
     const name = grouped ? document.getElementById('itemName').value.trim() : append ? target?.textContent : '';
     preview.querySelector('[data-preview-name]').textContent = name ? ' · ' + name : '';
     const zip = document.getElementById('archiveUploadHelp');

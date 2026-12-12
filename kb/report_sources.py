@@ -41,6 +41,33 @@ def readable_tracker_rows(tracker, user):
                                | (Q(feed__isnull=True) & manual))
 
 
+def report_detail(source, spec):
+    """Resolve this plan's optional detail table against the current approved schema."""
+    from .tracker_subtables import available_details, inherited_fields
+    if not isinstance(source, TrackerReportSource) or "documents" in spec:
+        raise ValueError("明细子表只能用于追踪表投递，不能与文档提取同时使用。")
+    table = next((f for f in available_details(source.tracker) if f["label"] == spec["subtable"]), None)
+    if not table:
+        raise ValueError("所选明细子表已不可用。")
+    return table, set(inherited_fields(source.tracker)) | {c["label"] for c in table["fields"]}
+
+
+def detail_records(source, parents, name):
+    from .tracker_query import TrackerQuery
+    user = source.plan.created_by
+    query = TrackerQuery(lambda kb: access.kb_accessible(user, kb),
+                         source_libraries=KnowledgeBase.objects.filter(access.kb_q(user)))
+    rows, labels, _ = query.detail_data(source.kb.slug, name)
+    rows = rows.filter(row_id__in=parents.order_by().values('pk')).order_by("updated_at", "row_id", "position")
+    # Child rows already contain inherited fields. Never re-read each parent's entire JSON/PDF.
+    rows = rows.select_related("row__document", "row__item").only(
+        "values", "row__updated_at", "row__external_id", "row__event_time_rule", "row__event_time_text",
+        "row__document__kb_id", "row__document__original_name", "row__item__name",
+        "row__report_number", "row__source_row", "row__source_sheet", "row__feed_id")
+    for detail in rows.iterator(chunk_size=500):
+        yield detail.row, {key: detail.values.get(key) for key in labels}
+
+
 def plan_source(plan: FeedReportPlan) -> KnowledgeFeed | TrackerReportSource:
     return TrackerReportSource(plan) if plan.tracker_id else plan.feed
 
@@ -83,6 +110,11 @@ class TrackerReportScope:
             self.library_ids.update(Document.objects.filter(tracker_item_id__in=self.item_ids)
                                     .order_by().values_list("kb_id", flat=True).distinct())
         from .active_fields import visible_fields
+        if 'subtable' in spec:
+            from .tracker_subtables import inherited_fields
+            schema, _ = report_detail(self.source, spec)
+            return {"libraries": sorted(map(str, self.library_ids)), "subtable": schema,
+                    "fields": [schema["label"], *inherited_fields(self.source.tracker)]}
         # 整行计算以及基于值生成的记录名称都能间接引用整套可见字段。
         columns = spec.get("columns", [])
         whole_record = (any(column.get("field") in ("_record", "_record_time") or "computed" in column for column in columns)
@@ -106,6 +138,11 @@ def scope_accessible(source, scope, *, public_viewer=None, download=False) -> bo
     from django.core.exceptions import ValidationError
     try:
         libraries = KnowledgeBase.objects.filter(pk__in=library_ids)
+        if "subtable" in scope:
+            from .tracker_subtables import available_details
+            if (scope["subtable"] not in available_details(source.tracker) or
+                    libraries.exclude(pk=source.kb_id).filter(active_fields__isnull=False).exists()):
+                return False
         if "documents" in scope:
             from .report_documents import readable
             ids = scope["documents"]

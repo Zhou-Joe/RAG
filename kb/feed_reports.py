@@ -24,8 +24,8 @@ from . import access
 from .feed_cron import CronSchedule
 from .report_conditions import digest_condition
 from .models import FeedReportPlan, FeedReportDelivery, KnowledgeFeed, TrackerRow
-from .report_sources import (TrackerReportSource, TrackerReportScope, latest_tracker_rows, plan_source,
-                             report_plan, require_tracker_owner, scope_accessible)
+from .report_sources import (TrackerReportSource, TrackerReportScope, detail_records, latest_tracker_rows,
+                             plan_source, report_detail, report_plan, require_tracker_owner, scope_accessible)
 
 MAX_ROWS = 5000
 
@@ -419,6 +419,8 @@ def validate_report_calculation(computed, feed, *, selected=None):
 
 def validate_report_visibility(feed, spec):
     selected = report_visible_fields(feed)
+    if 'subtable' in spec:
+        _, selected = report_detail(feed, spec)
     if 'documents' in spec:
         from .report_documents import definition
         if not isinstance(feed, TrackerReportSource):
@@ -468,7 +470,11 @@ def available(feed):
     fields={'_collected_at','_record_time','_source_id','_record'}
     if isinstance(feed, TrackerReportSource):
         fields.update(selected)
+        from .tracker_subtables import available_details
+        details = available_details(feed.tracker)
+        selected -= {f['label'] for f in details}
     else:
+        details = []
         from .active_fields import visible_fields
         registered = visible_fields(feed.kb, getattr(feed.kb, 'tracker', None))
         fields.update(set(registered).intersection(feed.report_fields))
@@ -487,7 +493,8 @@ def available(feed):
     delivery = summary(feed)
     if selected is not None and prior and not previous_report:
         delivery = {key: value for key, value in delivery.items() if key not in ('digest', 'trigger', 'trigger_state', 'last_error', 'last_decision')}
-    return {'fields':sorted(fields),'field_profiles':profiles,'sample':[project_report_values(values, selected) for values in qs.order_by('-updated_at').values_list('values',flat=True)[:5]],
+    return {**({'subtables': details} if details else {}),
+        'fields':sorted(fields),'field_profiles':profiles,'sample':[project_report_values(values, selected) for values in qs.order_by('-updated_at').values_list('values',flat=True)[:5]],
         'dataset':{key:value.isoformat() if hasattr(value,'isoformat') else value for key,value in stats.items()},
         'write_mode':feed.write_mode,'report':delivery,'previous_report':previous_report,
         'history_note':('可按范围使用本追踪表中已完成且当前可见的记录。' if isinstance(feed, TrackerReportSource)
@@ -526,6 +533,10 @@ def normalize(spec,feed,*,legacy=False):
     fields = (report_visible_fields(feed) | {'_collected_at', '_record_time', '_source_id', '_record'}
               if isinstance(feed, TrackerReportSource) else set(available(feed)['fields']))
     documents = None
+    detail = None
+    if 'subtable' in spec:
+        detail, labels = report_detail(feed, spec)
+        fields = labels | {'_collected_at', '_record_time', '_source_id', '_record'}
     if 'documents' in spec:
         from . import report_documents
         if not isinstance(feed, TrackerReportSource):
@@ -542,7 +553,7 @@ def normalize(spec,feed,*,legacy=False):
         label=column.get('label','').strip()
         if not label or len(label)>80 or label in labels:raise ValueError('报告列名需有效且不重复。')
         labels.add(label)
-        if 'computed' in column:clean.append({'label':label,'computed':validate_report_calculation(column['computed'],feed,selected=fields if documents else None)})
+        if 'computed' in column:clean.append({'label':label,'computed':validate_report_calculation(column['computed'],feed,selected=fields if documents or detail else None)})
         else:
             field=column.get('field')
             if field not in fields:raise ValueError('报告引用了未知字段：'+str(field))
@@ -550,8 +561,8 @@ def normalize(spec,feed,*,legacy=False):
     scope=spec.get('range',{'mode':'latest'} if legacy else None)
     if not isinstance(scope,dict) or scope.get('mode') not in ('latest','today','yesterday','days','dates','last_week','last_month','all'):
         raise ValueError('请确认报告数据范围：全部历史、指定日期、最近若干天、上周、上月或最新一次。')
-    default_time = '_collected_at'
-    if not legacy and not documents and not scope.get('field'):
+    default_time = detail['date_field'] if detail and detail.get('date_field') in fields else '_collected_at'
+    if not legacy and not documents and not scope.get('field') and default_time == '_collected_at':
         from .feed_timestamps import mapped_time
         if isinstance(feed, TrackerReportSource):
             has_time = feed.tracker_rows.filter(mapped_time(report_visible_fields(feed))).exists()
@@ -586,6 +597,8 @@ def normalize(spec,feed,*,legacy=False):
     result={'kind':'report','title':title,'columns':clean,'range':scope,'filters':filters,'group_by':group,'aggregates':aggregates,'schedule':schedule}
     if documents:
         result['documents'] = documents
+    if detail:
+        result['subtable'] = detail['label']
     if 'teams_card' in spec:
         result['teams_card']=normalize_teams_card(spec['teams_card'],output_headers(result))
     if 'digest' in spec:
@@ -625,7 +638,7 @@ def date_window(scope,at,zone):
     return end-timedelta(days=scope.get('days',1)-1),end
 
 
-def _tracker_report_records(feed, scope, zone, window, run):
+def _tracker_report_records(feed, scope, zone, window, run, *, subtable=None):
     from datetime import datetime, time
     selected = report_visible_fields(feed)
     qs=feed.tracker_rows.filter(status='done').select_related('document','item').order_by('updated_at','pk')
@@ -641,8 +654,9 @@ def _tracker_report_records(feed, scope, zone, window, run):
         first, last = datetime.combine(start, time.min, zone), datetime.combine(end + timedelta(days=1), time.min, zone)
         qs = (qs.filter(time_range(mapped_time(selected), first=first, last=last)) if scope['field'] == '_record_time'
               else qs.filter(updated_at__gte=first, updated_at__lt=last))
-    for row in qs.iterator(chunk_size=500):
-        values = project_report_values(row.values, selected)
+    inputs = (detail_records(feed, qs, subtable) if subtable else
+              ((r, project_report_values(r.values, selected)) for r in qs.iterator(chunk_size=500)))
+    for row, values in inputs:
         record_name = row.record_name if selected is None else next((str(value) for value in values.values() if value not in (None, '', [], {})), 'Record ' + str(row.pk))
         if isinstance(feed, TrackerReportSource) and (row.item_id or row.document_id):
             record_name = row.record_name
@@ -663,7 +677,12 @@ def table(feed,spec,*,run=None,as_of=None,allow_empty=False,diagnostics=None,tra
         from .report_documents import records
         inputs = ((record, None) for record in records(feed, spec, as_of, zone, tracker_scope, on_progress))
     else:
-        inputs = _tracker_report_records(feed, scope, zone, window, run)
+        inputs = _tracker_report_records(feed, scope, zone, window, run, subtable=spec.get('subtable'))
+    units = {}
+    unit_fields = []
+    if 'subtable' in spec and any(item['op'] != 'count' for item in spec['aggregates']):
+        from .digest_details import unit_columns
+        unit_fields = unit_columns(report_detail(feed, spec)[0])
     result=[];buckets={};matched=0
     for record, row in inputs:
         if window and scope['field'] not in ('_collected_at', '_record_time'):
@@ -694,6 +713,10 @@ def table(feed,spec,*,run=None,as_of=None,allow_empty=False,diagnostics=None,tra
             tracker_scope.record(row)
         if spec['aggregates']:
             keys=tuple(str(output.get(key,'')) for key in spec['group_by'])
+            if unit_fields:
+                unit = tuple(record.get(field) for field in unit_fields)
+                if units.setdefault(keys, unit) != unit:
+                    raise ValueError('明细包含不同单位，请按单位筛选或分组后统计。')
             if keys not in buckets:
                 if len(buckets)>=MAX_ROWS:raise ValueError('报告分组过多，请减少分组字段或日期范围。')
                 buckets[keys]=[{'count':0,'sum':0,'min':None,'max':None} for _ in spec['aggregates']]

@@ -1,0 +1,7 @@
+{% if p.detail.error %}
+  <span class="trk-detail-invalid" title="{{ p.detail.error }}">明细待核对</span>
+{% elif p.detail.count %}
+  <button type="button" class="trk-detail-open" aria-haspopup="dialog" aria-controls="trackerDetailDialog" data-detail-index="{{ forloop.counter0 }}" title="{{ p.label }}">
+    <svg class="ic" aria-hidden="true"><use href="#i-table"/></svg><span>查看 {{ p.detail.count }} 项</span>
+  </button>
+{% else %}—{% endif %}

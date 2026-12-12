@@ -31,8 +31,14 @@
     if (!editing) return;
     const item = editing.values[field.value];
     const text = asText(item);
-    value.value = text.slice(0, 2000);
-    warning.hidden = !(item?.truncated || text.length > 2000);
+    const detail = editing.details.has(field.value);
+    if (detail) value.removeAttribute('maxlength');
+    else value.maxLength = 2000;
+    value.rows = detail ? 10 : 5;
+    value.value = detail ? text : text.slice(0, 2000);
+    document.getElementById('trackerCellHint').hidden = detail;
+    document.getElementById('trackerDetailHint').hidden = !detail;
+    warning.hidden = detail || !(item?.truncated || text.length > 2000);
   }
   field.addEventListener('change', showValue);
   cancel.addEventListener('click', () => dialog.close());
@@ -80,7 +86,8 @@
       const entries = (fields || []).filter(item => item && typeof item.name === 'string');
       if (!entries.length) return Promise.resolve(null);
       const values = Object.fromEntries(entries.map(item => [item.name, item.value]));
-      editing = {rowId, values, expectedUpdatedAt};
+      const details = new Set(entries.filter(item=>item.detail).map(item=>item.name));
+      editing = {rowId, values, expectedUpdatedAt, details};
       field.replaceChildren(...entries.map(item => new Option(item.name, item.name)));
       field.value = entries.some(item => item.name === selectedField) ? selectedField : entries[0].name;
       showValue();

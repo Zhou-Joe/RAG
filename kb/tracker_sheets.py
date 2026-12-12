@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 from django.conf import settings
 
-from .active_fields import field_selection_owner, visible_fields
+from .active_fields import field_selection_owner
+from .tracker_subtables import inherited_fields
 from .models import Document, TrackerRow, TrackerSheet
 from .tracker import _LLM_TIMEOUT, parse_llm_json
 
@@ -85,7 +86,7 @@ def definition(raw, available=()):
 
 def can_read_definition(sheet):
     kb = sheet.tracker.kb
-    allowed = visible_fields(kb, sheet.tracker)
+    allowed = inherited_fields(sheet.tracker)
     if sheet.definition["source"] == "records":
         return all(f["label"] in allowed for f in sheet.definition["fields"])
     owner = field_selection_owner(kb)
@@ -110,7 +111,7 @@ def sheet_catalog(tracker, can_manage):
     if not tracker or not tracker.enabled:
         return None
     return {"sheets": [sheet_info(sheet) for sheet in available_sheets(tracker)],
-            "fields": visible_fields(tracker.kb, tracker), "can_manage": can_manage}
+            "fields": inherited_fields(tracker), "can_manage": can_manage}
 
 
 def business_date_field(spec):

@@ -6,7 +6,7 @@ from typing import NamedTuple
 from .db_retry import retry_on_db_lock
 from .document_outline import document_index, passage_source
 from .models import Document
-from .tracker import _LLM_SEMAPHORE
+from .tracker import _LLM_SEMAPHORE, extract_parts
 from .tracker_sheets import invoke as invoke_json
 
 
@@ -189,21 +189,17 @@ def source_link(doc_id, source):
     return {"name": name, "url": reverse("kb:document_html", args=[doc_id]) + "?" + source_query(location)}
 
 
-def extract_report(lines, fields, instruction, prior=None):
+def extract_report(lines, fields, instruction, prior=None, *, progress=None):
     """Carry extracted fields forward on long reports; never emit one row per text window."""
-    labels = [f["label"] for f in fields]
-    values = {}
-    for start, stop in _batches(lines, 19000, 1200):
-        body = "\n".join(line.text for line in lines[start:stop])
-        result = invoke(REPORT_FIELDS, {"fields": fields, "instruction": instruction, "existing": prior or {},
-                                       "prior_part": values, "text": body})
-        cells = result.get("values")
-        if not isinstance(cells, dict) or (cells and not any(label in cells for label in labels)):
-            raise ValueError("请返回本报告的登记字段及其值。")
-        for label in labels:
-            value = cells.get(label)
-            if value not in (None, ""):
-                values[label] = value
-            elif label not in values:
-                values[label] = (prior or {}).get(label, value)
-    return {"values": values}
+    from .tracker_subtables import detail_instructions
+
+    if details := detail_instructions(fields):
+        instruction += "\n" + details + "\n明细子表只输出当前正文段落中的行，系统会按顺序拼接所有段落。"
+
+    def read(body, existing, previous):
+        result = invoke(REPORT_FIELDS, {"fields": fields, "instruction": instruction, "existing": existing,
+                                       "prior_part": previous, "text": body})
+        return result.get("values")
+
+    parts = ("\n".join(line.text for line in lines[start:stop]) for start, stop in _batches(lines, 19000, 1200))
+    return {"values": extract_parts(parts, fields, prior, read, progress=progress)}

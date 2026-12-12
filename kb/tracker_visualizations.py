@@ -11,7 +11,6 @@ from django.conf import settings
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .active_fields import visible_fields
 from .models import KnowledgeBase
 from .publication import digest
 from .tracker_query import CURRENT_SHEET, RESPONSE_CHARS, TrackerQuery, encode, integer, reader
@@ -49,10 +48,16 @@ def _parameters(params):
         raise ValueError('Visualization settings must be an object.')
     allowed = {'kind', 'title', 'operation', 'measure', 'x_field', 'y_field', 'label_field',
                'start_field', 'end_field', 'group_field', 'columns', 'filters', 'query',
-               'target', 'unit', 'period', 'limit', 'sheet_id'}
+               'target', 'unit', 'period', 'limit', 'sheet_id', 'subtable'}
     if not params.keys() <= allowed:
         raise ValueError('Visualization settings contain an unsupported option.')
     result = dict(params)
+    if 'subtable' in result:
+        _string(result['subtable'], 'subtable')
+        if not result['subtable']:
+            result.pop('subtable')
+        elif result.get('sheet_id') is not None:
+            raise ValueError('Choose either a detail table or a designed sheet.')
     kind = result.get('kind')
     if kind not in KINDS:
         raise ValueError('Use progress, sparkline, heatmap, pareto, timeline or table.')
@@ -128,7 +133,8 @@ def _category_axis(values):
 
 
 def _lookup(service, slug, params, **extra):
-    return service.lookup(kb_slug=slug, sheet_id=params.get('sheet_id'), query=params['query'], filters=params['filters'],
+    source = {'subtable': params['subtable']} if params.get('subtable') else {'sheet_id': params.get('sheet_id')}
+    return service.lookup(kb_slug=slug, **source, query=params['query'], filters=params['filters'],
                           status='done', cap=LOOKUP_CHARS, _export=True, **extra)
 
 
@@ -175,7 +181,8 @@ def build_visualization(user, allowed, service, slug, params, *, use_current=Tru
     if kb is None or not allowed(kb):
         raise ValueError('Knowledge base not found or unavailable.')
     params = _parameters(params)
-    sheet = service.resolve_sheet(slug, params.get('sheet_id', CURRENT_SHEET if use_current else None))
+    detail = params.get('subtable')
+    sheet = None if detail else service.resolve_sheet(slug, params.get('sheet_id', CURRENT_SHEET if use_current else None))
     if sheet:
         params['sheet_id'] = sheet.pk
     kind = params['kind']
@@ -222,8 +229,9 @@ def build_visualization(user, allowed, service, slug, params, *, use_current=Tru
         fields = (params.get('columns') if kind == 'table' else list(dict.fromkeys(
             [params[name] for name in ('label_field', 'start_field', 'end_field', 'group_field') if params[name]])))
         if kind == 'table' and fields is None:
-            fields = ([f['label'] for f in sheet.definition['fields'][:6]] if sheet else
-                      list(dict.fromkeys(label for tracker in service.tables(slug) for label in visible_fields(tracker.kb, tracker)))[:6])
+            fields = (service.detail_data(slug, detail)[1][:6] if detail else
+                      [f['label'] for f in sheet.definition['fields'][:6]] if sheet else
+                      list(dict.fromkeys(label for tracker in service.tables(slug) for label in service.lookup_fields(tracker)))[:6])
         maximum = params['limit'] if kind == 'table' else min(params['limit'], 100)
         data = _lookup(service, slug, params, columns=fields, limit=maximum, cell_chars=8000)
         if kind == 'table':
@@ -260,6 +268,8 @@ def build_visualization(user, allowed, service, slug, params, *, use_current=Tru
         raise ValueError('Visualization data is too large; select fewer columns or narrow the query.')
     facts = {'visualization': kind, 'title': chart['title'], 'matching_rows': data['total_matched'],
              'notice': 'The inline visualization uses the permission-checked query. Only selected fields are available.'}
+    if detail:
+        facts['subtable'] = detail
     if sheet:
         facts['sheet_id'] = sheet.pk
         if 'all_files_ready' in data:

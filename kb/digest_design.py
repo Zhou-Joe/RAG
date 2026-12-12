@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from . import access, digest_documents, digest_libraries as engine
 from .active_fields import available_fields, visible_fields
+from .digest_details import detail_schemas
 from .db_retry import retry_on_db_lock
 from .digest_design_activity import Cancelled, Progress
 from .feed_cron import CronSchedule
@@ -108,6 +109,9 @@ def source_metadata(user, libraries, document_ids):
             sheet = query.resolve_sheet(kb.slug, tables=[tracker])
             labels = [field['label'] for field in sheet.definition['fields']] if sheet else visible_fields(kb, tracker)
             item.update(source='tracker', fields=labels[:80])
+            if details := detail_schemas(tracker, item['fields'], sheet):
+                item['subtables'] = {key: [f['label'] for f in value['fields'][:40]]
+                                     for key, value in details.items()}
         result.append(item)
     return result
 
@@ -126,6 +130,7 @@ Choose fields suited to filtering and aggregation. Include the key for each row 
 Instructions are a string defining joins, filters, calculations and missing data. Do not invent amounts or replace missing values
 with zero without an explicit rule. One result per matching entity/group and period unless one overall total is requested.
 Use tracker details for per-entity analysis. days is an integer from 1 to 366. tracker_window is added, updated or all.
+Subtables contain repeated rows belonging to the same parent. Set totals_only=false for individual measurements or trends.
 A source with pinned_documents uses only that fixed selection, even for older files or when a tracker exists.
 Other document sources use files added within the lookback. If unspecified, choose seven days, added rows, details and
 08:00 daily in default_zone. The system adds the run timestamp. Use a five-field cron and an IANA timezone.

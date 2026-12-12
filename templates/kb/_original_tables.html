@@ -1,7 +1,7 @@
 <details class="fkd-panel original-tables" id="originalTables" data-url="{% url 'kb:kb_original_table' kb.slug %}">
   <summary><strong>查看原表</strong></summary>
   <div class="original-controls">
-    <label>原表来源<select data-source>{% for choice in sources %}<option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}>{% if not choice.tracker %}文档中的表格{% else %}{% if choice.archived %}归档 · {% endif %}{{ choice.kb.name }} · {{ choice.sheet.definition.name|default:"原始记录" }}{% endif %}</option>{% endfor %}</select></label>
+    <label>原表来源<select data-source>{% for choice in sources %}<option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}>{% if choice.subtable %}{{ choice.kb.name }} · 明细子表 · {{ choice.subtable.label }}{% elif not choice.tracker %}文档中的表格{% else %}{% if choice.archived %}归档 · {% endif %}{{ choice.kb.name }} · {{ choice.sheet.definition.name|default:"原始记录" }}{% endif %}</option>{% endfor %}</select></label>
     <div class="original-lookup" data-docs hidden><label>搜索文档<input type="search" data-search maxlength="200"></label>
       <label>文档<select data-document></select></label><button type="button" class="btn sm outline" data-more hidden>更多文档</button>
       <label>文档内表格<select data-table></select></label>

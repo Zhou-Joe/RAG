@@ -19,9 +19,12 @@ class AnalysisSource:
     sheet: TrackerSheet | None = None
     has_records: bool = False
     archived: bool = False
+    subtable: dict | None = None
 
     @property
     def key(self):
+        if self.subtable:
+            return f"subtable:{self.kb.slug}:{self.subtable['label']}"
         if self.archived:
             return f"sheet:{self.sheet.pk}" if self.sheet else f"raw:{self.kb.slug}"
         return f"tracker:{self.kb.slug}" if self.tracker else "documents"
@@ -55,6 +58,8 @@ def analysis_sources(kb, user, selected="", *, menu=False):
         prefix, _, slug = selected.partition(":")
         if prefix == "sheet" and slug.isascii() and slug.isdigit() and 0 < len(slug) <= 18:
             tables = tables.filter(sheets__pk=int(slug))
+        elif prefix == "subtable" and ":" in slug:
+            tables = tables.filter(kb__slug=slug.partition(":")[0], enabled=True)
         elif prefix in ("tracker", "raw") and slug:
             tables = tables.filter(kb__slug=slug)
         else:
@@ -86,6 +91,12 @@ def analysis_sources(kb, user, selected="", *, menu=False):
     sources = [AnalysisSource(t.kb, t, sheets.get(t.pk), t.has_records) for t in tables
                if t.fields or t.has_items or t.pk in sheets]
     sources.sort(key=lambda source: source.kb.pk != kb.pk)
+    # Detail tables are explicit choices. They never replace the library default.
+    if menu or selected.startswith("subtable:"):
+        from .tracker_subtables import available_details
+        details = [AnalysisSource(source.kb, source.tracker, subtable=spec)
+                   for source in sources if source.tracker.enabled for spec in available_details(source.tracker)]
+        sources.extend(details)
     # Raw rows and older readable designs are explicit choices only. Never
     # silently substitute a different sheet when a bookmarked one disappears.
     archives.extend(AnalysisSource(t.kb, t, archived=True) for t in tables

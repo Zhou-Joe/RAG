@@ -41,14 +41,24 @@ details .dg-form {margin-top: 18px}
 .dg-compose-actions {justify-content:flex-end}.dg-chips span {padding:3px 9px;border:1px solid var(--rule);border-radius:12px;font-size:.88rem}
 .dg-source-picker .dg-search {margin-block:10px}
 .dg-sources [hidden] {display:none!important}
-.dg-proposal {border-top:3px solid var(--brand)}
-.dg-proposal dl {display:grid;grid-template-columns:minmax(7rem,max-content) minmax(0,1fr);gap:12px 16px;margin:18px 0}
-.dg-proposal dt {font-weight:600}.dg-proposal dd {margin:0}.dg-proposal code {font-size:.82rem;color:var(--mute)}
+.dg-proposal-head {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.dg-proposal-head .dg-eyebrow {font-weight:550;border-radius:6px;padding:3px 8px;background:var(--brand-soft);color:var(--brand)}
+.dg-proposal dl {display:grid;grid-template-columns:minmax(5em,max-content) minmax(0,1fr);align-items:baseline;gap:9px 14px;margin:14px 0;font-size:13px;line-height:1.6}
+.dg-proposal dt {font-weight:500;color:var(--dim)}
+.dg-proposal dd {margin:0}
+.dg-proposal code {font-size:.82rem;color:var(--mute)}
+.dg-proposal .dg-chips {gap:5px}
+.dg-proposal .dg-chips span {background:var(--surface-3);border:0;border-radius:5px;padding:2px 8px;font-size:12px}
+.dg-run-details {padding:10px 0 0;border-top:1px solid var(--rule-soft)}
+.dg-run-details>summary {font-size:13px;font-weight:550;color:var(--dim)}
+.dg-run-details>summary:hover {color:var(--brand)}
+.dg-proposal .dg-note {margin:8px 0 0;font-size:12px}
+#dgReviewActions {position:sticky;bottom:-1px;justify-content:flex-end;gap:8px;background:var(--surface);padding:8px 0 2px;margin:0}
+#dgReviewActions a {margin-inline-end:auto}
+.dg-chat:has(#dgManual:not([hidden]),.dg-source-picker[open]) #dgReviewActions {position:static}
 .dg-table-wrap {max-width:100%;overflow:auto}.dg-table-wrap table {border-collapse:collapse;width:100%}
 .dg-table-wrap :is(td,th) {padding:7px 12px;text-align:start;border-bottom:1px solid var(--rule);white-space:nowrap}
 .dg-error {color:var(--danger);margin-block:12px}#dgWork:empty {display:none}
-@media(max-width:540px){.dg-proposal dl{grid-template-columns:minmax(0,1fr);gap:4px}.dg-proposal dd{margin-bottom:10px}.dg-user{margin-inline-start:12px}}
-
 /* The same conversation, activity and composer components as the data engine. */
 .fos-container:has(>.dg-designer) {display:flex;flex-direction:column;height:calc(100dvh - var(--topbar-h));padding-bottom:max(12px,env(safe-area-inset-bottom))}
 .dg-designer {max-width:1040px;width:100%;display:flex;flex:1;min-height:0;flex-direction:column}
@@ -58,24 +68,37 @@ details .dg-form {margin-top: 18px}
 .dg-threads summary,.dg-past summary,.dg-source-picker summary {cursor:pointer}
 .dg-threads .dg-list{max-height:14rem;overflow:auto}
 .dg-threads [aria-current]{font-weight:650;color:var(--brand)}
-.dg-designer .cx-welcome{min-height:0;justify-content:center;height:100%;gap:10px}
-.dg-designer .cx-prompt small{display:block;margin-top:6px;color:var(--dim)}
-.dg-chat .cx-messages {min-height:140px;overflow-x:hidden}
-.dg-chat .cx-messages .dg-panel {margin-block:12px;padding:14px 16px}
+.dg-intro {display:flex;flex-direction:column;align-items:center;justify-content:safe center;min-height:100%;gap:12px;text-align:center}
+.dg-intro h2 {display:flex;gap:8px;align-items:center;margin:0;font-size:20px;font-weight:650}
+.dg-intro h2 svg {height:42px;width:42px}
+.dg-intro p {font-size:13px;line-height:1.6;color:var(--dim);margin:0}
+.dg-example {display:flex;align-items:center;gap:12px;max-width:470px;text-align:start;cursor:pointer;font:inherit;font-size:12px;line-height:1.6;
+  background:var(--surface-2);color:var(--dim);border:1px solid var(--rule-soft);border-radius:10px;padding:11px 14px;margin-top:6px}
+.dg-example strong,.dg-example .ic {color:var(--brand);flex:none}
+.dg-example:hover {border-color:var(--brand);background:var(--brand-soft)}
+.dg-chat .cx-messages {min-height:140px;overflow-x:hidden;padding:16px 18px 10px}
+.dg-chat .cx-messages .dg-panel {margin-block:0 10px;padding:14px 16px;box-shadow:none}
+.dg-chat .cx-messages .dg-panel h2 {font-size:17px}
+.dg-chat .cx-messages:has(#dgReviewActions) {scroll-padding-bottom:58px}
 .dg-chat .dg-past {margin:8px 0;color:var(--dim);font-size:.84rem}
 .dg-chat .dg-past summary{font-size:.8rem}
 .dg-chat .cx-composer{position:relative;max-height:65%;overflow:auto;flex:none}
 .dg-chat .dg-form{margin:0;gap:8px}
-.dg-options {display:flex;justify-content:space-between;align-items:start;gap:8px;flex-wrap:wrap}
-.dg-options .dg-source-picker{flex:1;min-width:0}
-.dg-options .dg-source-picker>summary{min-height:32px;display:list-item;padding:6px 0;font-weight:600;color:var(--brand)}
-.dg-options .dg-source-picker[open]{flex-basis:100%}
-.dg-options:has(details[open]){position:relative}
-.dg-options:has(details[open]) #dgMode{position:absolute;inset-inline-end:0;top:0}
-.dg-options .dg-source-picker[open] summary{padding-inline-end:9rem}
-.dg-chat .dg-search{margin-block:4px 8px}
-.dg-chat .dg-sources>div{max-height:min(20dvh,155px);font-size:.85rem}
-.dg-chat .dg-sources label{min-width:0;overflow-wrap:anywhere}
+.dg-options {position:relative}
+.dg-options #dgMode {position:absolute;inset-inline-end:0;top:0}
+.dg-options .dg-source-picker>summary {min-height:34px;display:flex;gap:7px;align-items:center;padding-inline-end:10.5rem;font-weight:600;font-size:14px}
+.dg-source-picker>summary::-webkit-details-marker {display:none}
+.dg-source-picker>summary .ic {flex:none;color:var(--dim);width:15px;height:15px;transform:rotate(-90deg)}
+.dg-source-picker[open]>summary .ic {transform:none}
+#dgSelected {background:var(--brand-soft);color:var(--brand);font-weight:600;padding:1px 7px;border-radius:10px;font-size:12px}
+.dg-designer .dg-form .dg-source-picker fieldset.dg-editor {gap:6px}
+.dg-chat .dg-source-picker .dg-search {margin:5px 0 0;position:relative}
+.dg-chat .dg-search .ic {position:absolute;inset-inline-start:11px;top:50%;transform:translateY(-50%);color:var(--dim);pointer-events:none}
+.dg-chat .dg-search #dgFilter {padding-inline-start:34px;font-size:13px;min-height:36px;box-shadow:none}
+.dg-chat .dg-sources>div {max-height:min(21dvh,166px);font-size:13px;border:none;padding:0}
+.dg-chat .dg-sources label {min-width:0;overflow-wrap:anywhere}
+.dg-chat .dg-sources>div>div:not(:has(:checked)):hover {background:var(--surface-2)}
+#dgNoMatch {font-size:13px;margin:0 0 8px;text-align:center}
 .dg-chat #dgChat textarea {min-width:0;padding:9px 10px;border:0;box-shadow:none;resize:none;background:transparent}
 .dg-chat #dgManual:not([hidden]) {display:grid;gap:12px;padding:12px 2px}
 .dg-chat #dgManual .field{margin:0}
@@ -91,31 +114,35 @@ details .dg-form {margin-top: 18px}
   .dg-designer>.cx-header .page-actions{gap:5px}
   .dg-designer .dg-chat{flex-basis:414px}
   .dg-chat .cx-messages{min-height:115px}
-  .dg-chat .cx-welcome{gap:4px}
-  .dg-chat .dg-options .dg-source-picker>summary{font-size:13px}
-  .dg-chat .cx-hint{margin-inline:0}
-  .dg-chat .cx-welcome h2{font-size:16px}
-  .dg-chat .cx-messages{padding:14px 12px}
+  .dg-chat .cx-messages{padding:10px}
   .dg-chat .cx-composer{padding:8px}
-  .dg-chat .cx-welcome-icon{width:42px;height:42px}
-  .dg-chat .cx-welcome .cx-prompts{margin-top:4px}
-  .dg-chat .cx-welcome p,.dg-chat .cx-welcome .cx-prompt small{display:none}
+  .dg-chat .cx-hint{display:none}
+  .dg-chat .dg-sources>div{max-height:min(15dvh,130px)}
   .dg-chat .cx-tool{grid-template-columns:16px minmax(0,1fr) auto}
   .dg-chat .cx-tool-note{grid-column:2/-1}
   .dg-chat .cx-tool-time{grid-column:3;grid-row:1}
-  .dg-options .dg-source-picker[open] summary{padding-inline-end:0}
-  .dg-options:has(details[open]) #dgMode{position:static}
-  .dg-chat .dg-sources>div{max-height:min(12dvh,116px)}
-  .dg-chat .dg-options{gap:4px}
+}
+@container designer (width < 540px) {
+  .dg-intro {gap:8px}
+  .dg-intro h2 {font-size:16px}
+  .dg-intro h2 svg {height:32px;width:32px}
+  .dg-intro p {font-size:12px;max-width:26em}
+  .dg-example {margin-top:0;padding:6px 12px;background:var(--surface);gap:5px}
+  .dg-example span,.dg-chat .cx-hint {display:none}
+  .dg-options .dg-source-picker>summary {font-size:13px;gap:5px;padding-inline-end:132px}
+  .dg-options #dgMode {padding:5px 8px;font-size:12px;max-width:130px}
+  .dg-chat .cx-messages .dg-panel {padding:12px}
+  .dg-proposal dl {font-size:12.5px;gap:6px 8px;margin:10px 0;grid-template-columns:5em minmax(0,1fr)}
+  #dgReviewActions {gap:5px;border-top:1px solid var(--rule-soft);box-shadow:0 -5px 8px var(--surface)}
+  #dgReviewActions .btn {padding:6px 8px;font-size:12px;min-height:36px;white-space:normal;line-height:1.3}
+  #dgReviewActions form {flex:1 1 0}
+  #dgReviewActions button {width:100%}
 }
 
 /* The designer also runs inside the chat iframe. Use the actual workspace width. */
 .dg-designer {max-width:1200px;container:designer / inline-size}
 .dg-workspace {display:flex;flex:1 0 430px;min-height:0;gap:16px}
 .dg-designer .dg-workspace .dg-chat {min-width:0;flex:1 1 0}
-.dg-designer .cx-prompt strong {flex:none}
-.dg-designer .dg-workspace .cx-welcome {min-height:0;height:100%;padding:0}
-.dg-workspace .dg-chat .dg-search {margin-bottom:0}
 .automation-embedded .dg-workspace {flex-basis:280px;gap:0}
 .automation-embedded .dg-workspace .dg-chat {border:0;border-radius:0;box-shadow:none}
 .dg-graph {
@@ -126,7 +153,7 @@ details .dg-form {margin-top: 18px}
   background:var(--surface);font-size:13px;color:var(--text);line-height:1.5;
 }
 .dg-graph:not([hidden]),#dgGraphBody {display:flex;flex-direction:column}
-.automation-embedded .dg-graph {border-radius:0;border-width:0 0 0 1px;box-shadow:none}
+.automation-embedded .dg-graph {border-radius:0;border-width:0 1px 0 0;box-shadow:none}
 .dg-graph-head {position:relative;display:flex;gap:8px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--rule-soft)}
 .dg-graph-head>.ic {color:var(--brand);width:18px;height:18px}
 .dg-graph-head h2 {font-size:14px;letter-spacing:0;font-weight:650;margin:0}
@@ -154,9 +181,25 @@ details .dg-form {margin-top: 18px}
 .dg-graph-result .dg-node-icon {width:32px;height:32px;color:white;background:var(--brand-grad)}
 .dg-graph-result .ic {width:19px;height:19px}
 /* One trunk, with an arrow at each dependency. Row height follows the full library name. */
-.dg-graph-branch {margin-left:var(--stem);border-left:2px solid var(--wire);padding:9px 0 2px 12px;color:var(--dim);font-size:12px}
+#dgGraphControls {padding:0;border:0;margin:0;min-width:0}
+#dgGraphControls button {display:flex;align-items:center;gap:6px;padding:0;border:0;border-radius:7px;background:none;color:inherit;font:inherit;cursor:pointer}
+#dgGraphControls button:disabled {cursor:default}
+#dgGraphControls button:focus-visible {outline:2px solid var(--brand);outline-offset:1px}
+.dg-graph-branch {margin-left:var(--stem);border-left:2px solid var(--wire);padding:8px 0 0 var(--elbow)}
+#dgGraphControls #dgGraphAdd {position:relative;min-height:32px;padding:0 10px;border:1px dashed var(--wire);background:var(--surface);color:var(--brand);font-size:12px;font-weight:600}
+#dgGraphAdd::before {content:"";position:absolute;top:50%;left:calc(-2px - var(--elbow));width:var(--elbow);height:2px;background:var(--wire)}
+#dgGraphControls #dgGraphAdd:enabled:hover {background:var(--brand-soft)}
+#dgGraphControls .dg-node-edit {flex:1;min-width:0;text-align:start}
+.dg-node-edit>.ic {width:14px;height:14px;flex:none;color:var(--dim)}
+#dgGraphControls .dg-node-edit:enabled:hover {color:var(--brand)}
+#dgGraphControls .dg-node-edit:disabled>.ic {display:none}
+#dgGraphControls .dg-node-toggle {justify-content:center;width:30px;height:32px;color:var(--dim);flex:none}
+#dgGraphControls .dg-node-toggle:enabled:hover {background:var(--err-soft);color:var(--danger)}
+#dgGraphControls [data-state=removed] .dg-node-toggle {color:var(--brand);background:var(--brand-soft)}
+#dgGraphControls:disabled :is(.dg-node-toggle,#dgGraphAdd,.dg-node-edit>.ic) {display:none}
+.dg-chat .dg-search #dgFilter:focus {outline:2px solid var(--brand);outline-offset:-2px}
 #dgGraphSources {padding:0;list-style:none;margin:0 0 0 calc(var(--stem) + var(--elbow))}
-#dgGraphSources li {position:relative;--edge:var(--wire);margin:10px 0 0}
+#dgGraphSources li {position:relative;--edge:var(--wire);margin:10px 0 0;gap:5px;padding:8px 4px 8px 8px}
 #dgGraphSources li::before {
   content:"";position:absolute;left:calc(-1px - var(--elbow));top:-12px;
   height:calc(100% + 12px);border-left:2px solid var(--wire);
@@ -177,14 +220,14 @@ details .dg-form {margin-top: 18px}
 .dg-node-state {margin-left:auto;padding:2px 6px;border-radius:6px;flex:none;font-size:11px;font-weight:600;color:var(--dim);background:var(--surface-3)}
 [data-state=added]>.dg-node-state {color:var(--teal);background:var(--ok-soft)}
 :is([data-state=removed],[data-state=conflict])>.dg-node-state {color:var(--danger);background:var(--danger-soft)}
-#dgGraphSources li.dg-graph-slot {padding:15px 12px;box-shadow:none;color:var(--mute);border:1px dashed var(--rule-strong);font-size:12px}
+[data-state=changed]>.dg-node-state {background:var(--brand-soft);color:var(--brand)}
 .dg-graph footer {padding:12px 16px;font-size:12px;color:var(--dim);border-top:1px solid var(--rule-soft)}
 .dg-graph footer p {margin:0}
 .dg-graph footer a {display:inline-flex;align-items:center;gap:3px;margin-top:6px;color:var(--brand);font-weight:550}
 .dg-graph footer .ic {width:14px;height:14px}
 @container designer (width < 760px) {
   .dg-workspace {flex-direction:column;gap:8px}
-  .dg-graph {order:-1;flex:none}
+  .dg-graph {flex:none}
   .automation-embedded .dg-graph {border-width:0 0 1px}
   .dg-graph-head {min-height:42px;padding:8px 12px;border:0}
   #dgGraphToggle {display:flex;align-items:center;justify-content:end;width:22px;padding:0;color:var(--dim);background:none;border:0;cursor:pointer}
@@ -193,15 +236,16 @@ details .dg-form {margin-top: 18px}
   #dgGraphBody {flex:auto;max-height:min(34dvh,300px);border-top:1px solid var(--rule-soft)}
   .dg-graph:has(#dgGraphToggle[aria-expanded=false]) #dgGraphBody {display:none}
   .dg-graph-canvas {flex:auto;padding:10px 12px}
-  .dg-graph-result,#dgGraphSources li {padding:6px 10px}
+  .dg-graph-result {padding:6px 10px}
+  #dgGraphSources li {padding:4px 4px 4px 8px}
+  #dgGraphControls .dg-node-toggle {width:36px;height:36px}
   .dg-graph-branch {padding-block:3px 0}
   .dg-graph footer {padding:6px 12px}
   .dg-chat .dg-sources>div {grid-template-columns:minmax(0,1fr)}
   .dg-workspace:has(#dgGraphToggle[aria-expanded=true]) .cx-messages {min-height:76px}
   .dg-workspace:has(#dgGraphToggle[aria-expanded=true]) .cx-composer {max-height:calc(100% - 76px)}
-  .dg-workspace:has(#dgGraphToggle[aria-expanded=true]) .cx-welcome :is(.cx-prompts,p) {display:none}
-  .dg-workspace:has(#dgGraphToggle[aria-expanded=true]) .cx-welcome {flex-direction:row;gap:12px}
-  .dg-workspace:has(#dgGraphToggle[aria-expanded=true]) .cx-welcome h2 {margin:0}
+  .dg-workspace:has(#dgGraphToggle[aria-expanded=true]) .dg-intro :is(.dg-example,p) {display:none}
+  .dg-workspace:has(#dgGraphToggle[aria-expanded=true]) #dgReviewActions {position:static}
 }
 
 /* Each library keeps its own document scope, including when hidden by the filter. */

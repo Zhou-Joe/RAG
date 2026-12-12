@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from . import access, digest_documents, report_documents
 from .active_fields import available_fields, visible_fields
+from .digest_details import DetailSummary, detail_schemas
 from .feed_cron import CronSchedule
 from .models import Document, FeedReportDelivery, FeedReportPlan, KbTracker, KnowledgeBase, KnowledgeBaseLink, TrackerRow
 from .personal_services import load_routes, use_routes
@@ -119,10 +120,14 @@ def _tracker_block(query, table, user, start, at, spec, *, verify_only=False, he
         members = Document.objects.filter(tracker_item__tracker=table, kb__active_fields__isnull=False)
         for item, mask in members.values_list('tracker_item_id', 'kb__active_fields'):
             item_masks[item] = item_masks.get(item, set(fields)).intersection(mask)
-    stats = {key: NumericStats() for key in fields}
+    schemas = detail_schemas(table, fields, sheet)
+    summaries = {k: DetailSummary(s) for k, s in schemas.items()}
+    stats = {key: NumericStats() for key in fields if key not in schemas}
     details = []
     used = count = 0
     stamp = hashlib.sha256()
+    if schemas:
+        stamp.update(_encoded(schemas))
     for pk, added, cells, *scope in values.iterator(chunk_size=300):
         count += 1
         if heartbeat and count % 300 == 0:
@@ -140,8 +145,13 @@ def _tracker_block(query, table, user, start, at, spec, *, verify_only=False, he
         stamp.update(encoded)
         if verify_only:
             continue
+        for label, summary in summaries.items():
+            if label in projected:
+                projected[label] = summary.add(projected[label], spec['totals_only'])
         if not spec['totals_only']:
-            used += len(encoded)
+            if summaries:
+                line = [added.isoformat(), *[projected.get(key) for key in fields]]
+            used += len(_encoded(line)) if summaries else len(encoded)
             _require_capacity(used)
             details.append(line)
         for key, column in stats.items():
@@ -153,6 +163,8 @@ def _tracker_block(query, table, user, start, at, spec, *, verify_only=False, he
     facts = {key: column.facts() for key, column in stats.items() if column.count}
     block = {'name': table.kb.name, 'kind': 'tracker', 'fields': fields, 'count': count,
              'numeric_statistics': facts}
+    if summaries:
+        block['subtables'] = {k: summary.facts(fields) for k, summary in summaries.items()}
     if not spec['totals_only']:
         block.update(columns=['入库时间', *fields], rows=details)
     return block, signature
@@ -280,6 +292,9 @@ def _analyze(plan, at, fields, blocks, documents, heartbeat):
             '返回完整 JSON {"rows":[{列名:值}]}，每行恰含 output_columns，数值用 JSON 数字。')
         if spec.get('document_ids'):
             system += 'scope 为 pinned 的文档是用户指定的固定资料，不受回看天数限制，worksheet_rows 为原始表格行。'
+        if any(block.get('subtables') for block in blocks):
+            system += ('subtables 标明明细列序和行数。主记录的对应单元格是二维数组，明细继承所在主记录的日期和标识。'
+                       '只有统计时按 groups 的项目和单位分别使用数值统计。禁止混合单位、把缺失值当零或重复统计主记录。')
         text, _ = infer_digest([{'role': 'system', 'content': system},
                                 {'role': 'user', 'content': _encoded(payload).decode()}], structured_rows=True)
         reply = parse_llm_json(text)

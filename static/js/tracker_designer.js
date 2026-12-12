@@ -84,6 +84,24 @@
   function closeEditor() {
     editorVersion++; filesVersion++; get('editor').hidden=true; get('controls').disabled=false; msg('progress');
   }
+  const strip = get('extraction-bar'), fieldList = get('extraction-list');
+  let extracted = [...fieldList.children].map(item=>item.textContent);
+  let displayed = extracted;
+  function showExtractionFields() {
+    // Document designs have their own schema. Record views only project existing fields.
+    const spec = active?.definition;
+    const labels = spec?.source === 'documents' ? spec.fields.map(field=>field.label) : extracted;
+    if (labels.length === displayed.length && labels.every((label,i)=>label === displayed[i])) return;
+    displayed = labels;
+    strip.hidden = !labels.length;
+    get('extraction-count').textContent = labels.length;
+    fieldList.replaceChildren(...labels.map(label=>node('li',label)));
+  }
+  document.addEventListener('tracker:extraction-fields', event=>{
+    extracted=event.detail;
+    showExtractionFields();
+  }, {signal:tabSignal});
+
   function selectSheet(sheet, updateUrl=true) {
     clearTimeout(poll); liveVersion++; closeEditor(); msg('error');
     active=sheet; groupedSort='';page=colPage=1;
@@ -104,6 +122,7 @@
     }
     document.documentElement.dataset.designedSheet=sheet ? 'active' : '';
     get('live').hidden=!sheet; drawTabs();
+    showExtractionFields();
     document.dispatchEvent(new CustomEvent('tracker:scope', {detail:{kind:'sheet', sheet:sheet?.id}}));
     if (!sheet) return;
     projection.reset(sheet.definition.fields);

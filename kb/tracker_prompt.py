@@ -61,10 +61,32 @@ def tracker_headers(kb, scope, budget=HEADER_CHARS):
                      and isinstance(f.get("label"), str) and f.get("type") in FIELD_TYPES}
             columns = {k:types.get(k) for k in labels if child_labels is None or k in child_labels}
             entry = {"kb_slug":owner.slug, "source":"tracker"}
-        if not columns:
+        from .tracker_subtables import available_details, inherited_fields, specs
+        details = [f for f in available_details(table) if child_labels is None or f["label"] in child_labels]
+        if not sheet:
+            for field in specs(table.fields):
+                columns.pop(field["label"], None)
+        if not columns and not details:
             continue
         entry.update(field_count=len(columns), fields={})
         result["tables"].append(entry)
+        if details:
+            inherited = [k for k in inherited_fields(table) if child_labels is None or k in child_labels]
+            index = []
+            for field in details:
+                date_field = field.get("date_field", "")
+                descriptor = {"name": field["label"],
+                              "fields": {c["label"]: c["type"] for c in field["fields"]},
+                              "inherits": inherited}
+                if date_field in inherited:
+                    descriptor["date_field"] = date_field
+                index.append(descriptor)
+            entry["subtables"] = index
+            if len(packed(result)) + 120 > budget:
+                entry["subtables"] = [{"name":f["label"]} for f in details]
+                if len(packed(result)) + 120 > budget:
+                    del entry["subtables"]
+                    entry["has_subtables"] = True
         # Leave room for the paging hint, even for a single extremely wide raw tracker.
         used = len(packed(result)) + 40
         if used > budget:

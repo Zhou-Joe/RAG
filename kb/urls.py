@@ -19,6 +19,7 @@ register_converter(LibrarySlugConverter, "kbslug")
 app_name = "kb"
 
 urlpatterns = [
+    path("tracker/subtable/suggest/", tracker_sheet_views.suggest_subtable, name="subtable_suggest"),
     path("sharepoint/preview/", sharepoint_views.preview, name="sharepoint_preview"),
     path("manage/<kbslug:slug>/sharepoint/", sharepoint_views.settings, name="sharepoint_settings"),
     path("manage/<kbslug:slug>/sharepoint/preview/", sharepoint_views.preview, name="sharepoint_test"),

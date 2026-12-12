@@ -182,6 +182,8 @@ def model_tools(tools):
                 'properties':{'fields':{'type':'array','minItems':1,'maxItems':3,'uniqueItems':True,
                     'items':{'type':'string'},'description':'Select up to three final output columns. The system comma-joins every matching item in row order. Use report aggregates first for statistical requests.'}}}
             if documents_available:
+                report_props['subtable'] = {'type': 'string',
+                    'description': 'Exact tracker subtable label for one row per detail, including visible parent fields. Omit for parent records or documents.'}
                 ranges = report_props['range']['properties']
                 ranges['mode']['enum'].append('month')
                 ranges['month'] = {'type':'string','description':'YYYY-MM, for document ingestion month.'}

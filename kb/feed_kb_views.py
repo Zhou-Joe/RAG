@@ -15,7 +15,7 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db.models import Case, Count, F, FloatField, Max, Min, Q, Sum, TextField, Value, When
 from django.db.models.functions import (
-    Cast, Length, TruncDay, TruncHour, TruncMinute, TruncMonth, TruncWeek, TruncYear)
+    Cast, Length, Trim, TruncDay, TruncHour, TruncMinute, TruncMonth, TruncWeek, TruncYear)
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
@@ -23,7 +23,8 @@ from django.views.decorators.http import require_GET
 
 from .tracker_items import item_name_expression, visible_items, accepts_items
 from . import access
-from .active_fields import shows_all_fields, visible_fields
+from .active_fields import extraction_fields, shows_all_fields, visible_fields
+from .tracker_subtables import inherited_fields
 from .models import Document, FeedRun, KbTracker, KnowledgeBase, KnowledgeFeed, TrackerRow
 from .tracker_query import NUMERIC, TrackerQuery, TrackerText, cell
 
@@ -48,8 +49,16 @@ def analysis_page(request, slug):
     documents = bool(source and tracker is None)
     engine = library.engine_mode if tracker else None
     fields = ([f["label"] for f in sheet.definition["fields"]] if sheet else
-              list(FIELDS) if documents else visible_fields(library, tracker))
+              list(FIELDS) if documents else inherited_fields(tracker) if tracker else [])
     object_fields = (sheet.definition["view"].get("rows") or fields) if sheet else ()
+    detail = source.subtable if source else None
+    if detail:
+        try:
+            _, fields, _ = _analysis_service(request.user).detail_data(library.slug, detail["label"])
+        except ValueError as exc:
+            raise Http404 from exc
+        # Prefer the category column over numeric readings and inherited identifiers.
+        object_fields = [f["label"] for f in detail["fields"] if f.get("type", "text") == "text"] or fields
     template = "kb/_analysis_panel.html" if request.GET.get("_fragment") == "analysis" else "kb/analysis.html"
     return render(request, template, {
         "kb": kb, "source": source, "sources": sources, "tracker": tracker, "current_sheet": sheet,
@@ -57,10 +66,15 @@ def analysis_page(request, slug):
         "feeds": library.feeds.order_by("created_at") if engine == "records" else (),
         "record_feed": engine == "records", "active_fields_all": bool(tracker and shows_all_fields(library)),
         "default_object_field": FILE_TYPE if documents else next(iter(object_fields), ""),
-        "default_group": FILE_TYPE if documents else "",
-        "show_parameters": bool(tracker and (not engine or request.GET.get("item")) and
+        "default_group": FILE_TYPE if documents else object_fields[0] if detail and object_fields else "",
+        "show_parameters": bool(tracker and not detail and (not engine or request.GET.get("item")) and
                                 tracker.rows.filter(feed__kb=library, status="done").exists()),
     })
+
+
+def _analysis_service(user):
+    return TrackerQuery(lambda lib: access.kb_accessible(user, lib),
+                        source_libraries=KnowledgeBase.objects.filter(access.kb_q(user)))
 
 
 @login_required
@@ -84,17 +98,19 @@ def analysis_data(request, slug):
     library, sheet = source.kb, source.sheet
     if request.GET.get("object_field") in ("$source_id", "$document_name") and not shows_all_fields(library):
         return JsonResponse({"ok": False, "message": "请选择有效的对象字段。"}, status=400)
-    if not sheet:
+    if not sheet and not source.subtable:
         if library.engine_mode == "records":
             return feed_data(request, library.slug, analysis=True)
         if request.GET.get("feed"):
             return JsonResponse({"ok": False, "message": "文档追踪表请按知识库分析。"}, status=400)
         return tracker_data(request, library.slug, include_feed_rows=True)
-    from .tracker_sheet_analysis import analyze_sheet
-    service = TrackerQuery(lambda lib: access.kb_accessible(request.user, lib),
-                           source_libraries=KnowledgeBase.objects.filter(access.kb_q(request.user)))
+    from .tracker_sheet_analysis import analyze_detail, analyze_sheet
+    service = _analysis_service(request.user)
     try:
-        data = analyze_sheet(request, sheet, service, full=bool(export))
+        if source.subtable:
+            data = analyze_detail(request, library, source.subtable["label"], service, full=bool(export))
+        else:
+            data = analyze_sheet(request, sheet, service, full=bool(export))
     except (TypeError, ValueError, OverflowError) as exc:
         return JsonResponse({"ok": False, "message": str(exc)[:400]}, status=400)
     return _analysis_response(request, library, {"ok": True, **data})
@@ -358,6 +374,8 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
     analysis_base_scope = trend_scope if trend_scope is not None else record_scope
 
     kind = request.GET.get("kind", "rows")
+    if kind in ("options", "trend", "summary"):
+        fields = inherited_fields(tracker)
     if kind == "matrix":
         from .tracker_layout import matrix
         return matrix(request, TrackerRow.objects.filter(analysis_base_scope, tracker=tracker), fields, zone)
@@ -450,6 +468,7 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
     common = {**common,
         "ok": True,
         "fields": fields,
+        "extraction_fields": extraction_fields(kb, tracker),
         "active_fields_all": shows_all_fields(kb),
         "column_offset": column_offset,
         "timezone": str(zone),
@@ -639,7 +658,8 @@ def _finite(value):
     return round(value, 8) if math.isfinite(value) else None
 
 
-def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=None, notice=None, columns=None):
+def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=None, notice=None,
+                columns=None, unit_field=None):
     """把若干个对象按自定义周期（每 N 个单位）对比，每个对象返回一条曲线。"""
     parsed = _trend_period(request)
     if parsed is None:
@@ -701,14 +721,24 @@ def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=Non
             When(trend_raw__regex=NUMERIC, then=Cast(F("trend_raw"), FloatField())),
             default=Value(None), output_field=FloatField(),
         ))
-        grouped = rows.values("trend_object", "trend_bucket").annotate(
+        dimensions = ["trend_object", "trend_bucket"]
+        if unit_field:
+            # A numeric measurement in two units cannot share a scale without a verified conversion.
+            rows = rows.annotate(measure_unit=Trim(Cast(TrackerText(unit_field, "values"), TextField())))
+            dimensions.append("measure_unit")
+        grouped = rows.values(*dimensions).annotate(
             records=Count("pk"), valid=Count("trend_number"),
             total=Sum("trend_number"), minimum=Min("trend_number"), maximum=Max("trend_number"),
         )
 
     # SQL 只截到基本单位（例如每分钟）；自定义步长在这里按窗口锚点再归一次
     buckets = {}
+    measure_units = set()
     for group in grouped:
+        if unit_field and group.get("valid"):
+            measure_units.add(group["measure_unit"] or "")
+            if len(measure_units) > 1:
+                raise ValueError(f"所选明细的单位不一致，请先按「{unit_field}」筛选同一单位再比较。")
         step = _trend_step_of(group["trend_bucket"].astimezone(zone), steps)
         if step is None:
             continue
@@ -770,6 +800,7 @@ def _trend_data(request, rows, fields, first, last, timezone_name, *, mapped=Non
         "object_field": object_field, "object_value": objects[0], "object_values": objects,
         "series": series, "points": series[0]["points"], "bucket_count": len(series[0]["points"]),
         "measure": measure, "timezone": str(zone),
+        **({"measure_unit": next(iter(measure_units))} if measure_units and "" not in measure_units else {}),
         "range_from": start.isoformat(), "range_to": end.isoformat(),
         "span_max": _TREND_SPAN_MAX[unit], "series_max": _TREND_SERIES_MAX,
         "notice": notice or "按记录更新时间比较已完成记录；缺失周期不补零。覆盖更新的数据源只保留当前快照。",

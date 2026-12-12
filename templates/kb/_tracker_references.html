@@ -1,52 +1,103 @@
 {% load static %}
-<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}?v=3-graph">
+<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}?v=7-required">
 <details class="tracker-refs" data-tracker-references data-url="{% url 'kb:tracker_reference_options' %}" {% if creating %}data-create{% else %}data-target="{{ kb.slug }}"{% if tracker.reference_config.documents or tracker.reference_config.trackers or tracker.reference_config.libraries %} data-has-external{% endif %}{% endif %}>
-  <summary>登记参考资料与 PDF 原页</summary>
+  <summary>
+    <svg class="ic" aria-hidden="true"><use href="#i-book-open-text"/></svg>
+    <span>登记参考资料与 PDF 原页</span>
+    <svg class="ic tr-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+  </summary>
   <div class="tr-workspace">
-  <div class="tr-body">
-    <p>可以从同一个或多个知识库添加参考。为每项选择查阅方式，并说明它用来填写哪些字段。</p>
-    <div data-ref-chips class="tr-sources"></div>
-    <small data-ref-count></small>
-    <div class="tr-picker">
-      <strong data-ref-library-name hidden translate="no"></strong>
-      <button type="button" class="btn sm ghost" data-ref-back hidden>继续选择其他知识库</button>
-      <div data-ref-scope-actions hidden class="tr-actions">
-        <button type="button" class="btn sm outline" data-ref-add-library>添加此库的全部文档</button>
-        <button type="button" class="btn sm outline" data-ref-add-table hidden>添加此库的追踪表</button>
-      </div>
-      <input type="search" data-ref-query placeholder="搜索参考知识库" aria-label="搜索参考来源" maxlength="160">
-      <div data-ref-options class="tr-options"></div>
-      <button type="button" class="btn sm ghost" data-ref-more hidden>更多结果</button>
-    </div>
-    <label class="tr-rule">整体参考规则（可选）<textarea data-ref-instruction rows="2" maxlength="1000" placeholder="例如，先匹配设备编号，再按维修日期汇总"></textarea></label>
-    <label><input type="checkbox" data-ref-pdf> 允许按需核对 PDF 原页</label>
-    <small>登记时可核对印章、签字和勾选项。每份 PDF 默认查看前两页和后两页，4 页以内查看全部。需要支持图片的模型。</small>
-    {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}<div><button type="button" data-ref-save class="btn sm outline" disabled>保存登记参考</button> <small data-ref-dirty hidden>有未保存的更改。保存后，设计与登记才会使用这些参考。</small></div>{% endif %}
-    <small role="status" data-ref-notice></small>
-  </div>
   <aside class="tr-graph" data-ref-graph aria-label="知识图谱预览">
     <header>
       <svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>
-      <strong>知识图谱预览</strong>
-      <span><span>已选来源</span> <b data-ref-graph-count>0</b></span>
+      <strong>知识图谱</strong>
+      <span class="tr-graph-count"><span>已选来源</span> <b data-ref-graph-count>0</b></span>
+      <button type="button" data-ref-graph-toggle aria-label="知识图谱预览" aria-expanded="true" aria-controls="refGraphCanvas">
+        <svg class="ic tr-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+      </button>
     </header>
-    <div class="tr-graph-canvas">
+    <div class="tr-graph-canvas" id="refGraphCanvas">
       <div class="tr-graph-target">
         <span class="tr-graph-icon"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg></span>
         <strong data-ref-graph-target{% if creating %}>待命名的知识库{% else %} translate="no">{{ kb.name }}{% endif %}</strong>
       </div>
+      <div class="tr-graph-branch">
+        <button class="btn sm ghost" type="button" data-ref-graph-add>
+          <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>添加依赖</span>
+        </button>
+      </div>
       <ul data-ref-graph-sources aria-live="polite" aria-label="来源知识库"></ul>
-      <p data-ref-graph-empty>选择文档、追踪表或整库后，在这里预览关联。</p>
-      <p data-ref-graph-missing hidden>部分参考来源不可用，请移除后重新选择。</p>
       <template data-ref-graph-node>
         <li>
-          <span class="tr-graph-icon"><svg class="ic" aria-hidden="true"><use/></svg></span>
-          <div><strong translate="no"></strong><small></small></div>
-          <span class="tr-graph-state"></span>
+          <button type="button" class="tr-node" data-ref-graph-edit>
+            <span class="tr-graph-icon"><svg class="ic" aria-hidden="true"><use/></svg></span>
+            <span class="tr-graph-label"><strong translate="no"></strong><small></small></span>
+            <span class="tr-graph-state"></span>
+          </button>
+          <button type="button" class="tr-disconnect" data-ref-graph-remove>
+            <svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>
+          </button>
         </li>
       </template>
     </div>
+    <footer><span data-ref-graph-hint>点击节点编辑依赖</span><span><span>已选参考</span> <b data-ref-count></b></span></footer>
+    <p data-ref-graph-missing hidden role="alert">部分参考来源不可用，请移除后重新选择。</p>
   </aside>
+  <div class="tr-body">
+    <div class="tr-picker">
+      <div class="tr-prompt" data-ref-prompt tabindex="-1"><strong>选择依赖的知识库</strong><small>可组合使用整库文档、指定文档和追踪表。</small></div>
+      <div class="tr-location" data-ref-scope-actions hidden>
+        <button type="button" class="tr-back" data-ref-back hidden>
+          <svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg><span>全部知识库</span>
+        </button>
+        <strong data-ref-library-name hidden translate="no"></strong>
+        <div class="tr-actions" role="group" aria-label="参考范围">
+          <button type="button" class="btn sm outline" data-ref-add-library aria-pressed="false">
+            <svg class="ic" aria-hidden="true"><use href="#i-library-big"/></svg><span><span>整库文档</span><small>含后续新增</small></span><svg class="ic tr-tick" aria-hidden="true"><use href="#i-check"/></svg>
+          </button>
+          <button type="button" class="btn sm outline" data-ref-files aria-controls="refFilePicker" aria-expanded="true">
+            <svg class="ic" aria-hidden="true"><use href="#i-file-text"/></svg><span><span>指定文档</span><small>可多选</small></span><svg class="ic tr-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </button>
+          <button type="button" class="btn sm outline" data-ref-add-table hidden aria-pressed="false">
+            <svg class="ic" aria-hidden="true"><use href="#i-table"/></svg><span><span>追踪表</span><small>筛选或汇总</small></span><svg class="ic tr-tick" aria-hidden="true"><use href="#i-check"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="refFilePicker" class="tr-browser" data-ref-browser>
+      <div class="tr-search">
+        <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" data-ref-query placeholder="搜索参考知识库" aria-label="搜索参考来源" maxlength="160">
+      </div>
+      <div data-ref-options class="tr-options"></div>
+      <small data-ref-list-status role="status" hidden></small>
+      <button type="button" class="btn sm ghost" data-ref-more hidden>更多结果</button>
+      </div>
+    </div>
+    <div class="tr-selection" data-ref-selection hidden>
+      <div class="tr-caption"><span>已选参考</span><small>用途与查阅方式必填</small></div>
+      <div data-ref-chips class="tr-sources"></div>
+    </div>
+    <div class="tr-settings">
+      <button class="tr-rule-toggle" type="button" data-ref-rule-toggle aria-expanded="false" aria-controls="refInstructions">
+        <svg class="ic" aria-hidden="true"><use href="#i-settings-2"/></svg>
+        <span>整体参考规则</span>
+        <svg class="ic tr-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+      </button>
+      <label class="tr-pdf">
+        <input type="checkbox" data-ref-pdf><span>核对本库 PDF 原页</span>
+      </label>
+    </div>
+    <small data-ref-rule-warning hidden role="status">未选择参考资料，也未开启 PDF 核对。保存时将清除整体参考规则。</small>
+    <textarea id="refInstructions" data-ref-instruction rows="2" hidden maxlength="1000" aria-label="整体参考规则" placeholder="例如，先匹配设备编号，再按维修日期汇总"></textarea>
+    <small class="tr-pdf-help" data-ref-pdf-help hidden>核对印章、签字和勾选项。默认查看前两页和后两页，需模型支持图片。</small>
+    <div class="tr-footer">
+      {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}
+        <button type="button" data-ref-save class="btn primary" disabled>保存登记参考</button>
+        <small data-ref-dirty hidden>尚未保存</small>
+      {% endif %}
+      <small role="status" data-ref-notice></small>
+    </div>
+  </div>
   </div>
 </details>
-<script data-library-script src="{% static 'js/tracker_references.js' %}?v=3-graph" defer></script>
+<script data-library-script src="{% static 'js/tracker_references.js' %}?v=7-required" defer></script>

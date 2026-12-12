@@ -26,7 +26,8 @@ def library_settings(post):
         labels = list(dict.fromkeys(labels))
         if (not labels and post.get("record_fields", "").strip()) or any(len(s) > 40 or "<" in s or ">" in s for s in labels):
             raise ValueError("每个字段名最多 40 个字符，不含尖括号。")
-        fields = [{"label": label} for label in labels]
+        from .tracker_subtables import configure
+        fields = configure([{"label": label} for label in labels], post.get("subtable_specs"))
     return {
         "purpose": purpose,
         "table_query": purpose == Purpose.SHEETS,

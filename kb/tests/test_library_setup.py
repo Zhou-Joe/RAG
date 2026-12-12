@@ -158,7 +158,8 @@ class GuidedLibraryTests(TestCase):
         self.assertContains(self.client.get(reverse("kb:manage_detail", args=[library.slug])), photo.gallery_preview_url)
         image = self.client.get(photo.gallery_preview_url)
         self.assertEqual(image.headers["Content-Type"], "image/jpeg")
-        image.close()
+        # Consume through the test client so it releases the stream without closing the test transaction.
+        self.assertTrue(b"".join(image.streaming_content).startswith(b"\xff\xd8"))
         self.client.force_login(get_user_model().objects.create_user("wizard-other"))
         self.assertEqual(self.client.get(photo.gallery_preview_url).status_code, 404)
 

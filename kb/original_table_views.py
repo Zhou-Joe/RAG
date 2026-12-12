@@ -1,4 +1,5 @@
 """Authorized, paginated original tables for the analysis page."""
+from hashlib import blake2s
 import re
 from uuid import UUID
 
@@ -105,6 +106,14 @@ def original(request, slug):
                                                status="done").annotate(record_at=Value(doc.created_at)).order_by("source_row", "pk")
         elif kind in ("documents", "tables"):
             raise Http404
+        elif source.subtable:
+            query = TrackerQuery(lambda lib: access.kb_accessible(request.user, lib),
+                                 source_libraries=KnowledgeBase.objects.filter(access.kb_q(request.user)))
+            label = source.subtable["label"]
+            qs, fields, default_day = query.detail_data(source.kb.slug, label)
+            qs = qs.order_by("-record_at", "pk")
+            types = {f["label"]: f.get("type", "") for f in source.subtable["fields"]}
+            pref_key = f"subtable:{source.tracker.pk}:{blake2s(label.encode(), digest_size=12).hexdigest()}"
         elif source.sheet:
             sheet = source.sheet
             types = {f["label"]: f.get("type", "text") for f in sheet.definition["fields"]}

@@ -172,6 +172,8 @@ TRACKER_REPORT_INSTRUCTION = """你是 EnGenie，为当前知识库配置投递�
 query 可为空。常规新增资料汇总用动态筛选；只有用户指定固定文件时才填写 documents.ids。columns 的 field 可引用提取字段或 _record（文件名）。
 按业务日期过滤用 filters 或 condition。定时发送会重新选文档、抽取与计算。各源不能在同一份报告里混算。
 追踪表模式只使用已完成且当前可见的记录，字段见 tracker_fields。此模式的 range.latest 指最新登记的来源。
+subtables 列出每条主记录的明细。查询明细时设置 report.subtable 为其 label，一行一个项目，可引用明细列与主表普通字段，不能同时指定 documents。
+按用户指定的项目和单位筛选，按业务日期选择范围。统计须分开不同项目和单位，不要汇总主记录的重复值。
 """ + REPORT_INSTRUCTION
 
 FEED_REPORT_INSTRUCTION = """你是 EnGenie，在当前自动任务已保存的数据上配置报告投递。range.latest 指最新采集批次。
@@ -958,8 +960,13 @@ def run(job_id) -> ConnectorDraft:
             if job.tracker_plan_id:
                 from .active_fields import visible_fields
                 labels = visible_fields(context_feed.kb, context_feed.tracker) if context_feed.tracker.enabled else []
+                from .tracker_subtables import available_details
+                details = available_details(context_feed.tracker)
+                if details:
+                    context['subtables'] = details
+                sample_fields = [k for k in labels if k not in {f['label'] for f in details}]
                 sample_rows = context_feed.tracker_rows.filter(status='done').order_by('-updated_at').values_list('values', flat=True)[:3]
-                context['tracker_sample'] = [{k: str(row[k])[:160] for k in labels[:16] if k in row} for row in sample_rows]
+                context['tracker_sample'] = [{k: str(row[k])[:160] for k in sample_fields[:16] if k in row} for row in sample_rows]
                 context.update(tracker_enabled=context_feed.tracker.enabled,
                                tracker_fields=labels,
                                previous_requests=previous_requests[-12:], tracker_name=context_feed.kb.name)

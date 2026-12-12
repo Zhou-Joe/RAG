@@ -358,7 +358,9 @@ class TrackerCounterMigrationTests(TransactionTestCase):
             MigrationExecutor(connection).migrate([('kb', target)])
 
         target = '0104_backfill_tracker_counters'
-        self.addCleanup(migrate, target)
+        # Restore the latest schema, including tables added after the counters migration.
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes("kb")
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
         migrate('0102_tracker_row_order_indexes')
         kb = KnowledgeBase.objects.create(name='Old tracker', slug='old-tracker')
         tracker = KbTracker.objects.create(kb=kb, fields=[{'label': 'A'}])

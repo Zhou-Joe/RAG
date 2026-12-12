@@ -22,8 +22,7 @@ from .db_retry import retry_on_db_lock
 
 log = logging.getLogger(__name__)
 
-# 送入 LLM 的正文上限：定检/财务类报告的关键信息集中在头部与表格，
-# 12k 字符足够覆盖；超出部分截断（也可在字段提示里要求只看某章节）。
+# 普通登记限头尾摘录。含明细子表时分段完整读取，避免漏掉中间的明细行。
 _MAX_CONTENT_CHARS = 24000
 _MAX_CELL_CHARS = 2000
 
@@ -61,6 +60,7 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
     保旧优先——只有文档内容明确支持不同的值时才改动，防止弱模型
     把原本正确的值改错。
     """
+    from .tracker_subtables import detail_instructions
     field_lines = "\n".join(f"- {f['label']}：{f.get('hint', '')}".rstrip("：")
                             for f in fields)
     tpl = f"""你是资料登记助手。请根据以下材料为知识库「{kb_name}」登记一条记录。
@@ -69,7 +69,7 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
 {field_lines}
 
 规则：
-1. 结合文档和字段要求生成简明的值，按需归纳或计算，长度不超过 {_MAX_CELL_CHARS} 字符；要求完整 JSON 或元素数据时，逐项保留原文中的数据，可返回嵌套 JSON 对象或数组。
+1. 结合文档和字段要求生成简明的值，按需归纳或计算。普通字段长度不超过 {_MAX_CELL_CHARS} 字符。要求完整 JSON 或元素数据时，逐项保留原文中的数据，可返回嵌套 JSON 对象或数组。
 2. 可以用自己的话表达结论。只有材料不足以得出结果时才填空字符串 ""。严禁编造事实。
 3. 日期统一写成 YYYY-MM-DD；金额写数字（可带单位说明）。
 """
@@ -82,9 +82,12 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
                 "支持不同值时才改动，不确定时一律沿用旧值。\n")
     if instruction.strip():
         tpl += f"5. 补充要求：{instruction.strip()}\n"
+    if details := detail_instructions(fields):
+        tpl += details + "\n"
+    example = {f["label"]: [] if f.get("type") == "subtable" else "" for f in fields}
     tpl += f"""
 
-只输出 JSON，形如：{json.dumps({f["label"]: "" for f in fields}, ensure_ascii=False)}
+只输出 JSON，形如：{json.dumps(example, ensure_ascii=False)}
 
 文档全文（超长时中部省略、头尾保留）：
 {_md_head_tail(md_content)}"""
@@ -102,6 +105,49 @@ def parse_llm_json(text: str) -> dict:
     if not isinstance(data, dict):
         raise ValueError("输出不是 JSON 对象")
     return data
+
+
+def extract_parts(parts, fields, prior, read, *, progress=None):
+    """Merge one record from disjoint text windows. Never send earlier detail rows back to the model."""
+    from .tracker_subtables import normalize_detail
+
+    details = {f["label"]: f for f in fields if f.get("type") == "subtable"}
+    existing = {k: v for k, v in (prior or {}).items() if k not in details}
+    values, rows = {}, {}
+    for i, part in enumerate(parts):
+        if i and progress:
+            progress()
+        cells = read(part, existing, values.copy())
+        if not isinstance(cells, dict) or (cells and not any(f["label"] in cells for f in fields)):
+            raise ValueError("请返回本报告的登记字段及其值。")
+        for field in fields:
+            label = field["label"]
+            value = cells.get(label)
+            if label in details:
+                if value not in (None, ""):
+                    rows.setdefault(label, []).extend(json.loads(normalize_detail(value, field)))
+            elif value not in (None, ""):
+                values[label] = value
+            elif label not in values:
+                values[label] = existing.get(label, value)
+    for label in details:
+        values[label] = rows.get(label, (prior or {}).get(label, []))
+    return values
+
+
+def _extract_document(doc, tracker, prior, progress):
+    body = doc.md_content or ""
+    if len(body) > _MAX_CONTENT_CHARS and any(f.get("type") == "subtable" for f in tracker.fields):
+        from .tracker_sheet_ingestion import pieces
+
+        def read(part, existing, previous):
+            rules = tracker.instruction + "\n分段读取同一份文档。每张明细子表只输出本段中的行，保留重复出现的项目。"
+            prompt = build_extraction_prompt(doc.kb.name, tracker.fields, part, rules, {**existing, **previous})
+            return parse_llm_json(_llm_invoke(prompt))
+
+        return extract_parts(pieces(body, size=_MAX_CONTENT_CHARS), tracker.fields, prior, read, progress=progress)
+    prompt = build_extraction_prompt(doc.kb.name, tracker.fields, body, tracker.instruction, prior)
+    return parse_llm_json(_llm_invoke(prompt))
 
 
 def _llm_invoke(prompt: str) -> str:
@@ -374,14 +420,18 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
                 before_save=before_save,keep_alive=keep_alive)
         elif report is not None:
             from .pdf_reports import extract_report
-            data = extract_report(lines,tracker.fields,tracker.instruction,prior)["values"]
+            data = extract_report(lines,tracker.fields,tracker.instruction,prior,progress=keep_alive)["values"]
         else:
-            prompt = build_extraction_prompt(doc.kb.name,tracker.fields,doc.md_content or "",tracker.instruction,prior)
-            data = parse_llm_json(_llm_invoke(prompt))
+            data = _extract_document(doc, tracker, prior, keep_alive)
         values = {}
         for f in tracker.fields:
             v = data.get(f["label"])
-            if isinstance(v,(dict,list)):
+            if f.get("type") == "subtable":
+                from .tracker_subtables import normalize_detail
+                if v in (None, ""):
+                    v = (prior or {}).get(f["label"], [])
+                values[f["label"]] = normalize_detail(v, f)
+            elif isinstance(v,(dict,list)):
                 text=json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
                 if len(text)>_MAX_CELL_CHARS:
                     raise ValueError(f"字段「{f['label']}」的 JSON 超过 {_MAX_CELL_CHARS} 字符，请拆分字段后重试；未保存截断的 JSON。")
@@ -399,7 +449,9 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
             # Otherwise an old AI call can recreate an upsert row after its
             # document was replaced while the model was still responding.
             from .tracker_reference_config import assert_current
-            assert_current(tracker, lock=True)
+            live = assert_current(tracker, lock=True)
+            if live.schema_version != tracker.schema_version:
+                raise ValueError("抽取字段已更新，请按新配置重新登记。")
             current_doc = Document.objects.only("pk", "status").filter(pk=doc.pk).first()
             if current_doc is None:
                 return False

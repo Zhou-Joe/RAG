@@ -1005,14 +1005,15 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                                  on_snapshot=publish_tracker,
                                  source_libraries=_readable_libraries(KnowledgeBase.objects.all()))
 
-    def tracker_preview(kb_slug: str = "", offset: int = 0, field_offset: int = 0) -> str:
+    def tracker_preview(kb_slug: str = "", offset: int = 0, field_offset: int = 0, subtable: str = "") -> str:
         """查看追踪表字段、数据类型、两条小样例、真实条数和更新时间覆盖范围；尚不清楚结构时使用。
 
-        kb_slug 必须指定所选库；文件夹可列出子库表。offset 按 next_offset 翻表，
+        subtable 传明细子表名称可查看明细列和继承字段。kb_slug 必须指定所选库；文件夹可列出子库表。offset 按 next_offset 翻表，
         field_offset 按 next_field_offset 翻字段。已有结构可复用，不必每轮重查；样例不能用于全量统计。
         """
         if not kb_slug:return '请从当前知识库清单选择来源并明确提供 kb_slug。'
-        return tracker_query.call('preview', kb_slug=kb_slug, offset=offset, field_offset=field_offset)
+        return tracker_query.call('preview', kb_slug=kb_slug, offset=offset, field_offset=field_offset,
+                                  **({'subtable': subtable} if subtable else {}))
 
     def tracker_analyze(kb_slug: str, mode: Literal['options', 'summary', 'trend'] = 'summary',
                         operation: Literal['count', 'sum', 'avg', 'min', 'max'] = 'count',
@@ -1022,8 +1023,10 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                         span: int = 1, output: Literal['auto', 'preview', 'excel', 'plot', 'both'] = 'auto',
                         chart_metric: Literal['value', 'change', 'change_pct'] = 'value',
                         chart_type: Literal['auto', 'metric', 'line', 'bar', 'pie', 'combo', 'area', 'scatter', 'doughnut'] = 'auto',
-                        feed_id: str = '', query: str = '', filters: list[TrackerFilter] | None = None) -> str:
+                        feed_id: str = '', query: str = '', filters: list[TrackerFilter] | None = None,
+                        subtable: str = '', date_field: str = '') -> str:
         """在完整匹配记录上做汇总、周期比较，生成内联图表或 Excel。options 查看实际字段和对象。
+        subtable 传明细子表名称，date_field 可指定业务日期。数值趋势选 measure 和 avg/min/max，按人员、单位过滤，多年可按月或年。
         summary 可按 group 分组，空为总体；operation 除 count 外需要 measure。trend 用 period/span 分桶，object_values 最多选 8 个，chart_metric 可显示变化量或变化率。
         query/filters 语义同 tracker_lookup。date_from/date_to 为 ISO 日期或时间，结束日期包含当天，结束时间不含该时刻。按设计表业务日期或原表记录时间计算，不能混用。
         output=auto 仅无分组 summary 出卡，其余返回预览；plot 画图，excel 下载，both 同时交付。条形图比较分组，折线图看趋势；pie/doughnut 只用于单个非负系列，combo 需多个系列。导出使用 files 的原始 URL。
@@ -1039,6 +1042,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                   'chart_metric': chart_metric, 'chart_type': chart_type, 'feed': feed_id, 'analysis_search': query,
                   'analysis_filters': json.dumps(filters or [], ensure_ascii=False)}
         try:
+            if subtable or date_field:
+                params.update(subtable=subtable, date_field=date_field)
             text = agent_analysis(actor, _dept_allowed, tracker_query, kb_slug, params, output)
         except (TypeError, ValueError, OverflowError) as exc:
             return tracker_query.error(exc, presentation=output != 'preview')
@@ -1051,9 +1056,10 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                           start_field: str = '', end_field: str = '', group_field: str = '',
                           columns: list[str] | None = None, filters: list[TrackerFilter] | None = None,
                           query: str = '', target: float | None = None, unit: str = '',
-                          period: Literal['day', 'month', 'year'] = 'day', limit: int = 100) -> str:
+                          period: Literal['day', 'month', 'year'] = 'day', limit: int = 100,
+                          subtable: str = '') -> str:
         """用真实可见字段在数据库取数并直接显示交互视图。非 count 聚合需要 measure。
-        progress 对比有依据的正数 target；sparkline 按业务日期 x_field 聚合；heatmap 按 x_field、y_field 分组；pareto 按 x_field 对非负 count/sum 排序。
+        subtable 按明细子表名称查询。progress 对比有依据的正数 target；sparkline 按业务日期 x_field 聚合；heatmap 按 x_field、y_field 分组；pareto 按 x_field 对非负 count/sum 排序。
         timeline 需要实际 label_field、start_field、end_field，可选 group_field；table 选最多 12 列、1–500 行，仅在已载入行内筛选排序。query、filters 同 tracker_lookup。
         """
         from .tracker_visualizations import agent_visualization
@@ -1065,6 +1071,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                       columns=columns, filters=filters, query=query, target=target,
                       unit=unit, period=period, limit=limit)
         try:
+            if subtable:
+                params['subtable'] = subtable
             text = agent_visualization(actor, _dept_allowed, tracker_query, kb_slug, params)
         except (TypeError, ValueError, OverflowError) as exc:
             return tracker_query.error(exc, presentation=True)
@@ -1075,8 +1083,10 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                        metrics: list[TrackerMetric] | None = None, group_by: list[TrackerGroup] | None = None,
                        limit: int = 20, offset: int = 0, status: str = "done", cell_chars: int = 800,
                        presentation: Literal['auto', 'text'] = 'auto', card_title: str = '', unit: str = '',
-                       card_field: str = '', card_row_id: int | None = None, sheet_id: int | None = None) -> str:
+                       card_field: str = '', card_row_id: int | None = None, sheet_id: int | None = None,
+                       subtable: str = '') -> str:
         """在指定库的完整匹配记录上查明细或做统计，默认 status=done，sheet_id 省略即使用当前表。仅显式查旧设计时传其 ID。
+        subtable 传明细子表名称，不能与 sheet_id 同用。可过滤主表字段及 $parent_id（父记录 ID），$row_id 是明细 ID。
         columns 选最多 12 个可见字段。query 查关键词；filters 最多 12 个 AND 条件，按真实业务日期过滤。order_by 最多 3 项，求最新值按业务日期倒序。$row_id、$updated_at、$status、$document_name 可用于定位。
         metrics 支持 count、distinct_count、sum、avg、min、max，非 count 传 field，可用 as 命名。group_by 最多 3 层，可按日期分日/月/年。数值统计排除非数值；设计表日期/时间的 min/max 可取最早/最晚值。
         一页 1–100 项，继续取数用 next_offset。truncated 的长文本可按行、列缩小范围并调 cell_chars（80–8000）。
@@ -1087,6 +1097,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
             filters=filters, order_by=order_by, metrics=metrics, group_by=group_by, limit=limit, offset=offset,
             status=status, cell_chars=cell_chars, presentation=presentation, card_title=card_title, unit=unit,
             card_field=card_field, card_row_id=card_row_id, presentation_version=2,
+            **({'subtable': subtable} if subtable else {}),
             **({'sheet_id': sheet_id} if sheet_id is not None else {}))
         return text
 

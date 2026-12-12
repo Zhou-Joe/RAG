@@ -15,6 +15,7 @@
         {% if config_error %}<span id="trackerInstructionError" role="alert">{{ config_error }}</span>{% endif %}
       </div>
     </div>
+    {% include "kb/_tracker_subtables.html" %}
     <div style="display:flex;justify-content:flex-end">
       <button type="submit" class="btn primary">保存配置</button>
     </div>

@@ -79,6 +79,16 @@
     const template = graph.querySelector('#dgGraphNode');
     const notice = graph.querySelector('#dgGraphNotice');
     const toggle = graph.querySelector('#dgGraphToggle');
+    const controls = graph.querySelector('#dgGraphControls');
+    const add = graph.querySelector('#dgGraphAdd');
+    add.addEventListener('click', () => {
+      const filter = page.querySelector('#dgFilter');
+      page.querySelector('.dg-source-picker').open = true;
+      filter.value = '';
+      filter.dispatchEvent(new Event('input'));
+      filter.focus();
+      filter.scrollIntoView({block:'nearest'});
+    });
     const states = {added:'待新增', saved:'已关联', changed:'待更新', removed:'待移除', conflict:'关联冲突'};
     toggle.addEventListener('click', () => {
       toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
@@ -89,6 +99,7 @@
       target.textContent = value || '待命名的结果库';
     }
     function draw(changed) {
+      const origin = sources.contains(document.activeElement) ? document.activeElement : null;
       let count = 0, conflict = false, pending = false, focus;
       const list = document.createDocumentFragment();
       for (const input of checkboxes) {
@@ -101,7 +112,20 @@
         const item = template.content.firstElementChild.cloneNode(true);
         item.dataset.sourceId = id;
         item.dataset.state = state;
-        item.querySelector('strong').textContent = input.closest('label').textContent.trim();
+        const title = item.querySelector('strong');
+        title.id = input.id + '_node';
+        title.textContent = input.closest('label').textContent.trim();
+        const edit = item.querySelector('.dg-node-edit');
+        const change = item.querySelector('.dg-node-toggle');
+        edit.setAttribute('aria-describedby', title.id);
+        edit.disabled = !input.checked;
+        // Let the existing picker own file scopes, cancellation and draft invalidation.
+        edit.onclick = () => input.closest('label').parentElement.querySelector('.dg-file-trigger').click();
+        change.setAttribute('aria-describedby', title.id);
+        change.title = t(input.checked ? '移除依赖' : '恢复依赖');
+        change.setAttribute('aria-label', change.title);
+        change.querySelector('use').setAttribute('href', input.checked ? '#i-x' : '#i-plus');
+        change.onclick = () => input.click();
         const files = documents.count(id);
         item.querySelector('use').setAttribute('href', trackers.has(id) && !files ? '#i-table' : '#i-file-text');
         item.querySelector('small').textContent = files ? '指定文档 · ' + files : trackers.has(id) ? '追踪表' : '文档';
@@ -109,13 +133,11 @@
         if (input === changed) focus = item;
         list.append(item);
       }
-      for (let i = count; i < 2; i++) {
-        const slot = document.createElement('li');
-        slot.className = 'dg-graph-slot';
-        slot.textContent = i ? '选择另一个来源库' : '选择第一个来源库';
-        list.append(slot);
-      }
       sources.replaceChildren(list);
+      if (origin) {
+        const button = origin.classList.contains('dg-node-edit') ? '.dg-node-edit' : '.dg-node-toggle';
+        (focus?.querySelector(button) || add).focus();
+      }
       graph.querySelector('#dgGraphCount').textContent = count;
       notice.classList.toggle('dg-error', conflict);
       notice.textContent = conflict ? '结果库与所选来源已有其他关联，请更换来源或在图谱中处理。'
@@ -123,7 +145,7 @@
         : pending ? '确认方案后，图谱关联才会更新。' : '来源关联与已保存的计划一致。';
       // Scroll just the diagram, keeping the source picker in place.
       if (focus) {
-        const canvas = sources.parentElement;
+        const canvas = sources.closest('.dg-graph-canvas');
         const bounds = canvas.getBoundingClientRect(), row = focus.getBoundingClientRect();
         if (row.bottom > bounds.bottom) canvas.scrollTop += row.bottom - bounds.bottom + 10;
         else if (row.top < bounds.top) canvas.scrollTop -= bounds.top - row.top + 10;
@@ -133,7 +155,7 @@
     showName();
     draw();
     name.addEventListener('input', showName);
-    return {showName, draw};
+    return {showName, draw, controls};
   }
 
   function bind(page) {
@@ -265,8 +287,10 @@
     requestAnimationFrame(() => {
       if (!page.isConnected) return;
       resize();
-      const latest = messages.querySelector('.cx-turn:last-of-type');
-      const target = messages.querySelector('#dgPreview,.dg-error') || latest;
+      // A clarification can follow a proposal. Keep the latest reply in view in that case.
+      const target = messages.querySelector('.dg-error') || messages.querySelector('#dgPreview') ||
+        messages.querySelector('#dgPending') || messages.querySelector('[data-dg-current]') ||
+        messages.querySelector('.cx-turn:last-of-type');
       if (target) messages.scrollTop += target.getBoundingClientRect().top - messages.getBoundingClientRect().top - 12;
     });
     let busy = false;
@@ -291,7 +315,7 @@
     mode.addEventListener('click', () => edit(manual.hidden));
     function changed() {
       const selected = checkboxes.filter(input => input.checked);
-      page.querySelector('#dgSelected').textContent = ' · ' + selected.length;
+      page.querySelector('#dgSelected').textContent = selected.length;
       const dirty = !manual.hidden || message.value.trim() || selected.length !== original.length ||
         selected.some(input => !original.includes(input.value) || documents.changed(input.value));
       for (const button of review) button.disabled = busy || !!dirty;
@@ -304,6 +328,7 @@
         const label = input.closest('label');
         label.parentElement.hidden = !label.textContent.toLocaleLowerCase().includes(text);
       }
+      page.querySelector('#dgNoMatch').hidden = !text || checkboxes.some(input => !input.closest('label').parentElement.hidden);
     });
     page.querySelector('[data-dg-example]')?.addEventListener('click', () => {
       message.value = t('每天早上八点对比收入库和成本库，按项目各写一行，列出收入、成本和差额。');
@@ -321,6 +346,7 @@
     const buttons = [...page.querySelectorAll('form button')].filter(button => !button.disabled);
     function ready() {
       busy = false; page.removeAttribute('aria-busy');
+      graph.controls.disabled = active;
       for (const button of buttons) button.disabled = false;
       changed();
     }
@@ -336,6 +362,7 @@
         return;
       }
       busy = true; page.setAttribute('aria-busy','true');
+      graph.controls.disabled = true;
       for (const button of buttons) button.disabled = true;
       hint.classList.remove('dg-error');
       hint.textContent = t({manual:'正在保存方案…',talk:'EnGenie 正在设计方案…',preview:'正在读取来源并预览，不会写入记录…',apply:'正在保存方案…'}[action]);

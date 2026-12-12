@@ -158,6 +158,13 @@ class TableSource:
 
     def describe(self, call=None, *, initial_budget=700):
         worksheet = term((call or {}).get("worksheet",""))
+        from .tracker_subtables import available_details
+        subtable = term((call or {}).get("subtable",""))
+        if subtable:
+            if worksheet or self.worksheets:
+                raise ValueError("明细子表请使用 dataset=tracker。")
+            _, labels, day = self.query.detail_data(self.tracker.kb.slug, subtable)
+            return {"dataset":"tracker", "subtable":subtable, "date_field":day, **schema_page(labels, call=call)}
         if worksheet and not self.worksheets:
             raise ValueError("只有按行入库的工作簿支持 worksheet。")
         if self.worksheets:
@@ -169,8 +176,11 @@ class TableSource:
         else:
             fields = ([f["label"] for f in self.sheet.definition["fields"]] if self.sheet else self.query.lookup_fields(self.tracker))
             sheets = ()
-        return {"dataset":"worksheets" if self.worksheets else "tracker",
+        info = {"dataset":"worksheets" if self.worksheets else "tracker",
                 **schema_page(fields,sheets,call=call,budget=1400 if call else initial_budget)}
+        if not self.worksheets and (tables := available_details(self.tracker)):
+            info["subtables"] = [f["label"] for f in tables]
+        return info
 
     def lookup(self, call):
         worksheet = term(call.get("worksheet",""))
@@ -178,7 +188,11 @@ class TableSource:
             raise ValueError("工作表不在所选文件范围内。")
         if self.worksheets: self.query.worksheet = worksheet
         args, limit = lookup_args(call)
-        data = self.query.lookup(kb_slug=self.tracker.kb.slug, sheet_id=self.sheet.pk if self.sheet else None,
+        if subtable := term(call.get("subtable","")):
+            if self.worksheets:
+                raise ValueError("明细子表请使用 dataset=tracker。")
+            args["subtable"] = subtable
+        data = self.query.lookup(kb_slug=self.tracker.kb.slug, sheet_id=self.sheet.pk if self.sheet and not subtable else None,
                                  status="done", limit=limit, cap=QUERY_CHARS, cell_chars=180, **args)
         if (args.get("metrics") or args.get("group_by")) and data.get("all_files_ready") is False:
             raise ValueError("参考追踪表仍有未整理的文件，暂不能用不完整的汇总登记。")

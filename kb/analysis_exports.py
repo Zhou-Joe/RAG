@@ -57,8 +57,16 @@ def query_analysis(user, slug, params, *, service=None, use_current=True):
     if service is None:
         service = TrackerQuery(lambda lib: access.kb_accessible(user, lib),
                                source_libraries=KnowledgeBase.objects.filter(access.kb_q(user)))
-    sheet = service.resolve_sheet(slug, params.get('sheet_id', CURRENT_SHEET if use_current else None))
-    if sheet:
+    subtable = params.get('subtable')
+    if subtable and params.get('sheet_id') is not None:
+        raise ValueError('明细子表和设计表只能选择一个。')
+    if params.get('date_field') and not subtable:
+        raise ValueError('仅在查询明细子表时指定 date_field。')
+    sheet = None if subtable else service.resolve_sheet(slug, params.get('sheet_id', CURRENT_SHEET if use_current else None))
+    if subtable:
+        from .tracker_sheet_analysis import analyze_detail
+        data = analyze_detail(request, kb, subtable, service)
+    elif sheet:
         from .tracker_sheet_analysis import analyze_sheet
         data = analyze_sheet(request, sheet, service)
     else:
@@ -85,7 +93,8 @@ def query_analysis(user, slug, params, *, service=None, use_current=True):
             'bucket_count', 'period_unit', 'span', 'period_label', 'operation', 'measure',
             'object_field', 'object_values', 'timezone', 'range_from', 'range_to', 'notice',
             'fields', 'numeric_fields', 'object_has_more', 'object_next_offset',
-            'criteria', 'data_from', 'data_to', 'sheet_id', 'date_field', 'source_files', 'all_files_ready')
+            'criteria', 'data_from', 'data_to', 'sheet_id', 'date_field', 'source_files', 'all_files_ready',
+            'subtable', 'measure_unit')
     return kb, {key: data[key] for key in keys if key in data}
 
 
@@ -169,6 +178,8 @@ def interactive_chart(data, params, title):
         return result
 
     metric_label = {'value': 'Value', 'change': 'Change', 'change_pct': 'Change (%)'}[metric]
+    if data.get('measure_unit') and metric != 'change_pct':
+        metric_label += f" ({data['measure_unit']})"
     chart = {'type': 'line' if data['kind'] == 'trend' else 'bar',
              'title': str(title)[:120], 'labels': [], 'series': [],
              'options': {'legend': True, 'y_label': metric_label}, 'language': 'en',
@@ -275,6 +286,10 @@ def excel(data, params, title):
                 ('Comparison', 'Change (%) uses percent units, e.g. 25 means 25%. Missing periods stay blank; a zero baseline has no change rate.'),
                 ('Query', encode(params))]:
         append(meta, row)
+    if data.get('subtable'):
+        append(meta, ['Subtable', data['subtable']])
+        append(meta, ['Date field', data.get('date_field')])
+        append(meta, ['Unit', data.get('measure_unit')])
     meta.column_dimensions['A'].width = 26
     meta.column_dimensions['B'].width = 100
     book.properties.title = title

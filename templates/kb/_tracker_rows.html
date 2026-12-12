@@ -19,7 +19,14 @@
       title="追踪字段在该文档登记后有过变更，可点「重试」按新字段补齐">字段已变更</span>{% endif %}
   </td>
   {% for p in r.pairs %}
+  {% if p.detail %}
+  <td class="c-val{% if p.changed %} chg{% endif %}" data-detail-field="{{ p.label }}">
+    {% include "kb/_tracker_detail_button.html" %}
+    {% if p.detail.count %}{{ p.detail|json_script }}{% endif %}
+  </td>
+  {% else %}
   <td translate="no" class="c-val{% if p.changed %} chg{% endif %}" title="{{ p.label }}：{{ p.value }}">{{ p.value }}</td>
+  {% endif %}
   {% endfor %}
   <td class="c-time" translate="no">{% if r.record_time != None %}{{ r.record_time|default:"—" }}{% else %}{{ r.updated_at|date:"m-d H:i" }}{% endif %}</td>
   {% if can_manage %}
@@ -47,7 +54,7 @@
     {% if r.error %}<div class="trk-err-full">{{ r.error }}</div>{% endif %}
     <dl>
       {% for p in r.pairs %}
-      <div><dt translate="no">{{ p.label }}</dt><dd translate="no">{{ p.value|default:"—" }}{% for source in p.links %}<a class="trk-field-source" href="{{ source.url }}" target="_blank" rel="noopener" translate="no">{{ source.name }}</a>{% endfor %}</dd></div>
+      <div><dt translate="no">{{ p.label }}</dt><dd>{% if p.detail %}{% include "kb/_tracker_detail_button.html" %}{% else %}<span translate="no">{{ p.value|default:"—" }}</span>{% endif %}{% for source in p.links %}<a class="trk-field-source" href="{{ source.url }}" target="_blank" rel="noopener" translate="no">{{ source.name }}</a>{% endfor %}</dd></div>
       {% endfor %}
     </dl>
   </td>

@@ -27,7 +27,7 @@ def ids(raw, key, limit):
         raise ValueError("参考来源编号无效。") from None
 
 
-def normalize(raw):
+def normalize(raw, *, require_fields=False):
     if not isinstance(raw, dict) or type(raw.get("pdf_images", False)) is not bool:
         raise ValueError("登记参考设置无效。")
     instruction = raw.get("instruction", "")
@@ -56,6 +56,15 @@ def normalize(raw):
                                            for k, v in notes.items()):
         raise ValueError("每个已选来源的用途最多 500 个字符。")
     notes = {k:v.strip() for k,v in notes.items() if v.strip()}
+    # Editor submissions distinguish an explicit auto choice from an unfinished field.
+    # Persist the compact representation so older settings and background jobs keep working.
+    if require_fields:
+        if notes.keys() != handles:
+            raise ValueError("请填写每项参考资料的用途。")
+        auto = set(ids(raw, "auto_documents", MAX_SOURCES))
+        chosen = set(direct) | set(table_docs)
+        if auto & chosen or auto | chosen != set(docs) or set(raw.get("library_modes", {})) != set(libraries):
+            raise ValueError("请为每项参考资料选择查阅方式。")
     if not (handles or raw.get("pdf_images")):
         return {}
     return {"documents": docs, "trackers": tables, "pdf_images": raw.get("pdf_images", False),
@@ -68,7 +77,7 @@ def normalize(raw):
 
 def from_form(post):
     try:
-        return normalize(json.loads(post.get("tracker_references") or "{}"))
+        return normalize(json.loads(post.get("tracker_references") or "{}"), require_fields=True)
     except (TypeError, json.JSONDecodeError):
         raise ValueError("登记参考设置无效。") from None
 
@@ -138,8 +147,8 @@ def resolve(user, target, config):
 
 
 @transaction.atomic
-def save(tracker, user, raw, *, version=None):
-    config = normalize(raw)
+def save(tracker, user, raw, *, version=None, require_fields=False):
+    config = normalize(raw, require_fields=require_fields)
     live = KbTracker.objects.select_for_update().get(pk=tracker.pk)
     if not access.can_manage_kb(user, live.kb):
         raise ValueError("没有管理此追踪表的权限。")

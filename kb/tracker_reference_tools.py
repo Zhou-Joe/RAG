@@ -33,6 +33,8 @@ a hit's document ID to restrict it. dataset can be worksheets, tracker (document
 query_tracker: {"tool":"query_tracker","source":"T1","filters":[{"field":"Asset","op":"eq","value":"P27"}],
 "metrics":[{"op":"sum","field":"Amount","as":"total"}],"group_by":[{"field":"Project"}]}. For detail use
 columns and selective filters or a small ordered lookup. Optional worksheet targets one named workbook sheet.
+For tracker detail rows, pass the exact subtable name in subtable to describe_table or query_tracker.
+Use the returned detail columns and inherited parent fields for filters and aggregation.
 When designing a tracker, a matching schema from describe_table is sufficient to understand columns. Request rows only if needed.
 Use actual fields. Filters: eq,ne,contains,in,between,gt,gte,lt,lte,is_empty. For numeric/date comparisons
 specify type:number/date. Metrics: count,distinct_count,sum,avg,min,max. Aggregate all matching rows at source.

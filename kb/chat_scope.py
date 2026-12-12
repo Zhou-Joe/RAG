@@ -7,9 +7,10 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404
 
 from . import access
-from .active_fields import visible_fields
 from .models import Document, KnowledgeBase, TrackerRow
 from .tracker_items import visible_items
+from .tracker_tool_schema import TrackerFilter
+from .tracker_subtables import available_details, inherited_fields
 
 
 def visible_record_rows(user):
@@ -102,14 +103,23 @@ def record_tools(scope, actor, tracker_query, selection, document_allowed):
         return json.dumps({"record": bound.row.record_name, "status": bound.row.status,
             **({"start_page": bound.row.report_source.get("page"), "end_page": bound.row.report_source.get("end_page")}
                if bound.row.report_number else {}),
-            "fields": visible_fields(bound.kb, bound.row.tracker),
+            "fields": inherited_fields(bound.row.tracker),
+            "subtables": {f["label"]: [c["label"] for c in f["fields"]]
+                          for f in available_details(bound.row.tracker)},
             "sources": [{"id": str(d.pk), "kb_slug": d.kb.slug, "name": d.original_name, "status": d.status} for d in batch[:40]
                         if document_allowed(d.kb)],
             "next_offset": offset + 40 if len(batch) > 40 else None}, ensure_ascii=False)
 
-    def read_record_fields(columns: list[str] | None = None) -> str:
-        """Read only this record's extracted values and status. Select fields from record_sources."""
+    def read_record_fields(columns: list[str] | None = None, subtable: str = "",
+                           filters: list[TrackerFilter] | None = None, offset: int = 0) -> str:
+        """Read this record only. For detail rows select subtable from record_sources and filter by its columns."""
         bound = current()
+        if subtable:
+            return tracker_query.call("lookup", kb_slug=bound.kb.slug, subtable=subtable, columns=columns,
+                                      filters=[{"field": "$parent_id", "op": "eq", "value": str(bound.row.pk)},
+                                               *(filters or [])], offset=offset)
+        if filters or offset:
+            return "筛选和分页请指定 subtable。"
         return tracker_query.call("lookup", kb_slug=bound.kb.slug, sheet_id=None, status="all", columns=columns,
                                   filters=[{"field": "$row_id", "op": "eq", "value": str(bound.row.pk)}], limit=1)
 

@@ -35,6 +35,61 @@ class ReferenceCombinationTests(TestCase):
                                   values={"Asset":"A","Amount":value})
         return doc
 
+    def test_editor_requires_each_purpose_including_optional_references_and_allows_pdf_alone(self):
+        self.client.force_login(self.owner)
+        url = reverse("kb:tracker_reference_options") + "?target=" + self.target.slug
+        root, doc = str(self.assets.pk), str(self.manual.pk)
+        notes = {f"library:{root}": "Match equipment", f"tracker:{root}": "Count repairs",
+                 f"document:{doc}": "Check classification"}
+        config = {"libraries": [root], "trackers": [root], "documents": [doc],
+                  "optional_sources": [f"tracker:{root}"], "instruction": "A global rule", "pdf_images": True}
+
+        def submit(raw, version=0):
+            return self.client.post(url, {"config": raw, "version": version}, content_type="application/json")
+
+        for handle in notes:
+            with self.subTest(handle=handle):
+                incomplete = {**notes, handle: "  \t "}
+                response = submit({**config, "source_notes": incomplete})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"], "请填写每项参考资料的用途。")
+        self.tracker.refresh_from_db()
+        self.assertEqual(self.tracker.reference_version, 0)
+        self.assertFalse(self.tracker.reference_links.exists())
+        complete = {**config, "source_notes": notes, "auto_documents": [doc], "library_modes": {root: "auto"}}
+        for field, value in (("auto_documents", []), ("library_modes", {}), ("table_documents", [doc])):
+            with self.subTest(field=field):
+                response = submit({**complete, field: value})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"], "请为每项参考资料选择查阅方式。")
+        response = submit(complete)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["config"]["source_notes"], notes)
+        self.assertNotIn("auto_documents", response.json()["config"])
+        self.assertNotIn("library_modes", response.json()["config"])
+        response = submit({"pdf_images": True}, response.json()["version"])
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(self.tracker.reference_links.exists())
+
+    def test_new_library_rejects_missing_reference_purpose_without_leaving_a_partial_library(self):
+        self.client.force_login(self.owner)
+        doc = str(self.manual.pk)
+        config = {"documents": [doc], "table_documents": [doc]}
+        form = {"name": "New records", "purpose": "records", "access_level": "individual",
+                "tracker_references": json.dumps(config)}
+        url = reverse("kb:manage_list")
+        response = self.client.post(url, form, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["message"], "请填写每项参考资料的用途。")
+        self.assertFalse(KnowledgeBase.objects.filter(name=form["name"]).exists())
+        config["source_notes"] = {f"document:{doc}": "  Match parts  "}
+        form["tracker_references"] = json.dumps(config)
+        response = self.client.post(url, form, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(response.status_code, 200, response.content)
+        saved = KbTracker.objects.get(kb__slug=response.json()["slug"]).reference_config
+        self.assertEqual(saved["source_notes"], {f"document:{doc}": "Match parts"})
+        self.assertEqual(saved["table_documents"], [doc])
+
     def test_mixed_references_join_and_new_workbooks_appear_without_resaving(self):
         asset, repairs, manual = map(str,(self.assets.pk,self.repairs.pk,self.manual.pk))
         config = {"libraries":[asset],"trackers":[repairs],"documents":[manual],"direct_documents":[manual],

@@ -1,5 +1,8 @@
 {% extends "kb/_base.html" %}
-{% load static %}{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">{% endblock %}
+{% load static %}{% block extra_head %}
+<link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">
+<link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=1">
+{% endblock %}
 {% block title %}{{ kb.name }} · 追踪表{% endblock %}
 {% block content %}
 <header class="page-head library-head">
@@ -21,9 +24,9 @@
     {% include "kb/_tracker_toolbar.html" with raw_tracker=True %}
   {% endif %}
   {% if displayed_fields and not maintenance %}{% include "kb/_tracker_layout.html" %}{% endif %}
-</div>
-<div id="trkRecords" data-user="{{ request.user.pk }}" data-cursor="{{ tracker_cursor }}" data-processing="{{ processing|yesno:'true,false' }}">
-  {% include "kb/_tracker_records.html" %}
+  <div id="trkRecords" data-user="{{ request.user.pk }}" data-cursor="{{ tracker_cursor }}" data-processing="{{ processing|yesno:'true,false' }}">
+    {% include "kb/_tracker_records.html" %}
+  </div>
 </div>
 
 <style>
@@ -86,9 +89,27 @@
 </style>
 {% include "kb/_tracker_confirm.html" %}
 {% include "kb/_tracker_record_editor.html" %}
+<dialog class="fos-dialog" id="trackerDetailDialog" aria-labelledby="trackerDetailName">
+  <div class="trk-sub-head">
+    <h2 id="trackerDetailName" translate="no"></h2>
+    <button type="button" class="icon-btn" data-detail-close aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <p data-detail-parent translate="no"></p>
+  <div class="trk-sub-head">
+    <input type="search" data-detail-filter placeholder="筛选明细" aria-label="筛选明细">
+    <span data-detail-count aria-live="polite"></span>
+  </div>
+  <div class="trk-detail-data" tabindex="0">
+    <table aria-labelledby="trackerDetailName" translate="no">
+      <thead><tr></tr></thead><tbody></tbody>
+    </table>
+    <p data-detail-empty hidden>没有匹配的明细</p>
+  </div>
+</dialog>
 
-{% load static %}<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=tabs-1" defer></script>
-<script data-library-script src="{% static 'js/tracker_live.js' %}?v=tabs-1" defer></script>
+<script data-library-script src="{% static 'js/tracker_subtables.js' %}?v=1" defer></script>
+<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=details-1" defer></script>
+<script data-library-script src="{% static 'js/tracker_live.js' %}?v=fields-1" defer></script>
 <script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>
 
 <script data-library-script>
@@ -140,7 +161,8 @@ main.addEventListener('click', async (e) => {
     let payload;
     try { payload = JSON.parse(edit.dataset.payload); }
     catch (ex) { fosToast('记录数据解析失败，请刷新页面', 'err'); return; }
-    const fields = payload.fields.map((name, index) => ({name, value: payload.old[index]}));
+    const details = new Set([...edit.closest('tr').querySelectorAll('[data-detail-field]')].map(cell=>cell.dataset.detailField));
+    const fields = payload.fields.map((name, index) => ({name, value: payload.old[index], detail: details.has(name)}));
     const data = await window.trackerRecordEditor.open({rowId: payload.row, recordName: payload.doc, fields, expectedUpdatedAt: edit.dataset.updatedAt});
     if (data && !tabSignal?.aborted) window.trackerLive.refresh(payload.row);
     return;

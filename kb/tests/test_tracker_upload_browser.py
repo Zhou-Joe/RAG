@@ -191,9 +191,9 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         modes = dict(Document.objects.values_list("original_name", "spreadsheet_mode"))
         self.assertEqual(modes, {"rides.xlsx": "", "manual.csv": "vector"})
 
-    def save_tracker_action(self, page, action):
+    def save_tracker_action(self, page, action, **fields):
         result = page.request.post(
-            self.url + 'tracker/', form={'action': action},
+            self.url + 'tracker/', form={'action': action, **fields},
             headers={'X-Requested-With': 'XMLHttpRequest',
                      'X-CSRFToken': page.locator('#uploadForm [name=csrfmiddlewaretoken]').input_value()})
         self.assertTrue(result.json()['ok'])
@@ -560,7 +560,9 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             self.assertIn('.zip', page.locator('#fileInput').get_attribute('accept'))
             page.get_by_role('radio', name='Group selected files into one record').check()
             page.get_by_label('Record name').fill('Case 8')
+            expect(page.locator('[data-extraction-list] li')).to_have_text(['Reference'])
             toggle()
+            expect(page.locator('[data-extraction-bar]')).to_have_count(0)
             expect(modes).to_have_count(0)
             expect(page.get_by_label('Record name')).to_have_count(0)
             expect(page.locator('#uploadQueue li')).to_have_count(2)
@@ -637,6 +639,44 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             expect(page.locator('#uploadQueue li')).to_have_count(2)
         self.assertFalse(tracker.rows.exists())
         self.assertFalse(Document.objects.filter(kb__parent=self.kb).exists())
+
+    def test_upload_shows_current_extraction_fields_and_preserves_staged_record(self):
+        KbTracker.objects.create(kb=self.kb, enabled=True, fields=[
+            {'label':'Reference'}, {'label':'Imported header','spreadsheet':True}])
+        with self.browser_page(language='en') as page:
+            page.set_viewport_size({'width':390, 'height':844})
+            fields = page.locator('#recordUploadSlot [data-extraction-list] li')
+            expect(fields).to_have_text(['Reference'])
+            self.drop(page, 'first.txt')
+            page.get_by_role('radio', name='Group selected files into one record').check()
+            page.get_by_label('Record name').fill('Case 8')
+            self.save_tracker_action(page, 'config_save', fields_text='Asset ID\nDate')
+            self.drop(page, 'second.txt')
+            expect(fields).to_have_text(['Asset ID','Date'])
+            expect(page.get_by_label('Record name')).to_have_value('Case 8')
+            expect(page.locator('#uploadQueue li')).to_have_count(2)
+            self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'),390)
+
+    def test_upload_follows_only_automatic_document_designs_without_raw_fields(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[])
+        sheet = tracker.sheets.create(definition={'source':'documents', 'fields':[{'label':'景点'}, {'label':'日期'}]})
+        tracker.sheets.create(auto_include=False, definition={'source':'documents', 'fields':[{'label':'手动'}]})
+        tracker.sheets.create(definition={'source':'records', 'fields':[{'label':'投影'}]})
+        with self.browser_page() as page:
+            fields = page.locator('#recordUploadSlot [data-extraction-list] li')
+            expect(fields).to_have_text(['景点', '日期'])
+            self.drop(page, 'first.txt')
+            expect(page.locator('[data-preview-records]')).to_have_text('设计表按文件内容生成记录')
+            expect(page.locator('#separateUploadHelp')).to_be_hidden()
+            result = page.request.post(
+                self.live_server_url + reverse('kb:tracker_sheets', args=[self.kb.slug]),
+                data={'action':'remove', 'sheet':sheet.pk, 'revision':sheet.revision},
+                headers={'X-CSRFToken':page.locator('#uploadForm [name=csrfmiddlewaretoken]').input_value()})
+            self.assertTrue(result.json()['ok'])
+            self.drop(page, 'second.txt')
+            expect(page.locator('[data-extraction-bar]')).to_be_hidden()
+            expect(page.locator('#separateUploadHelp')).to_be_visible()
+            expect(page.locator('#uploadQueue li')).to_have_count(2)
 
     def test_file_drop_rechecks_tracker_changes_made_outside_the_upload_form(self):
         KbTracker.objects.create(kb=self.kb, enabled=False)

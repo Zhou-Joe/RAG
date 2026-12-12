@@ -106,3 +106,35 @@ html:is([data-tracker-mode=group],[data-tracker-mode=pivot]) :is(#trkRecords,#tr
 @media(max-width:380px){html[lang^=en] .catalog-filter{grid-template-columns:repeat(2,minmax(0,1fr))}
  html[lang^=en] .catalog-filter [data-by=permission]{grid-column:1/-1}}
 #trackerDesigner .ts-bar .ts-actions{flex-wrap:wrap}
+
+/* The same visible schema accompanies the tracker, registration settings and file upload. */
+.trk-field-strip {
+  display:flex;align-items:flex-start;gap:12px;min-width:0;margin-block:8px 4px;
+  padding:9px 12px;background:var(--surface);border:1px solid var(--rule);
+  border-radius:var(--radius);text-align:start;color:var(--text);font-size:12px;line-height:1.5;
+}
+.trk-field-strip[hidden] {display:none}
+.tracker-board .trk-field-strip {position:sticky;top:var(--topbar-h,0px);align-self:start;z-index:4}
+.trk-field-heading {display:flex;align-items:center;gap:6px;min-height:25px;flex:none}
+.trk-field-heading .ic {width:16px;height:16px;color:var(--brand)}
+.trk-field-heading strong {font-weight:600}
+.trk-field-heading span {color:var(--dim);font-variant-numeric:tabular-nums}
+.trk-field-strip ul {
+  display:flex;flex-wrap:wrap;gap:5px;min-width:0;max-height:min(85px,18dvh);overflow:auto;
+  list-style:none;margin:0;padding:0 0 0 12px;border-inline-start:1px solid var(--rule);
+}
+.trk-field-strip li {
+  display:flex;align-items:center;min-height:25px;max-width:100%;padding:3px 8px;border-radius:6px;
+  background:var(--surface-3);font-size:12px;line-height:1.5;overflow-wrap:anywhere;
+}
+.tracker-board:has(.trk-field-strip:not([hidden])) :is(.tr-graph,.tr-body input,.tr-body select,.tr-body textarea,#trackerFields) {
+  scroll-margin-top:calc(var(--topbar-h,0px) + 114px);
+}
+.tracker-board:has(.trk-field-strip:not([hidden])) .tr-graph {top:calc(var(--topbar-h,0px) + 114px)}
+#recordUploadSlot .trk-field-strip {max-width:720px;margin:14px auto 0}
+@media(max-width:600px) {
+  .trk-field-strip {gap:8px;padding:8px}
+  .trk-field-heading .ic {display:none}
+  .trk-field-strip ul {max-height:55px;padding-inline-start:8px}
+  .trk-field-strip li {padding-inline:6px}
+}

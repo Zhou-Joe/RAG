@@ -3,6 +3,7 @@
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=3">
 <link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=nav1">
+<link rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=1">
 {% endblock %}
 {% block content %}
 <header class="page-head">
@@ -91,6 +92,7 @@
       <fieldset data-purposes="records" class="field">
         <label for="kbRecordFields">已有登记字段（可选）</label>
         <textarea id="kbRecordFields" name="record_fields" rows="2" aria-describedby="kbFieldHelp"></textarea>
+        {% include "kb/_tracker_subtables.html" with creating=True %}
         {% include "kb/_tracker_references.html" with creating=True %}
         <small id="kbFieldHelp">可以先留空。上传材料后，在追踪表选择「设计追踪表」，让 EnGenie 参考原文件建表。</small>
       </fieldset>
@@ -172,5 +174,6 @@ document.addEventListener('click', async (event) => {
 });
 </script>
 <script defer src="{% static 'js/sharepoint.js' %}?v=20261207"></script>
+<script src="{% static 'js/tracker_subtables.js' %}?v=1" defer></script>
 <script src="{% static 'js/kb_create.js' %}?v=nav1"></script>
 {% endblock %}

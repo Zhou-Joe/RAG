@@ -694,6 +694,17 @@ class TrackerRow(models.Model):
         return not self.feed_id and not self.document_id and not self.item_id and self.external_id.startswith('digest:')
 
 
+class TrackerDetail(models.Model):
+    """Queryable projection of one entry in a repeating field of a tracker record."""
+    row = models.ForeignKey(TrackerRow, related_name="details", on_delete=models.CASCADE)
+    label = models.CharField(max_length=40)
+    position = models.PositiveIntegerField()
+    values = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["row", "label", "position"], name="unique_tracker_detail")]
+
+
 class PersonalService(models.Model):
     class Kind(models.TextChoices):
         OCR = "ocr", "OCR"

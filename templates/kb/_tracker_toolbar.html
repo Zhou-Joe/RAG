@@ -42,6 +42,7 @@
     {% endif %}
   </div>
 </div>
+{% if tracker.enabled %}{% include "kb/_tracker_field_strip.html" %}{% endif %}
 {% if can_manage and tracker.enabled %}
   {% if raw_tracker %}{% include "kb/_tracker_configuration.html" %}{% endif %}
   <div class="tracker-toolbar-panel">{% include "kb/_tracker_references.html" %}</div>

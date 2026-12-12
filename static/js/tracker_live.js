@@ -36,6 +36,9 @@
       const template = document.createElement('template');
       template.innerHTML = data.records_html;
       root.replaceChildren(template.content);
+      if (Array.isArray(data.extraction_fields)) {
+        document.dispatchEvent(new CustomEvent('tracker:extraction-fields', {detail:data.extraction_fields}));
+      }
       root.querySelectorAll('tr.trk-row').forEach(row => {
         if (expanded.has(row.dataset.rowId)) row.nextElementSibling.hidden = false;
         const box = row.querySelector('.trk-row-select');

@@ -1,0 +1,10 @@
+<div class="trk-field-strip" data-extraction-bar{% if not extraction_fields %} hidden{% endif %}>
+  <div class="trk-field-heading">
+    <svg class="ic" aria-hidden="true"><use href="#i-table"/></svg>
+    <strong>抽取字段</strong>
+    <span data-extraction-count>{{ extraction_fields|length }}</span>
+  </div>
+  <ul data-extraction-list translate="no" tabindex="0">
+    {% for label in extraction_fields %}<li>{{ label }}</li>{% endfor %}
+  </ul>
+</div>

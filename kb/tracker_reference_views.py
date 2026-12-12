@@ -62,7 +62,7 @@ def reference_options(request):
                 data = json.loads(request.body)
                 if not isinstance(data, dict) or type(data.get("version")) is not int:
                     raise ValueError("请重新打开登记参考设置。")
-                tracker = save(tracker, user, data.get("config"), version=data["version"])
+                tracker = save(tracker, user, data.get("config"), version=data["version"], require_fields=True)
             return JsonResponse(selection(tracker, user))
         roots = access.accessible_kbs(user).order_by("name", "pk")
         if target:

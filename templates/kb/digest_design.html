@@ -2,7 +2,7 @@
 {% block title %}跨库分析追踪表 · EnGenie Digest{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=unified-2">
-<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261212-documents">
+<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261212-left">
 {% endblock %}
 {% block content %}
 <section class="dg-page dg-designer">
@@ -26,33 +26,88 @@
     {% if draft and not is_running %}<button id="dgClear" class="btn sm ghost" type="button">清空当前对话</button>{% endif %}
   </details>{% endif %}
   <div class="dg-workspace">
+  <aside class="dg-graph" id="dgGraph" aria-labelledby="dgGraphTitle" hidden>
+    {{ graph_preview|json_script:"dgGraphData" }}
+    <header class="dg-graph-head">
+      <svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>
+      <h2 id="dgGraphTitle">知识图谱预览</h2>
+      <span class="dg-graph-count" aria-live="polite" aria-atomic="true"><span>已选来源</span> <b id="dgGraphCount">0</b></span>
+      <button type="button" id="dgGraphToggle" aria-controls="dgGraphBody" aria-expanded="false" aria-labelledby="dgGraphTitle">
+        <svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+      </button>
+    </header>
+    <div id="dgGraphBody">
+      <div class="dg-graph-canvas" tabindex="0" role="region" aria-labelledby="dgGraphTitle">
+        <div class="dg-graph-result">
+          <span class="dg-node-icon"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg></span>
+          <div><small>结果追踪表</small><strong id="dgGraphTarget" translate="no"></strong></div>
+        </div>
+        <fieldset id="dgGraphControls" aria-labelledby="dgGraphTitle" {% if is_running %}disabled{% endif %}>
+          <div class="dg-graph-branch">
+            <button type="button" id="dgGraphAdd" aria-controls="dgFilter">
+              <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>添加依赖</span>
+            </button>
+          </div>
+          <ul id="dgGraphSources"></ul>
+          <template id="dgGraphNode">
+            <li>
+              <button type="button" class="dg-node-edit" aria-haspopup="dialog" aria-label="指定文档" title="指定文档">
+                <span class="dg-node-icon"><svg class="ic" aria-hidden="true"><use/></svg></span>
+                <span><strong translate="no"></strong><small></small></span>
+                <svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+              </button>
+              <span class="dg-node-state"></span>
+              <button type="button" class="dg-node-toggle"><svg class="ic" aria-hidden="true"><use/></svg></button>
+            </li>
+          </template>
+        </fieldset>
+      </div>
+      <footer>
+        <p id="dgGraphNotice" role="status"></p>
+        {% if graph_preview.missing %}<p class="dg-error">来源已删除或无法访问</p>{% endif %}
+        {% if plan %}<a href="{% url 'kb:graph' %}?focus={{ plan.tracker.kb.slug|urlencode }}" target="_blank" rel="noopener">
+          <span>查看已保存的图谱</span><svg class="ic" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
+        </a>{% endif %}
+      </footer>
+    </div>
+  </aside>
   <section class="cx-shell dg-chat" aria-labelledby="dgConversation">
     <div class="cx-messages" id="dgMessages" aria-live="polite">
       {% if not turns and not active_turn and not proposal %}
-      <div class="cx-welcome">
-        <div class="cx-welcome-icon" aria-hidden="true">{% include 'kb/_assistant_avatar.html' with avatar_pose='welcome' %}</div>
-        <h2 id="dgConversation">设计对话</h2>
-        <p>选好来源，告诉 EnGenie 如何分析、多久运行，以及每行代表什么。</p>
-        {% if enough_sources %}<div class="cx-prompts"><button type="button" class="cx-prompt" data-dg-example>
-          <strong>试用示例</strong><small>每天早上八点对比收入库和成本库，按项目各写一行，列出收入、成本和差额。</small>
-        </button></div>{% endif %}
+      <div class="dg-intro">
+        <h2 id="dgConversation">{% include 'kb/_assistant_avatar.html' %}<span>设计对话</span></h2>
+        <p>选择至少两个知识库，告诉 EnGenie 每行要记录什么、多久更新一次。</p>
+        {% if enough_sources %}<button type="button" class="dg-example" data-dg-example>
+          <strong>试用示例</strong><span>每天早上八点对比收入库和成本库，按项目各写一行，列出收入、成本和差额。</span>
+          <svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+        </button>{% endif %}
       </div>
       {% else %}<h2 class="cx-sr-only" id="dgConversation">设计对话</h2>{% endif %}
-      {% for turn in turns %}<article class="cx-turn">
-        <div class="cx-msg-user"><div class="cx-user-text"{% if not turn.manual %} translate="no"{% endif %}>{{ turn.user }}</div></div>
-        <div class="cx-msg-bot">
-          <div class="cx-turn-head"><span class="cx-avatar" aria-hidden="true">{% include 'kb/_assistant_avatar.html' %}</span><strong class="cx-turn-name" translate="no">EnGenie Digest</strong>
-            <span class="cx-turn-status">{% if turn.manual %}手动编辑方案{% elif turn.proposal %}已生成方案{% else %}已回复{% endif %}</span>
-            {% if turn.seconds != None %}<small class="cx-meta" translate="no">{{ turn.seconds }}s</small>{% endif %}
+      {% for turn in turns %}
+        {% if not turn.manual %}<article class="cx-turn">
+          <div class="cx-msg-user"><div class="cx-user-text" translate="no">{{ turn.user }}</div></div>
+          <div class="cx-msg-bot">
+            <div class="cx-turn-head"><span class="cx-avatar" aria-hidden="true">{% include 'kb/_assistant_avatar.html' %}</span><strong class="cx-turn-name" translate="no">EnGenie Digest</strong>
+              <span class="cx-turn-status">{% if turn.proposal %}已生成方案{% else %}已回复{% endif %}</span>
+              {% if turn.seconds != None %}<small class="cx-meta" translate="no">{{ turn.seconds }}s</small>{% endif %}
+            </div>
+            <div data-dg-trail="{{ forloop.counter0 }}"></div>
+            <div class="cx-answer cx-plain" translate="no">{{ turn.reply }}</div>
           </div>
-          <div data-dg-trail="{{ forloop.counter0 }}"></div>
-          <div class="cx-answer cx-plain"{% if not turn.manual %} translate="no"{% endif %}>{{ turn.reply }}</div>
-          {% if turn.proposal %}<details class="dg-past"><summary>查看此轮方案</summary><p translate="no">{{ turn.proposal.row_grain }}</p>
+        </article>{% endif %}
+        {% if turn.proposal %}
+          {% if not forloop.last or is_running or turn.proposal != proposal %}
+          <details class="dg-past">
+            <summary>{% if turn.manual %}<span>手动编辑方案</span> · <bdi translate="no">{{ turn.proposal.name }}</bdi>{% else %}查看此轮方案{% endif %}</summary>
+            {% if turn.manual %}<div data-dg-trail="{{ forloop.counter0 }}"></div>{% endif %}
+            <p translate="no">{{ turn.proposal.row_grain }}</p>
             <div class="dg-chips">{% for col in turn.proposal.fields %}<span translate="no">{{ col }}</span>{% endfor %}</div>
             <p class="dg-preserve" translate="no">{{ turn.proposal.instructions }}</p>
-            <small translate="no">{{ turn.proposal.cron }} · {{ turn.proposal.zone }}</small></details>{% endif %}
-        </div>
-      </article>{% endfor %}
+            <small translate="no">{{ turn.proposal.cron }} · {{ turn.proposal.zone }}</small>
+          </details>
+          {% endif %}
+        {% endif %}
+      {% endfor %}
       {% if active_turn %}<article class="cx-turn" id="dgPending">
         <div class="cx-msg-user"><div class="cx-user-text" translate="no">{{ active_turn.user }}</div></div>
         <div class="cx-msg-bot" data-status="{{ active_turn.status }}">
@@ -66,31 +121,44 @@
       {% if error %}<div class="cx-error dg-error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
       {% if source_lost %}<p class="dg-error" role="alert">部分来源已不可用，请重新选择来源并生成方案。</p>{% endif %}
       {% if not is_running %}
-  {% if proposal %}<section class="dg-panel dg-proposal" id="dgProposal" aria-labelledby="dgPlanTitle">
-    <div class="dg-proposal-head"><span class="dg-eyebrow">{% if can_apply or stale %}待确认方案{% else %}已保存方案{% endif %}</span><h2 translate="no" id="dgPlanTitle" tabindex="-1">{{ proposal.name }}</h2></div>
-    <dl><dt>来源知识库</dt><dd class="dg-chips">{% for kb in source_labels %}{% if kb %}<span><bdi translate="no">{{ kb.name }}</bdi>{% if kb.pinned_count %} · <small>指定文档</small> {{ kb.pinned_count }}{% endif %}</span>{% else %}<span>来源已删除或无法访问</span>{% endif %}{% endfor %}</dd>
+  {% if proposal %}{% with latest=turns|last %}<section class="dg-panel dg-proposal" id="dgProposal" aria-labelledby="dgPlanTitle"{% if latest.proposal or not turns %} data-dg-current{% endif %}>
+    <div class="dg-proposal-head">
+      <h2 translate="no" id="dgPlanTitle" tabindex="-1">{{ proposal.name }}</h2>
+      <span class="dg-eyebrow">{% if can_apply or stale %}待确认方案{% else %}已保存方案{% endif %}</span>
+    </div>
+    <dl>
       <dt>每行代表</dt><dd translate="no">{{ proposal.row_grain }}</dd>
       <dt>结果列</dt><dd class="dg-chips">{% for col in proposal.fields %}<span translate="no">{{ col }}</span>{% endfor %}</dd>
       <dt>分析要求</dt><dd class="dg-preserve" translate="no">{{ proposal.instructions }}</dd>
       <dt>数据范围</dt><dd><span>回看天数</span> {{ proposal.days }} · {{ window }}{% if proposal.totals_only %} · <span>仅使用追踪表汇总统计</span>{% endif %}</dd>
       {% if proposal_document_ids %}<dt>指定文档</dt><dd>每次运行都读取这些文件，不受回看天数限制。</dd>{% endif %}
-      <dt>运行周期</dt><dd><span>{{ cadence }}</span> <span translate="no">{{ clock }} · {{ proposal.zone }}</span> <code translate="no">{{ proposal.cron }}</code></dd>
-      <dt>下次匹配时间</dt><dd><time translate="no">{% timezone proposal.zone %}{{ next_example|date:"Y-m-d H:i" }}{% endtimezone %}</time></dd>
+      <dt>运行周期</dt><dd><span>{{ cadence }}</span> <span translate="no">{{ clock }} · {{ proposal.zone }}</span></dd>
     </dl>
+    <details class="dg-run-details">
+      <summary>来源与运行详情</summary>
+      <dl>
+        <dt>来源知识库</dt><dd class="dg-chips">{% for kb in source_labels %}{% if kb %}<span><bdi translate="no">{{ kb.name }}</bdi>{% if kb.pinned_count %} · <small>指定文档</small> {{ kb.pinned_count }}{% endif %}</span>{% else %}<span>来源已删除或无法访问</span>{% endif %}{% endfor %}</dd>
+        <dt>下次匹配时间</dt><dd><time translate="no">{% timezone proposal.zone %}{{ next_example|date:"Y-m-d H:i" }}{% endtimezone %}</time></dd>
+        <dt translate="no">Cron</dt><dd><code translate="no">{{ proposal.cron }}</code></dd>
+      </dl>
+      {% if latest.manual and latest.proposal == proposal %}<div data-dg-trail="{{ turns|length|add:"-1" }}"></div>{% endif %}
+    </details>
     {% if stale %}<p class="dg-error" role="alert">当前计划已变更，请再发一条消息刷新方案。</p>{% endif %}
-    {% if can_apply %}<div class="dg-actions" id="dgReviewActions">
-      <a class="btn ghost" href="#id_message" id="dgCorrect">继续调整</a>
-      <form method="post" action="{{ draft_url }}">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="preview"><button class="btn outline">用当前数据预览</button></form>
-      <form method="post" action="{{ draft_url }}">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="apply"><button class="btn primary">{% if plan %}确认更新计划{% else %}确认创建并启用{% endif %}</button></form></div>
+    {% if can_apply %}
       <p class="dg-note">{% if plan %}确认后用于今后的运行，已写入的记录保留原值。{% else %}确认后创建个人结果库。每次运行可追加多条记录。{% endif %}</p>
     {% endif %}
-  </section>{% endif %}
+  </section>{% endwith %}{% endif %}
   {% if preview != None %}<section class="dg-panel" id="dgPreview" aria-labelledby="dgPreviewTitle"><h2 id="dgPreviewTitle" tabindex="-1">试运行预览</h2>
     <p><strong>{{ preview.count }}</strong> <span>条结果，本次未写入</span>{% if preview.count > 10 %} · <span>仅展示前 10 条</span>{% endif %}</p>
     {% if preview.rows %}<div class="dg-table-wrap" tabindex="0"><table><thead><tr>{% for field in proposal.fields %}<th scope="col" translate="no">{{ field }}</th>{% endfor %}</tr></thead><tbody>
       {% for row in preview.rows %}<tr>{% for cell in row %}<td translate="no">{{ cell|default_if_none:"—" }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
     {% else %}<p class="dg-note">当前来源和时间范围没有匹配结果。</p>{% endif %}
   </section>{% endif %}
+    {% if can_apply %}<div class="dg-actions" id="dgReviewActions">
+      <a class="btn ghost" href="#id_message" id="dgCorrect">继续调整</a>
+      <form method="post" action="{{ draft_url }}">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="preview"><button class="btn outline">用当前数据预览</button></form>
+      <form method="post" action="{{ draft_url }}">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="action" value="apply"><button class="btn primary">{% if plan %}确认更新计划{% else %}确认创建并启用{% endif %}</button></form></div>
+    {% endif %}
       {% endif %}
     </div>
     <div class="cx-composer">
@@ -102,10 +170,14 @@
         {% if not enough_sources %}<p class="dg-note">跨库分析至少需要两个可读知识库。</p>{% endif %}
         <div class="dg-options">
           <details class="dg-source-picker"{% if not turns and not active_turn or form.libraries.errors or manual_form.libraries.errors or source_lost or error %} open{% endif %}>
-            <summary>选择来源知识库 <span id="dgSelected" aria-live="polite"></span></summary>
+            <summary><svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+              <span>选择来源知识库</span><span id="dgSelected" aria-live="polite"></span>
+            </summary>
             <fieldset class="dg-editor" {% if is_running %}disabled{% endif %}>
-              <label class="field dg-search" for="dgFilter"><span class="cx-sr-only">筛选来源</span><input type="search" id="dgFilter" placeholder="筛选来源" autocomplete="off"></label>
-              <div class="dg-sources" translate="no">{{ form.libraries }}</div>{{ form.libraries.errors }}{{ manual_form.libraries.errors }}
+              <label class="field dg-search" for="dgFilter"><span class="cx-sr-only">筛选来源</span><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="dgFilter" placeholder="筛选来源" autocomplete="off"></label>
+              <div class="dg-sources" translate="no">{{ form.libraries }}</div>
+              <p class="dg-note" role="status" id="dgNoMatch" hidden>没有匹配的知识库。</p>
+              {{ form.libraries.errors }}{{ manual_form.libraries.errors }}
             </fieldset>
           </details>
           <button class="btn outline sm" id="dgMode" type="button" aria-controls="dgManual dgChat" aria-expanded="{{ manual|yesno:'true,false' }}"{% if not enough_sources or is_running %} disabled{% endif %}>{% if manual %}返回设计对话{% else %}手动编辑方案{% endif %}</button>
@@ -128,44 +200,9 @@
       </form>
       {% if is_running %}<button type="button" id="dgStop" class="btn sm outline">停止生成</button>{% endif %}
       <p class="dg-note" role="status" id="dgWork"></p>
-      <p class="cx-hint">{% if turns %}<span>对话已保存</span> · {% endif %}<span>先查看样例，再确认启用 · Enter 发送，Shift+Enter 换行</span></p>
+      <p class="cx-hint">{% if turns %}<span>对话已保存</span> · {% endif %}<span>Enter 发送 · Shift+Enter 换行</span></p>
     </div>
   </section>
-  <aside class="dg-graph" id="dgGraph" aria-labelledby="dgGraphTitle" hidden>
-    {{ graph_preview|json_script:"dgGraphData" }}
-    <header class="dg-graph-head">
-      <svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>
-      <h2 id="dgGraphTitle">知识图谱预览</h2>
-      <span class="dg-graph-count" aria-live="polite" aria-atomic="true"><span>已选来源</span> <b id="dgGraphCount">0</b></span>
-      <button type="button" id="dgGraphToggle" aria-controls="dgGraphBody" aria-expanded="false" aria-labelledby="dgGraphTitle">
-        <svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-      </button>
-    </header>
-    <div id="dgGraphBody">
-      <div class="dg-graph-canvas" tabindex="0" role="region" aria-labelledby="dgGraphTitle">
-        <div class="dg-graph-result">
-          <span class="dg-node-icon"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg></span>
-          <div><small>结果追踪表</small><strong id="dgGraphTarget" translate="no"></strong></div>
-        </div>
-        <div class="dg-graph-branch"><span>依赖</span></div>
-        <ul id="dgGraphSources"></ul>
-        <template id="dgGraphNode">
-          <li>
-            <span class="dg-node-icon"><svg class="ic" aria-hidden="true"><use/></svg></span>
-            <div><strong translate="no"></strong><small></small></div>
-            <span class="dg-node-state"></span>
-          </li>
-        </template>
-      </div>
-      <footer>
-        <p id="dgGraphNotice" role="status"></p>
-        {% if graph_preview.missing %}<p class="dg-error">来源已删除或无法访问</p>{% endif %}
-        {% if plan %}<a href="{% url 'kb:graph' %}?focus={{ plan.tracker.kb.slug|urlencode }}" target="_blank" rel="noopener">
-          <span>查看已保存的图谱</span><svg class="ic" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>
-        </a>{% endif %}
-      </footer>
-    </div>
-  </aside>
   </div>
   <dialog class="fos-dialog dg-documents" id="dgDocuments" aria-labelledby="dgDocumentTitle dgDocumentLibrary"
           aria-describedby="dgDocumentHelp" data-url="{% url 'kb:digest_design_documents' %}">
@@ -201,6 +238,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="{% static 'js/tool_disclosure.js' %}?v=6-digest-design" defer></script>
-<script src="{% static 'js/digest_documents.js' %}?v=20261212-documents" defer></script>
-<script src="{% static 'js/digest_design.js' %}?v=20261212-documents" defer></script>
+<script src="{% static 'js/digest_documents.js' %}?v=20261212-compact" defer></script>
+<script src="{% static 'js/digest_design.js' %}?v=20261212-compact" defer></script>
 {% endblock %}
