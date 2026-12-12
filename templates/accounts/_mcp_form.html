@@ -1,0 +1,37 @@
+<form method="post" action="{% url 'accounts:mcp_connections' %}" class="mcp-form">
+  {% csrf_token %}
+  {% if entry %}
+    <input type="hidden" name="connection_id" value="{{ entry.id }}">
+    <ul class="mcp-saved" aria-label="已授权工具" translate="no">{% for tool in entry.allowed_tools %}<li>{{ tool }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% with suffix=entry.id|default:"new" %}
+  <div class="profile-name-fields">
+    <div class="field">
+      <label for="mcp-name-{{ suffix }}">连接名称</label>
+      <input id="mcp-name-{{ suffix }}" name="name" value="{{ entry.name }}" maxlength="80" required autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="mcp-url-{{ suffix }}">MCP 服务地址</label>
+      <input id="mcp-url-{{ suffix }}" type="url" name="url" value="{{ entry.url }}" maxlength="2000" autocomplete="off" spellcheck="false" required {% if entry %}readonly{% else %}placeholder="https://example.com/mcp"{% endif %}>
+    </div>
+  </div>
+  <div class="field">
+    <label for="mcp-token-{{ suffix }}">Bearer 令牌（可选）</label>
+    <input id="mcp-token-{{ suffix }}" type="password" name="mcp_token" autocomplete="new-password" spellcheck="false" maxlength="8000" {% if entry.has_token %}placeholder="已保存，留空保留"{% endif %}>
+  </div>
+  {% endwith %}
+  {% if entry.has_token %}<label class="mcp-check"><input type="checkbox" name="clear_token">移除已保存的令牌</label>{% endif %}
+  {% if user.is_staff or user.is_superuser %}
+    <label class="mcp-check"><input type="checkbox" name="allow_private" {% if entry.allow_private %}checked{% endif %}>允许访问内网 MCP 服务</label>
+  {% endif %}
+  <div class="mcp-actions">
+    <button type="submit" class="btn outline" name="action" value="discover">测试连接并读取工具</button>
+    <output role="status" aria-live="polite"></output>
+  </div>
+  <fieldset hidden>
+    <legend>选择允许采集的只读工具</legend>
+    <div class="mcp-tools"></div>
+    <label class="mcp-check mcp-confirm" hidden><input type="checkbox" name="confirm_readonly">我已核实，未标注权限的已选工具仅读取数据。</label>
+    <button type="submit" class="btn primary" name="action" value="save" disabled>保存 MCP 连接</button>
+  </fieldset>
+</form>

@@ -62,6 +62,36 @@ class MCPProfileTests(TestCase):
         response = self.submit("discover")
         self.assertNotContains(response, TOKEN, status_code=400)
 
+    def test_save_returns_only_the_selected_connection_metadata(self):
+        self.assertNotIn("connection", self.submit("discover").json())
+        response = self.submit(tools=["orders", "details", "orders"], confirm_readonly="on")
+        entry = PersonalMCPConnection.objects.get()
+        expected = {"id": str(entry.pk), "name": "Warehouse", "tools": ["details", "orders"]}
+        self.assertEqual(response.json(), {"ok": True, "message": "MCP 连接已保存。", "connection": expected})
+        self.assertNotContains(response, ENDPOINT)
+        self.assertNotContains(response, TOKEN)
+        self.assertNotContains(response, entry.encrypted_token)
+        updated = self.submit(connection_id=entry.pk, mcp_token="", name="  Orders  ")
+        self.assertEqual(updated.json()["connection"], {**expected, "name": "Orders", "tools": ["orders"]})
+        self.assertNotIn("connection", self.submit("delete", connection_id=entry.pk).json())
+
+    def test_inline_save_and_profile_include_all_personal_connections(self):
+        PersonalMCPConnection.objects.bulk_create([
+            PersonalMCPConnection(user=self.user, name=f"Site {i:03}", url=ENDPOINT, allowed_tools=["orders"])
+            for i in range(120)
+        ])
+        PersonalMCPConnection.objects.create(user=self.other, name="Warehouse", url=ENDPOINT)
+        added = self.submit().json()["connection"]
+        duplicate = self.submit()
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertNotIn("connection", duplicate.json())
+        catalog = self.client.get(reverse("kb:mcp_connections")).json()["connections"]
+        self.assertEqual(len(catalog), 121)
+        self.assertEqual(catalog[-1], added)
+        page = self.client.get(self.profile)
+        self.assertEqual([row["id"] for row in page.context["mcp_connections"]], [row["id"] for row in catalog])
+        self.assertContains(page, 'name="connection_id" value="' + added["id"] + '"')
+
     def test_manual_approval_and_tool_validation(self):
         for selected in ([], ["cancel"], ["ambiguous"], ["update"], ["missing"], ["orders", "missing"]):
             self.assertEqual(self.submit(tools=selected, confirm_readonly="on").status_code, 400)

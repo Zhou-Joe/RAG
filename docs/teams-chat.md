@@ -1,0 +1,41 @@
+# 在 Teams 中使用 EnGenie
+
+私聊直接提问。群聊中从 Teams 的提及菜单选择 **@EnGenie** 再提问。普通群消息、手打的 @EnGenie、提到其他人和频道消息均不触发。机器人没有申请读取群历史、消息全文或 Microsoft Graph 的权限。每次收到的提问都用 EnGenie 站点配置的模型处理，过程中不显示模型思考、工具结果或报错原文。
+
+## 连接 Teams
+
+1. 在 [Teams 开发者门户的机器人管理](https://dev.teams.microsoft.com/tools/bots) 新建 Teams 托管的机器人 EnGenie。在 Configure 中选择 **Socket mode** 并保存。Channels 中只启用 Microsoft Teams。记录机器人应用 ID 及公司 Entra 目录的租户 ID。
+2. 在 Client secrets 为该机器人创建密钥。把密钥值保存在仅机器人进程可读的文件中。请勿将密钥写入安装包、仓库、日志或聊天。机器人使用独立身份，和 SharePoint、邮件采集互不影响。
+3. 在 Web 服务和机器人进程中配置相同的 `FOS_TEAMS_APP_ID`、`FOS_TEAMS_TENANT_ID`，然后重启 Web 服务。只在机器人进程设置 `FOS_TEAMS_CLIENT_SECRET_FILE` 指向密钥文件。也支持由部署平台直接注入 `FOS_TEAMS_CLIENT_SECRET`，后者优先。
+4. 在已有 EnGenie 运行环境中执行数据库迁移。为机器人安装可选依赖，确保它使用同一个 EnGenie 数据目录、数据库和推理服务。单独运行一个机器人进程。
+
+```sh
+python manage.py migrate
+python -m pip install -r requirements-teams.txt
+python manage.py run_teams_bot --check-config
+python manage.py run_teams_bot
+```
+
+本地检查只验证配置与 SDK。看到「Teams Socket Mode 区域已连接」后再用 Teams 测试。机器人通过出站 HTTPS 和 WSS 连接，不需要开放新的入站端口、创建 Power Automate 工作流或运行采集调度器。微软将 [Socket Mode](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/agent-connectivity) 标为公开预览，适合开发和试用。该接入方式要求新建的机器人，租户须支持，离线时不保证补发。微软建议生产使用 HTTPS，Teams 商店发布要求 HTTPS。当前进程只支持 Socket Mode。详见[微软配置说明](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/configure-delivery-methods-for-agents)。
+
+## 安装应用与绑定
+
+先把以下三个链接变量设置为公司批准的 HTTPS 地址。命令只在本机生成 ZIP，不发布应用。默认使用机器人应用 ID 作为 Teams 应用 ID，已有独立应用 ID 可通过 `--manifest-id` 指定。
+
+```sh
+python scripts/build_teams_app.py --app-id "$FOS_TEAMS_APP_ID" \
+  --website "$WEBSITE_URL" --privacy "$PRIVACY_URL" --terms "$TERMS_URL" \
+  --output EnGenie.zip
+```
+
+1. 按公司 Teams 应用策略上传或请管理员批准自定义应用，安装到个人聊天和需要的群聊。安装包仅声明 `personal` 和 `groupChat` 两种范围。
+2. 在 EnGenie **个人设置 → Teams 聊天** 生成一次性命令，私聊机器人发送。命令 10 分钟内有效。绑定只匹配当前租户、机器人、用户的 Entra 对象 ID 与登录的 EnGenie 账号。绑定后可在原处解除。误把命令发进群聊时请立即作废或重新生成。
+3. 私聊询问自己有权查看的文档或追踪表。先在群聊输入普通消息确认没有触发，再通过提及菜单选择机器人并提问。可发送 `/new` 清除当前聊天内自己的上下文。
+
+## 群聊可见范围
+
+群聊里的所有成员都能看到回答，可能包括来宾。默认群聊只做普通问答。若允许使用指定资料，在机器人进程中把 `FOS_TEAMS_GROUP_KBS` 设为以英文逗号分隔的顶层知识库标识，例如 `public-manual,visitor-guide`，然后重启进程。此设置对所有安装该机器人的群聊生效。只加入可向这些群全体成员公开的内容。
+
+- 只会使用显式开放、部门为「通用」的共享库及其可见子库，仍须提问者有权阅读。个人库和部门专用库即使填入也会被排除。
+- 私聊使用绑定人的知识库权限。两个入口都不读取网页聊天历史或个人记忆，不会创建自动任务。站点启用答案核对时，缺少可核实来源可能无法回答。
+- 上下文按租户、账号、聊天和私聊或群聊范围隔离。每人每个会话保留最近六轮文字，闲置 30 分钟后不再使用，进程重启会丢失。权限变化、账号解绑或引用失效时不沿用旧上下文。Teams 自身的聊天记录仍由公司策略管理。

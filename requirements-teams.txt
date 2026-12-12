@@ -1,0 +1,5 @@
+# Optional Teams worker dependencies. Keep the preview Socket Mode SDK family in sync.
+microsoft-teams-apps==2.3.0
+microsoft-teams-api==2.3.0
+microsoft-teams-common==2.3.0
+microsoft-teams-cards==2.3.0

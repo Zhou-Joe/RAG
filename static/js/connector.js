@@ -101,7 +101,9 @@
   }
   const source = document.getElementById('connectorSource');
   const sourceSelect = document.getElementById('connectorSourceSelect');
-  const sourceProfile = source?.querySelector('a'), retrySources = source?.querySelector('button');
+  const sourceProfile = source?.querySelector('a'), retrySources = source?.querySelector('#connectorMcpRetry');
+  const addConnection = source?.querySelector('#connectorMcpAdd');
+  const connectionDialog = document.getElementById('connectorMcpDialog');
   const mcpTools = document.getElementById('connectorMcpTools');
   let connections = [], connectionRequest = 0;
   function syncMcpSource(job) {
@@ -110,6 +112,9 @@
     const saved = job?.mcp_connection ? job : thread.find(turn => turn.mcp_connection);
     source.hidden = locked && !saved;
     sourceSelect.hidden = locked;
+    addConnection.hidden = locked;
+    addConnection.disabled = submitting || locked;
+    sourceProfile.hidden = !(saved || connections.length);
     sourceSelect.disabled = submitting || locked;
     if (locked) {
       if (saved) {
@@ -117,7 +122,6 @@
         name.hidden = false;
         name.translate = !saved.mcp_name;
         name.textContent = saved.mcp_name ? 'MCP · ' + saved.mcp_name : 'MCP 连接不可用';
-        sourceProfile.textContent = '管理 MCP 连接';
         retrySources.hidden = true;
       }
       return;
@@ -131,6 +135,27 @@
     mcpTools.hidden = !tools.length;
     mcpTools.querySelector('div').replaceChildren(...tools.map(tool => el('code', null, tool)));
   }
+  function renderConnections(rows, selected) {
+    connections = rows;
+    const group = sourceSelect.querySelector('optgroup');
+    const options = connections.map(item => {
+      const option = el('option', null, 'MCP · ' + item.name);
+      option.value = item.id;
+      option.translate = false;
+      return option;
+    });
+    // A removed selection must never silently submit as a web/API collection.
+    if (selected && !connections.some(item => item.id === selected)) {
+      const missing = el('option', null, 'MCP 连接不可用');
+      missing.value = selected;
+      missing.disabled = true;
+      options.unshift(missing);
+    }
+    group.replaceChildren(...options);
+    group.hidden = !options.length;
+    sourceSelect.value = selected;
+    syncMcpSource(null);
+  }
   async function loadConnections() {
     if (!source || thread.length || page.dataset.feedId || page.dataset.threadUrl) return;
     const ticket = ++connectionRequest;
@@ -138,26 +163,7 @@
     try {
       const data = await request(source.dataset.connectionsUrl);
       if (ticket !== connectionRequest || thread.length) return;
-      const selected = sourceSelect.value, group = sourceSelect.querySelector('optgroup');
-      connections = data.connections;
-      const options = connections.map(item => {
-        const option = el('option', null, 'MCP · ' + item.name);
-        option.value = item.id;
-        option.translate = false;
-        return option;
-      });
-      // A removed selection must never silently submit as a web/API collection.
-      if (selected && !connections.some(item => item.id === selected)) {
-        const missing = el('option', null, 'MCP 连接不可用');
-        missing.value = selected;
-        missing.disabled = true;
-        options.unshift(missing);
-      }
-      group.replaceChildren(...options);
-      group.hidden = !options.length;
-      sourceSelect.value = selected;
-      sourceProfile.textContent = connections.length ? '管理 MCP 连接' : '添加 MCP 连接';
-      syncMcpSource(null);
+      renderConnections(data.connections, sourceSelect.value);
     } catch {
       if (ticket === connectionRequest && !tabSignal?.aborted && !thread.length) retrySources.hidden = false;
     }
@@ -165,6 +171,20 @@
   if (source) {
     sourceSelect.addEventListener('change', () => syncComposer(null));
     retrySources.addEventListener('click', loadConnections);
+    addConnection.addEventListener('click', () => {
+      connectionDialog.showModal();
+      connectionDialog.querySelector('[name=name]').focus();
+    });
+    connectionDialog.addEventListener('mcp:saved', event => {
+      if (tabSignal?.aborted || thread.length) return;
+      // Invalidate any list request made before the save. The POST already returns the public row.
+      connectionRequest++;
+      const saved = event.detail;
+      renderConnections([...connections.filter(row => row.id !== saved.id), saved], saved.id);
+      syncComposer(null);
+      prompt.focus();
+      loadConnections();
+    });
     let returning = false;
     sourceProfile.addEventListener('click', () => { returning = true; });
     const refreshOnReturn = () => {

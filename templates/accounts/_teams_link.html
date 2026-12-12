@@ -1,0 +1,34 @@
+{% load static %}
+{% if teams_chat_enabled %}
+<link rel="stylesheet" href="{% static 'css/teams_link.css' %}">
+<section class="card profile-workflows" id="teams-chat" aria-labelledby="teamsChatTitle">
+  <h2 class="card-title" id="teamsChatTitle">Teams 聊天</h2>
+  <form method="post" action="{% url 'accounts:teams_link' %}">
+    {% csrf_token %}
+    <div data-linked{% if not teams_chat_linked %} hidden{% endif %}>
+      <p class="profile-hint">已绑定 Teams。可私聊 EnGenie，或在群聊中 @EnGenie。</p>
+      <details>
+        <summary>解除绑定</summary>
+        <p class="profile-hint">解除后，该 Teams 账号将无法再以你的身份访问 EnGenie。</p>
+        <button class="btn outline" name="action" value="unlink">确认解除绑定</button>
+      </details>
+    </div>
+    <div data-unlinked{% if teams_chat_linked %} hidden{% endif %}>
+      <p class="profile-hint">在 Teams 中私聊 EnGenie，发送下方命令绑定账号。绑定码仅可使用一次，10 分钟内有效。请勿转发或发到群聊。</p>
+      <div data-command hidden>
+        <div class="service-actions">
+          <code translate="no"></code>
+          <button class="btn outline sm" type="button" data-copy>复制命令</button>
+        </div>
+        <p class="profile-hint">发送后，此处会自动更新绑定状态。</p>
+      </div>
+      <div class="service-actions">
+        <button class="btn primary" name="action" value="generate">{% if teams_chat_pending %}重新生成绑定码{% else %}生成绑定码{% endif %}</button>
+        <button class="btn outline" name="action" value="cancel"{% if not teams_chat_pending %} hidden{% endif %}>作废绑定码</button>
+      </div>
+    </div>
+    <output role="status" aria-live="polite"></output>
+  </form>
+</section>
+<script defer src="{% static 'js/teams_link.js' %}"></script>
+{% endif %}

@@ -47,7 +47,7 @@
     "仅站点管理员可以查看运行概览。": "Only site administrators can view the activity overview.",
     "仅统计已完成记录": "Only completed records are counted",
     "介于": "Between",
-    "从网页或接口定时采集数据。": "Collect data from a website or API on a schedule.",
+    "从网页、API 或 MCP 定时采集数据。": "Collect data from a website, API, or MCP server on a schedule.",
     "保存为待确认方案": "Save for review",
     "保存到知识库": "Save to library",
     "全部权限": "Any role",

@@ -32,6 +32,11 @@ OPERATIONS_RUNTIME_DIR = Path(os.environ.get("OPERATIONS_RUNTIME_DIR") or (
 # 平台把应用挂在 /uc<NN>/ 下（Caddy 剥前缀后转发）；Django 生成 URL 时带上前缀。
 FORCE_SCRIPT_NAME = os.environ.get("APP_BASE_PATH") or None
 
+# The bot secret is supplied only to the dedicated Teams process.
+TEAMS_TENANT_ID = os.environ.get("FOS_TEAMS_TENANT_ID", "").strip()
+TEAMS_APP_ID = os.environ.get("FOS_TEAMS_APP_ID", "").strip()
+TEAMS_GROUP_KBS = tuple(s.strip() for s in os.environ.get("FOS_TEAMS_GROUP_KBS", "").split(",") if s.strip())
+
 LLM_EXTRA_BODY = json.loads(os.environ.get("LLM_EXTRA_BODY", "{}"))
 LLM_MAX_CONCURRENT_ANSWERS = max(1, int(os.environ.get("LLM_MAX_CONCURRENT_ANSWERS", "2")))
 LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "16384"))
@@ -233,7 +238,8 @@ LOGGING = {
     "disable_existing_loggers": False,
     "formatters": {"qa_stage": {"format": "{asctime} {levelname} {message}", "style": "{"}},
     "handlers": {"qa_stage": {"class": "logging.StreamHandler", "formatter": "qa_stage"}},
-    "loggers": {"kb.ingestion.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+    "loggers": {"kb.teams_socket": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+                "kb.ingestion.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.search.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.streaming": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False}},
 }

@@ -1220,7 +1220,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
     if retrieval_state is not None:
         retrieval_state['citation_guide'] = citation_guide
     from .prompt_context import chat_instructions, knowledge_prompt
-    system_prompt = chat_instructions(search_scope, enhanced=llm_cfg.get("qa_enhance", False))
+    text_only = llm_cfg.get("teams_chat", False)
+    system_prompt = chat_instructions(search_scope, enhanced=llm_cfg.get("qa_enhance", False), text_only=text_only)
     catalog = ""
     if record_scope:
         from .chat_scope import record_tools
@@ -1230,9 +1231,12 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         tools = [kb_relationships, kb_search, kb_read_chunks, kb_select_evidence, kb_show_value,
                  kb_image_search, kb_fetch_doc, kb_neighbor_chunk, tracker_preview, tracker_lookup,
                  tracker_show_value, tracker_analyze, tracker_visualize]
-        if not llm_cfg.get("qa_enhance"):
-            tools.extend([write_analysis, check_analysis])
-        tools.append(request_verified_export)
+        if text_only:
+            tools = [fn for fn in tools if fn not in (kb_show_value, tracker_show_value, tracker_visualize)]
+        else:
+            if not llm_cfg.get("qa_enhance"):
+                tools.extend([write_analysis, check_analysis])
+            tools.append(request_verified_export)
         if dept_scoped:
             system_prompt += "\n可用部门范围（JSON）\n" + json.dumps(dept_allowed, ensure_ascii=False)
         from .tracker_prompt import SelectedTrackerHeaders
@@ -1259,7 +1263,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         if any(t.name == "save_personal_memory" for t in memory_tools):
             system_prompt += MEMORY_INSTRUCTIONS
         tools.extend(memory_tools)
-    if actor is not None and not record_scope and retrieval_state is not None and access.can_use_kbs(actor):
+    if not text_only and actor is not None and not record_scope and retrieval_state is not None and access.can_use_kbs(actor):
         from .chat_automation import proposal_tool
         tools.append(proposal_tool(retrieval_state))
         system_prompt += "\n用户明确要求创建自动采集、投递提醒或跨库追踪表时调用 propose_automation。采集后再提醒选 collect_deliver。仅提供入口，需用户预览并确认。"
@@ -1763,6 +1767,10 @@ async def run_agent_stream(
                 return
         except Exception:
             pass
+        if ((config or {}).get("llm") or {}).get("teams_chat"):
+            # Model errors may include prompts. The Teams worker must not log those.
+            yield SSE_ERROR, {"message": "Teams 问答未完成。", "code": type(e).__name__}
+            return
         traceback.print_exc()
         yield SSE_ERROR, {"message": str(e)}
 

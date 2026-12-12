@@ -1,0 +1,20 @@
+{
+  "messages": {
+    "Teams 聊天": "Teams chat",
+    "已绑定 Teams。可私聊 EnGenie，或在群聊中 @EnGenie。": "Teams is linked. Message EnGenie privately or mention @EnGenie in a group chat.",
+    "解除绑定": "Unlink Teams",
+    "解除后，该 Teams 账号将无法再以你的身份访问 EnGenie。": "This Teams account will lose access to EnGenie as you.",
+    "确认解除绑定": "Confirm unlink",
+    "在 Teams 中私聊 EnGenie，发送下方命令绑定账号。绑定码仅可使用一次，10 分钟内有效。请勿转发或发到群聊。": "Send the command below in a private Teams chat with EnGenie. The code works once and expires in 10 minutes. Never forward it or send it to a group.",
+    "发送后，此处会自动更新绑定状态。": "The status updates automatically after you send the command.",
+    "生成绑定码": "Generate pairing code",
+    "重新生成绑定码": "Replace pairing code",
+    "作废绑定码": "Revoke code",
+    "复制命令": "Copy command",
+    "已复制命令，请只发送给 EnGenie。": "Command copied. Send it only to EnGenie.",
+    "请手动复制选中的命令。": "Copy the selected command manually.",
+    "绑定状态已更改，请刷新页面。": "The link status changed. Refresh this page.",
+    "无法更新 Teams 绑定，请稍后重试。": "Could not update your Teams link. Try again later.",
+    "绑定码已过期，请重新生成。": "This code expired. Generate a new one."
+  }
+}

@@ -172,7 +172,8 @@ def manage(user, post):
                     setattr(row, key, value)
                 row.save(update_fields=[*fields, "updated_at"])
             else:
-                PersonalMCPConnection.objects.create(user=user, url=url, **fields)
+                row = PersonalMCPConnection.objects.create(user=user, url=url, **fields)
     except IntegrityError:
         raise ValueError("该连接名称已存在，请换一个名称。") from None
-    return {"message": "MCP 连接已保存。"}
+    return {"message": "MCP 连接已保存。",
+            "connection": {"id": str(row.pk), "name": row.name, "tools": row.allowed_tools}}

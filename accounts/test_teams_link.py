@@ -1,0 +1,195 @@
+"""Pairing stays scoped to a signed-in account, configured bot and verified Teams sender."""
+from datetime import timedelta
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
+from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.template.loader import render_to_string
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from .models import TeamsChatLink
+from .teams_link import consume, linked_user, profile_context
+
+TENANT, APP, SENDER, OTHER = (str(uuid4()) for _ in range(4))
+
+
+@override_settings(TEAMS_TENANT_ID=TENANT, TEAMS_APP_ID=APP)
+class TeamsLinkTests(TestCase):
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("owner")
+        self.other = get_user_model().objects.create_user("other")
+        self.client.force_login(self.owner)
+        self.url = reverse("accounts:teams_link")
+
+    def generate(self):
+        response = self.client.post(self.url, {"action": "generate", "user": self.other.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.json()["expires_in"], 600)
+        code = response.json()["code"]
+        self.assertRegex(code, r"^[0-9A-F]{20}$")
+        return code
+
+    def test_profile_has_no_code_and_only_explicit_post_can_generate_one(self):
+        self.assertFalse(profile_context(AnonymousUser())["teams_chat_enabled"])
+        self.assertEqual(Client().post(self.url, {"action": "generate"}).status_code, 302)
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.force_login(self.owner)
+        self.assertEqual(csrf.post(self.url, {"action": "generate"}).status_code, 403)
+        self.assertEqual(self.client.get(self.url, {"action": "generate"}).json(), {"linked": False, "pending": False})
+        self.assertEqual(self.client.post(self.url, {"action": "unknown"}).status_code, 400)
+        self.assertFalse(TeamsChatLink.objects.exists())
+        code = self.generate()
+        row = TeamsChatLink.objects.get()
+        self.assertEqual(row.user, self.owner)
+        self.assertNotIn(code.lower(), row.code_digest.lower())
+        self.assertEqual(len(row.code_digest), 64)
+        status = self.client.get(self.url)
+        self.assertEqual(status.json(), {"linked": False, "pending": True})
+        self.assertIn("no-store", status.headers["Cache-Control"])
+        page = render_to_string("accounts/_teams_link.html", profile_context(self.owner))
+        self.assertIn('id="teams-chat"', page)
+        for value in (code, row.code_digest, TENANT, APP):
+            self.assertNotIn(value, page)
+        self.assertNotIn(code, str(self.client.session.items()))
+
+    def test_consumption_is_single_use_and_removes_hash(self):
+        code = self.generate()
+        self.assertEqual(consume(code.lower(), TENANT.upper(), APP, SENDER), self.owner)
+        self.assertEqual(linked_user(TENANT, APP, SENDER.upper()), self.owner)
+        self.assertTrue(profile_context(self.owner)["teams_chat_linked"])
+        row = TeamsChatLink.objects.get()
+        self.assertIsNone(row.code_digest)
+        self.assertIsNone(row.expires_at)
+        self.assertIsNotNone(row.linked_at)
+        for sender in (SENDER, OTHER):
+            with self.assertRaises(ValueError) as error:
+                consume(code, TENANT, APP, sender)
+            self.assertNotIn(code, str(error.exception))
+        self.assertIsNone(linked_user(TENANT, APP, OTHER))
+        self.assertEqual(self.client.post(self.url, {"action": "generate"}).status_code, 409)
+        self.client.post(self.url, {"action": "cancel"})
+        self.assertEqual(linked_user(TENANT, APP, SENDER), self.owner)
+
+    def test_expiration_rotation_cancellation_and_bad_tokens(self):
+        first, current = self.generate(), self.generate()
+        self.assertNotEqual(first, current)
+        self.assertEqual(TeamsChatLink.objects.count(), 1)
+        for invalid in (None, "", "bad", "g" * 20, first):
+            with self.assertRaises(ValueError):
+                consume(invalid, TENANT, APP, SENDER)
+        TeamsChatLink.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        with self.assertRaises(ValueError):
+            consume(current, TENANT, APP, SENDER)
+        self.assertFalse(profile_context(self.owner)["teams_chat_pending"])
+        canceled = self.generate()
+        self.client.post(self.url, {"action": "cancel"})
+        with self.assertRaises(ValueError):
+            consume(canceled, TENANT, APP, SENDER)
+
+    def test_scope_never_falls_back_to_a_different_tenant_app_or_sender(self):
+        code = self.generate()
+        wrong = [(OTHER, APP, SENDER), (TENANT, OTHER, SENDER), (TENANT, APP, "not-a-uuid"),
+                 (TENANT, APP, None), (TENANT, APP, "0" * 32)]
+        for identity in wrong:
+            with self.assertRaises(ValueError):
+                consume(code, *identity)
+        with override_settings(TEAMS_APP_ID=OTHER):
+            with self.assertRaises(ValueError):
+                consume(code, TENANT, OTHER, SENDER)
+            with self.assertRaises(ValueError):
+                consume(code, TENANT, APP, SENDER)
+        self.assertEqual(consume(code, TENANT, APP, SENDER), self.owner)
+        for identity in wrong:
+            self.assertIsNone(linked_user(*identity))
+        for settings in ({"TEAMS_APP_ID": ""}, {"TEAMS_TENANT_ID": "bad"}):
+            with override_settings(**settings):
+                self.assertFalse(profile_context(self.owner)["teams_chat_enabled"])
+                self.assertEqual(self.client.post(self.url, {"action": "generate"}).status_code, 404)
+                self.assertIsNone(linked_user(TENANT, APP, SENDER))
+                self.assertNotIn("teams-chat", render_to_string("accounts/_teams_link.html", profile_context(self.owner)))
+
+    def test_other_account_cannot_reassign_or_unlink_a_bound_teams_identity(self):
+        code = self.generate()
+        self.assertEqual(consume(code, TENANT, APP, SENDER), self.owner)
+        self.client.force_login(self.other)
+        self.client.post(self.url, {"action": "unlink", "user": self.owner.pk})
+        self.assertEqual(linked_user(TENANT, APP, SENDER), self.owner)
+        attempted = self.generate()
+        with self.assertRaises(ValueError):
+            consume(attempted, TENANT, APP, SENDER)
+        self.assertEqual(linked_user(TENANT, APP, SENDER), self.owner)
+        self.client.force_login(self.owner)
+        self.client.post(self.url, {"action": "unlink"})
+        self.assertIsNone(linked_user(TENANT, APP, SENDER))
+        for old in (attempted, code):
+            with self.assertRaises(ValueError):
+                consume(old, TENANT, APP, SENDER)
+        self.assertEqual(consume(self.generate(), TENANT, APP, OTHER), self.owner)
+
+    def test_deactivated_accounts_cannot_pair_or_use_a_link(self):
+        code = self.generate()
+        self.owner.is_active = False
+        self.owner.save()
+        self.assertFalse(profile_context(self.owner)["teams_chat_enabled"])
+        with self.assertRaises(ValueError):
+            consume(code, TENANT, APP, SENDER)
+        self.owner.is_active = True
+        self.owner.save()
+        self.assertEqual(consume(self.generate(), TENANT, APP, SENDER), self.owner)
+        self.owner.is_active = False
+        self.owner.save()
+        self.assertIsNone(linked_user(TENANT, APP, SENDER))
+
+
+@override_settings(TEAMS_TENANT_ID=TENANT, TEAMS_APP_ID=APP)
+class TeamsLinkBrowserTests(StaticLiveServerTestCase):
+    def test_mobile_code_stays_in_memory_until_linked_and_can_unlink(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from django.conf import settings
+        from django.db import connections
+        from playwright.sync_api import expect, sync_playwright
+
+        from kb.browser_runtime import launch_options
+
+        owner = get_user_model().objects.create_user("teams-mobile")
+        self.client.force_login(owner)
+        cookie = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        url = self.live_server_url + reverse("accounts:profile") + "#teams-chat"
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(**launch_options())
+            try:
+                page = browser.new_page(viewport={"width": 375, "height": 812}, reduced_motion="reduce")
+                page.context.add_cookies([{"name": settings.SESSION_COOKIE_NAME, "url": self.live_server_url,
+                                           "value": cookie}])
+                page.add_init_script("localStorage.setItem('fos-language','en')")
+                page.goto(url)
+                page.set_default_timeout(5000)
+                section = page.locator("#teams-chat")
+                expect(section.locator("h2")).to_have_text("Teams chat")
+                expect(section.locator("[value=cancel]")).to_be_hidden()
+                section.locator("[value=generate]").click()
+                command = section.locator("code")
+                expect(command).to_be_visible()
+                value = command.inner_text()
+                self.assertRegex(value, r"^link [A-F0-9]{20}$")
+                code = value.removeprefix("link ")
+                self.assertNotIn(code, page.url)
+                self.assertNotIn(code, page.evaluate("JSON.stringify([localStorage, sessionStorage])"))
+                self.assertTrue(section.evaluate("e => e.scrollWidth <= e.clientWidth"))
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    self.assertEqual(worker.submit(consume, code, TENANT, APP, SENDER).result(), owner)
+                    worker.submit(connections.close_all).result()
+                page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                expect(command).to_be_empty()
+                expect(section.locator("[data-linked]")).to_be_visible()
+                section.locator("summary").click()
+                section.locator("[value=unlink]").click()
+                expect(section.locator("[value=generate]")).to_be_visible()
+            finally:
+                browser.close()
+        self.assertIsNone(linked_user(TENANT, APP, SENDER))

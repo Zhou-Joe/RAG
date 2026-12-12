@@ -1,0 +1,283 @@
+"""Teams message policy and text-only bridge to the existing EnGenie chat agent.
+
+Only the authenticated Teams socket adapter may supply activities. Never expose
+this callback as a public HTTP endpoint.
+"""
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import time
+from collections import OrderedDict
+from contextlib import aclosing
+from dataclasses import dataclass
+from uuid import UUID
+
+from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.db import close_old_connections
+from django.db.models import Q
+
+from accounts import teams_link
+from . import access
+from .config import llm_settings, retrieval_settings
+from .history import field_visibility_scope
+from .models import DEPARTMENT_GENERAL, KnowledgeBase
+from .publication import visible_citations
+from .streaming import bounded_events
+
+logger = logging.getLogger(__name__)
+LINK = "请在 EnGenie 的个人设置中打开「Teams 聊天」，生成绑定码后私聊我发送绑定命令。"
+RETRY = "这次没有获得完整回答，请稍后重试或缩小问题范围。"
+CHANGED = "账号、权限或来源已变化，请重新提问。"
+MAX_CHARS = 6000
+HISTORY_SECONDS = 1800
+MAX_THREADS = 128
+MAX_HISTORY_BYTES = 256 * 1024
+MAX_EVENTS = 4096
+
+
+def _uuid(value):
+    try:
+        item = UUID(str(value))
+        return str(item) if item.int else ""
+    except ValueError:
+        return ""
+
+
+def _key(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Question:
+    identity: tuple
+    conversation: str
+    activity: str
+    group: bool
+    text: str
+
+
+def question(activity):
+    if not isinstance(activity, dict) or activity.get("type") != "message" or activity.get("channelId") != "msteams":
+        return None
+    if activity.get("value") or activity.get("deliveryMode") in ("notification", "expectReplies"):
+        return None
+    convo = activity.get("conversation")
+    actor = activity.get("from")
+    recipient = activity.get("recipient")
+    channel = activity.get("channelData") or {}
+    if not all(isinstance(item, dict) for item in (convo, actor, recipient, channel)):
+        return None
+    kind = str(convo.get("conversationType")).lower()
+    if kind not in ("personal", "groupchat") or channel.get("channel") or channel.get("team"):
+        return None
+    group = kind == "groupchat"
+    if convo.get("isGroup") is not None and convo["isGroup"] is not group:
+        return None
+    tenant, app = _uuid(settings.TEAMS_TENANT_ID), _uuid(settings.TEAMS_APP_ID)
+    sender = _uuid(actor.get("aadObjectId"))
+    channel_tenant = channel.get("tenant") or {}
+    if not (tenant and app and sender and isinstance(channel_tenant, dict)):
+        return None
+    tenants = [t for t in (convo.get("tenantId"), channel_tenant.get("id")) if t is not None]
+    if not tenants or any(_uuid(t) != tenant for t in tenants):
+        return None
+    bot = str(recipient.get("id", "")).lower()
+    if bot not in (app, "28:" + app) or actor.get("role") == "bot" or str(actor.get("id")).lower() == bot:
+        return None
+    cid, mid = convo.get("id"), activity.get("id")
+    if not all(isinstance(s, str) and s.strip() for s in (cid, mid)):
+        return None
+    text = activity.get("text", "")
+    entities = activity.get("entities") or []
+    if not isinstance(text, str) or not isinstance(entities, list):
+        return None
+    mentioned = False
+    for entity in entities:
+        if not isinstance(entity, dict) or entity.get("type") != "mention":
+            continue
+        target = entity.get("mentioned")
+        if not isinstance(target, dict) or str(target.get("id", "")).lower() != bot:
+            continue
+        # Match the actual recipient identity. An @name typed as text is not a mention.
+        tag = entity.get("text") or f"<at>{target.get('name', '')}</at>"
+        if isinstance(tag, str) and re.fullmatch(r"<at(?:\s+[^>]*)?>[^<]+</at>", tag) and tag in text:
+            text = text.replace(tag, " ")
+            mentioned = True
+    if group and not mentioned:
+        return None
+    return Question((tenant, app, sender), cid, mid, group, text.strip())
+
+
+def _scope(q):
+    link = teams_link.linked_identity(*q.identity)
+    if not link or not access.can_use_kbs(link.user):
+        return None
+    user = link.user
+    if q.group:
+        # Only explicitly approved, generally shared roots and their shared children.
+        shared = KnowledgeBase.objects.filter(access.kb_q(user), visibility="shared", department=DEPARTMENT_GENERAL)
+        roots = shared.filter(parent=None, slug__in=settings.TEAMS_GROUP_KBS)
+        permitted = shared.filter(Q(pk__in=roots) | Q(parent__in=roots))
+        slugs = sorted(access.model_source_libraries(permitted).values_list("slug", flat=True))
+        departments = [DEPARTMENT_GENERAL]
+    else:
+        slugs = sorted(access.accessible_doc_slugs(user))
+        departments = access.user_departments(user)
+    allowed = set(slugs)
+    fields = {s: v for s, v in field_visibility_scope(user).items() if s in allowed}
+    stamp = _key(user.pk, link.pk, link.linked_at, slugs, departments, fields)
+    return user, stamp, slugs, departments
+
+
+def _prepare(q, previous):
+    close_old_connections()
+    scope = _scope(q)
+    if not scope:
+        return None
+    user, stamp, slugs, departments = scope
+    kept = []
+    if previous and previous[0] == stamp and time.monotonic() - previous[1] < HISTORY_SECONDS:
+        cache = {}
+        if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
+            kept = previous[2]
+    cfg = {
+        "llm": {**llm_settings(), "teams_chat": True},
+        "top_k": retrieval_settings()["top_k"],
+        "allowed_kb_slugs": slugs, "department": departments, "user_id": user.pk,
+        "use_personal_memory": False, "question": q.text,
+        "published_history": [message for ask, reply, _ in kept
+                              for message in (("human", ask), ("ai", reply))],
+    }
+    return stamp, cfg, kept
+
+
+def _publishable(q, stamp, turns):
+    scope = _scope(q)
+    if not scope or stamp != scope[1]:
+        return False
+    user, _, slugs, _ = scope
+    cache = {}
+    for _, _, citations in turns:
+        if q.group and any(item.get("kb_slug") not in slugs for item in citations):
+            return False
+        if not visible_citations(citations, user, cache):
+            return False
+    return True
+
+
+async def _answer(thread, cfg):
+    from .agent import run_agent_stream
+    from .citation_numbers import source_map
+    pieces, citations, verified = [], [], None
+    stream = run_agent_stream(cfg["question"], thread, "", cfg)
+    async with aclosing(bounded_events(stream, timeout=settings.QA_TURN_TIMEOUT)) as events:
+        async for event, data in events:
+            if event == "error":
+                return None
+            if event == "verify":
+                verified = data.get("ok") is True
+            elif event == "citations":
+                if data.get("replace"):
+                    citations.clear()
+                citations.extend(data.get("citations", []))
+            elif event == "token" and not data.get("memory_receipt"):
+                pieces.append(data.get("text", ""))
+    answer = "".join(pieces).strip()
+    if not answer or verified is False or (cfg["llm"].get("qa_enhance") and not verified):
+        return None
+    labels = []
+    for item in source_map(citations):
+        name = item["kb_name"] if item["kind"] == "tracker" else item["source"]
+        if name:
+            labels.append(f"[{item['number']}] {name}")
+    if labels:
+        answer += "\n\n" + "\n".join(labels)
+    if len(answer) > MAX_CHARS * 3:
+        answer = answer[:MAX_CHARS * 3 - 40] + "\n（回答较长，已截短。请分段追问。）"
+    return answer, citations
+
+
+class TeamsChat:
+    """One instance per socket worker. The adapter serializes each Teams chat."""
+    def __init__(self):
+        self.seen = OrderedDict()
+        self.history = OrderedDict()
+        self.limit = asyncio.Semaphore(settings.LLM_MAX_CONCURRENT_ANSWERS)
+
+    async def __call__(self, activity):
+        q = question(activity)
+        if q is None:
+            return None
+        thread = _key(q.identity, q.group, q.conversation)
+        event = _key(thread, q.activity)
+        if event in self.seen:
+            return None
+        self.seen[event] = None
+        if len(self.seen) > MAX_EVENTS:
+            self.seen.popitem(last=False)
+        try:
+            return await self._handle(q, thread)
+        except Exception as exc:
+            # Raw SDK and model errors can contain message contents or credentials.
+            logger.warning("Teams question failed (%s)", type(exc).__name__)
+            return RETRY
+        finally:
+            await sync_to_async(close_old_connections)()
+
+    def _remember(self, thread, stamp, turns):
+        # Tracker snapshots can dwarf the visible answer. Keep a contiguous
+        # suffix with its complete source checks, never just its text.
+        now = time.monotonic()
+        remaining = MAX_HISTORY_BYTES
+        saved = []
+        for turn in reversed(turns[-6:]):
+            remaining -= len(json.dumps(turn, ensure_ascii=False, default=str).encode())
+            if remaining < 0:
+                break
+            saved.append(turn)
+        self.history.pop(thread, None)
+        if saved:
+            self.history[thread] = stamp, now, saved[::-1]
+        while self.history and (len(self.history) > MAX_THREADS or
+                               now - next(iter(self.history.values()))[1] >= HISTORY_SECONDS):
+            self.history.popitem(last=False)
+
+    async def _handle(self, q, thread):
+        if re.match(r"^/?link(?:\s|$)", q.text, re.I):
+            if q.group:
+                return "请勿在群里发送绑定码。请重新生成绑定码后私聊我完成绑定。"
+            match = re.fullmatch(r"/?link\s+([0-9a-f]{20})", q.text, re.I)
+            if not match:
+                return LINK
+            try:
+                await sync_to_async(teams_link.consume)(match[1], *q.identity)
+            except ValueError:
+                return teams_link.INVALID
+            self.history.pop(thread, None)
+            return "已绑定 EnGenie。现在可以直接提问了。"
+        if not q.text or q.text.lower() == "/help":
+            return "私聊可直接提问，群聊请 @EnGenie。发送 /new 开始新对话。\n" + LINK
+        if q.text.lower() == "/new":
+            self.history.pop(thread, None)
+            return "已清空你在本次聊天中的 EnGenie 上下文。"
+        if len(q.text) > MAX_CHARS:
+            return f"请将问题缩短到 {MAX_CHARS} 个字符以内。"
+        async with self.limit:
+            prepared = await sync_to_async(_prepare)(q, self.history.get(thread))
+            if not prepared:
+                self.history.pop(thread, None)
+                return LINK
+            stamp, cfg, prior = prepared
+            result = await _answer("teams-" + _key(thread, stamp), cfg)
+            if not result:
+                return RETRY
+            answer, citations = result
+            turns = prior + [(q.text, answer, citations)]
+            if not await sync_to_async(_publishable)(q, stamp, turns):
+                self.history.pop(thread, None)
+                return CHANGED
+            self._remember(thread, stamp, turns)
+            return answer

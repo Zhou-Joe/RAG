@@ -1,0 +1,6 @@
+#teams-chat [hidden]{display:none!important}
+#teams-chat [data-command]{padding:14px;margin-bottom:16px;background:var(--bg);border:1px solid var(--rule-soft);border-radius:8px}
+#teams-chat [data-command] .profile-hint{margin-bottom:0}
+#teams-chat code{font-size:14px;overflow-wrap:anywhere;user-select:all}
+#teams-chat summary{font-size:13px;color:var(--dim);cursor:pointer}
+#teams-chat output:not(:empty){display:block;margin-top:12px;color:var(--mute);font-size:13px}

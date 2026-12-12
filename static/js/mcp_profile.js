@@ -8,12 +8,40 @@
     const save = form.querySelector('[value="save"]');
     const discover = form.querySelector('[value="discover"]');
     const previous = new Set(Array.from(form.querySelectorAll('.mcp-saved li'), el => el.textContent));
-    let revision = 0;
+    const dialog = form.closest('dialog[data-mcp-inline]');
+    const close = dialog?.querySelector('[data-mcp-close]');
+    let pending = null;
+    function resetTools() {
+      pending?.abort();
+      pending = null;
+      discover.disabled = false;
+      tools.replaceChildren();
+      choices.hidden = true;
+      output.textContent = '';
+      confirm.checked = false;
+      selectionChanged();
+    }
+    function closeDialog() {
+      resetTools();
+      form.reset();
+      close.disabled = false;
+      dialog.close();
+    }
+    if (dialog) {
+      close.addEventListener('click', closeDialog);
+      dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        if (!close.disabled) closeDialog();
+      });
+      window.addEventListener('pagehide', () => {
+        if (dialog.open) closeDialog();
+      }, {signal:window.FosLibrary?.signal});
+    }
     function selectionChanged() {
       const needsConfirmation = !!tools.querySelector('[data-unverified]:checked');
       confirm.parentElement.hidden = !needsConfirmation;
       confirm.required = needsConfirmation;
-      save.disabled = !tools.querySelector(':checked') || (needsConfirmation && !confirm.checked);
+      save.disabled = !!pending || !tools.querySelector(':checked') || (needsConfirmation && !confirm.checked);
     }
     function showTools(available) {
       tools.replaceChildren();
@@ -56,44 +84,54 @@
         selectionChanged();
         return;
       }
-      revision++;
-      tools.replaceChildren();
-      choices.hidden = true;
-      output.textContent = '';
-      selectionChanged();
+      resetTools();
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (discover.disabled) return;
-      const version = revision;
+      if (pending) return;
       const action = event.submitter?.value || 'discover';
+      const controller = new AbortController();
+      pending = controller;
       const body = new FormData(form);
       body.set('action', action);
       output.dataset.error = 'false';
       output.textContent = t(action === 'discover' ? '正在读取工具列表…' : '正在保存连接…');
       discover.disabled = save.disabled = true;
+      const saving = action === 'save';
+      const fields = saving ? form.querySelectorAll('input:not(:disabled)') : [];
+      for (const field of fields) field.disabled = true;
+      if (close) close.disabled = saving;
       try {
         const response = await fetch(form.getAttribute('action'), {
-          method: 'POST', body, headers: {'X-Requested-With': 'XMLHttpRequest'},
+          method: 'POST', body, signal: controller.signal, headers: {'X-Requested-With': 'XMLHttpRequest'},
         });
         const data = await response.json();
-        if (version !== revision) return;
+        if (pending !== controller) return;
         if (!response.ok || !data.ok) throw new Error(t(data.message || '无法连接 MCP 服务。'));
         if (action === 'discover') {
           showTools(data.tools);
           output.textContent = t('连接成功');
+        } else if (dialog) {
+          if (!data.connection?.id) throw new Error(t('无法连接 MCP 服务。'));
+          closeDialog();
+          dialog.dispatchEvent(new CustomEvent('mcp:saved', {detail:data.connection}));
         } else {
           form.elements.mcp_token.value = '';
           history.replaceState(null, '', '#mcp-connections');
           location.reload();
         }
       } catch (error) {
-        if (version !== revision) return;
+        if (pending !== controller) return;
         output.dataset.error = 'true';
         output.textContent = error instanceof SyntaxError ? t('无法连接 MCP 服务。') : error.message;
       } finally {
-        discover.disabled = false;
-        selectionChanged();
+        for (const field of fields) field.disabled = false;
+        if (pending === controller) {
+          pending = null;
+          if (close) close.disabled = false;
+          discover.disabled = false;
+          selectionChanged();
+        }
       }
     });
   }

@@ -71,7 +71,7 @@
         <strong class="purpose-section">上传资料</strong>
         {% for value, label, hint in library_purposes %}
         {% if value == "sharepoint" %}<strong class="purpose-section">连接来源</strong>
-        <a class="kb-purpose-card" data-automation-open href="{% url 'kb:connector_builder' %}"><span><strong>自主数据引擎</strong><small>从网页或接口定时采集数据。</small></span></a>{% endif %}
+        <a class="kb-purpose-card" data-automation-open href="{% url 'kb:connector_builder' %}"><span><strong>自主数据引擎</strong><small>从网页、API 或 MCP 定时采集数据。</small></span></a>{% endif %}
         <label class="kb-purpose-card{% if value == 'outlook' %} purpose-wide{% endif %}">
           <input type="radio" name="purpose" value="{{ value }}" required>
           <span><strong>{{ label }}</strong><small>{{ hint }}</small></span>

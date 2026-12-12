@@ -176,11 +176,13 @@ def profile(request):
         role = "全局管理员" if request.user.is_staff or request.user.is_superuser else dict(UserProfile.Role.choices).get(user_role(request.user), UserProfile.Role.USER.label)
         from kb.sharepoint_entra import importable_sources, profile_summary
         from .mcp import profile_entries
+        from . import teams_link
         from .teams_workflows import choices_for
         entra = profile_summary(request.user)
         response = render(request, "accounts/profile.html", {
             "mcp_connections": profile_entries(request.user),
             "teams_workflows": choices_for(request.user),
+            **teams_link.profile_context(request.user),
             "personal_entra": entra,
             "entra_sources": () if entra else importable_sources(request.user).values("kb__slug", "kb__name"),
             "form": form, "account_role": role, "user_department": user_department(request.user),

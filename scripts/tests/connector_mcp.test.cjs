@@ -12,18 +12,18 @@ function element(tag,cls,text){
     setAttribute(name,value){this[name]=value;}};
 }
 async function fixture(delivery=false){
-  const document=element(),source=element(),select=element(),tools=element();
+  const document=element(),source=element(),select=element(),tools=element(),dialog=element();
   source.dataset.connectionsUrl='/connections';
-  document.getElementById=id=>delivery?null:{connectorSource:source,connectorSourceSelect:select,connectorMcpTools:tools}[id];
+  document.getElementById=id=>delivery?null:{connectorSource:source,connectorSourceSelect:select,connectorMcpTools:tools,connectorMcpDialog:dialog}[id];
   let connections=[connection];
   const requests=[];
-  const scope={document,page:element(),window:element(),tabSignal:undefined,thread:[],submitting:false,welcome:element(),el:element,
+  const scope={document,prompt:{focus(){}},page:element(),window:element(),tabSignal:undefined,thread:[],submitting:false,welcome:element(),el:element,
     syncComposer:job=>scope.syncMcpSource(job),
     request:async(url)=>{requests.push(url);return {connections};},
     ingestMode:()=> 'tracker',selectedFields:()=>new Set(),availableFields:()=>[],writeModes:new Map(),detailStates:new Map()};
   vm.runInNewContext(script.slice(script.indexOf('  const source = document.getElementById'),script.indexOf('  function turn(job, index)')),scope);
   await new Promise(resolve=>setImmediate(resolve));
-  return {scope,select,source,tools,requests,connections:rows=>{connections=rows;}};
+  return {scope,select,source,tools,dialog,requests,connections:rows=>{connections=rows;}};
 }
 test('MCP builder shows tool names and sends only the connection ID on the first turn',async()=>{
   const {scope,source,select,tools,requests}=await fixture();
@@ -69,4 +69,24 @@ test('approval shows selected tools in order and hides the standalone download f
   const result=nodes(scope.previewCard({...job,mcp_connection:connection.id,mcp_name:connection.name,mcp_tools:connection.tools}));
   assert.deepEqual(result.filter(item=>item.tag==='code').map(item=>item.textContent),connection.tools);
   assert.ok(!result.some(item=>item.href==='/download'||String(item.textContent).includes(job.spec.url)));
+});
+
+test('a stale list response cannot discard or replace a newly saved inline MCP connection',async()=>{
+  const {scope,dialog,select,tools}=await fixture();
+  const requests=[];
+  scope.request=()=>new Promise(resolve=>requests.push(resolve));
+  const stale=scope.loadConnections();
+  const saved={id:'second',name:'Second',tools:['second_tool']};
+  dialog.events['mcp:saved']({detail:saved});
+  assert.equal(select.value,saved.id);
+  requests[0]({connections:[connection]});
+  await stale;
+  assert.deepEqual({...scope.draftMessage(null,'run')},{prompt:'run',mcp_connection:saved.id});
+  assert.deepEqual(tools.querySelector('div').children.map(item=>item.textContent),saved.tools);
+  select.value=connection.id;
+  select.events.change();
+  requests[1]({connections:[saved,connection]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(select.value,connection.id);
+  assert.deepEqual(tools.querySelector('div').children.map(item=>item.textContent),connection.tools);
 });

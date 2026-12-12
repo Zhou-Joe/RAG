@@ -2,7 +2,8 @@
 {% block title %}{% if delivery_kb %}{{ delivery_kb.name }} · 投递计划{% else %}自动任务 · EnGenie{% endif %}{% endblock %}
 {% block extra_head %}
 <link data-library-style rel="stylesheet" href="{% static 'css/feeds.css' %}?v=5-digest-delivery">
-<link data-library-style rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=mcp-1">
+<link data-library-style rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=mcp-2">
+{% if not delivery_kb %}<link data-library-style rel="stylesheet" href="{% static 'css/mcp_profile.css' %}?v=mcp-2">{% endif %}
 {% endblock %}
 {% block content %}
 <div id="connectorPage" {% if delivery_kb %}data-tracker-plan="{{ tracker_plan_id }}" data-readonly="{{ delivery_readonly|yesno:'true,false' }}" data-activity-url="{% url 'kb:tracker_delivery_activity' delivery_kb.slug tracker_plan_id %}" data-create-url="{% url 'kb:tracker_delivery_action' delivery_kb.slug tracker_plan_id %}" {% if tracker_thread %}data-thread-url="{% url 'kb:connector_thread' tracker_thread.pk %}"{% endif %}{% else %}{% if resume_draft %}data-thread-url="{% url 'kb:connector_thread' resume_draft.pk %}" {% endif %}data-create-url="{% url 'kb:connector_create' %}"{% endif %} data-resume-url="{% url 'kb:connector_resume' %}" data-clear-context-url="{% url 'kb:connector_clear_context' %}" data-feed-id="{{ editing_feed.pk|default:'' }}" data-test-auth-url="{% url 'kb:connector_test_auth' %}" data-forget-url="{% url 'kb:connector_forget' %}">
@@ -93,8 +94,9 @@
           <optgroup label="MCP" hidden></optgroup>
         </select>
         <span id="connectorMcpName" hidden></span>
-        <a href="{% url 'accounts:profile' %}#mcp-connections" target="_blank" rel="noopener noreferrer">管理 MCP 连接</a>
-        <button type="button" class="btn sm outline" hidden>重新加载 MCP 连接</button>
+        <button type="button" class="btn sm ghost" id="connectorMcpAdd" aria-haspopup="dialog" aria-controls="connectorMcpDialog"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>添加 MCP 连接</button>
+        <a href="{% url 'accounts:profile' %}#mcp-connections" target="_blank" rel="noopener noreferrer" title="管理 MCP 连接" aria-label="管理 MCP 连接" hidden><svg class="ic" aria-hidden="true"><use href="#i-settings-2"/></svg><span>管理 MCP 连接</span></a>
+        <button type="button" class="btn sm outline" id="connectorMcpRetry" hidden>重新加载 MCP 连接</button>
       </div>
       {% endif %}
       <fieldset id="reportMode" class="fos-segmented cx-report-mode" {% if not can_choose_digest %}hidden{% endif %}
@@ -113,6 +115,16 @@
       <p class="cx-hint" id="connectorHint">先查看样例，再确认启用 · Enter 发送，Shift+Enter 换行</p>
     </div>
   </section>{% endif %}
+  {% if not delivery_kb %}
+  <dialog id="connectorMcpDialog" class="fos-dialog" data-mcp-inline aria-labelledby="connectorMcpTitle" aria-describedby="connectorMcpHelp">
+    <div class="cx-mcp-header">
+      <h2 id="connectorMcpTitle">添加 MCP 连接</h2>
+      <button type="button" class="btn sm ghost" data-mcp-close aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <p id="connectorMcpHelp">连接支持 Streamable HTTP 的 MCP 服务。保存后会自动选中，也可以在个人信息中管理。</p>
+    {% include 'accounts/_mcp_form.html' %}
+  </dialog>
+  {% endif %}
 </div>
 {% endblock %}
-{% block scripts %}<script data-library-script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script data-library-script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script data-library-script src="{% static 'js/tool_disclosure.js' %}?v=mcp-1" defer></script><script data-library-script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script data-library-script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script data-library-script src="{% static 'js/tracker_delivery.js' %}?v=20261212-tabs" defer></script>{% endif %}{% if not delivery_readonly %}<script data-library-script src="{% static 'js/connector_reports.js' %}?v=20261212-tabs" defer></script><script data-library-script src="{% static 'js/connector.js' %}?v=mcp-1" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if not delivery_kb %}<script data-library-script src="{% static 'js/mcp_profile.js' %}?v=mcp-2" defer></script>{% endif %}<script data-library-script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script data-library-script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script data-library-script src="{% static 'js/tool_disclosure.js' %}?v=mcp-1" defer></script><script data-library-script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script data-library-script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script data-library-script src="{% static 'js/tracker_delivery.js' %}?v=20261212-tabs" defer></script>{% endif %}{% if not delivery_readonly %}<script data-library-script src="{% static 'js/connector_reports.js' %}?v=20261212-tabs" defer></script><script data-library-script src="{% static 'js/connector.js' %}?v=mcp-2" defer></script>{% endif %}{% endblock %}

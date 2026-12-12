@@ -212,3 +212,21 @@ body:has(.cx-assistant-open) .rag-chat-launcher{display:none}
   .cx-source select,.cx-source #connectorMcpName{flex:1;min-width:110px;min-height:38px}
   .cx-source a{display:inline-flex;align-items:center;min-height:38px}
 }
+.cx-source a{display:inline-flex;gap:5px;align-items:center;justify-content:center;min-height:32px}
+.cx-source a .ic,#connectorMcpAdd .ic{height:15px;width:15px}
+#connectorMcpAdd{padding-inline:6px;color:var(--brand);font-size:12px}
+#connectorMcpDialog{min-width:0;width:min(92vw,550px);max-height:90dvh;overflow:auto;overscroll-behavior:contain}
+.cx-mcp-header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 16px 0 24px}
+.cx-mcp-header h2{font-size:var(--fs-lg);margin:0}
+.cx-mcp-header button{padding:6px;min-width:32px;min-height:32px}
+#connectorMcpHelp{font-size:13px;line-height:1.6;margin:8px 24px 16px;color:var(--dim)}
+#connectorMcpDialog .mcp-form{margin-bottom:24px}
+#connectorMcpDialog .profile-name-fields{display:grid;gap:12px}
+@media(max-width:600px){
+  .cx-source a{min-width:34px}
+  .cx-source a span{display:none}
+  #connectorMcpDialog .profile-name-fields{gap:0}
+  #connectorMcpDialog input:not([type=checkbox]){font-size:16px}
+  #connectorMcpDialog .mcp-tools{max-height:26dvh}
+  #connectorMcpDialog .mcp-actions .btn,#connectorMcpDialog [value=save]{width:100%;justify-content:center}
+}

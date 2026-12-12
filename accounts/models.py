@@ -49,6 +49,30 @@ class PersonalTeamsWorkflow(models.Model):
         constraints = [models.UniqueConstraint(fields=["user", "target"], name="unique_personal_teams_target")]
 
 
+class TeamsChatLink(models.Model):
+    """One pending code or one verified Teams identity per user and bot."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    tenant_id = models.UUIDField()
+    app_id = models.UUIDField()
+    object_id = models.UUIDField(null=True)
+    code_digest = models.CharField(max_length=64, null=True, unique=True)
+    expires_at = models.DateTimeField(null=True)
+    linked_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant_id", "app_id", "user"], name="unique_teams_chat_user"),
+            models.UniqueConstraint(fields=["tenant_id", "app_id", "object_id"], name="unique_teams_chat_identity"),
+            models.CheckConstraint(
+                condition=(models.Q(object_id__isnull=True, code_digest__isnull=False,
+                                    expires_at__isnull=False, linked_at__isnull=True)
+                           | models.Q(object_id__isnull=False, code_digest__isnull=True,
+                                      expires_at__isnull=True, linked_at__isnull=False)),
+                name="teams_chat_pending_or_linked",
+            ),
+        ]
+
+
 class UserProfile(models.Model):
     """用户的扩展属性。OneToOne 挂在 auth User 上，避免替换自定义 User 模型。"""
 

@@ -118,6 +118,70 @@ class MCPCollectionTests(TestCase):
         self.assertNotIn(self.secret, str(feed.adapter_spec))
         self.assertEqual(self.server.call_tool.call_count, 9)
 
+    def test_one_owner_two_connections_keep_kbs_tools_and_credentials_separate(self):
+        from unittest.mock import MagicMock
+
+        profile = reverse("accounts:mcp_connections")
+        stock_url, stock_secret = "https://stock.example.test/mcp", "stock-bearer-value"
+        stock_client = MagicMock()
+        stock_server = stock_client.__enter__.return_value
+        stock_server.list_tools.return_value = [
+            {"name": "stock", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}}]
+        stock_server.call_tool.return_value = [{"id": "A", "qty": 8}]
+
+        def connect(url, *, headers, **options):
+            token, client = {self.conn.url: (self.secret, self.transport.return_value),
+                             stock_url: (stock_secret, stock_client)}[url]
+            self.assertEqual(headers, {"Authorization": "Bearer " + token})
+            return client
+
+        self.transport.side_effect = connect
+        with patch("kb.mcp_client.MCPClient", self.transport):
+            saved = self.client.post(profile, {"action": "save", "name": "库存系统", "url": stock_url,
+                                               "mcp_token": stock_secret, "tools": ["stock"]},
+                                     HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(saved.status_code, 200, saved.content)
+        stock = PersonalMCPConnection.objects.get(user=self.user, url=stock_url)
+        connections = self.client.get(reverse("kb:mcp_connections")).json()["connections"]
+        self.assertEqual({c["id"]: c["tools"] for c in connections},
+                         {self.connection_id: ["find", "detail"], str(stock.pk): ["stock"]})
+
+        orders = collector_api.approve(user=self.user, job=self.preview(), run_now=False)
+        created = self.post("connector_create", {"prompt": "每天同步库存", "mcp_connection": str(stock.pk)})
+        self.assertEqual(created.status_code, 202, created.content)
+        mapping = {**MAPPING, "name": "库存", "id_paths": ["id"], "body_fields": [{"label": "库存", "path": "qty"}]}
+        model = FakeModel([call("list_mcp_tools"), call("probe_mcp", {"steps": [{"tool": "stock"}]}, "probe"),
+                           call("show_data_preview", {"spec": mapping}, "preview")])
+        with patch("kb.agent._get_llm", return_value=model):
+            job = connector_agent.run(created.json()["job"]["id"])
+        self.assertEqual(job.status, "ready", job.error)
+        inventory = collector_api.approve(user=self.user, job=job, run_now=False)
+        self.assertNotEqual(orders.kb_id, inventory.kb_id)
+        for feed, connection in ((orders, self.conn), (inventory, stock)):
+            self.assertEqual(feed.created_by_id, self.user.pk)
+            self.assertEqual(feed.kb.created_by_id, self.user.pk)
+            self.assertEqual(feed.adapter_spec["mcp_connection"], str(connection.pk))
+            self.assertEqual(feed.url, connection.url)
+            self.assertEqual([s["tool"] for s in feed.adapter_spec["mcp"]["steps"]], connection.allowed_tools)
+            self.assertEqual(self.run_feed(feed).status, "completed")
+            for secret in (self.secret, stock_secret):
+                self.assertNotIn(secret, str(feed.adapter_spec) + str(model.messages))
+        self.assertEqual(orders.tracker_rows.count(), 2)
+        self.assertEqual(str(orders.tracker_rows.get(external_id="A").values["金额"]), "45")
+        self.assertEqual(str(inventory.tracker_rows.get().values["库存"]), "8")
+
+        removed = self.client.post(profile, {"action": "delete", "connection_id": self.connection_id},
+                                   HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(removed.status_code, 200)
+        self.transport.reset_mock()
+        stock_server.call_tool.reset_mock()
+        self.assertEqual(self.run_feed(orders).status, "failed")
+        self.transport.assert_not_called()
+        stock_server.call_tool.return_value = [{"id": "A", "qty": 12}]
+        self.assertEqual(self.run_feed(inventory).status, "completed")
+        stock_server.call_tool.assert_called_once_with("stock", {})
+        self.assertEqual(str(inventory.tracker_rows.get().values["库存"]), "12")
+
     def test_cursors_only_advance_on_success_and_revocation_stops_queries(self):
         mapping = {**MAPPING, "records_path": "/orders", "id_paths": ["id"], "next_cursor_path": "next",
                    "cursor_param": "after", "body_fields": [{"label": "编号", "path": "id"}]}

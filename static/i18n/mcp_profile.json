@@ -4,6 +4,7 @@
     "接入支持 Streamable HTTP 的 MCP 服务，在自主数据引擎中复用已授权的只读工具。": "Connect an MCP server using Streamable HTTP and reuse approved read-only tools in Auto Data Engine.",
     "已授权工具": "Approved tools",
     "添加 MCP 连接": "Add MCP connection",
+    "连接支持 Streamable HTTP 的 MCP 服务。保存后会自动选中，也可以在个人信息中管理。": "Connect a Streamable HTTP MCP server. Once saved, it’s selected here and available in your profile.",
     "连接名称": "Connection name",
     "MCP 服务地址": "MCP server URL",
     "Bearer 令牌（可选）": "Bearer token (optional)",
