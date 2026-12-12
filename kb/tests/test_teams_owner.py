@@ -140,11 +140,28 @@ class OwnerChannelTests(TransactionTestCase):
         self.assertEqual({(call.args[0].group, call.args[0].text) for call in scope.call_args_list},
                          {(True, "群里的问题"), (False, "私聊里的问题")})
         self.assertEqual(self.reply.await_count, 2)
+        self.assertFalse(self.reply.call_args_list[0].args[1]["use_personal_memory"])   # no speaking account: no memory
         # Someone who is not the person in that one-to-one chat is answered as if in a group.
         self.teams.say(DIRECT, "Hi EnGenie 冒充别人", sender=NEWCOMER)
         with patch("kb.teams_chat._scope", wraps=teams_chat._scope) as scope:
             self.assertEqual(self.channel.poll_once(), 1)
         self.assertTrue(scope.call_args.args[0].group)
+
+    def test_memory_is_saved_only_where_the_asker_alone_reads_and_groups_follow_the_speaking_account(self):
+        host = get_user_model().objects.create_user("site-owner")
+        TeamsChatLink.objects.create(tenant_id=OWNER_CHANNEL, app_id=OWNER, object_id=OWNER, user=host,
+                                     linked_at=datetime.now(timezone.utc))
+        self.watch(GROUP, DIRECT)
+        self.channel.poll_once()
+        self.teams.say(GROUP, "Hi EnGenie 群里的问题")
+        self.teams.say(DIRECT, "Hi EnGenie 私聊里的问题")
+        self.assertEqual(self.channel.poll_once(), 2)
+        group, private = self.reply.call_args_list[0].args[1], self.reply.call_args_list[1].args[1]
+        self.assertEqual((group["user_id"], group["use_personal_memory"], group.get("memory_preferences_only"),
+                          group.get("memory_external")), (host.pk, True, True, None))
+        self.assertEqual((private["user_id"], private["use_personal_memory"], private.get("memory_preferences_only"),
+                          private.get("memory_external"), private["memory_input"]),
+                         (self.user.pk, True, None, True, "私聊里的问题"))
 
     def test_it_never_answers_its_own_posts_and_the_owner_may_ask(self):
         person = get_user_model().objects.create_user("owner")

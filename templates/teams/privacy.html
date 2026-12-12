@@ -11,6 +11,7 @@
   <p>Private chats use your library permissions. Group answers are visible to the whole group, including guests. Group searches are restricted to approved shared libraries that you can read. Your private chat context is separate.</p>
   <h2>Conversation history</h2>
   <p>EnGenie keeps up to six exchanges per person and chat in temporary memory. After 30 minutes of inactivity it stops reusing them. Send <code>/new</code> to clear your context for this chat.</p>
+  <p>In a private chat, when you ask EnGenie to remember something, it is saved to your personal memory, the same one you see on the website, where you can review, change or delete it. Nothing is saved from group chats.</p>
   <p>Clearing context or unlinking does not erase records in Teams or logs held by model services. Their retention depends on the settings for those services.</p>
 {% else %}
   <h1>隐私说明</h1>
@@ -22,6 +23,7 @@
   <p>私聊沿用你的知识库权限。群聊中的回答对全群可见，包括来宾。群聊检索仅限你有权阅读且管理员已向群聊开放的共享库，不会带入你的私聊上下文。</p>
   <h2>对话记录</h2>
   <p>EnGenie 在内存中为每人每个聊天暂存最多六轮对话，闲置 30 分钟后不再沿用。发送 <code>/new</code> 可清除自己在当前聊天中的上下文。</p>
+  <p>在私聊中让 EnGenie 记住的内容，会存入你在网站上看到的同一份个人记忆，可在网站上查看、修改和删除。群聊中的内容不会存入个人记忆。</p>
   <p>清除上下文或解除绑定不会删除 Teams 中的消息或模型服务留存的日志。这些记录的保留时间由相应服务的设置决定。</p>
 {% endif %}
 {% endblock %}

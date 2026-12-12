@@ -1,4 +1,5 @@
 """Exercise routing, pairing, isolation and final answer publication without a tenant."""
+import json
 from copy import deepcopy
 import os
 from io import StringIO
@@ -11,11 +12,16 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command, CommandError
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
+from langchain_core.messages import AIMessage
 
 from accounts.models import TeamsChatLink
 from accounts.teams_link import _generate, _scope
 from kb import teams_chat as chat
-from kb.models import KnowledgeBase
+from kb.memory_tools import make_memory_tools
+from kb.models import KnowledgeBase, PersonalMemoryEntry as Entry
+from kb.personal_memory import edit_entries
+from kb.prompt_context import memory_context
+from kb.tests.test_conversation_context import ConversationModel, call
 from kb.tests.test_teams_socket import ACTIVITY, APP_ID, TENANT
 
 SENDER = ACTIVITY["from"]["aadObjectId"]
@@ -83,6 +89,15 @@ class TeamsChatTests(TestCase):
         self.assertEqual(cfg["question"], "hi")
         self.assertEqual(cfg["allowed_kb_slugs"], [])
         self.assertFalse(cfg["use_personal_memory"])
+
+    def test_personal_memory_is_read_and_saved_only_where_the_asker_alone_reads_the_answer(self):
+        private = chat._prepare(chat.question(message("记得什么")), None)[1]
+        self.assertEqual((private["use_personal_memory"], private["memory_external"], private["memory_input"]),
+                         (True, True, "记得什么"))
+        self.assertEqual((private["llm"]["teams_memory"], private["user_id"]), ("private", self.user.pk))
+        group = chat._prepare(chat.question(message("记得什么", group=True)), None)[1]
+        self.assertEqual((group["use_personal_memory"], group["llm"]["teams_memory"]), (False, "others"))
+        self.assertNotIn("memory_external", group)
 
     async def test_pair_in_private_only_and_never_send_codes_to_model(self):
         person = await get_user_model().objects.acreate(username="second-user")
@@ -317,3 +332,69 @@ class AgentBridgeTests(TestCase):
                 call_command("run_teams_bot", stdout=out)
                 self.assertEqual(serve.call_args.kwargs["client_secret"], "file-key")
                 self.assertNotIn("file-key", out.getvalue())
+
+
+class TeamsMemoryToolsTests(TestCase):
+    """Memory of a channel that keeps no copy of its messages: the turn is the text the channel verified."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("teams-asker")
+
+    def tools(self, text):
+        return make_memory_tools(self.user.pk, None, None, text, [], external=True)
+
+    def test_a_turn_that_is_not_stored_can_teach_and_look_up_memory(self):
+        reader, writer = self.tools("请记住：交接在青栎厅。")
+        result = json.loads(writer.invoke({"quote": "交接在青栎厅。", "kind": "knowledge"}))
+        self.assertTrue(result["saved"], result)
+        saved = Entry.objects.get(user=self.user)
+        self.assertEqual((saved.text, saved.source_message), ("交接在青栎厅。", None))   # nothing stored to point at
+        self.assertEqual(json.loads(reader.invoke({"list_all": True}))["memories"][0]["text"], "交接在青栎厅。")
+
+    def test_nothing_is_saved_that_the_sender_did_not_write_or_did_not_want_kept(self):
+        for text, asked in (("今天下雨。", {"quote": "交接在青栎厅。", "kind": "knowledge"}),
+                            ("不要记住这句话：交接在青栎厅。", {"quote": "交接在青栎厅。", "kind": "knowledge"})):
+            result = json.loads(self.tools(text)[1].invoke(asked))
+            self.assertFalse(result["saved"], result)
+        self.assertFalse(Entry.objects.exists())
+
+    def test_a_chat_with_others_is_given_answer_preferences_and_no_knowledge(self):
+        edit_entries(self.user.pk, "add", {"text": "回答只给要点。", "kind": "preference"})
+        edit_entries(self.user.pk, "add", {"text": "备用钥匙由夜班保管。", "kind": "knowledge"})
+        both = [note["text"] for note in memory_context(self.user.pk, "交接")[0]]
+        self.assertEqual(sorted(both), sorted(["回答只给要点。", "备用钥匙由夜班保管。"]))
+        self.assertEqual([note["text"] for note in memory_context(self.user.pk, "交接", preferences_only=True)[0]],
+                         ["回答只给要点。"])
+
+
+@override_settings(TEAMS_APP_ID=APP_ID, TEAMS_TENANT_ID=TENANT, TEAMS_GROUP_KBS=())
+class TeamsMemoryExecutionTests(TransactionTestCase):
+    """The real agent wiring, with a stand-in model: one private turn saves, one group turn only follows preferences."""
+
+    async def test_a_private_chat_saves_what_the_asker_teaches_and_a_group_only_follows_preferences(self):
+        user = await get_user_model().objects.acreate(username="teams-memory")
+        await TeamsChatLink.objects.acreate(tenant_id=TENANT, app_id=APP_ID, object_id=SENDER, user=user,
+                                            linked_at=timezone.now())
+        await sync_to_async(edit_entries)(user.pk, "add", {"text": "回答只给要点。", "kind": "preference"})
+        await sync_to_async(edit_entries)(user.pk, "add", {"text": "备用钥匙由夜班保管。", "kind": "knowledge"})
+        fact = "交接在青栎厅。"
+        question = fact + "帮我写一句提醒。"
+        model = ConversationModel(responses=[
+            call("save_personal_memory", {"quote": fact, "kind": "knowledge"}, "teach"),
+            AIMessage(content="周三到青栎厅交接。"), AIMessage(content="好的。")])
+        bot = chat.TeamsChat()
+        with patch("kb.teams_chat.llm_settings", return_value={"qa_enhance": False}), \
+                patch("kb.agent._get_llm", return_value=model), \
+                patch("kb.teams_chat.teams_link.owner_user", return_value=user):   # the asker is that account
+            self.assertEqual(await bot(message(question)), "周三到青栎厅交接。")
+            saved = await Entry.objects.aget(user=user, text=fact)
+            self.assertIsNone(saved.source_message)
+            self.assertEqual(await bot(message(question, group=True)), "好的。")
+        private = str([m.content for m in model.seen[0] if m.type == "system"])
+        group = str([m.content for m in model.seen[-1] if m.type == "system"])
+        self.assertIn("备用钥匙由夜班保管", private)            # alone with the asker: the whole memory
+        self.assertNotIn("这里不能保存个人记忆", private)
+        self.assertNotIn("回答只给要点", group)                   # a bot-channel group brings in nothing personal,
+        self.assertNotIn("备用钥匙由夜班保管", group)             # not even the asker's way of answering
+        self.assertIn("这里不能保存个人记忆", group)
+        self.assertEqual(await Entry.objects.filter(user=user).acount(), 3)   # the group turn saved nothing

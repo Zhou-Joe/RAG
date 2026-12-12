@@ -40,7 +40,9 @@ def maintenance_receipt(change, english):
     return prefix + "\n\n" + change["kept"]["text"]
 
 
-def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *, catalog_complete=False):
+def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *, catalog_complete=False, external=False):
+    """external=True: the turn comes from a channel that stores no messages (Teams), so there is no stored
+    message to check against. The text is the one the channel itself took from the verified sender."""
     known = {f"M{i}": note for i, note in enumerate(notes, 1)}
     refs = {note["revision"]: ref for ref, note in known.items()}
     known.update({"R" + note["revision"]: note for note in notes})
@@ -88,9 +90,9 @@ def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *,
         """Search this user's memories. To organize all entries, use list_all=true and page with next_cursor.
         Use inspect_ref to see the original teaching message for one current ref when the meaning is unclear.
         """
-        authorized = Message.objects.filter(pk=message_id, role=Message.Role.USER, conversation_id=conversation_id,
-                                            conversation__user_id=user_id, conversation__user__is_active=True).exists()
-        if not authorized:
+        if not external and not Message.objects.filter(
+                pk=message_id, role=Message.Role.USER, conversation_id=conversation_id,
+                conversation__user_id=user_id, conversation__user__is_active=True).exists():
             return _json({"memories": [], "reason": "This chat is unavailable."}), None
         if inspect_ref:
             with lock:
@@ -122,7 +124,8 @@ def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *,
         独立新事实在完整目录或 review_required 核对后可用 separate=true 一次保存。
         """
         try:
-            teaching_source(user_id, conversation_id, message_id, user_text, quote if action == "save" and not statement else "")
+            teaching_source(user_id, conversation_id, message_id, user_text,
+                            quote if action == "save" and not statement else "", external=external)
             if action != "save":
                 with lock:
                     selected = [known.get(ref) for ref in refs or []]
@@ -148,7 +151,7 @@ def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *,
                 raise ValueError("Unknown memory ref. Look up the current entry first.")
             if target:
                 note = save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, kind,
-                                           target, old_fragment, statement=statement)
+                                           target, old_fragment, statement=statement, external=external)
                 return _json({"saved": True, **matches([note], "updated")["memories"][0]}), note
             query = user_text if len(wording) < 10 else wording
             for attempt in range(2):
@@ -166,7 +169,8 @@ def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *,
                         return _json(payload), {"memory_matches": result.notes}
                 try:
                     note = save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, kind,
-                                               statement=statement, lookup_revisions=result.revisions)
+                                               statement=statement, lookup_revisions=result.revisions,
+                                               external=external)
                     return _json({"saved": True, **matches([note], "updated")["memories"][0]}), note
                 except MemoryLookupChanged:
                     if attempt:

@@ -1224,7 +1224,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         retrieval_state['citation_guide'] = citation_guide
     from .prompt_context import chat_instructions, knowledge_prompt
     system_prompt = chat_instructions(search_scope, enhanced=llm_cfg.get("qa_enhance", False), text_only=text_only,
-                                      sources=numbered)
+                                      sources=numbered, memory=llm_cfg.get("teams_memory"))
     catalog = ""
     if record_scope:
         from .chat_scope import record_tools
@@ -1325,19 +1325,24 @@ async def run_agent_stream(
         memory_tools = ()
         personal, memory_complete, memory_total = [], False, 0
         previous_teaching_ids = set()
-        if (config and config.get('use_personal_memory') and user_id and config.get('conversation_id')
-                and config.get('user_message_id')):
+        # A chat other people can read gets answer preferences only and no memory tools. A channel that keeps
+        # no copy of its messages (Teams) names its turn by memory_external instead of a stored message.
+        using_memory = bool(user_id and (config or {}).get('use_personal_memory'))
+        preferences_only = bool((config or {}).get('memory_preferences_only'))
+        stored_turn = bool(config and config.get('conversation_id') and config.get('user_message_id'))
+        if using_memory and stored_turn:
             previous = await sync_to_async(previous_teaching)(user_id, config['conversation_id'], config['user_message_id'])
             previous_teaching_ids = {note['entry_id'] for note in previous}
             recent_notes.extend(previous_teaching_ids)
-        if user_id and (config or {}).get('use_personal_memory'):
-            personal, memory_complete, memory_total = await sync_to_async(memory_context)(user_id, message, recent_notes)
-        if (config and config.get('use_personal_memory') and user_id and config.get('conversation_id')
-                and config.get('user_message_id')):
+        if using_memory:
+            personal, memory_complete, memory_total = await sync_to_async(memory_context)(
+                user_id, message, recent_notes, preferences_only=preferences_only)
+        if using_memory and not preferences_only and (stored_turn or (config or {}).get('memory_external')):
             from .memory_tools import make_memory_tools
             typed = config.get('memory_input') or ''
-            read, write = make_memory_tools(user_id, config['conversation_id'], config['user_message_id'], typed, personal,
-                                             catalog_complete=memory_complete)
+            read, write = make_memory_tools(user_id, config.get('conversation_id'), config.get('user_message_id'), typed, personal,
+                                             catalog_complete=memory_complete,
+                                             external=bool((config or {}).get('memory_external')))
             memory_tools = (read, write) if typed and not declines_storage(typed) else (read,)
         if not cfg.get('vision'):
             history_messages = _text_only_tool_history(history_messages)

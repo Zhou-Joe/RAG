@@ -160,14 +160,29 @@ def _prepare(q, previous):
         if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
             kept = previous[2]
     cfg = {
-        "llm": {**llm_settings(), "teams_chat": True, "teams_sources": settings.TEAMS_SHOW_SOURCES},
+        "llm": {**llm_settings(), "teams_chat": True, "teams_sources": settings.TEAMS_SHOW_SOURCES,
+                "teams_memory": "others" if q.group else "private"},
         "top_k": retrieval_settings()["top_k"],
         "allowed_kb_slugs": slugs, "department": departments, "user_id": user.pk,
         "use_personal_memory": False, "question": q.text,
         "published_history": [message for ask, reply, _ in kept
                               for message in (("human", ask), ("ai", reply))],
     }
+    # Personal memory is read and saved only where the asker alone reads the answer. Teams keeps no copy of
+    # its messages, so the turn is named by the text the channel took from the verified sender. Where other
+    # people read along nothing is saved: the owner channel only follows the answer preferences of the
+    # signed-in account its answers go out under, and the bot brings nothing personal into a group.
+    if not q.group:
+        cfg.update(use_personal_memory=True, memory_external=True, memory_input=q.text)
+    elif q.identity[0] == str(teams_link.OWNER_CHANNEL) and user.pk == _host_pk():
+        cfg.update(use_personal_memory=True, memory_preferences_only=True)
     return stamp, cfg, kept
+
+
+def _host_pk():
+    """The EnGenie user of the owner channel's signed-in account, the one whose name group answers go out under."""
+    host = teams_link.owner_user()
+    return host.pk if host else None
 
 
 def _publishable(q, stamp, turns):

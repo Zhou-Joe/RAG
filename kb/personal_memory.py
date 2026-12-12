@@ -6,6 +6,7 @@ import re
 import unicodedata
 import uuid
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -230,12 +231,19 @@ def entry_snapshot(item: Entry) -> dict:
             "source": PERSONAL_SOURCE + item.get_kind_display(), "text": item.text}
 
 
-def teaching_source(user_id, conversation_id, message_id, user_text, quote=""):
-    """Bind chat writes to the signed-in user's actual turn, independently of the note's wording."""
-    source = Message.objects.filter(pk=message_id, role=Message.Role.USER, conversation_id=conversation_id,
-                                    conversation__user_id=user_id, conversation__user__is_active=True).first()
-    if not source or not user_text or user_text not in source.content:
-        raise ValueError("This user message is unavailable.")
+def teaching_source(user_id, conversation_id, message_id, user_text, quote="", *, external=False):
+    """Bind chat writes to the signed-in user's actual turn, independently of the note's wording.
+    external=True: a channel that keeps no copy of its messages (Teams). Its turn is the text the channel itself
+    took from the verified sender, so there is no stored message to bind to and no stored message to point at."""
+    if external:
+        if not user_text:
+            raise ValueError("This user message is unavailable.")
+        source = SimpleNamespace(pk=None, content=user_text)
+    else:
+        source = Message.objects.filter(pk=message_id, role=Message.Role.USER, conversation_id=conversation_id,
+                                        conversation__user_id=user_id, conversation__user__is_active=True).first()
+        if not source or not user_text or user_text not in source.content:
+            raise ValueError("This user message is unavailable.")
     if declines_storage(source.content):
         raise ValueError("The user asked not to save this message.")
     if quote and _clean(quote) not in user_text:
@@ -287,9 +295,10 @@ def catalog_revisions(user_id):
 @retry_on_db_lock(base_delay=0.04, message="个人记忆正在更新，请稍后重试。")
 @transaction.atomic
 def save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, kind, target=None, old_fragment="",
-                       *, statement="", lookup_revisions=None):
+                       *, statement="", lookup_revisions=None, external=False):
     """Commit a standalone teaching or a legacy excerpt against the reviewed version."""
-    source = teaching_source(user_id, conversation_id, message_id, user_text, quote if not statement else "")
+    source = teaching_source(user_id, conversation_id, message_id, user_text, quote if not statement else "",
+                             external=external)
     if kind is not None and kind not in Entry.Kind.values:
         raise ValueError("Choose knowledge or preference.")
     _lock_owner(user_id)
@@ -315,7 +324,7 @@ def save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, 
         if existing:
             item, text, kind = existing, existing.text, existing.kind
     saved = _save(user_id, text, Entry.Kind.PREFERENCE if preferred_name(text) else (kind or Entry.Kind.KNOWLEDGE),
-                  item=item, source=source)
+                  item=item, source=source if source.pk else None)   # a turn that is not stored cannot be pointed at
     return entry_snapshot(saved)
 
 
@@ -477,8 +486,10 @@ def apply_teaching(source: Message, instruction: Teaching, *, english: bool) -> 
     return saved_prefix + saved.text
 
 
-def recall(user_id: int, question: str, previous=(), *, limit=4, max_chars=3000, include_all=False) -> list[dict]:
-    """取少量常用偏好和与本轮主题匹配的知识，无需额外的推理请求。"""
+def recall(user_id: int, question: str, previous=(), *, limit=4, max_chars=3000, include_all=False,
+           preferences_only=False) -> list[dict]:
+    """取少量常用偏好和与本轮主题匹配的知识，无需额外的推理请求。
+    preferences_only=True：只取回答偏好，给有其他人在场的对话用，不带任何人的知识类记忆。"""
     query = _normal(question)
     terms = [t for t in query_terms(query) if t not in {"什么", "我们", "一个", "怎么", "the", "what", "for", "and", "how", "is", "my"}]
     ranked = []
@@ -488,6 +499,8 @@ def recall(user_id: int, question: str, previous=(), *, limit=4, max_chars=3000,
     superseded = {row.pk for row in addresses[1:]}
     for item in entries:
         if item.pk in superseded:
+            continue
+        if preferences_only and item.kind != Entry.Kind.PREFERENCE:
             continue
         is_address = bool(addresses and item.pk == addresses[0].pk)
         text = _normal(item.text)
