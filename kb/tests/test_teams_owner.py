@@ -163,9 +163,10 @@ class OwnerChannelTests(TransactionTestCase):
         self.assertEqual((private["user_id"], private["use_personal_memory"], private.get("memory_preferences_only"),
                           private.get("memory_external"), private["memory_input"]),
                          (self.user.pk, True, None, True, "私聊里的问题"))
-        # The account's own words in a chat with other people: kept in its own memory, nothing of it read back there.
+        # The account itself in a chat with other people: its own question gets its whole memory, and what it asks
+        # to remember is kept. Whoever else asks there gets its answer preferences only, as the first turn shows.
         self.assertEqual((own["user_id"], own["use_personal_memory"], own.get("memory_preferences_only"),
-                          own.get("memory_external"), own["memory_input"]), (host.pk, True, True, True, "记住：交接在青栎厅"))
+                          own.get("memory_external"), own["memory_input"]), (host.pk, True, None, True, "记住：交接在青栎厅"))
         self.assertEqual([cfg["llm"]["teams_memory"] for cfg in (group, own, private)], ["others", "host", "private"])
 
     def test_it_never_answers_its_own_posts_and_the_owner_may_ask(self):

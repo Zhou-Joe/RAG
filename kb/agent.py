@@ -1324,9 +1324,10 @@ async def run_agent_stream(
         memory_tools = ()
         personal, memory_complete, memory_total = [], False, 0
         previous_teaching_ids = set()
-        # A chat other people can read gets answer preferences only, and the memory tools stay out of it, with one
-        # exception below. A channel that keeps no copy of its messages (Teams) names its turn by memory_external
-        # instead of a stored message.
+        # A chat other people can read gets answer preferences only, and the memory tools stay out of it, unless
+        # the account it answers under is itself asking (memory_external without memory_preferences_only). A
+        # channel that keeps no copy of its messages (Teams) names its turn by memory_external instead of a
+        # stored message.
         using_memory = bool(user_id and (config or {}).get('use_personal_memory'))
         preferences_only = bool((config or {}).get('memory_preferences_only'))
         stored_turn = bool(config and config.get('conversation_id') and config.get('user_message_id'))
@@ -1344,14 +1345,6 @@ async def run_agent_stream(
                                              catalog_complete=memory_complete,
                                              external=bool((config or {}).get('memory_external')))
             memory_tools = (read, write) if typed and not declines_storage(typed) else (read,)
-        elif using_memory and preferences_only and (config or {}).get('memory_external'):
-            # The account a group's answers go out under teaches its own memory from what it itself said there.
-            # Nothing is read back: whatever the model sees on the way can end up in a reply other people read.
-            from .memory_tools import make_memory_tools
-            typed = config.get('memory_input') or ''
-            _, write = make_memory_tools(user_id, None, None, typed, personal, catalog_complete=memory_complete,
-                                         external=True, others_can_read=True)
-            memory_tools = (write,) if typed and not declines_storage(typed) else ()
         if not cfg.get('vision'):
             history_messages = _text_only_tool_history(history_messages)
         from .manual_overview import is_manual_overview

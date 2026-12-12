@@ -167,21 +167,22 @@ def _prepare(q, previous):
         "published_history": [message for ask, reply, _ in kept
                               for message in (("human", ask), ("ai", reply))],
     }
-    # Personal memory is read and saved only where the asker alone reads the answer. Teams keeps no copy of
-    # its messages, so the turn is named by the text the channel took from the verified sender. Where other
-    # people read along nothing is saved: the owner channel only follows the answer preferences of the
-    # signed-in account its answers go out under, and the bot brings nothing personal into a group.
+    # Personal memory in Teams, a channel that keeps no copy of its messages: a turn is the text the channel
+    # took from the verified sender. Alone with the asker, the asker's memory is read and saved as on the website.
+    # Where other people read along, nobody's words are kept and only the answer preferences of the account the
+    # answers go out under apply, with one exception chosen by the site: when that account itself is asking, its
+    # own question gets its own whole memory, and what it asks to remember is saved. The chat still reads along.
     if not q.group:
         cfg.update(use_personal_memory=True, memory_external=True, memory_input=q.text)
     else:
         host, oid = _host()
         if host and user.pk == host.pk and q.identity[0] == str(teams_link.OWNER_CHANNEL):
-            cfg.update(use_personal_memory=True, memory_preferences_only=True)
+            cfg["use_personal_memory"] = True
             if q.identity[2] == oid:
-                # That account itself is speaking in a chat with other people. What it asks to remember goes
-                # into its own memory, as it would on the website; what anyone else says there is kept by nobody.
                 cfg.update(memory_external=True, memory_input=q.text)
                 cfg["llm"]["teams_memory"] = "host"
+            else:
+                cfg["memory_preferences_only"] = True
     return stamp, cfg, kept
 
 

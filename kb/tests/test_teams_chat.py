@@ -387,17 +387,6 @@ class TeamsMemoryToolsTests(TestCase):
         self.assertEqual([note["text"] for note in memory_context(self.user.pk, "交接", preferences_only=True)[0]],
                          ["回答只给要点。"])
 
-    def test_what_other_people_can_read_saves_without_looking_up_the_rest_of_the_memory(self):
-        edit_entries(self.user.pk, "add", {"text": "备用钥匙由夜班保管。", "kind": "knowledge"})
-        _, writer = make_memory_tools(self.user.pk, None, None, "请记住：交接在青栎厅。", [], external=True,
-                                      others_can_read=True)
-        for _ in range(2):
-            result = json.loads(writer.invoke({"statement": "交接在青栎厅。", "kind": "knowledge"}))
-            self.assertTrue(result["saved"], result)              # no review round: nothing else is shown to compare
-            self.assertEqual(result["text"], "交接在青栎厅。")
-            self.assertNotIn("备用钥匙", json.dumps(result, ensure_ascii=False))
-        self.assertEqual(Entry.objects.filter(user=self.user).count(), 2)   # the same words are kept once
-
 
 @override_settings(TEAMS_APP_ID=APP_ID, TEAMS_TENANT_ID=TENANT, TEAMS_GROUP_KBS=())
 class TeamsMemoryExecutionTests(TransactionTestCase):
@@ -431,7 +420,7 @@ class TeamsMemoryExecutionTests(TransactionTestCase):
         self.assertIn("这里不能保存个人记忆", group)
         self.assertEqual(await Entry.objects.filter(user=user).acount(), 3)   # the group turn saved nothing
 
-    async def test_the_account_itself_teaches_in_its_own_group_and_reads_nothing_back_there(self):
+    async def test_the_account_itself_asks_in_its_own_group_with_its_whole_memory_and_may_teach_there(self):
         user = await get_user_model().objects.acreate(username="teams-host")
         owner = str(uuid4())
         await TeamsChatLink.objects.acreate(tenant_id=chat.teams_link.OWNER_CHANNEL, app_id=owner, object_id=owner,
@@ -451,10 +440,11 @@ class TeamsMemoryExecutionTests(TransactionTestCase):
             self.assertEqual(await bot(activity, bot=(chat.teams_link.OWNER_CHANNEL, owner)), "记住了。")
         names = [getattr(tool, "name", None) or tool.__name__ for tool in created.call_args.kwargs["tools"]]
         self.assertIn("save_personal_memory", names)
-        self.assertNotIn("search_personal_memory", names)      # what it would find could reach a reply others read
+        self.assertIn("search_personal_memory", names)         # its own question: read and write, as on the website
         saved = await Entry.objects.aget(user=user, text="交接在青栎厅。")
         self.assertIsNone(saved.source_message)
         prompt = str([m.content for m in model.seen[0] if m.type == "system"])
         self.assertIn("它让记住的内容存进它自己的记忆", prompt)
-        self.assertIn("回答只给要点", prompt)                    # how to answer, as always where others read along
-        self.assertNotIn("备用钥匙由夜班保管", prompt)
+        self.assertIn("备用钥匙由夜班保管", prompt)              # the whole memory, though the chat reads along
+        self.assertIn("回答只给要点", prompt)
+        self.assertIn("不顺带说出别的记忆", prompt)

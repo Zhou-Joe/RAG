@@ -40,12 +40,9 @@ def maintenance_receipt(change, english):
     return prefix + "\n\n" + change["kept"]["text"]
 
 
-def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *, catalog_complete=False, external=False,
-                      others_can_read=False):
+def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *, catalog_complete=False, external=False):
     """external=True: the turn comes from a channel that stores no messages (Teams), so there is no stored
-    message to check against. The text is the one the channel itself took from the verified sender.
-    others_can_read=True: a turn in a chat that other people read. The writer saves what the sender asks to keep
-    without looking the rest of the memory up, so that none of it comes before a model whose reply they read."""
+    message to check against. The text is the one the channel itself took from the verified sender."""
     known = {f"M{i}": note for i, note in enumerate(notes, 1)}
     refs = {note["revision"]: ref for ref, note in known.items()}
     known.update({"R" + note["revision"]: note for note in notes})
@@ -157,11 +154,6 @@ def make_memory_tools(user_id, conversation_id, message_id, user_text, notes, *,
                                            target, old_fragment, statement=statement, external=external)
                 return _json({"saved": True, **matches([note], "updated")["memories"][0]}), note
             query = user_text if len(wording) < 10 else wording
-            if others_can_read:
-                # No lookup here: what it found would sit in front of a model whose reply other people read.
-                note = save_taught_excerpt(user_id, conversation_id, message_id, user_text, quote, kind,
-                                           statement=statement, external=external)
-                return _json({"saved": True, **matches([note], "updated")["memories"][0]}), note
             for attempt in range(2):
                 result = lookup(query, use_context=True)
                 same = any(_normal(note["text"]) == _normal(wording) for note in result.notes)
