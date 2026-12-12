@@ -20,6 +20,10 @@ urlpatterns = [
     path("health/", lambda r: __import__("django.http", fromlist=["HttpResponse"]).HttpResponse("ok", content_type="text/plain"), name="health"),
     path("health/queue/", views.queue_health, name="queue_health"),
     path("i18n/catalog.js", catalogue, name="interface_catalogue"),
+    # Teams app metadata. All three pages use static copy, separate from signed-in workspaces.
+    path("teams/", TemplateView.as_view(template_name="teams/overview.html"), name="teams_overview"),
+    path("teams/privacy/", TemplateView.as_view(template_name="teams/privacy.html"), name="teams_privacy"),
+    path("teams/terms/", TemplateView.as_view(template_name="teams/terms.html"), name="teams_terms"),
     path("admin/", admin.site.urls),
     path("accounts/", include("accounts.urls")),
     path("kb/", include("kb.urls")),

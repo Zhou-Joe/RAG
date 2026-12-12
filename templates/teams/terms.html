@@ -1,0 +1,27 @@
+{% extends 'teams/_page.html' %}
+{% block title %}{% if lang == 'en' %}Terms of use{% else %}使用条款{% endif %}{% endblock %}
+{% block content %}
+{% if lang == 'en' %}
+  <h1>Terms of use</h1>
+  <p class="lead">These draft terms cover the internal trial of EnGenie in Microsoft Teams. Follow your organization’s policies on data handling and AI use.</p>
+  <h2>Use your own account</h2>
+  <p>Only link your own accounts. Keep passwords, API keys and other credentials out of messages. If a pairing command is exposed, cancel it or generate a new one in your profile.</p>
+  <h2>Check the audience</h2>
+  <p>Use only information you are authorized to process with this service. Before asking in a group, check that everyone there may see the question and the answer.</p>
+  <h2>Verify important answers</h2>
+  <p>AI answers can be incomplete or incorrect. Check dates, amounts and conclusions against the original documents or tracker records before acting on them. Follow your usual approval process.</p>
+  <h2>Stop using the integration</h2>
+  <p>You can unlink your account under Teams chat in your EnGenie profile. Contact your administrator if you notice unexpected access or a disclosure.</p>
+{% else %}
+  <h1>使用条款</h1>
+  <p class="lead">本草案适用于在 Microsoft Teams 中内部试用 EnGenie 的场景。使用时请遵守所在组织的数据管理与人工智能使用规定。</p>
+  <h2>使用本人账号</h2>
+  <p>请仅绑定本人的账号。不要在聊天中发送密码、API 密钥等凭据。若绑定命令意外泄露，请在个人设置中立即作废或重新生成。</p>
+  <h2>确认接收范围</h2>
+  <p>仅提交获准通过本服务处理的信息。在群聊提问前，请确认所有成员都可以查看问题及可能出现在回答中的内容。</p>
+  <h2>核对重要结论</h2>
+  <p>AI 回答可能有遗漏或错误。使用日期、金额或关键结论前，请核对原始文档或追踪表记录，并遵循原有审批流程。</p>
+  <h2>停止使用</h2>
+  <p>可在 EnGenie 个人设置的「Teams 聊天」中解除账号绑定。如发现异常访问或信息误发，请联系管理员。</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,35 @@
+{% load static %}{% with lang=request.GET.lang|default:request.LANGUAGE_CODE page=request.resolver_match.url_name %}<!doctype html>
+<html lang="{% if lang == 'en' %}en{% else %}zh-CN{% endif %}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>{% block title %}{% endblock %} · EnGenie</title>
+  <link rel="stylesheet" href="{% static 'css/fos.css' %}">
+  <link rel="stylesheet" href="{% static 'css/teams_info.css' %}">
+</head>
+<body class="teams-info">
+{% if request.GET.lang == 'en' %}{% firstof '?lang=en' as suffix %}{% elif request.GET.lang == 'zh' %}{% firstof '?lang=zh' as suffix %}{% endif %}
+<header>
+  <div class="brand-row">
+    <a class="wordmark" href="{% url 'teams_overview' %}{{ suffix }}">
+      <img src="{% static 'img/engenie-front.png' %}" width="42" height="42" alt="">
+      EnGenie
+    </a>
+    {% if lang == 'en' %}<a class="language-switch" lang="zh-CN" href="?lang=zh">简体中文</a>{% else %}<a class="language-switch" lang="en" href="?lang=en">English</a>{% endif %}
+  </div>
+  <nav aria-label="{% if lang == 'en' %}App information{% else %}应用信息{% endif %}">
+    <a href="{% url 'teams_overview' %}{{ suffix }}"{% if page == 'teams_overview' %} aria-current="page"{% endif %}>{% if lang == 'en' %}Overview{% else %}使用指南{% endif %}</a>
+    <a href="{% url 'teams_privacy' %}{{ suffix }}"{% if page == 'teams_privacy' %} aria-current="page"{% endif %}>{% if lang == 'en' %}Privacy{% else %}隐私说明{% endif %}</a>
+    <a href="{% url 'teams_terms' %}{{ suffix }}"{% if page == 'teams_terms' %} aria-current="page"{% endif %}>{% if lang == 'en' %}Terms of use{% else %}使用条款{% endif %}</a>
+  </nav>
+</header>
+<main>
+  <p class="edition">Microsoft Teams{% if page != 'teams_overview' %}<span>{% if lang == 'en' %}Draft for internal review{% else %}内部评审草案{% endif %}</span>{% endif %}</p>
+  {% block content %}{% endblock %}
+</main>
+<footer>
+  {% if lang == 'en' %}For help with account access or data handling, contact your EnGenie administrator.{% else %}如有账号权限或数据处理方面的问题，请联系所在组织的 EnGenie 管理员。{% endif %}
+</footer>
+</body>
+</html>{% endwith %}

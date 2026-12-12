@@ -22,13 +22,18 @@ python manage.py run_teams_bot
 
 ## 安装应用与绑定
 
-先把以下三个链接变量设置为公司批准的 HTTPS 地址。命令只在本机生成 ZIP，不发布应用。默认使用机器人应用 ID 作为 Teams 应用 ID，已有独立应用 ID 可通过 `--manifest-id` 指定。
+EnGenie 已提供 Teams 需要的三个页面。它们与现有网站共用端口，不需要在 SharePoint 建页。本机运行时可通过 [使用指南](http://127.0.0.1:8000/teams/)、[隐私说明](http://127.0.0.1:8000/teams/privacy/) 和 [使用条款](http://127.0.0.1:8000/teams/terms/) 预览。页面支持中英文，站点的反向代理和单点登录策略仍然有效。
+
+隐私说明和使用条款是内部评审草案。正式分发前，请按实际部署和公司要求审核中英文内容，更新 `templates/teams/privacy.html` 和 `templates/teams/terms.html`，定稿后再移除 `templates/teams/_page.html` 的草案标识。
+
+[微软应用清单](https://learn.microsoft.com/en-us/microsoft-365/extensibility/schema/root-developer?view=m365-app-1.19) 要求提供这三个链接。EnGenie 的打包工具只接受 HTTPS 地址。部署后，用同事能访问的 EnGenie 根地址设置 `ENGENIE_HTTPS_URL`。例如，网站在 `https://intranet.example.org/uc12/` 时需保留 `/uc12`。先用同事使用的网络和身份确认三个页面都可访问。本机预览地址不能用于分发。
 
 ```sh
 python scripts/build_teams_app.py --app-id "$FOS_TEAMS_APP_ID" \
-  --website "$WEBSITE_URL" --privacy "$PRIVACY_URL" --terms "$TERMS_URL" \
-  --output EnGenie.zip
+  --base-url "$ENGENIE_HTTPS_URL" --output EnGenie.zip
 ```
+
+打包工具会在根地址后分别加上 `/teams/`、`/teams/privacy/` 和 `/teams/terms/`。如果公司已有三个独立链接，可以把 `--base-url "$ENGENIE_HTTPS_URL"` 换成 `--website "$WEBSITE_URL" --privacy "$PRIVACY_URL" --terms "$TERMS_URL"`。命令仅在本机生成 ZIP，默认使用机器人应用 ID 作为 Teams 应用 ID，已有独立应用 ID 可通过 `--manifest-id` 指定。
 
 1. 按公司 Teams 应用策略上传或请管理员批准自定义应用，安装到个人聊天和需要的群聊。安装包仅声明 `personal` 和 `groupChat` 两种范围。
 2. 在 EnGenie **个人设置 → Teams 聊天** 生成一次性命令，私聊机器人发送。命令 10 分钟内有效。绑定只匹配当前租户、机器人、用户的 Entra 对象 ID 与登录的 EnGenie 账号。绑定后可在原处解除。误把命令发进群聊时请立即作废或重新生成。

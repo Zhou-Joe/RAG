@@ -1,0 +1,38 @@
+.teams-info {
+  background:var(--surface);
+  color:var(--text);
+  padding:0 clamp(18px,5vw,48px);
+  overflow-wrap:anywhere;
+}
+.teams-info header,.teams-info main,.teams-info footer {
+  max-width:46rem;
+  margin-inline:auto;
+}
+.teams-info .brand-row,.teams-info .wordmark,.teams-info nav,.teams-info .edition {
+  display:flex;
+  align-items:center;
+}
+.teams-info .brand-row {justify-content:space-between;padding:24px 0 18px}
+.teams-info .wordmark {gap:10px;font-size:21px;letter-spacing:-.035em;font-weight:720}
+.teams-info .wordmark img {object-fit:contain}
+.teams-info .language-switch {font-size:14px;color:var(--dim);padding-block:10px}
+.teams-info nav {gap:clamp(17px,5vw,35px);border-bottom:1px solid var(--rule);flex-wrap:wrap}
+.teams-info nav a {color:var(--dim);font-size:14px;padding-block:10px 14px;border-bottom:2px solid transparent}
+.teams-info nav a[aria-current],.teams-info nav a:hover {color:var(--brand);border-color:currentColor}
+.teams-info a:focus-visible {outline:3px solid var(--brand);outline-offset:3px}
+.teams-info main {padding-block:clamp(28px,5vw,52px) 42px}
+.teams-info .edition {font-size:14px;color:var(--brand);font-weight:600;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.teams-info .edition span {font-size:12px;font-weight:550;border:1px solid var(--rule);border-radius:6px;padding:2px 7px;color:var(--dim)}
+.teams-info h1 {font-size:clamp(27px,4vw,39px);margin-bottom:12px}
+.teams-info .lead {font-size:clamp(16px,2vw,18px);color:var(--dim)}
+.teams-info h2 {font-size:19px;line-height:1.4;margin:30px 0 8px}
+.teams-info p {font-size:16px;line-height:1.8;margin:8px 0;color:var(--dim)}
+.teams-info code {padding:2px 6px;color:var(--text);border-radius:4px;background:var(--surface-3)}
+.teams-info .btn {margin-top:12px}
+.teams-info footer {border-top:1px solid var(--rule);padding:20px 0 36px;font-size:14px;line-height:1.7;color:var(--mute)}
+@media(max-width:520px) {
+  .teams-info .brand-row {padding-block:14px 10px}
+  .teams-info h2 {margin-top:22px}
+  .teams-info p {font-size:15px}
+  .teams-info main {padding-bottom:26px}
+}

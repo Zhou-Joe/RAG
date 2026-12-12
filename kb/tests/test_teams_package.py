@@ -46,6 +46,38 @@ class TeamsPackageTests(SimpleTestCase):
         self.assertEqual(manifest["$schema"],
                          f'https://developer.microsoft.com/json-schemas/teams/v{manifest["manifestVersion"]}/MicrosoftTeams.schema.json')
 
+    def test_base_url_keeps_the_deployment_prefix_and_removes_trailing_slash(self):
+        for root in ("https://example.org", "https://example.org/",
+                     "https://example.org:8443/internal/engenie/", "https://example.org/uc12"):
+            with self.subTest(root=root):
+                main(["--app-id", self.args[1], "--output", str(self.output), "--base-url", root])
+                with ZipFile(self.output) as archive:
+                    developer = json.loads(archive.read("manifest.json"))["developer"]
+                prefix = root.rstrip("/") + "/teams/"
+                self.assertEqual(developer, {
+                    "name": "EnGenie", "websiteUrl": prefix, "privacyUrl": prefix + "privacy/",
+                    "termsOfUseUrl": prefix + "terms/",
+                })
+
+    def test_base_url_rejects_mixed_incomplete_or_unsafe_arguments(self):
+        args = ["--app-id", self.args[1], "--output", str(self.output)]
+        base = ["--base-url", "https://example.org"]
+        for option in (
+            [], self.args[2:6], base + self.args[2:8], base + self.args[4:6],
+            ["--base-url", "http://example.org"], ["--base-url", "https://owner:fixture-secret@example.org"],
+            ["--base-url", "https://example.org/?sig=fixture-secret"],
+            ["--base-url", "https://example.org/#fixture-secret"],
+            ["--base-url", "https://example.org/?"], ["--base-url", "https://example.org/#"],
+            ["--base-url", "https://example.org/" + "a" * 2027],
+        ):
+            with self.subTest(option=option), redirect_stderr(StringIO()) as errors:
+                with self.assertRaises(SystemExit) as error:
+                    main(args + option)
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("--base-url", errors.getvalue())
+                self.assertNotIn("fixture-secret", errors.getvalue())
+                self.assertFalse(self.output.exists())
+
     def test_icons_and_separate_teams_app_id(self):
         teams_id = "de5ad7bb-0492-49ff-b564-a1a16749f022"
         main(self.args + ["--manifest-id", teams_id])

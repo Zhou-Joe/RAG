@@ -1,0 +1,25 @@
+{% extends 'teams/_page.html' %}
+{% block title %}{% if lang == 'en' %}EnGenie for Teams{% else %}在 Teams 使用 EnGenie{% endif %}{% endblock %}
+{% block content %}
+{% if lang == 'en' %}
+  <h1>EnGenie for Teams</h1>
+  <p class="lead">Ask questions about documents and tracker records from Teams. Use a private chat for your own libraries or mention EnGenie in a group for a shared answer.</p>
+  <h2>Link your account</h2>
+  <p>After installing EnGenie in Teams, generate a pairing command under Teams chat in your EnGenie profile. Send it to EnGenie in a private chat within 10 minutes. Keep the command private.</p>
+  <a class="btn primary" href="{% url 'accounts:profile' %}#teams-chat">Open Teams chat settings</a>
+  <h2>Ask in a private chat</h2>
+  <p>Ask a question such as “Which contracts expire next month?” EnGenie can look up libraries you can access. Send <code>/new</code> to start over.</p>
+  <h2>Ask in a group chat</h2>
+  <p>Add the app to the group, type @ and select EnGenie from the list. Everyone in the group can see the answer. Group searches are limited to shared libraries enabled for group use.</p>
+{% else %}
+  <h1>在 Teams 使用 EnGenie</h1>
+  <p class="lead">直接在 Teams 里查文档和追踪表。私聊可以查询你有权访问的知识库，群聊可以让大家一起看到回答。</p>
+  <h2>绑定账号</h2>
+  <p>在 Teams 安装 EnGenie 后，打开个人设置中的「Teams 聊天」，生成并复制绑定命令。请在 10 分钟内私聊发给 EnGenie，别把命令发到群里。</p>
+  <a class="btn primary" href="{% url 'accounts:profile' %}#teams-chat">打开 Teams 聊天设置</a>
+  <h2>私聊提问</h2>
+  <p>可以直接问「下个月有哪些合同到期？」如果想看具体合同，再接着追问。发送 <code>/new</code> 开始新对话。</p>
+  <h2>群聊提问</h2>
+  <p>把应用添加到群聊，输入 @ 并从列表中选择 EnGenie，再写下问题。群成员都能看到回答，能查询的资料限于管理员为群聊开放的共享库。</p>
+{% endif %}
+{% endblock %}

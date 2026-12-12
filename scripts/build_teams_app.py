@@ -29,7 +29,7 @@ def _public_url(value):
     # Manifest links are visible to installers. Reject credentials and signed links.
     try:
         url = urlsplit(value)
-        if (url.scheme == "https" and url.hostname and url.username is None and not url.query and not url.fragment
+        if (url.scheme == "https" and url.hostname and url.username is None and "?" not in value and "#" not in value
                 and url.port != 0 and len(value) <= 2048 and "\\" not in value
                 and all(c.isprintable() and not c.isspace() for c in value)):
             return value
@@ -100,11 +100,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app-id", required=True, type=_app_id, help="Microsoft app ID of the bot")
     parser.add_argument("--manifest-id", type=_app_id, help="Teams app ID if different from the bot app ID")
-    parser.add_argument("--website", required=True, type=_public_url, help="application support website")
-    parser.add_argument("--privacy", required=True, type=_public_url, help="privacy policy URL")
-    parser.add_argument("--terms", required=True, type=_public_url, help="terms of use URL")
+    parser.add_argument("--base-url", type=_public_url,
+                        help="HTTPS root of EnGenie, including any mount path, to use its built-in Teams pages")
+    parser.add_argument("--website", type=_public_url, help="application support website")
+    parser.add_argument("--privacy", type=_public_url, help="privacy policy URL")
+    parser.add_argument("--terms", type=_public_url, help="terms of use URL")
     parser.add_argument("--output", required=True, type=Path, help="destination ZIP file")
     args = parser.parse_args(argv)
+    explicit = (args.website, args.privacy, args.terms)
+    if args.base_url:
+        if any(explicit):
+            parser.error("use --base-url alone or supply --website, --privacy and --terms together")
+        # Append to the site root so reverse proxy mount paths survive.
+        args.website = args.base_url.rstrip("/") + "/teams/"
+        args.privacy = args.website + "privacy/"
+        args.terms = args.website + "terms/"
+        if len(args.privacy) > 2048:
+            parser.error("--base-url is too long to form Teams page URLs")
+    elif not all(explicit):
+        parser.error("provide --base-url or all three of --website, --privacy and --terms")
     if args.output.suffix.lower() != ".zip":
         parser.error("--output must be a .zip file")
 
