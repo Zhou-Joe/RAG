@@ -1217,14 +1217,12 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
     from .citation_numbers import CitationGuide
     citation_names = dict(_readable_libraries(KnowledgeBase.objects.all()).values_list('slug', 'name'))
     text_only = llm_cfg.get("teams_chat", False)
-    # An answer shown without sources (Teams with FOS_TEAMS_SHOW_SOURCES off): the text carries no [N].
-    numbered = not text_only or llm_cfg.get("teams_sources", True)
-    citation_guide = CitationGuide(cite_sink, citation_names, numbered=numbered)
+    citation_guide = CitationGuide(cite_sink, citation_names)
     if retrieval_state is not None:
         retrieval_state['citation_guide'] = citation_guide
     from .prompt_context import chat_instructions, knowledge_prompt
     system_prompt = chat_instructions(search_scope, enhanced=llm_cfg.get("qa_enhance", False), text_only=text_only,
-                                      sources=numbered, memory=llm_cfg.get("teams_memory"))
+                                      memory=llm_cfg.get("teams_memory"))
     catalog = ""
     if record_scope:
         from .chat_scope import record_tools

@@ -15,12 +15,6 @@ CITATION_INSTRUCTIONS = (
 )
 
 
-PLAIN_INSTRUCTIONS = (
-    'Write the answer as plain text: no [N] markers and no source list. State each claim, number and unit '
-    'exactly as the retrieved source gives it.'
-)
-
-
 def source_key(item):
     if not isinstance(item, dict):
         return ''
@@ -130,27 +124,25 @@ def citation_marker_issues(answer, citations):
 
 class CitationGuide(AgentMiddleware):
     """Refresh the actual model request after every retrieval/selection tool call.
-    numbered=False: the answer is shown without sources, so the model is told to leave [N] out of its text."""
 
-    def __init__(self, citations, kb_names=None, registry=None, numbered=True):
+    Every channel marks its claims the same way: tying each one to a read source is what makes the model read
+    before it writes. A channel that shows the answer without the numbers (Teams) removes them when posting."""
+
+    def __init__(self, citations, kb_names=None, registry=None):
         self.citations = citations
         self.kb_names = dict(kb_names or {})
         self.registry = registry if registry is not None else {}
-        self.numbered = numbered
 
     def prepare(self, request):
         annotate_citations(self.citations, registry=self.registry, kb_names=self.kb_names)
-        if not self.numbered:
-            instruction = PLAIN_INSTRUCTIONS
+        available = source_map(self.citations)
+        if available:
+            instruction = CITATION_INSTRUCTIONS + '\nAVAILABLE CITATION SOURCES (JSON):\n' + json.dumps(available, ensure_ascii=False)
         else:
-            available = source_map(self.citations)
-            if available:
-                instruction = CITATION_INSTRUCTIONS + '\nAVAILABLE CITATION SOURCES (JSON):\n' + json.dumps(available, ensure_ascii=False)
-            else:
-                instruction = 'No numbered source is available yet. Use [N] only after a source number is assigned.'
-            for item in self.citations:
-                if source_key(item) and _valid_number(item.get('citation_number')):
-                    item['citation_inline'] = True
+            instruction = 'No numbered source is available yet. Use [N] only after a source number is assigned.'
+        for item in self.citations:
+            if source_key(item) and _valid_number(item.get('citation_number')):
+                item['citation_inline'] = True
         original = request.system_message.content if request.system_message else ''
         return request.override(system_message=SystemMessage(content=str(original) + '\n\n' + instruction))
 

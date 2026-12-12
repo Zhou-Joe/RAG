@@ -13,7 +13,8 @@ from django.core.management import call_command, CommandError
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage
+from langchain.agents.middleware.types import ModelRequest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from accounts.models import TeamsChatLink
 from accounts.teams_link import _generate, _scope
@@ -302,26 +303,35 @@ class AgentBridgeTests(TestCase):
         self.assertEqual(reply, "Hello and, see and.")
         self.assertEqual(len(citations), 1)   # still handed back: publishing keeps checking them
 
-    def test_the_teams_prompt_asks_for_short_answers_and_follows_the_sources_switch(self):
+    def test_the_teams_prompt_is_brief_only_where_that_costs_no_evidence(self):
         from kb.prompt_context import chat_instructions
-        with_sources = chat_instructions(text_only=True)
-        self.assertIn("一般不超过 200 字", with_sources)
-        self.assertIn("直接写出数值、单位和依据编号", with_sources)
-        without = chat_instructions(text_only=True, sources=False)
-        self.assertIn("一般不超过 200 字", without)
-        self.assertIn("不写依据编号，也不列来源", without)
-        self.assertNotIn("一般不超过 200 字", chat_instructions())   # the web chat keeps its full answers
+        teams = chat_instructions(text_only=True)
+        for asked in ("不写开场白", "先检索并读到原文再写", "查不到就明确说查不到", "不把多个条目合并成一个大概",
+                      "依据编号"):
+            self.assertIn(asked, teams)
+        # Leading with a conclusion in few words made a small model sketch a wrong answer from one search hit.
+        for not_asked in ("先给结论", "不超过 200 字", "再问一句是否要展开", "不写依据编号"):
+            self.assertNotIn(not_asked, teams)
+        web = chat_instructions()
+        self.assertNotIn("Teams 聊天", web)
+        self.assertIn("精确单值用卡片", web)                 # the web chat keeps its cards and its full answers
 
     @override_settings(TEAMS_SHOW_SOURCES=False)
-    def test_the_agent_of_a_chat_is_wired_to_answer_without_sources(self):
+    def test_a_chat_that_shows_no_sources_still_makes_the_model_tie_each_claim_to_one(self):
         from kb.agent import _build_agent
         user = get_user_model().objects.create_user("wired")
         with patch("langchain.agents.create_agent") as create, patch("kb.agent._get_llm"):
-            _build_agent("", "teams", {"teams_chat": True, "teams_sources": False}, 5, None,
+            _build_agent("", "teams", {"teams_chat": True}, 5, None,
                          relationship_user_id=user.pk, retrieval_state={}, allowed_kb_slugs=[], department=[])
-        middleware = create.call_args.kwargs["middleware"]
-        self.assertFalse(next(m for m in middleware if type(m).__name__ == "CitationGuide").numbered)
-        self.assertIn("不写依据编号，也不列来源", create.call_args.kwargs["system_prompt"])
+        prompt = create.call_args.kwargs["system_prompt"]
+        self.assertIn("先检索并读到原文再写", prompt)
+        self.assertIn("直接写出数值、单位和依据编号", prompt)
+        guide = next(m for m in create.call_args.kwargs["middleware"] if type(m).__name__ == "CitationGuide")
+        request = ModelRequest(model=None, messages=[HumanMessage(content="gcode 各个 item 的要求")], tools=[],
+                               system_message=SystemMessage(content="Base rules"))
+        prepared = guide.prepare(request).system_message.content
+        self.assertTrue(prepared.startswith("Base rules"))
+        self.assertIn("No numbered source is available yet", prepared)   # as on the web: nothing is read yet
 
     @override_settings(TEAMS_TENANT_ID=TENANT, TEAMS_APP_ID=APP_ID)
     def test_command_passes_credentials_only_to_socket(self):

@@ -160,8 +160,7 @@ def _prepare(q, previous):
         if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
             kept = previous[2]
     cfg = {
-        "llm": {**llm_settings(), "teams_chat": True, "teams_sources": settings.TEAMS_SHOW_SOURCES,
-                "teams_memory": "others" if q.group else "private"},
+        "llm": {**llm_settings(), "teams_chat": True, "teams_memory": "others" if q.group else "private"},
         "top_k": retrieval_settings()["top_k"],
         "allowed_kb_slugs": slugs, "department": departments, "user_id": user.pk,
         "use_personal_memory": False, "question": q.text,
@@ -235,7 +234,8 @@ async def _answer(thread, cfg):
         if labels:
             answer += "\n\n" + "\n".join(labels)
     else:
-        # Shown without sources: the model was told to leave the numbers out; nothing is left pointing at one.
+        # Shown without sources. The model still tied each claim to a read source and marked it: only the marks
+        # go, so nothing in the chat points at a source the reader cannot open.
         answer = CITED.sub("", answer).strip()
         if not answer:
             return None
