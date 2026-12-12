@@ -23,11 +23,13 @@ CATALOG_END = "\n【知识库清单结束】"
 # What a Teams turn says about personal memory in a chat with other people. A turn the asker alone can read
 # adds nothing: there the tools' own instructions are enough.
 CHAT_MEMORY = {
-    "others": "这次对话有其他人在场：这里不能保存个人记忆，也不要提起任何人的记忆内容，回答习惯照已注入的偏好来。"
+    # The bot channel: nobody's memory is in a group.
+    "others": "这次对话有其他人在场：这里不能保存个人记忆，也不要提起任何人的记忆内容。"
               "用户让你记住什么时候，用一句话说明这里不能保存，到一对一私聊或网页里说一次即可。",
-    "host": "这次对话有其他人在场，回答大家都看得到。说话的是你自己的账号，带进来的是它自己的记忆，"
-            "可以用来回答它这次的问题；回答里只写这个问题用得上的内容，不顺带说出别的记忆。"
-            "它让记住的内容存进它自己的记忆，只存明确让记的；别人在这个聊天里说的话不保存。",
+    # The owner channel: whoever asks brings their own memory into a chat that reads along.
+    "asker": "这次对话有其他人在场，回答大家都看得到。带进来的是提问者自己的记忆，可以用来回答这次的问题；"
+             "回答里只写这个问题用得上的内容，不顺带说出别的记忆。提问者让记住的内容存进他自己的记忆，"
+             "只存明确让记的；别人在这个聊天里说的话不保存。",
 }
 
 
@@ -72,10 +74,9 @@ def chat_instructions(scope=None, *, enhanced=False, text_only=False, memory=Non
     return prompt
 
 
-def memory_context(user_id: int, question: str, previous=(), *, preferences_only=False) -> tuple[list[dict], bool, int]:
+def memory_context(user_id: int, question: str, previous=()) -> tuple[list[dict], bool, int]:
     """小目录完整载入；大目录优先保留称呼、相关内容及最近使用的条目。"""
-    ranked = recall(user_id, question, previous, limit=MEMORY_LIMIT, max_chars=MEMORY_CHARS, include_all=True,
-                    preferences_only=preferences_only)
+    ranked = recall(user_id, question, previous, limit=MEMORY_LIMIT, max_chars=MEMORY_CHARS, include_all=True)
     notes, used = [], 0
     for note in ranked:
         size = len(_json({"ref": f"M{len(notes) + 1}", "category": note["source"], "text": note["text"]}))

@@ -124,22 +124,18 @@ def _scope(q):
     if not link or not access.can_use_kbs(link.user):
         return None
     user = link.user
-    if q.group:
-        # Only explicitly approved, generally shared roots and their shared children.
+    owner_channel = q.identity[0] == str(teams_link.OWNER_CHANNEL)
+    if q.group and not owner_channel:
+        # The bot channel in a group: only explicitly approved, generally shared roots and their shared children.
         shared = KnowledgeBase.objects.filter(access.kb_q(user), visibility="shared", department=DEPARTMENT_GENERAL)
         roots = shared.filter(parent=None, slug__in=settings.TEAMS_GROUP_KBS)
         permitted = shared.filter(Q(pk__in=roots) | Q(parent__in=roots))
         slugs = sorted(access.model_source_libraries(permitted).values_list("slug", flat=True))
         departments = [DEPARTMENT_GENERAL]
-        # The owner channel answers as a signed-in account. In a chat with other people it reads what that
-        # account may read itself, the link being set by a site admin on the site page: everyone there can
-        # see the answer, so it is the account's choice what to bring in. Not linked: the group rule above stands.
-        if q.identity[0] == str(teams_link.OWNER_CHANNEL):
-            host = teams_link.owner_user()
-            if host and access.can_use_kbs(host):
-                user, departments = host, access.user_departments(host)
-                slugs = sorted(access.accessible_doc_slugs(host))
     else:
+        # Whoever asks is answered as themselves, in a group of the owner channel as well as one-to-one: what
+        # they may read and what they remember. The site lets such a group read along: only chats whose people
+        # may see what anyone in them can read belong in the list.
         slugs = sorted(access.accessible_doc_slugs(user))
         departments = access.user_departments(user)
     allowed = set(slugs)
@@ -159,37 +155,23 @@ def _prepare(q, previous):
         cache = {}
         if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
             kept = previous[2]
+    owner_channel = q.identity[0] == str(teams_link.OWNER_CHANNEL)
     cfg = {
-        "llm": {**llm_settings(), "teams_chat": True, "teams_memory": "others" if q.group else "private"},
+        "llm": {**llm_settings(), "teams_chat": True,
+                "teams_memory": "" if not q.group else ("asker" if owner_channel else "others")},
         "top_k": retrieval_settings()["top_k"],
         "allowed_kb_slugs": slugs, "department": departments, "user_id": user.pk,
         "use_personal_memory": False, "question": q.text,
         "published_history": [message for ask, reply, _ in kept
                               for message in (("human", ask), ("ai", reply))],
     }
-    # Personal memory in Teams, a channel that keeps no copy of its messages: a turn is the text the channel
-    # took from the verified sender. Alone with the asker, the asker's memory is read and saved as on the website.
-    # Where other people read along, nobody's words are kept and only the answer preferences of the account the
-    # answers go out under apply, with one exception chosen by the site: when that account itself is asking, its
-    # own question gets its own whole memory, and what it asks to remember is saved. The chat still reads along.
-    if not q.group:
+    # Personal memory in Teams, a channel that keeps no copy of its messages: a turn is the text the channel took
+    # from the verified sender. Whoever asks is answered from their own memory and may teach it there, in a group
+    # of the owner channel as well as one-to-one. A reply others read is kept to the question asked, so that no
+    # memory is volunteered. The bot channel brings nothing personal into a group.
+    if not q.group or owner_channel:
         cfg.update(use_personal_memory=True, memory_external=True, memory_input=q.text)
-    else:
-        host, oid = _host()
-        if host and user.pk == host.pk and q.identity[0] == str(teams_link.OWNER_CHANNEL):
-            cfg["use_personal_memory"] = True
-            if q.identity[2] == oid:
-                cfg.update(memory_external=True, memory_input=q.text)
-                cfg["llm"]["teams_memory"] = "host"
-            else:
-                cfg["memory_preferences_only"] = True
     return stamp, cfg, kept
-
-
-def _host():
-    """The owner channel's signed-in account: the EnGenie user a site admin linked it to, and its own object ID."""
-    scope = teams_link.owner_scope()
-    return teams_link.owner_user(), (str(scope["app_id"]) if scope else "")
 
 
 def _publishable(q, stamp, turns):

@@ -114,7 +114,7 @@ class OwnerChannelTests(TransactionTestCase):
         self.assertEqual((cfg["allowed_kb_slugs"], cfg["department"]), ([], ["通用"]))
         self.assertTrue(self.reply.call_args.args[0].startswith("teams-"))
 
-    def test_a_chat_with_other_people_reads_what_the_signed_in_account_may_read(self):
+    def test_whoever_asks_is_answered_as_themselves_in_a_group_as_well_as_one_to_one(self):
         host = get_user_model().objects.create_user("site-owner")
         TeamsChatLink.objects.create(tenant_id=OWNER_CHANNEL, app_id=OWNER, object_id=OWNER, user=host,
                                      linked_at=datetime.now(timezone.utc))
@@ -123,14 +123,16 @@ class OwnerChannelTests(TransactionTestCase):
                 patch.object(teams_chat.access, "user_departments", return_value=["RSE", "通用"]):
             self.watch(GROUP, DIRECT)
             self.channel.poll_once()
-            self.teams.say(GROUP, "Hi EnGenie 群里的问题")
-            self.teams.say(DIRECT, "Hi EnGenie 私聊里的问题")
-            self.assertEqual(self.channel.poll_once(), 2)
-        group, private = self.reply.call_args_list[0].args[1], self.reply.call_args_list[1].args[1]
-        self.assertEqual((group["user_id"], group["allowed_kb_slugs"]), (host.pk, ["dept-manual", "disney-standard"]))
+            self.teams.say(GROUP, "Hi EnGenie 群里的问题")                               # the colleague
+            self.teams.say(DIRECT, "Hi EnGenie 私聊里的问题")                            # the colleague
+            self.teams.say(GROUP, "Hi EnGenie 我自己的问题", sender=OWNER, mine=True)   # the account itself
+            self.assertEqual(self.channel.poll_once(), 3)
+        group, own, private = (call.args[1] for call in self.reply.call_args_list)   # chat by chat, as polled
+        self.assertEqual((group["user_id"], group["allowed_kb_slugs"]), (self.user.pk, ["mine"]))
         self.assertEqual((private["user_id"], private["allowed_kb_slugs"]), (self.user.pk, ["mine"]))
+        self.assertEqual((own["user_id"], own["allowed_kb_slugs"]), (host.pk, ["dept-manual", "disney-standard"]))
 
-    def test_a_group_question_of_an_unlinked_account_falls_back_to_what_is_shared(self):
+    def test_group_and_private_chats_both_answer_as_the_asker_and_an_outsider_as_a_group(self):
         self.watch(GROUP, DIRECT)
         self.channel.poll_once()
         with patch("kb.teams_chat._scope", wraps=teams_chat._scope) as scope:
@@ -140,34 +142,36 @@ class OwnerChannelTests(TransactionTestCase):
         self.assertEqual({(call.args[0].group, call.args[0].text) for call in scope.call_args_list},
                          {(True, "群里的问题"), (False, "私聊里的问题")})
         self.assertEqual(self.reply.await_count, 2)
-        self.assertFalse(self.reply.call_args_list[0].args[1]["use_personal_memory"])   # no speaking account: no memory
+        group, private = (call.args[1] for call in self.reply.call_args_list)
+        for cfg in (group, private):                    # the same person, answered from their own memory either way
+            self.assertEqual((cfg["user_id"], cfg["use_personal_memory"], cfg.get("memory_external")),
+                             (self.user.pk, True, True))
+        self.assertEqual((group["llm"]["teams_memory"], private["llm"]["teams_memory"]), ("asker", ""))
         # Someone who is not the person in that one-to-one chat is answered as if in a group.
         self.teams.say(DIRECT, "Hi EnGenie 冒充别人", sender=NEWCOMER)
         with patch("kb.teams_chat._scope", wraps=teams_chat._scope) as scope:
             self.assertEqual(self.channel.poll_once(), 1)
         self.assertTrue(scope.call_args.args[0].group)
 
-    def test_memory_is_saved_where_the_asker_alone_reads_and_by_the_speaking_account_itself(self):
+    def test_memory_follows_whoever_asks_in_every_kind_of_chat(self):
         host = get_user_model().objects.create_user("site-owner")
         TeamsChatLink.objects.create(tenant_id=OWNER_CHANNEL, app_id=OWNER, object_id=OWNER, user=host,
                                      linked_at=datetime.now(timezone.utc))
         self.watch(GROUP, DIRECT)
         self.channel.poll_once()
-        self.teams.say(GROUP, "Hi EnGenie 群里的问题")
-        self.teams.say(DIRECT, "Hi EnGenie 私聊里的问题")
-        self.teams.say(GROUP, "Hi EnGenie 记住：交接在青栎厅", sender=OWNER, mine=True)
+        self.teams.say(GROUP, "Hi EnGenie 记住：交接在青栎厅")                            # the colleague, in a group
+        self.teams.say(DIRECT, "Hi EnGenie 私聊里的问题")                                  # the colleague, one-to-one
+        self.teams.say(GROUP, "Hi EnGenie 记住：夜班十点交接", sender=OWNER, mine=True)   # the account itself, in a group
         self.assertEqual(self.channel.poll_once(), 3)
         group, own, private = (call.args[1] for call in self.reply.call_args_list)   # chat by chat, as polled
-        self.assertEqual((group["user_id"], group["use_personal_memory"], group.get("memory_preferences_only"),
-                          group.get("memory_external")), (host.pk, True, True, None))
-        self.assertEqual((private["user_id"], private["use_personal_memory"], private.get("memory_preferences_only"),
-                          private.get("memory_external"), private["memory_input"]),
-                         (self.user.pk, True, None, True, "私聊里的问题"))
-        # The account itself in a chat with other people: its own question gets its whole memory, and what it asks
-        # to remember is kept. Whoever else asks there gets its answer preferences only, as the first turn shows.
-        self.assertEqual((own["user_id"], own["use_personal_memory"], own.get("memory_preferences_only"),
-                          own.get("memory_external"), own["memory_input"]), (host.pk, True, None, True, "记住：交接在青栎厅"))
-        self.assertEqual([cfg["llm"]["teams_memory"] for cfg in (group, own, private)], ["others", "host", "private"])
+        self.assertEqual((private["user_id"], private["use_personal_memory"], private.get("memory_external"),
+                          private["memory_input"], private["llm"]["teams_memory"]),
+                         (self.user.pk, True, True, "私聊里的问题", ""))
+        # In a chat with other people each of them is still answered from, and may teach, their own memory.
+        for cfg, who, words in ((group, self.user, "记住：交接在青栎厅"), (own, host, "记住：夜班十点交接")):
+            self.assertEqual((cfg["user_id"], cfg["use_personal_memory"], cfg.get("memory_external"),
+                              cfg["memory_input"], cfg["llm"]["teams_memory"]),
+                             (who.pk, True, True, words, "asker"))
 
     def test_it_never_answers_its_own_posts_and_the_owner_may_ask(self):
         person = get_user_model().objects.create_user("owner")

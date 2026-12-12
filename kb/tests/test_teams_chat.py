@@ -5,7 +5,7 @@ import os
 from io import StringIO
 from tempfile import NamedTemporaryFile
 from unittest.mock import AsyncMock, patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
@@ -22,7 +22,6 @@ from kb import teams_chat as chat
 from kb.memory_tools import make_memory_tools
 from kb.models import KnowledgeBase, PersonalMemoryEntry as Entry
 from kb.personal_memory import edit_entries
-from kb.prompt_context import memory_context
 from kb.tests.test_conversation_context import ConversationModel, call
 from kb.tests.test_teams_socket import ACTIVITY, APP_ID, TENANT
 
@@ -44,9 +43,10 @@ def message(text="订单状态", *, group=False, sender=SENDER, cid="chat-id", m
     return a
 
 
-def owner_group(text, owner):
-    """A group message from the owner channel's signed-in account itself, as kb/teams_owner.py hands it over."""
-    a = message(text, group=True, sender=owner)
+def owner_group(text, owner, sender=None):
+    """A group message on the owner channel, as kb/teams_owner.py hands it over: from the signed-in account
+    itself by default, or from whoever is given as the sender."""
+    a = message(text, group=True, sender=sender or owner)
     channel = str(chat.teams_link.OWNER_CHANNEL)
     a["conversation"]["tenantId"] = a["channelData"]["tenant"]["id"] = channel
     a["recipient"]["id"] = owner
@@ -106,7 +106,7 @@ class TeamsChatTests(TestCase):
         private = chat._prepare(chat.question(message("记得什么")), None)[1]
         self.assertEqual((private["use_personal_memory"], private["memory_external"], private["memory_input"]),
                          (True, True, "记得什么"))
-        self.assertEqual((private["llm"]["teams_memory"], private["user_id"]), ("private", self.user.pk))
+        self.assertEqual((private["llm"]["teams_memory"], private["user_id"]), ("", self.user.pk))
         group = chat._prepare(chat.question(message("记得什么", group=True)), None)[1]
         self.assertEqual((group["use_personal_memory"], group["llm"]["teams_memory"]), (False, "others"))
         self.assertNotIn("memory_external", group)
@@ -379,20 +379,13 @@ class TeamsMemoryToolsTests(TestCase):
             self.assertFalse(result["saved"], result)
         self.assertFalse(Entry.objects.exists())
 
-    def test_a_chat_with_others_is_given_answer_preferences_and_no_knowledge(self):
-        edit_entries(self.user.pk, "add", {"text": "回答只给要点。", "kind": "preference"})
-        edit_entries(self.user.pk, "add", {"text": "备用钥匙由夜班保管。", "kind": "knowledge"})
-        both = [note["text"] for note in memory_context(self.user.pk, "交接")[0]]
-        self.assertEqual(sorted(both), sorted(["回答只给要点。", "备用钥匙由夜班保管。"]))
-        self.assertEqual([note["text"] for note in memory_context(self.user.pk, "交接", preferences_only=True)[0]],
-                         ["回答只给要点。"])
-
 
 @override_settings(TEAMS_APP_ID=APP_ID, TEAMS_TENANT_ID=TENANT, TEAMS_GROUP_KBS=())
 class TeamsMemoryExecutionTests(TransactionTestCase):
-    """The real agent wiring, with a stand-in model: one private turn saves, one group turn only follows preferences."""
+    """The real agent wiring, with a stand-in model. The bot channel: a private turn saves, a group has no memory.
+    The owner channel: a group is answered like a private chat, from whoever asks."""
 
-    async def test_a_private_chat_saves_what_the_asker_teaches_and_a_group_only_follows_preferences(self):
+    async def test_on_the_bot_channel_a_private_chat_saves_what_the_asker_teaches_and_a_group_has_no_memory(self):
         user = await get_user_model().objects.acreate(username="teams-memory")
         await TeamsChatLink.objects.acreate(tenant_id=TENANT, app_id=APP_ID, object_id=SENDER, user=user,
                                             linked_at=timezone.now())
@@ -405,8 +398,7 @@ class TeamsMemoryExecutionTests(TransactionTestCase):
             AIMessage(content="周三到青栎厅交接。"), AIMessage(content="好的。")])
         bot = chat.TeamsChat()
         with patch("kb.teams_chat.llm_settings", return_value={"qa_enhance": False}), \
-                patch("kb.agent._get_llm", return_value=model), \
-                patch("kb.teams_chat.teams_link.owner_user", return_value=user):   # the asker is that account
+                patch("kb.agent._get_llm", return_value=model):
             self.assertEqual(await bot(message(question)), "周三到青栎厅交接。")
             saved = await Entry.objects.aget(user=user, text=fact)
             self.assertIsNone(saved.source_message)
@@ -420,10 +412,10 @@ class TeamsMemoryExecutionTests(TransactionTestCase):
         self.assertIn("这里不能保存个人记忆", group)
         self.assertEqual(await Entry.objects.filter(user=user).acount(), 3)   # the group turn saved nothing
 
-    async def test_the_account_itself_asks_in_its_own_group_with_its_whole_memory_and_may_teach_there(self):
-        user = await get_user_model().objects.acreate(username="teams-host")
-        owner = str(uuid4())
-        await TeamsChatLink.objects.acreate(tenant_id=chat.teams_link.OWNER_CHANNEL, app_id=owner, object_id=owner,
+    async def test_whoever_asks_in_a_group_of_the_owner_channel_gets_their_own_memory_and_may_teach_there(self):
+        user = await get_user_model().objects.acreate(username="teams-asker")
+        owner, asker = str(uuid4()), str(uuid4())
+        await TeamsChatLink.objects.acreate(tenant_id=chat.teams_link.OWNER_CHANNEL, app_id=owner, object_id=asker,
                                             user=user, linked_at=timezone.now())
         await sync_to_async(edit_entries)(user.pk, "add", {"text": "回答只给要点。", "kind": "preference"})
         await sync_to_async(edit_entries)(user.pk, "add", {"text": "备用钥匙由夜班保管。", "kind": "knowledge"})
@@ -433,18 +425,17 @@ class TeamsMemoryExecutionTests(TransactionTestCase):
         bot = chat.TeamsChat()
         with patch("kb.teams_chat.llm_settings", return_value={"qa_enhance": False}), \
                 patch("kb.agent._get_llm", return_value=model), \
-                patch("kb.teams_chat.teams_link.owner_scope",
-                      return_value={"tenant_id": chat.teams_link.OWNER_CHANNEL, "app_id": UUID(owner)}), \
+                patch("kb.teams_signin.identity_file", return_value={"object_id": owner}), \
                 patch("langchain.agents.create_agent", wraps=create_agent) as created:
-            activity = owner_group("记住：交接在青栎厅。", owner)
+            activity = owner_group("记住：交接在青栎厅。", owner, sender=asker)
             self.assertEqual(await bot(activity, bot=(chat.teams_link.OWNER_CHANNEL, owner)), "记住了。")
         names = [getattr(tool, "name", None) or tool.__name__ for tool in created.call_args.kwargs["tools"]]
         self.assertIn("save_personal_memory", names)
-        self.assertIn("search_personal_memory", names)         # its own question: read and write, as on the website
+        self.assertIn("search_personal_memory", names)         # read and write, the same as one-to-one
         saved = await Entry.objects.aget(user=user, text="交接在青栎厅。")
         self.assertIsNone(saved.source_message)
         prompt = str([m.content for m in model.seen[0] if m.type == "system"])
-        self.assertIn("它让记住的内容存进它自己的记忆", prompt)
-        self.assertIn("备用钥匙由夜班保管", prompt)              # the whole memory, though the chat reads along
+        self.assertIn("带进来的是提问者自己的记忆", prompt)        # though everyone in the chat reads the reply
+        self.assertIn("备用钥匙由夜班保管", prompt)
         self.assertIn("回答只给要点", prompt)
         self.assertIn("不顺带说出别的记忆", prompt)

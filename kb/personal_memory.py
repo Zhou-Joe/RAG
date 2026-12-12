@@ -486,10 +486,8 @@ def apply_teaching(source: Message, instruction: Teaching, *, english: bool) -> 
     return saved_prefix + saved.text
 
 
-def recall(user_id: int, question: str, previous=(), *, limit=4, max_chars=3000, include_all=False,
-           preferences_only=False) -> list[dict]:
-    """取少量常用偏好和与本轮主题匹配的知识，无需额外的推理请求。
-    preferences_only=True：只取回答偏好，给有其他人在场的对话用，不带任何人的知识类记忆。"""
+def recall(user_id: int, question: str, previous=(), *, limit=4, max_chars=3000, include_all=False) -> list[dict]:
+    """取少量常用偏好和与本轮主题匹配的知识，无需额外的推理请求。"""
     query = _normal(question)
     terms = [t for t in query_terms(query) if t not in {"什么", "我们", "一个", "怎么", "the", "what", "for", "and", "how", "is", "my"}]
     ranked = []
@@ -499,8 +497,6 @@ def recall(user_id: int, question: str, previous=(), *, limit=4, max_chars=3000,
     superseded = {row.pk for row in addresses[1:]}
     for item in entries:
         if item.pk in superseded:
-            continue
-        if preferences_only and item.kind != Entry.Kind.PREFERENCE:
             continue
         is_address = bool(addresses and item.pk == addresses[0].pk)
         text = _normal(item.text)

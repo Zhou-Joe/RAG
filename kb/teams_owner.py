@@ -2,7 +2,7 @@
 
 平台 skills/teams 的接法：不注册机器人，消息以登录账号的名义发出，带「EnGenie：」文字署名。
 绑定和回答沿用 Socket Mode 通道（kb/teams_chat.py），这里只换传输层：提问者是谁取自消息自带的
-Entra 对象 ID。查什么见 kb/teams_chat._scope：一对一会话按提问者本人的权限，有别人的聊天按登录账号本人的权限。
+Entra 对象 ID。谁提问就按提问者本人的权限和记忆回答，群聊也一样，见 kb/teams_chat._scope。
 """
 import asyncio
 import concurrent.futures

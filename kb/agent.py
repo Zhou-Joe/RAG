@@ -1324,21 +1324,17 @@ async def run_agent_stream(
         memory_tools = ()
         personal, memory_complete, memory_total = [], False, 0
         previous_teaching_ids = set()
-        # A chat other people can read gets answer preferences only, and the memory tools stay out of it, unless
-        # the account it answers under is itself asking (memory_external without memory_preferences_only). A
-        # channel that keeps no copy of its messages (Teams) names its turn by memory_external instead of a
-        # stored message.
+        # A chat other people can read on the bot channel gets no memory tools at all. A channel that keeps no
+        # copy of its messages (Teams) names its turn by memory_external instead of a stored message.
         using_memory = bool(user_id and (config or {}).get('use_personal_memory'))
-        preferences_only = bool((config or {}).get('memory_preferences_only'))
         stored_turn = bool(config and config.get('conversation_id') and config.get('user_message_id'))
         if using_memory and stored_turn:
             previous = await sync_to_async(previous_teaching)(user_id, config['conversation_id'], config['user_message_id'])
             previous_teaching_ids = {note['entry_id'] for note in previous}
             recent_notes.extend(previous_teaching_ids)
         if using_memory:
-            personal, memory_complete, memory_total = await sync_to_async(memory_context)(
-                user_id, message, recent_notes, preferences_only=preferences_only)
-        if using_memory and not preferences_only and (stored_turn or (config or {}).get('memory_external')):
+            personal, memory_complete, memory_total = await sync_to_async(memory_context)(user_id, message, recent_notes)
+        if using_memory and (stored_turn or (config or {}).get('memory_external')):
             from .memory_tools import make_memory_tools
             typed = config.get('memory_input') or ''
             read, write = make_memory_tools(user_id, config.get('conversation_id'), config.get('user_message_id'), typed, personal,

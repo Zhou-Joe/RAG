@@ -2,7 +2,7 @@
   "messages": {
     "Teams 本人账号 · EnGenie": "Teams owner account · EnGenie",
     "Teams 本人账号": "Teams owner account",
-    "用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，带「EnGenie：」署名。只有你和提问者两个人的会话，按提问者本人在 EnGenie 里的权限查询；有别人的聊天，按这个账号本人的权限查询。": "Send and read Teams messages in chosen chats as your own account: no bot to register, every answer goes out under this account with an “EnGenie:” signature. A conversation with just you and the asker uses the asker's own EnGenie permissions; any chat with other people uses this account's own permissions.",
+    "用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，带「EnGenie：」署名。谁提问，就按提问者本人在 EnGenie 里的权限和记忆回答，群聊也一样；有别人的聊天里回答大家都看得到，所以只把可以公开给这些成员的聊天放进清单。": "Send and read Teams messages in chosen chats as your own account: no bot to register, every answer goes out under this account with an “EnGenie:” signature. Whoever asks is answered with their own EnGenie permissions and memory, in a group chat as well; everyone in such a chat reads the answer, so keep the list to chats whose people may see it.",
     "此页面需要启用 JavaScript。": "This page needs JavaScript.",
     "登录": "Sign in",
     "登录账号": "Sign-in account",
@@ -36,7 +36,7 @@
     "」开头的问题，私聊也一样。提问的人需先在 EnGenie 个人设置的「Teams 聊天」里生成绑定码，再在与这个账号的私聊里发送绑定命令。": "”, in private chats as well. Each asker must first generate a pairing code under Teams chat in their EnGenie profile, then send the pairing command to this account in a private chat.",
     "还有通道没有绑定：生成绑定码后，按下方说明在对应通道发送。": "A channel is not linked yet: generate a code, then send it on that channel as described below.",
     "这个账号自己发的「Hi ": "Messages this account itself sends that start with “Hi ",
-    "」也会回答：先在下面绑定，再在与自己的聊天里提问，用你本人的知识库权限，只有你看得到。": "” are answered too: link below first, then ask in the chat with yourself, with your own library permissions; only you can read it.",
+    "」也会回答：先在下面绑定，之后在清单里的任何聊天中提问，用的都是你本人的知识库权限和记忆。": "” are answered too: link below first; after that you can ask in any chat on the list, with your own library permissions and memory.",
     "自己的消息绑定为：": "This account's own messages are linked to: ",
     "未绑定": "Not linked",
     "把我的 EnGenie 账号绑定到这个 Teams 账号": "Link my EnGenie account to this Teams account",
