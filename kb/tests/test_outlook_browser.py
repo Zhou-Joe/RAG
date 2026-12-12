@@ -70,6 +70,38 @@ class OutlookBrowserTests(StaticLiveServerTestCase):
         self.assertIn("size<200000", payload["searchQuery"])
         self.assertIn("received", payload["searchQuery"])
 
+    def test_retry_failed_thread_files_from_document_list_without_reconnecting(self):
+        from kb.models import Document, KbTracker, KnowledgeBase
+
+        kb = KnowledgeBase.objects.create(name="Mail", slug="mail-retry", created_by=self.owner,
+                                          purpose="sharepoint", visibility="individual", is_folder=True)
+        source = SharePointSource.objects.create(kb=kb, provider="outlook", enabled=False)
+        tracker = KbTracker.objects.create(kb=kb, enabled=True)
+        item = tracker.items.create(name="Inspection", outlook_key="thread")
+        tracker.rows.create(item=item, status="failed")
+        for i in range(3):
+            child = kb.children.create(name="File", slug=f"mail-retry-{i}", purpose="sharepoint", created_by=self.owner)
+            doc = Document.objects.create(kb=child, tracker_item=item, original_name=f"report-{i}.pdf",
+                                          status="failed", error_msg="Embedding unavailable")
+            source.files.create(remote_id=str(i), pending=doc)
+        with patch("kb.pipeline.process_document_async") as queue, self.mobile_page() as page:
+            page.goto(self.live_server_url + reverse("kb:manage_detail", args=[kb.slug]))
+            page.evaluate("window.beforeRetry = document")
+            batch = page.locator("#retryMailIndex")
+            expect(batch.locator("[data-retry-count]")).to_have_text("3")
+            page.locator(".record-controls > summary").click()
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+            page.locator(".doc-retry-form button").first.click()
+            expect(batch.locator("[data-retry-count]")).to_have_text("2")
+            expect(page.locator(".record-controls")).to_have_attribute("open", "")
+            batch.locator("button").click()
+            expect(batch).to_be_hidden()
+            expect(page.locator(".doc-retry-form")).to_have_count(0)
+            self.assertTrue(page.evaluate("window.beforeRetry === document"))
+            self.assertEqual(queue.call_count, 3)
+        self.assertEqual(item.documents.filter(status="pending").count(), 3)
+        self.wake.assert_not_called()
+
     def test_create_private_mailbox_switch_drafts_and_retest_saved_flow(self):
         with self.mobile_page() as page:
             page.locator("#openKbCreate").click()

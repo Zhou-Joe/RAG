@@ -1,0 +1,6 @@
+{% if can_manage and entry.append_name is not None %}
+<button type="button" class="btn sm ghost append-document" data-append-document="{{ entry.sources.0.pk }}"
+        data-append-name="{{ entry.append_name|default:entry.sources.0.original_name }}" aria-controls="uploadPanel">
+  <svg class="kb-ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>追加文档</span>
+</button>
+{% endif %}

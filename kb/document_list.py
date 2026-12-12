@@ -2,7 +2,7 @@
 from collections import Counter
 from dataclasses import dataclass
 
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Case, Exists, OuterRef, Q, Subquery, When
 from django.db.models.fields.json import KeyTransform
 
 from .active_fields import visible_fields
@@ -19,6 +19,7 @@ class DocumentEntry:
     sources: list[Document]
     tracker_description: str = ""
     tracker_pending: bool = False
+    append_name: str | None = None
 
     @property
     def described_sources(self):
@@ -55,6 +56,17 @@ def with_folder_identity(files, kb):
     return files.annotate(folder_file=Subquery(linked.values("remote_id")[:1]))
 
 
+def _with_retry_state(files, kb):
+    if kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        from .document_controls import retryable_revisions
+        # Avoid a second provider lookup for every successful file in a large mailbox.
+        files = files.annotate(retryable_revision=Case(
+            When(status=Document.Status.FAILED, then=Exists(retryable_revisions(kb, OuterRef("pk")))),
+            default=False,
+        ))
+    return files
+
+
 def _listing_files(scope, kb):
     files = with_folder_identity(scope.select_related("kb__parent").defer("html_content"), kb)
     return files if kb.purpose == KnowledgeBase.Purpose.GALLERY else files.defer("md_content")
@@ -86,9 +98,11 @@ def _add_tracker_descriptions(kb, scope, entries):
                 entry.tracker_description = short_sentence(value)
 
 
-def document_entries(kb, scope, *, metadata_only=False):
+def document_entries(kb, scope, *, metadata_only=False, manager=None):
     files = (scope.only("pk", "tracker_item_id", "kb_id", "updated_at", "status", "description_state") if metadata_only
              else _listing_files(scope, kb))
+    if manager is not None:
+        files = _with_retry_state(files, kb)
     files = list(files.order_by("-created_at", "-pk"))
     counts = Counter(doc.tracker_item_id for doc in files if doc.tracker_item_id)
     candidates = [pk for pk, count in counts.items() if count > 1]
@@ -105,14 +119,25 @@ def document_entries(kb, scope, *, metadata_only=False):
     # Entries follow the newest upload; the reader and its controls follow upload order.
     for entry in entries.values():
         entry.sources.reverse()
+    if manager is not None and entries:
+        from .tracker_items import appendable_documents, supports_item_uploads
+        if supports_item_uploads(kb):
+            # A one-file Outlook thread looks like a plain document but retains its thread name.
+            # Keep this independent of the presence of summary fields and of tracker activation.
+            targets = dict(appendable_documents(kb, scope, manager).order_by().values_list("pk", "tracker_item__name"))
+            for entry in entries.values():
+                first = entry.sources[0].pk
+                if first in targets:
+                    entry.append_name = targets[first] or ""
     _add_tracker_descriptions(kb, scope, entries)
     return entries
 
 
 def entry_versions(entries, feed_owned_child_ids, can_manage):
     return {
-        key: (entry.record_name, entry.tracker_description, entry.tracker_pending, can_manage, tuple(
-            (doc.pk, doc.updated_at, doc.status, doc.kb_id in feed_owned_child_ids) for doc in entry.sources
+        key: (entry.record_name, entry.tracker_description, entry.tracker_pending, entry.append_name, can_manage, tuple(
+            (doc.pk, doc.updated_at, doc.status, doc.kb_id in feed_owned_child_ids,
+             getattr(doc, "retryable_revision", False)) for doc in entry.sources
         )) for key, entry in entries.items()
     }
 
@@ -125,7 +150,7 @@ def list_needs_poll(kb, entries):
 
 def load_updated_entries(kb, scope, entries):
     ids = [doc.pk for entry in entries for doc in entry.sources]
-    files = _listing_files(scope, kb).in_bulk(ids)
+    files = _with_retry_state(_listing_files(scope, kb), kb).in_bulk(ids)
     for doc in files.values():
         doc.list_progress = document_progress(doc)
     for entry in entries:

@@ -29,11 +29,14 @@
     {% endif %}
   </div>
   {% if can_manage %}<div class="doc-actions">
-    {% if not doc.folder_file and doc.kb_id not in feed_owned_child_ids %}
-    <form method="post" action="{% url 'kb:doc_retry' kb.slug doc.id %}" class="doc-retry-form" {% if doc.status != 'failed' %}hidden{% endif %}>
+    {% if doc.status == 'failed' %}
+    {% if doc.retryable_revision or not doc.folder_file and doc.kb_id not in feed_owned_child_ids %}
+    <form method="post" action="{% url 'kb:doc_retry' kb.slug doc.id %}" class="doc-retry-form">
       {% csrf_token %}<button type="submit" class="btn sm primary">重试（继续进度）</button>
     </form>
     {% endif %}
+    {% endif %}
+    {% if not nested %}{% include "kb/_append_document.html" %}{% endif %}
     <details class="inline-tools doc-more" name="document-actions">
       <summary class="btn sm ghost" title="更多操作">
         <svg class="ic" aria-hidden="true"><use href="#i-ellipsis"/></svg>

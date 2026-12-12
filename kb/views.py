@@ -1291,8 +1291,9 @@ def manage_detail(request, slug):
                                    request.POST["page_embed"] == "on" if "page_embed" in request.POST else None)
                 from django.urls import reverse
                 from .models import TrackerRow
-                target = reverse("kb:tracker", args=[slug])
-                if len(ids) == 1:
+                from_list = request.POST.get("record_mode") == "append" and request.POST.get("target_document")
+                target = reverse("kb:manage_detail" if from_list else "kb:tracker", args=[slug])
+                if len(ids) == 1 and not from_list:
                     row_id = TrackerRow.objects.filter(tracker__kb=kb, item_id=ids[0]).values_list("pk", flat=True).first()
                     if row_id:
                         target += f"?record={row_id}#record-{row_id}"
@@ -1373,7 +1374,8 @@ def manage_detail(request, slug):
     docs = _scope_docs(kb, request.user, include_disabled=can_manage)
     feed_owned_child_ids = _feed_owned_child_ids(kb, request.user)
     from .document_list import document_entries, entry_versions, list_needs_poll
-    entries = document_entries(kb, docs)
+    from .sharepoint_views import mailbox_retry_count
+    entries = document_entries(kb, docs, manager=request.user if can_manage else None)
     poll_cursor = ""
     if list_needs_poll(kb, entries):
         versions = entry_versions(entries, feed_owned_child_ids, can_manage)
@@ -1381,19 +1383,29 @@ def manage_detail(request, slug):
         poll_cursor = snapshot["cursor"]
     _, chunks_total = kb.aggregate_counts()
     append_row = None
-    if can_manage and item_upload and request.GET.get("append_to"):
-        if len(request.GET["append_to"]) > 19 or not request.GET["append_to"].isascii() or not request.GET["append_to"].isdigit():
+    append_doc = None
+    if request.GET.get("append_to"):
+        row_id = request.GET["append_to"]
+        if not (can_manage and item_upload and row_id.isascii() and row_id.isdecimal()
+                and len(row_id) <= 19 and 0 < int(row_id) < 2**63):
             raise Http404("找不到可以补充材料的记录。")
-        append_row = get_object_or_404(appendable_rows(tracker, docs), pk=request.GET["append_to"])
+        append_row = get_object_or_404(appendable_rows(tracker, docs, request.user), pk=row_id)
+    elif request.GET.get("append_document"):
+        # Resolve the same visible, eligible entry as the in-page button, even when a
+        # user followed a link from the reader for another member of the same group.
+        append_doc = next((entry for entry in entries.values() if entry.append_name is not None
+                           and any(str(d.pk) == request.GET["append_document"] for d in entry.sources)), None)
+        if not append_doc:
+            raise Http404("找不到可以补充材料的记录。")
     return render(request, "kb/manage_detail.html", {
         "kb": kb,
         "document_entries": entries.values(),
-        "document_poll_cursor": poll_cursor,
+        "document_poll_cursor": poll_cursor, "mail_retry_count": mailbox_retry_count(request.user, kb, entries),
         "feed_owned_child_ids": feed_owned_child_ids,
         "chunks_total": chunks_total,
         "can_upload": can_upload,
         "can_manage_contributors": can_manage_contributors,
-        "tracker": tracker, "item_upload": item_upload, "append_row": append_row, **upload_context,
+        "tracker": tracker, "item_upload": item_upload, "append_row": append_row, "append_doc": append_doc, **upload_context,
         "is_document_feed": document_feed,
         "doc_list_count": len(entries),
         "can_manage": can_manage, "digest_plan_id": digest_plan_id,
@@ -1639,15 +1651,20 @@ def doc_desc_update(request, slug, doc_id):
 @require_http_methods(["POST"])
 def doc_retry(request, slug, doc_id):
     from . import access as kb_access
-    from django.utils import timezone
+    from .document_controls import retry_failed
     kb = get_object_or_404(KnowledgeBase, slug=slug)
     if not kb_access.can_manage_kb(request.user, kb):
         raise Http404("知识库不存在")
-    doc = get_object_or_404(Document, id=doc_id, kb__in=_scope_kb_ids(kb,request.user))
-    if _feed_owned_document(doc):
+    doc = get_object_or_404(Document.objects.select_related("kb__parent").defer("md_content", "html_content"),
+                            pk=doc_id, kb__in=_scope_kb_ids(kb, request.user))
+    if not kb_access.can_manage_kb(request.user, doc.kb):
+        raise Http404
+    if _feed_owned_document(doc, include_folder_sync=False):
         return JsonResponse({'ok':False,'message':'自动更新文档请从数据源重试，避免绕过批次发布。'},status=409)
-    changed = Document.objects.filter(id=doc.id, status=Document.Status.FAILED).update(
-        status=Document.Status.PENDING, error_msg="", stage_detail="排队中，等待从保存进度继续", updated_at=timezone.now())
+    try:
+        changed = retry_failed(doc)
+    except ValueError as error:
+        return JsonResponse({"ok": False, "message": str(error)}, status=409)
     if not changed:
         return JsonResponse({"ok": False, "message": "文档已在处理或已完成，请勿重复重试"}, status=409)
     from .pipeline import process_document_async
@@ -2484,8 +2501,9 @@ def _document_list_status(request, kb, docs, feed_owned_child_ids):
     from . import access
     from .document_list import document_entries, entry_versions, list_needs_poll, load_updated_entries
 
-    entries = document_entries(kb, docs, metadata_only=True)
     can_manage = access.can_manage_kb(request.user, kb)
+    from .sharepoint_views import mailbox_retry_count
+    entries = document_entries(kb, docs, metadata_only=True, manager=request.user if can_manage else None)
     versions = entry_versions(entries, feed_owned_child_ids, can_manage)
     delta, changed = _document_poll_delta(request, kb, versions, "list")
     rows = ""
@@ -2502,7 +2520,7 @@ def _document_list_status(request, kb, docs, feed_owned_child_ids):
         }, request=request)
     _, chunks = kb.aggregate_counts()
     return JsonResponse({
-        **delta, "rows_html": rows,
+        **delta, "rows_html": rows, "mail_retry_count": mailbox_retry_count(request.user, kb, entries),
         "processing": needs_refresh or list_needs_poll(kb, entries), "kb_description": kb.description,
         "list_count": len(entries), "chunk_count": chunks,
     })
@@ -2629,6 +2647,11 @@ def document_html(request, doc_id):
     if ask_record and not (kb_access.kb_accessible(request.user, ask_record.tracker.kb)
                            and (ask_record.tracker.enabled or kb_access.can_manage_kb(request.user, ask_record.tracker.kb))):
         ask_record = None
+    from .tracker_items import appendable_documents, supports_item_uploads
+    append_kb = ask_record.tracker.kb if ask_record else (doc.kb.parent or doc.kb)
+    if not (kb_access.can_manage_kb(request.user, append_kb) and supports_item_uploads(append_kb)
+            and appendable_documents(append_kb, _scope_docs(append_kb, request.user), request.user).filter(pk=doc.pk).exists()):
+        append_kb = None
     # 支持多个 ?h= 参数：每个是待高亮的文本片段（来源出处点击后携带）。
     # 限量防滥用（≤12 个 × ≤160 字符，与前端 slice(0,12) 对齐）；
     # 模板用 |json_script 渲染（XSS 安全，勿改回 |safe + json.dumps）。
@@ -2666,7 +2689,7 @@ def document_html(request, doc_id):
         "reader_kb": reader_kb,
         "source_item": source_item,
         "source_documents": source_documents,
-        "ask_record": ask_record,
+        "ask_record": ask_record, "append_kb": append_kb,
         "html_body": html_body,
         "outline_nodes": index["nodes"],
         "passage_target": target,

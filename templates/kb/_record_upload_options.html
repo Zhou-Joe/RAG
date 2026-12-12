@@ -3,13 +3,10 @@
   data-has-fields="{{ has_raw_fields|yesno:'true,false' }}" data-has-design="{{ has_design_fields|yesno:'true,false' }}" hidden>
   <legend>登记方式</legend>
   <div class="record-choices">
-    <label><input type="radio" name="record_mode" value="individual"{% if not append_row %} checked{% endif %}><span>分别上传</span></label>
+    <label><input type="radio" name="record_mode" value="individual" checked><span>分别上传</span></label>
     <label><input type="radio" name="record_mode" value="group"><span>将所选文件合为一条记录</span></label>
-    {% if append_row %}<label><input type="radio" name="record_mode" value="append" checked><span>补充到现有记录</span></label>{% endif %}
   </div>
   <input type="hidden" name="tracker_upload_key" value="{{ upload_key }}">
-  {% if append_row %}<input type="hidden" name="target_row" value="{{ append_row.pk }}">
-    <strong id="appendTarget" translate="no">{{ append_row.record_name }}</strong>{% endif %}
   <div id="itemNameField" hidden><label for="itemName">记录名称</label>
     <input id="itemName" name="item_name" maxlength="200" autocomplete="off"></div>
   <small id="groupUploadHelp" hidden>{% if has_raw_fields %}所有附件入库后登记为一条记录。EnGenie 按字段检索附件和已选参考资料，可稍后补充附件。{% elif has_design_fields %}附件将合为一条原始记录，设计表会单独抽取每份文件。{% else %}记录会保留名称和所有来源文件。可稍后在追踪表中添加提取字段。{% endif %}</small>

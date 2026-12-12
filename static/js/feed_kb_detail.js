@@ -364,7 +364,7 @@
             list.append(files);
           }
           if (full.append_url) {
-            const link = element('a', 'btn sm outline', '补充材料');
+            const link = element('a', 'btn sm outline', '追加文档');
             link.href = full.append_url;
             detail.querySelector('td').append(link);
           }

@@ -53,6 +53,86 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             }
         """, list(names))
 
+    def test_append_from_documents_without_enabling_a_tracker(self):
+        child = KnowledgeBase.objects.create(name="Original", slug="loose-source", parent=self.kb)
+        original = Document.objects.create(kb=child, original_name="Request.txt", file_type="txt", status="completed")
+        with self.browser_page() as page:
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.locator("#dvtGrid").click()
+            page.evaluate("window.beforeAppend = document")
+            action = page.locator(f'#docList [data-doc-id="{original.pk}"] [data-append-document]')
+            expect(action).to_have_text("追加文档")
+            action.click()
+            expect(page.locator("#uploadPanel")).to_have_attribute("open", "")
+            expect(page.locator("#appendTarget")).to_contain_text("Request.txt")
+            page.locator("#cancelAppend").click()
+            expect(page.locator("#appendTarget")).to_be_hidden()
+            action.click()
+            self.drop(page, "Approval.txt", "Receipt.txt")
+            expect(page.locator("#uploadQueue li")).to_have_count(2)
+            expect(page.locator("#appendTarget")).to_contain_text("Request.txt")
+            page.locator("#uploadBtn").click()
+            expect(page.locator("#docList .record-entry .record-source-row")).to_have_count(3)
+            expect(page.locator("#docList > .doc-item")).to_have_count(1)
+            expect(page.locator("#dvtGrid")).to_have_attribute("aria-pressed", "true")
+            self.assertTrue(page.evaluate("window.beforeAppend === document"))
+        original.refresh_from_db()
+        self.assertFalse(KbTracker.objects.filter(kb=self.kb, enabled=True).exists())
+        self.assertCountEqual(original.tracker_item.documents.values_list("original_name", flat=True),
+                              ["Request.txt", "Approval.txt", "Receipt.txt"])
+
+    def test_append_to_single_tracker_row_then_append_again_from_the_refreshed_group(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "Reference"}])
+        child = KnowledgeBase.objects.create(name="Original", slug="single-record", parent=self.kb)
+        doc = Document.objects.create(kb=child, original_name="Order.txt", file_type="txt", status="completed")
+        row = tracker.rows.create(document=doc, status="done", values={"Reference": "ORD-42"})
+        with self.browser_page() as page:
+            page.evaluate("window.beforeAppend = document")
+            for name, count in (("Invoice.txt", 2), ("Receipt.txt", 3)):
+                page.locator("#docList [data-append-document]").click()
+                expect(page.locator("#appendTarget")).to_contain_text("Order.txt")
+                self.drop(page, name)
+                expect(page.locator("#uploadQueue li")).to_have_count(1)
+                page.locator("#uploadBtn").click()
+                expect(page.locator("#docList .record-entry .record-source-row")).to_have_count(count)
+                self.assertTrue(page.evaluate("window.beforeAppend === document"))
+        saved = tracker.rows.get()
+        self.assertEqual((saved.pk, saved.values), (row.pk, {"Reference": "ORD-42"}))
+        self.assertIsNone(saved.document_id)
+        self.assertCountEqual(saved.item.documents.values_list("original_name", flat=True),
+                              ["Order.txt", "Invoice.txt", "Receipt.txt"])
+
+    def test_append_link_from_tracker_returns_to_the_same_record(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "Reference"}])
+        child = self.kb.children.create(name="Original", slug="direct-append")
+        doc = Document.objects.create(kb=child, original_name="Request.txt", file_type="txt", status="completed")
+        row = tracker.rows.create(document=doc, status="done")
+        with self.browser_page(url=f"{self.url}?append_to={row.pk}#uploadForm") as page:
+            expect(page.locator("#appendTarget")).to_have_text("Request.txt")
+            self.drop(page, "receipt.txt")
+            expect(page.locator("#recordMode")).to_be_hidden()
+            page.locator("#uploadBtn").click()
+            expect(page).to_have_url(re.compile(rf"[?]record={row.pk}#record-{row.pk}$"))
+        self.assertEqual(tracker.rows.get().item.documents.count(), 2)
+
+    def test_append_targets_the_named_record_instead_of_its_first_file(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        item = TrackerItem.objects.create(tracker=tracker, name="Inspection package")
+        row = tracker.rows.create(item=item, status="done")
+        child = KnowledgeBase.objects.create(name="Sources", slug="named-record", parent=self.kb)
+        for name in ("Request.txt", "Inspection.txt"):
+            Document.objects.create(kb=child, tracker_item=item, original_name=name, file_type="txt", status="completed")
+        with self.browser_page() as page:
+            card = page.locator("#docList > .record-entry")
+            card.locator("[data-append-document]").click()
+            expect(page.locator("#appendTarget")).to_contain_text(item.name)
+            self.drop(page, "Approval.txt")
+            page.locator("#uploadBtn").click()
+            expect(card.locator(".record-source-row")).to_have_count(3)
+            expect(card.locator(".record-open")).to_contain_text(item.name)
+        self.assertEqual(tracker.rows.get().pk, row.pk)
+        self.assertTrue(item.documents.filter(original_name="Approval.txt").exists())
+
     def test_existing_library_reveals_upload_for_button_deep_link_and_drop(self):
         child = KnowledgeBase.objects.create(name='Report', slug='report-child', parent=self.kb)
         Document.objects.create(kb=child, original_name="report.txt", status="completed")

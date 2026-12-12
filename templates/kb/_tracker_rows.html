@@ -31,7 +31,7 @@
   <td class="c-time" translate="no">{% if r.record_time != None %}{{ r.record_time|default:"—" }}{% else %}{{ r.updated_at|date:"m-d H:i" }}{% endif %}</td>
   {% if can_manage %}
   <td class="c-acts"><div class="trk-row-actions">
-    {% if r.can_append %}<a class="btn sm outline" href="{% url 'kb:manage_detail' kb.slug %}?append_to={{ r.id }}#uploadForm">补充材料</a>{% endif %}
+    {% if r.can_append %}<a class="btn sm outline" href="{% url 'kb:manage_detail' kb.slug %}?append_to={{ r.id }}#uploadForm">追加文档</a>{% endif %}
     {% if r.status == 'done' and displayed_fields %}<button type="button" class="btn sm outline trk-edit" data-payload="{{ r.payload }}" data-updated-at="{{ r.updated_at.isoformat }}">编辑字段</button>{% endif %}
     {% if r.status != 'running' and r.status != 'pending' %}<button type="button" class="btn sm danger trk-delete" data-row="{{ r.id }}" data-name="{{ r.doc_name }}">删除</button>{% endif %}
     {% if tracker.enabled %}

@@ -56,7 +56,7 @@
   // Rows are replaced by the document status poll. Delegate to the stable list.
   async function submitAction(event) {
     const form = event.target;
-    if (!form.matches('.doc-sheet-mode,.doc-availability,.doc-retry-form,#bulkDescriptionsDialog form')) return;
+    if (!form.matches('.doc-sheet-mode,.doc-availability,.doc-retry-form,#retryMailIndex,#bulkDescriptionsDialog form')) return;
     event.preventDefault();
     const button = event.submitter || form.querySelector('[type=submit]');
     if (button.disabled) return;
@@ -67,13 +67,13 @@
     const hadFocus = form.contains(document.activeElement);
     button.disabled = true;
     try {
-      const response = await fetch(form.action, {
+      const response = await fetch(form.getAttribute('action'), {
         method: 'POST', body, headers: {'X-Requested-With': 'XMLHttpRequest'},
       });
       const data = await response.json().catch(() => ({}));
       if (signal?.aborted) return;
       if (!response.ok || !data.ok) {
-        if ([403, 404, 409].includes(response.status)) window.schedulePoll(0);
+        if (form.id === 'retryMailIndex' || [403, 404, 409].includes(response.status)) window.schedulePoll(0);
         throw new Error(data.message || data.error || '保存失败');
       }
       const menu = form.closest('.doc-more');
@@ -97,4 +97,5 @@
   }
   list.addEventListener('submit', submitAction);
   batch.addEventListener('submit', submitAction);
+  document.getElementById('retryMailIndex')?.addEventListener('submit', submitAction);
 })();

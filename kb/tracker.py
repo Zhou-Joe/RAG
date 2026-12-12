@@ -557,9 +557,12 @@ def _queue_backfill(tracker_id, *, reports_only=False):
     # Automatic backfill also covers synchronized mail records. A thread may consist
     # entirely of row-mode workbook attachments, which still belong to its named record.
     mail = Q(tracker_item__outlook_key__isnull=False)
-    scope = scope.exclude(row_documents_q() & ~mail)
+    # Files appended while tracking was off stay grouped. On reactivation, resume
+    # only unfinished groups, including those made entirely of workbook attachments.
+    pending_group = Q(tracker_item__tracker=tracker, tracker_item__row__status=TrackerRow.Status.PENDING)
+    scope = scope.exclude(row_documents_q() & ~mail & ~pending_group)
     if reports_only:
-        scope = scope.filter(Q(split_pdf_reports=True, tracker_item__isnull=True) | mail)
+        scope = scope.filter(Q(split_pdf_reports=True, tracker_item__isnull=True) | mail | pending_group)
     # An enabled child without fields can still register report boundaries for its own PDFs.
     child_trackers = KbTracker.objects.filter(enabled=True).exclude(pk=tracker.pk).values("kb_id")
     scope = scope.exclude(split_pdf_reports=True, kb_id__in=child_trackers)

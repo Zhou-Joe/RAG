@@ -58,6 +58,12 @@
 .record-upload-options[hidden],.record-upload-options [hidden]{display:none}
 #itemUploadError{color:var(--danger)}
 #uploadForm{scroll-margin-top:24px}
+#docList .append-document{display:inline-flex;align-items:center;gap:3px;color:var(--brand);white-space:nowrap}
+.record-detail .append-document{margin-left:auto}
+#appendSelection:not([hidden]){display:flex;gap:8px;align-items:center;flex-wrap:wrap;text-align:left;padding:10px 12px;margin:0 auto 18px;max-width:640px;border-radius:var(--radius);background:var(--brand-soft);font-size:14px;color:var(--brand)}
+#appendTarget{color:var(--text);flex:1;min-width:min(145px,100%);overflow-wrap:anywhere}
+#cancelAppend{margin-left:auto}
+@media(max-width:520px){.doc-list .doc-item:has(.append-document){flex-wrap:wrap}#docList .append-document,#cancelAppend{min-height:40px}.doc-list:not(.grid) .doc-item:has(.append-document)>.doc-main{min-width:min(160px,100%)}}
 #addTrackerRecord[hidden],#kbUploadEntry[hidden],.upload-area[data-uploading] .uq-remove,#recordPreview[hidden]{display:none}
 .uq-remove{flex:none;padding:5px 9px;border:0;background:transparent;color:var(--brand);font:inherit;cursor:pointer}
 #recordPreview{display:flex;gap:4px;align-items:baseline;flex-wrap:wrap;margin:10px 0 2px;font-weight:600}
@@ -117,11 +123,18 @@
 
 
 {% if can_upload %}
-<details class="upload-panel" id="uploadPanel"{% if not doc_list_count %} open{% endif %}>
+<details class="upload-panel" id="uploadPanel"{% if not doc_list_count or append_row or append_doc %} open{% endif %}>
   <summary><strong>{% if kb.table_query %}上传表格{% else %}上传{% endif %}</strong><span data-staged-count></span><span class="upload-collapse">收起</span></summary>
 <div class="upload-area">
   <form method="post" enctype="multipart/form-data" id="uploadForm">
     {% csrf_token %}
+    {% if can_manage %}
+    <div id="appendSelection" {% if append_row %}data-row="{{ append_row.pk }}"{% elif append_doc %}data-document="{{ append_doc.sources.0.pk }}"{% else %}hidden{% endif %}>
+      <span>追加到</span>
+      <strong id="appendTarget" translate="no">{% if append_row %}{{ append_row.record_name }}{% elif append_doc %}{{ append_doc.append_name|default:append_doc.sources.0.original_name }}{% endif %}</strong>
+      <button id="cancelAppend" type="button" class="btn sm ghost">取消追加</button>
+    </div>
+    {% endif %}
     <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF、Word（DOCX）、PowerPoint（PPT/PPTX，最大 100 MB）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片。可多选或拖入文件夹。{% endif %}</span></label>
     <input type="file" name="file" id="fileInput" multiple
            accept="{% if kb.table_query %}.xlsx,.xlsm,.csv,.tsv{% elif kb.purpose == "gallery" %}.jpg,.jpeg,.png,.webp,.pdf{% else %}.pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.xlsm,.docx,.ppt,.pptx,.eml,.msg,.jpg,.jpeg,.png,.webp{% endif %}{% if item_upload %},.zip{% endif %}">
@@ -151,6 +164,12 @@
   <div><h2>文档列表</h2></div>
   <div class="page-actions">
     {% if can_manage %}
+    {% if mail_retry_count is not None %}
+    <form id="retryMailIndex" method="post" action="{% url 'kb:sharepoint_settings' kb.slug %}"{% if not mail_retry_count %} hidden{% endif %}>
+      {% csrf_token %}
+      <button type="submit" class="btn sm outline" name="action" value="retry_mail_index"><span>重试失败邮件文档</span> · <span data-retry-count>{{ mail_retry_count }}</span></button>
+    </form>
+    {% endif %}
     <button type="button" class="btn sm outline" id="openBulkDescriptions" aria-haspopup="dialog" aria-controls="bulkDescriptionsDialog"{% if not doc_list_count %} hidden{% endif %}><svg class="kb-ui-icon" aria-hidden="true"><use href="#kb-i-sparkles"></use></svg>批量更新描述</button>
     {% endif %}
     <span class="fos-segmented doc-view-toggle" role="group" aria-label="视图模式">
@@ -172,7 +191,7 @@
 {% endblock %}
 
 {% block scripts %}
-{% if can_manage %}<script data-library-script src="{% static 'js/kb_document_actions.js' %}?v=tabs-1" defer></script>{% endif %}
+{% if can_manage %}<script data-library-script src="{% static 'js/kb_document_actions.js' %}?v=mail-retry-2" defer></script>{% endif %}
 <script data-library-script>
 (() => {
 const tabSignal = window.FosLibrary?.signal;
@@ -361,9 +380,6 @@ function setRecordUploadOptions(html){
   if (!current && !html) return;
   slot.innerHTML = html;
   window.FOSI18n?.render(slot);
-  const extensions = fileInput.accept.split(',').filter(ext => ext !== '.zip');
-  if (html) extensions.push('.zip');
-  fileInput.accept = extensions.join(',');
   document.getElementById('itemUploadError').textContent = '';
   syncUploadChoices();
 }
@@ -376,18 +392,20 @@ function syncUploadChoices(){
   pdfOption.hidden = !pendingFiles.some(file => /\.(pdf|zip)$/i.test(file.name));
   pageEmbedOpt.disabled = pdfOption.hidden || uploadBtn.disabled;
   const choices = document.getElementById('recordMode');
-  const mode = choices?.form.elements.record_mode.value || 'individual';
+  const selection = document.getElementById('appendSelection');
+  const append = Boolean(selection && !selection.hidden);
+  const mode = append ? 'append' : choices?.form.elements.record_mode.value || 'individual';
   const grouped = mode === 'group';
-  const append = mode === 'append';
+  const types = fileInput.accept.split(',').filter(ext => ext !== '.zip');
+  if (choices || append) types.push('.zip');
+  fileInput.accept = types.join(',');
   uploadQueue.querySelectorAll('.uq-report-option').forEach(label => {label.hidden = grouped || append;});
   const splitting = mode === 'individual' && pendingFiles.some(file => splitReportFiles.has(file));
   if (choices) {
-    choices.hidden = !pendingFiles.length && !append;
+    choices.hidden = !pendingFiles.length || append;
     document.getElementById('itemNameField').hidden = !grouped;
     document.getElementById('itemName').required = grouped;
-    document.getElementById('groupUploadHelp').hidden = !grouped && !append;
-    const target = document.getElementById('appendTarget');
-    if (target) target.hidden = !append;
+    document.getElementById('groupUploadHelp').hidden = !grouped;
     const preview = document.getElementById('recordPreview');
     preview.hidden = !pendingFiles.length;
     const ui = text => window.FOSI18n?.t(text) || text;
@@ -398,14 +416,14 @@ function syncUploadChoices(){
     preview.querySelector('[data-preview-records]').textContent = ui(splitting ? '按 OCR 识别出的报告数登记'
       : designed ? '设计表按文件内容生成记录' : count + ' 条记录');
     document.getElementById('separateUploadHelp').hidden = designed || splitting || mode !== 'individual' || count === pendingFiles.length;
-    const name = grouped ? document.getElementById('itemName').value.trim() : append ? target?.textContent : '';
+    const name = grouped ? document.getElementById('itemName').value.trim() : '';
     preview.querySelector('[data-preview-name]').textContent = name ? ' · ' + name : '';
     const zip = document.getElementById('archiveUploadHelp');
     if (zip) zip.hidden = mode !== 'individual' || !pendingFiles.some(f => /\.zip$/i.test(f.name));
   }
   uploadBtn.style.display = pendingFiles.length ? 'inline-flex' : 'none';
   if (grouped) uploadBtn.textContent = '创建一条记录';
-  else if (append) uploadBtn.textContent = '补充材料';
+  else if (append) uploadBtn.textContent = window.FOSI18n?.t('追加文档') || '追加文档';
   else uploadBtn.textContent = pendingFiles.length > 1
     ? '开始上传（' + pendingFiles.length + ' 个文件）' : '开始上传';
 }
@@ -533,6 +551,21 @@ function scanEntry(entry, skipped, prefix = ''){
   });
 }
 
+function clearAppend() {
+  const selection = document.getElementById('appendSelection');
+  selection.hidden = true;
+  delete selection.dataset.row;
+  delete selection.dataset.document;
+  delete selection.dataset.key;
+  document.getElementById('appendTarget').textContent = '';
+  document.getElementById('itemUploadError').textContent = '';
+  const url = new URL(location.href);
+  url.searchParams.delete('append_to');
+  url.searchParams.delete('append_document');
+  history.replaceState(history.state, '', url);
+  syncUploadChoices();
+}
+
 (function(){
   const panel = document.getElementById('uploadPanel');
   if (!panel) return;
@@ -561,6 +594,24 @@ function scanEntry(entry, skipped, prefix = ''){
     history.replaceState(history.state, '', '#uploadForm');
     reveal();
   });
+  const selection = document.getElementById('appendSelection');
+  if (selection) {
+    docList.addEventListener('click', event => {
+      const button = event.target.closest('[data-append-document]');
+      if (!button || uploadBtn.disabled) return;
+      clearAppend();
+      selection.dataset.document = button.dataset.appendDocument;
+      document.getElementById('appendTarget').textContent = button.dataset.appendName;
+      selection.hidden = false;
+      syncUploadChoices();
+      reveal();
+      selection.scrollIntoView({block: 'nearest'});
+    });
+    document.getElementById('cancelAppend').addEventListener('click', () => {
+      clearAppend();
+      fileInput.focus({preventScroll:true});
+    });
+  }
   panel.addEventListener('toggle', () => {
     setExpanded();
     if (!panel.open && !pendingFiles.length) document.querySelector('a[href="#uploadForm"]:not([hidden])')?.focus();
@@ -655,23 +706,34 @@ uploadForm.addEventListener('submit', async (e) => {
     uploadBtn.disabled = locked;
     area.toggleAttribute('data-uploading', locked);
     document.getElementById('recordUploadSlot').inert = locked;
+    const cancel = document.getElementById('cancelAppend');
+    if (cancel) cancel.disabled = locked;
     pickDirBtn.disabled = fileInput.disabled = locked;
     uploadQueue.querySelectorAll('select, input').forEach(control => {control.disabled = locked;});
     pageEmbedOpt.disabled = locked || pageEmbedOpt.closest('label').hidden;
   }
   lockQueue(true);
   const pageEmbed = pageEmbedOpt.checked ? 'on' : 'off';
-  if ((uploadForm.elements.record_mode?.value || 'individual') !== 'individual') {
+  const selection = document.getElementById('appendSelection');
+  const append = selection && !selection.hidden;
+  if (append || (uploadForm.elements.record_mode?.value || 'individual') !== 'individual') {
     const error = document.getElementById('itemUploadError');
     error.textContent = '';
-    const key = uploadForm.elements.tracker_upload_key;
-    const attempt = JSON.stringify([uploadForm.elements.record_mode.value, uploadForm.elements.item_name.value.trim(),
-      uploadForm.elements.target_row?.value, pageEmbed, pendingFiles.map(f => [displayPath(f), f.size, f.lastModified, spreadsheetModes.get(f) || ''])]);
-    if (lastGroupAttempt && lastGroupAttempt !== attempt) {
-      key.value = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+    const destination = append ? selection.dataset.document || selection.dataset.row : '';
+    const attempt = JSON.stringify([append ? 'append' : 'group', destination, uploadForm.elements.item_name?.value.trim(),
+      pageEmbed, pendingFiles.map(f => [displayPath(f), f.size, f.lastModified, spreadsheetModes.get(f) || ''])]);
+    const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+    const data = new FormData(uploadForm);
+    if (append) {
+      if (!selection.dataset.key || lastGroupAttempt !== attempt) selection.dataset.key = newKey();
+      data.set('record_mode', 'append');
+      data.set('tracker_upload_key', selection.dataset.key);
+      data.set(selection.dataset.document ? 'target_document' : 'target_row', destination);
+    } else if (lastGroupAttempt && lastGroupAttempt !== attempt) {
+      uploadForm.elements.tracker_upload_key.value = newKey();
+      data.set('tracker_upload_key', uploadForm.elements.tracker_upload_key.value);
     }
     lastGroupAttempt = attempt;
-    const data = new FormData(uploadForm);
     data.delete('file');
     data.set('page_embed', pageEmbed);
     data.set('spreadsheet_modes', JSON.stringify(pendingFiles.map(file => spreadsheetModes.get(file) || '')));
@@ -681,6 +743,18 @@ uploadForm.addEventListener('submit', async (e) => {
       const result = await response.json();
       if (result.group_records === false) setRecordUploadOptions('');
       if (!response.ok || !result.ok) throw new Error(result.message || '上传失败');
+      if (append && selection.dataset.document) {
+        if (tabSignal?.aborted) return;
+        pendingFiles = [];
+        renderQueue();
+        document.getElementById('uploadSkipped').hidden = true;
+        lockQueue(false);
+        clearAppend();
+        document.getElementById('uploadPanel').open = false;
+        window.fosToast?.('已追加文档，正在处理。', 'ok');
+        schedulePoll(0);
+        return;
+      }
       location.assign(result.record_url || "{% url 'kb:tracker' kb.slug %}");
     } catch (err) {
       error.textContent = window.FOSI18n?.t(err.message) || err.message;
@@ -807,6 +881,11 @@ docList.addEventListener('click', (event) => {
 });
 
 function updateDocumentList(data) {
+  const retryMail = document.getElementById('retryMailIndex');
+  if (retryMail) {
+    retryMail.hidden = !data.mail_retry_count;
+    retryMail.querySelector('[data-retry-count]').textContent = data.mail_retry_count || 0;
+  }
   if (data.incremental && !data.rows_html && !data.removed.length && !data.order.length) return;
   const current = new Map(Array.from(docList.querySelectorAll(':scope > [data-entry-id]'),
     row => [row.dataset.entryId, row]));

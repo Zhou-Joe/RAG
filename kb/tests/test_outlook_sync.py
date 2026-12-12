@@ -261,6 +261,37 @@ class MailSyncTests(TestCase):
         for pk in row.item.documents.values_list("pk", flat=True):
             self.assertContains(page, reverse("kb:document_html", args=[pk]))
 
+    def test_supplement_one_message_without_losing_thread_on_reply(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.form["ol_mode"] = "body"
+        self.create()
+        first = {**self.item, "conversationId": "inspection-2026", "subject": "Inspection report"}
+        self.assertEqual(self.scan([first]).counts["created"], 1)
+        tracker = self.source.kb.tracker
+        row = tracker.rows.get()
+        original = row.item.documents.get()
+        thread = row.item.outlook_key
+        row.values, row.status = {"Result": "Approved"}, "done"
+        row.save()
+        page = reverse("kb:manage_detail", args=[self.source.kb.slug])
+        self.assertContains(self.client.get(page), f'data-append-document="{original.pk}"', count=1)
+        self.assertContains(self.client.get(page), 'data-append-name="Inspection report"')
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self.client.post(page, {"record_mode": "append", "target_document": str(original.pk),
+                                             "tracker_upload_key": str(uuid4()),
+                                             "file": SimpleUploadedFile("signed.txt", b"signed")}, **self.ajax).json()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["item_id"], row.item_id)
+        self.assertEqual(self.source.files.count(), 1)
+        answer = {**first, "internetMessageId": "<reply@example.org>", "body": "New reply"}
+        self.assertEqual(self.scan([answer, first]).counts["created"], 1)
+        saved = tracker.rows.get()
+        self.assertEqual((saved.pk, saved.item.outlook_key, saved.values), (row.pk, thread, row.values))
+        self.assertEqual(saved.item.documents.count(), 3)
+        self.assertTrue(saved.item.documents.filter(original_name="signed.txt").exists())
+        self.assertEqual(self.source.files.count(), 2)
+
     def test_distinct_threads_equal_subject_and_missing_ids_are_isolated(self):
         self.create()
         rows = [{**self.item, "internetMessageId": str(idx), "conversationId": ident}
@@ -370,6 +401,87 @@ class MailSyncTests(TestCase):
         self.assertEqual(self.scan([self.item]).counts["unchanged"], 2)
         self.assertEqual(Document.objects.count(), 2)
 
+    def test_thread_attachment_retry_appears_in_list_and_poll_and_resumes_local_copy(self):
+        from kb.pipeline import _process_document
+
+        self.create()
+        self.scan([self.item])
+        attachment_doc = Document.objects.get(file_type="pdf")
+        pair = self.source.files.get(pending=attachment_doc)
+        thread_id = attachment_doc.tracker_item_id
+        lease = uuid4()
+        SharePointSource.objects.filter(pk=self.source.pk).update(
+            lease=lease, lease_until=timezone.now() + timedelta(minutes=5))
+        listing = reverse("kb:manage_detail", args=[self.source.kb.slug])
+        status = reverse("kb:doc_status", args=[self.source.kb.slug])
+        retry = reverse("kb:doc_retry", args=[self.source.kb.slug, attachment_doc.pk])
+        cursor = self.client.get(status, {"listing": 1}).json()["cursor"]
+        Document.objects.filter(pk=attachment_doc.pk).update(
+            status="failed", error_msg="embedding connection failed", md_content="saved OCR")
+        page = self.client.get(listing)
+        self.assertContains(page, "查看失败文件并重试")
+        self.assertContains(page, f'action="{retry}"', count=1)
+        delta = self.client.get(status, {"listing": 1, "cursor": cursor}).json()
+        self.assertIn(f'action="{retry}"', delta["rows_html"])
+        self.queue.reset_mock()
+        with patch("kb.sharepoint_client.read_url") as http, self.captureOnCommitCallbacks(execute=True):
+            self.assertTrue(self.client.post(retry, **self.ajax).json()["ok"])
+            self.assertEqual(self.client.post(retry, **self.ajax).status_code, 409)
+        self.queue.assert_called_once_with(attachment_doc.pk)
+        http.assert_not_called()
+        attachment_doc.refresh_from_db()
+        self.assertEqual((attachment_doc.status, attachment_doc.md_content, attachment_doc.error_msg),
+                         ("pending", "saved OCR", ""))
+        delta = self.client.get(status, {"listing": 1, "cursor": delta["cursor"]}).json()
+        self.assertNotIn(f'action="{retry}"', delta["rows_html"])
+        self.source.refresh_from_db()
+        self.assertEqual(self.source.lease, lease)
+        with patch("kb.pipeline.run_ocr_with_images") as ocr, patch("kb.pipeline.run_indexing", return_value=2), \
+                patch("kb.document_outline.document_index"), patch("kb.descriptions.enqueue_import"), \
+                patch("kb.tracker.run_extraction_async") as extract, self.captureOnCommitCallbacks(execute=True):
+            _process_document(str(attachment_doc.pk))
+        ocr.assert_not_called()
+        extract.assert_called_once_with(attachment_doc.pk)
+        pair.refresh_from_db()
+        self.assertEqual((pair.current_id, pair.pending_id), (attachment_doc.pk, None))
+        self.assertEqual(pair.current.tracker_item_id, thread_id)
+        self.assertEqual(pair.current.status, "completed")
+
+    def test_failed_replacement_retry_never_overwrites_current_or_resurrects_removed_mail(self):
+        self.form["ol_mode"] = "body"
+        self.create()
+        self.scan([self.item])
+        old = Document.objects.get()
+        old.status = "completed"
+        old.save()
+        sync.publish(old)
+        self.scan([{**self.item, "body": "New mail body"}])
+        pair = self.source.files.get()
+        pending = pair.pending
+        Document.objects.filter(pk=pending.pk).update(status="failed", md_content="saved")
+        listing = reverse("kb:manage_detail", args=[self.source.kb.slug])
+        retry = reverse("kb:doc_retry", args=[self.source.kb.slug, pending.pk])
+        self.queue.reset_mock()
+        self.client.force_login(get_user_model().objects.create_user("other-mail-admin", is_superuser=True))
+        self.assertEqual(self.client.post(retry, **self.ajax).status_code, 404)
+        self.client.force_login(self.owner)
+        for paused, excluded in [(True, ""), (False, "removed.txt")]:
+            pair.paused, pair.excluded_name = paused, excluded
+            pair.save(update_fields=["paused", "excluded_name"])
+            self.assertNotContains(self.client.get(listing), f'action="{retry}"')
+            self.assertEqual(self.client.post(retry, **self.ajax).status_code, 409)
+        self.queue.assert_not_called()
+        pair.excluded_name = ""
+        pair.save(update_fields=["excluded_name"])
+        self.assertContains(self.client.get(listing), f'action="{retry}"')
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertTrue(self.client.post(retry, **self.ajax).json()["ok"])
+        self.queue.assert_called_once_with(pending.pk)
+        pair.refresh_from_db()
+        self.assertEqual((pair.current_id, pair.pending_id), (old.pk, pending.pk))
+        self.assertEqual((pair.current.status, pair.pending.status), ("completed", "pending"))
+        self.assertEqual(list(old.tracker_item.documents.all()), [old])
+
     def test_retry_failed_local_mail_does_not_redownload_or_touch_the_lease(self):
         self.create()
         self.scan([self.item])
@@ -382,10 +494,15 @@ class MailSyncTests(TestCase):
             status=Document.Status.FAILED, error_msg="stored failure")
         self.queue.reset_mock()
         with patch("kb.sharepoint_client.read_url") as http, self.captureOnCommitCallbacks(execute=True):
+            listing = reverse("kb:manage_detail", args=[self.source.kb.slug])
+            status = reverse("kb:doc_status", args=[self.source.kb.slug])
+            self.assertContains(self.client.get(listing), 'value="retry_mail_index"')
+            self.assertEqual(self.client.get(status, {"listing": 1}).json()["mail_retry_count"], 1)
             self.assertContains(self.client.get(self.settings), 'value="retry_mail_index"')
             response = self.client.post(self.settings, {"action": "retry_mail_index"}, **self.ajax)
             self.assertTrue(response.json()["ok"])
             self.assertNotIn("retry_mail_index", response.json()["activity_html"])
+            self.assertEqual(self.client.get(status, {"listing": 1}).json()["mail_retry_count"], 0)
             self.assertEqual(self.client.post(self.settings, {"action":"retry_mail_index"}, **self.ajax).status_code, 400)
         http.assert_not_called()
         self.queue.assert_called_once_with(first.pending_id)

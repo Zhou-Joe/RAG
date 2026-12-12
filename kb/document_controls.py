@@ -1,4 +1,4 @@
-"""Suspend a local document or a synchronized logical file without deleting its contents."""
+"""Manage local documents and the revisions of synchronized files."""
 import os
 
 from django.core.exceptions import PermissionDenied
@@ -10,6 +10,28 @@ from django.utils import timezone
 from . import access
 from .db_retry import retry_on_db_lock
 from .models import DescriptionState, Document, FeedRecord, KnowledgeBase, SharePointFile, TrackerSheetSource
+
+
+def retryable_revisions(kb, doc_id):
+    """Only the latest local revision can re-enter indexing, never a paused or removed file."""
+    return SharePointFile.objects.filter(
+        Q(pending_id=doc_id) | Q(current_id=doc_id, pending__isnull=True),
+        source__kb_id=kb.parent_id or kb.pk, paused=False, excluded_name="",
+    )
+
+
+@retry_on_db_lock(base_delay=0.05, message="文档队列繁忙，稍后重试。")
+@transaction.atomic
+def retry_failed(doc):
+    if doc.kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+        # Take the same provider lock as publish and pause. A stale click must never
+        # follow the remote ID to a newer revision or revive a detached sync file.
+        if (doc.file.name or "").startswith("documents/sharepoint/") or SharePointFile.objects.filter(
+                Q(current_id=doc.pk) | Q(pending_id=doc.pk)).exists():
+            if not retryable_revisions(doc.kb, doc.pk).select_for_update(of=("self",)).exists():
+                raise ValueError("文档版本已更新，请刷新后重试。")
+    return Document.objects.filter(pk=doc.pk, status=Document.Status.FAILED).update(
+        status=Document.Status.PENDING, error_msg="", stage_detail="排队中，等待从保存进度继续", updated_at=timezone.now())
 
 
 def lock_publication(doc):

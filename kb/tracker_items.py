@@ -86,28 +86,61 @@ def accepts_items(kb, tracker, *, has_feeds=None):
     return bool(tracker and tracker.enabled and supports_item_uploads(kb, has_feeds=has_feeds))
 
 
-def appendable_rows(tracker, docs):
-    return tracker.rows.filter(Q(document__in=docs, document__tracker_item__isnull=True) | visible_items(docs),
-                               source_row__isnull=True, feed__isnull=True, report_number=0).exclude(document__split_pdf_reports=True)
+def appendable_documents(kb, docs, user):
+    """Whole records only. Never attach files to one spreadsheet row or a staged replacement."""
+    from .access import managed_q
+    from .models import SharePointFile
+    from .spreadsheet_rows import row_documents_q
+
+    active = (docs.filter(managed_q(user, "kb__"), kb__feed_record__isnull=True)
+              .exclude(kb__slug__startswith="syncitem-")
+              .exclude(status__in=[Document.Status.DISABLED, Document.Status.SUPERSEDED]))
+    groups = library_items(kb, active)
+    standalone = Q(tracker_item__isnull=True, split_pdf_reports=False) & ~row_documents_q()
+    conflicting = TrackerRow.objects.filter(document_id=OuterRef("pk")).exclude(
+        tracker__kb=kb, source_row__isnull=True, feed__isnull=True, report_number=0, item__isnull=True)
+    replacements = SharePointFile.objects.filter(pending_id=OuterRef("pk"), current__isnull=False)
+    return active.filter(
+        Q(tracker_item__in=groups) | (standalone & ~Exists(conflicting) & ~Exists(replacements))
+    )
 
 
-def _item_for_upload(kb, tracker, user, title, target_id):
-    if target_id is None:
+def appendable_rows(tracker, docs, user):
+    targets = appendable_documents(tracker.kb, docs, user)
+    return tracker.rows.filter(Q(document__in=targets, document__tracker_item__isnull=True) |
+                               Q(item_id__in=targets.values("tracker_item_id")),
+                               source_row__isnull=True, feed__isnull=True, report_number=0)
+
+
+def _item_for_upload(kb, tracker, user, title, target_id, target_doc):
+    if target_id is None and target_doc is None:
         item = TrackerItem.objects.create(tracker=tracker, name=title)
         TrackerRow.objects.create(tracker=tracker, item=item)
         return item
     from .views import _scope_docs
-    source = appendable_rows(tracker, _scope_docs(kb, user))
-    row = source.select_for_update().filter(pk=target_id).first()
-    if not row:
-        raise ValueError("找不到可以补充材料的记录。")
+    scope = _scope_docs(kb, user)
+    if target_doc is not None:
+        # A single document may predate extraction or have no fields configured.
+        # Only create its record on explicit upload, under the same tracker lock as ingestion.
+        doc = (appendable_documents(kb, scope, user).select_for_update(of=("self",))
+               .only("tracker_item_id", "original_name").filter(pk=target_doc).first())
+        if not doc:
+            raise ValueError("找不到可以补充材料的记录。")
+        identity = {"item_id": doc.tracker_item_id} if doc.tracker_item_id else {"document": doc}
+        row, _ = TrackerRow.objects.select_for_update().get_or_create(
+            tracker=tracker, source_row=None, report_number=0, feed=None, **identity)
+    else:
+        row = appendable_rows(tracker, scope, user).select_for_update(of=("self",)).filter(pk=target_id).first()
+        if not row:
+            raise ValueError("找不到可以补充材料的记录。")
     if row.item_id:
         item = row.item
     else:
-        if row.status == TrackerRow.Status.RUNNING:
-            raise ValueError("该记录正在抽取，请完成后再补充材料。")
+        # Replacing the document identity also invalidates an in-flight single-file
+        # extraction. Its final write is conditional on the old identity and claim.
         item = TrackerItem.objects.create(tracker=tracker, name=row.record_name[:200])
-        Document.objects.filter(pk=row.document_id).update(tracker_item=item)
+        if not Document.objects.filter(pk=row.document_id, tracker_item__isnull=True).update(tracker_item=item):
+            raise ValueError("找不到可以补充材料的记录。")
         row.item, row.document = item, None
     row.status, row.proposed_values, row.proposed_sources, row.error = TrackerRow.Status.PENDING, {}, {}, ""
     row.save(update_fields=["item", "document", "status", "proposed_values", "proposed_sources", "error", "updated_at"])
@@ -128,9 +161,20 @@ def upload(kb, user, files, post, page_embed):
     title = post.get("item_name", "").strip()
     if mode == "group" and not 1 <= len(title) <= 200:
         raise ValueError("请输入记录名称，最多 200 个字符。")
-    target_id = post.get("target_row", "") if mode == "append" else None
-    if target_id is not None and not (target_id.isascii() and target_id.isdecimal() and len(target_id) <= 19):
-        raise ValueError("找不到可以补充材料的记录。")
+    target_id = target_doc = None
+    if mode == "append":
+        row_id, doc_id = post.get("target_row"), post.get("target_document")
+        if bool(row_id) == bool(doc_id):
+            raise ValueError("找不到可以补充材料的记录。")
+        if doc_id:
+            try:
+                target_doc = uuid.UUID(doc_id)
+            except ValueError:
+                raise ValueError("找不到可以补充材料的记录。") from None
+        elif row_id.isascii() and row_id.isdecimal() and len(row_id) <= 19 and 0 < int(row_id) < 2**63:
+            target_id = int(row_id)
+        else:
+            raise ValueError("找不到可以补充材料的记录。")
     token = post.get("tracker_upload_key")
     try:
         key = uuid.uuid4() if not token and mode == "individual" else uuid.UUID(token or "")
@@ -139,7 +183,7 @@ def upload(kb, user, files, post, page_embed):
     if not supports_item_uploads(kb):
         raise TrackerUnavailable("只有手动上传的文档库支持将文件合为一条记录。")
     enabled_trackers = KbTracker.objects.filter(kb=kb, enabled=True)
-    if not enabled_trackers.exists():
+    if target_doc is None and not enabled_trackers.exists():
         raise TrackerUnavailable("请先启用文档追踪表。")
     created, ids = [], []
     with expanded_uploads(files) as batches:
@@ -156,7 +200,11 @@ def upload(kb, user, files, post, page_embed):
             groups = [(title, [f for batch in batches for f in batch], key)]
         try:
             with transaction.atomic():
-                tracker = enabled_trackers.select_for_update().first()
+                if target_doc is not None:
+                    # The document list also supports grouping without turning on AI extraction.
+                    tracker, _ = KbTracker.objects.select_for_update().get_or_create(kb=kb, defaults={"enabled": False})
+                else:
+                    tracker = enabled_trackers.select_for_update().first()
                 if tracker is None or not supports_item_uploads(kb):
                     raise TrackerUnavailable("此知识库当前无法登记文档记录。")
                 for name, members, group_key in groups:
@@ -164,11 +212,12 @@ def upload(kb, user, files, post, page_embed):
                     if previous:
                         if (previous.uploaded_by_id != user.pk or not previous.tracker_item_id
                                 or previous.tracker_item.tracker_id != tracker.pk
-                                or (target_id is not None and not tracker.rows.filter(pk=target_id, item_id=previous.tracker_item_id).exists())):
+                                or (target_id is not None and not tracker.rows.filter(pk=target_id, item_id=previous.tracker_item_id).exists())
+                                or (target_doc is not None and not previous.tracker_item.documents.filter(pk=target_doc).exists())):
                             raise ValueError("上传标识已使用，请重新选择文件。")
                         ids.append(previous.tracker_item_id)
                         continue
-                    item = _item_for_upload(kb, tracker, user, name, target_id)
+                    item = _item_for_upload(kb, tracker, user, name, target_id, target_doc)
                     ids.append(item.pk)
                     for i, file in enumerate(members):
                         doc = _create_manual_document(kb, file, user, page_embed=page_embed,

@@ -40,6 +40,62 @@ class GroupedRecordTests(TestCase):
     def complete(self, doc, text):
         Document.objects.filter(pk=doc.pk).update(status='completed', md_content=text)
 
+    def test_append_from_plain_file_without_tracker_is_idempotent_and_resumes_when_enabled(self):
+        from kb.tracker import _queue_backfill
+        from kb.views import _create_manual_document
+
+        self.tr.delete()
+        original = _create_manual_document(self.kb, SimpleUploadedFile("application.txt", b"request"), self.user)
+        self.complete(original, "request")
+        reader = reverse("kb:document_html", args=[original.pk])
+        self.assertContains(self.client.get(reader), f"?append_document={original.pk}#uploadForm")
+        self.assertContains(self.client.get(self.page, {"append_document": original.pk}), 'id="appendTarget"')
+        self.assertFalse(KbTracker.objects.filter(kb=self.kb).exists())
+        options = {"record_mode": "append", "target_document": str(original.pk), "tracker_upload_key": str(uuid4())}
+        for _ in range(2):
+            result = self.upload(["decision.txt", "terms.txt"], **options).json()
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["record_url"], self.page)
+        tracker = KbTracker.objects.get(kb=self.kb)
+        self.assertFalse(tracker.enabled)
+        row = tracker.rows.get()
+        self.assertEqual(row.item.name, original.original_name)
+        self.assertEqual(row.item.documents.count(), 3)
+        for source in row.item.documents.all():
+            self.complete(source, source.original_name)
+        self.assertFalse(run_extraction(original.pk))
+        tracker.enabled = True
+        tracker.save(update_fields=["enabled"])
+        self.assertEqual(len(_queue_backfill(tracker.pk, reports_only=True)), 1)
+        self.assertTrue(run_extraction(original.pk))
+        self.assertEqual(tracker.rows.get().status, "done")
+
+    def test_append_checks_whole_record_and_rejects_ambiguous_targets(self):
+        from kb.views import _create_manual_document
+
+        self.upload(["one.txt", "two.txt"])
+        row = self.tr.rows.get()
+        first, second = row.item.documents.all()
+        self.complete(first, "first")
+        self.complete(second, "second")
+        self.assertContains(self.client.get(self.page), "data-append-document=", count=1)
+        Document.objects.filter(pk=second.pk).update(status="disabled")
+        self.assertNotContains(self.client.get(self.page), "data-append-document=")
+        self.assertEqual(self.client.get(self.page, {"append_to": row.pk}).status_code, 404)
+        self.assertEqual(self.client.get(self.page, {"append_document": first.pk}).status_code, 404)
+        other = KnowledgeBase.objects.create(name="Other", slug="other", created_by=self.user)
+        foreign = _create_manual_document(other, SimpleUploadedFile("second.txt", b"source"), self.user)
+        split = _create_manual_document(self.kb, SimpleUploadedFile("bundle.pdf", b"pdf"), self.user, split_pdf_reports=True)
+        table = _create_manual_document(self.kb, SimpleUploadedFile("sheet.csv", b"name"), self.user, spreadsheet_mode="rows")
+        for target in ({"target_row": row.pk}, {"target_document": first.pk}, {"target_document": foreign.pk},
+                       {"target_document": split.pk}, {"target_document": table.pk}, {"target_document": "abc"},
+                       {"target_document": first.pk, "target_row": row.pk}, {}):
+            with self.subTest(target=target):
+                self.assertFalse(self.upload(["more.txt"], record_mode="append", **target).json()["ok"])
+        self.assertEqual(row.item.documents.count(), 2)
+        self.assertEqual(self.tr.rows.count(), 1)
+        self.assertFalse(Document.objects.filter(original_name="more.txt").exists())
+
     def test_document_list_groups_existing_files_and_updates_as_members_change(self):
         from kb.views import _create_manual_document
         loose = _create_manual_document(self.kb, SimpleUploadedFile("manual.txt", b"manual"), self.user)
@@ -266,6 +322,25 @@ class GroupedRecordTests(TestCase):
         self.assertEqual(row.status,'pending')
         first.delete()
         self.assertFalse(self.tr.rows.exists())
+
+    def test_supplement_during_single_file_extraction_discards_stale_result(self):
+        from kb.views import _create_manual_document
+
+        doc = _create_manual_document(self.kb, SimpleUploadedFile("application.txt", b"original"), self.user)
+        self.complete(doc, "old")
+        row = self.tr.rows.create(document=doc)
+
+        def add_source(*args, **kwargs):
+            result = self.upload(["signed.txt"], record_mode="append", target_document=doc.pk).json()
+            self.assertTrue(result["ok"], result)
+            return {"材质": "stale"}
+
+        with patch("kb.tracker._extract_document", side_effect=add_source) as extract:
+            self.assertFalse(run_extraction(doc.pk))
+            extract.assert_called_once()
+        saved = self.tr.rows.get()
+        self.assertEqual((saved.pk, saved.status, saved.values), (row.pk, "pending", {}))
+        self.assertEqual(saved.item.documents.count(), 2)
 
     def test_append_during_extraction_discards_earlier_result(self):
         self.upload(['first.txt'])

@@ -26,10 +26,11 @@
         </span>{% endif %}
         {% if entry.disabled %}<span class="doc-badge">{{ entry.disabled }} <span>已停用</span></span>{% endif %}
         {% if entry.failed %}<span class="doc-badge badge-failed">{{ entry.failed }} <span>失败</span></span>{% endif %}
+        {% include "kb/_append_document.html" %}
       </div>
       {% if can_manage %}
       <details class="record-controls">
-        <summary>管理来源文件</summary>
+        <summary>{% if entry.failed %}查看失败文件并重试{% else %}管理来源文件{% endif %}</summary>
         {% for doc in entry.sources %}{% include "kb/_document_file.html" with nested=True %}{% endfor %}
       </details>
       {% endif %}

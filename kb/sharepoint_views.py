@@ -88,9 +88,20 @@ def preview(request, slug=None):
 
 
 def _failed_mail(source):
-    # Only retry local revisions still bound to this mailbox. Never bring back an excluded file.
-    active = source.files.filter(paused=False, excluded_name="", pending__isnull=False)
-    return Document.objects.filter(pk__in=active.values("pending_id"), status=Document.Status.FAILED)
+    from django.db.models import Exists, OuterRef
+    from .document_controls import retryable_revisions
+    return Document.objects.filter(Exists(retryable_revisions(source.kb, OuterRef("pk"))),
+                                   status=Document.Status.FAILED)
+
+
+def mailbox_retry_count(user, kb, entries):
+    """None means there is no mailbox action here, zero keeps it available for live updates."""
+    if not sharepoint_sync.can_configure(user, kb):
+        return None
+    source = getattr(kb, "sharepoint_source", None)
+    if source is None or source.provider != "outlook":
+        return None
+    return _failed_mail(source).count() if any(entry.failed for entry in entries.values()) else 0
 
 
 def _retry_mail_index(source):

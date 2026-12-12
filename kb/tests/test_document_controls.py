@@ -24,6 +24,27 @@ class DocumentControlTests(TransactionTestCase):
             md_content="项目名称 North. Report approved.", description="Original", description_state=State.MANUAL)
         self.client.force_login(self.owner)
 
+    def test_failed_reindex_can_resume_only_until_replacement_is_staged(self):
+        # A reindex of a published document (e.g. a spreadsheet mode change) can fail too.
+        source = SharePointSource.objects.create(kb=self.kb, provider="onedrive")
+        replacement = Document.objects.create(kb=self.child, original_name="A.pdf", status="pending")
+        item = SharePointFile.objects.create(source=source, remote_id="a"*64, current=self.doc, pending=replacement)
+        Document.objects.filter(pk=self.doc.pk).update(status="failed")
+        retry = reverse("kb:doc_retry", args=[self.kb.slug, self.doc.pk])
+        listing = reverse("kb:manage_detail", args=[self.kb.slug])
+        self.assertNotContains(self.client.get(listing), f'action="{retry}"')
+        status = reverse("kb:doc_status", args=[self.kb.slug])
+        cursor = self.client.get(status, {"listing": 1}).json()["cursor"]
+        self.assertEqual(self.client.post(retry).status_code, 409)
+        item.pending = None
+        item.save(update_fields=["pending"])
+        self.assertContains(self.client.get(listing), f'action="{retry}"')
+        delta = self.client.get(status, {"listing": 1, "cursor": cursor}).json()
+        self.assertIn(f'action="{retry}"', delta["rows_html"])
+        self.assertEqual(self.client.post(retry).status_code, 302)
+        self.doc.refresh_from_db()
+        self.assertEqual(self.doc.status, "pending")
+
     def test_pause_follows_remote_id_and_preserves_both_versions(self):
         staged = Document.objects.create(kb=self.child, original_name="B.pdf", status="ocr")
         item = SharePointFile.objects.create(source=SharePointSource.objects.create(kb=self.kb),
