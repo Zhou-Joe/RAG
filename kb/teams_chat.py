@@ -29,6 +29,7 @@ from .streaming import bounded_events
 
 logger = logging.getLogger(__name__)
 LINK = "请在 EnGenie 的个人设置中打开「Teams 聊天」，生成绑定码后私聊我发送绑定命令。"
+HELP = "私聊可直接提问，群聊请 @EnGenie。发送 /new 开始新对话。"
 RETRY = "这次没有获得完整回答，请稍后重试或缩小问题范围。"
 CHANGED = "账号、权限或来源已变化，请重新提问。"
 MAX_CHARS = 6000
@@ -36,6 +37,9 @@ HISTORY_SECONDS = 1800
 MAX_THREADS = 128
 MAX_HISTORY_BYTES = 256 * 1024
 MAX_EVENTS = 4096
+# "Hi EnGenie …" in private chat: the greeting is dropped, so the pairing command the profile page shows
+# works on the bot channel and on the owner channel (kb/teams_owner.py), which needs it.
+GREETING = re.compile(r"^\s*(?:hi|hey)[\s,，]*@?engenie(?![A-Za-z0-9_])[\s,，:：!！.。-]*", re.I)
 
 
 def _uuid(value):
@@ -59,7 +63,9 @@ class Question:
     text: str
 
 
-def question(activity):
+def question(activity, bot=None):
+    """One Teams message as a question. `bot` is the (tenant, app) that received it: the configured bot by default,
+    or the signed-in account of the owner channel."""
     if not isinstance(activity, dict) or activity.get("type") != "message" or activity.get("channelId") != "msteams":
         return None
     if activity.get("value") or activity.get("deliveryMode") in ("notification", "expectReplies"):
@@ -76,7 +82,7 @@ def question(activity):
     group = kind == "groupchat"
     if convo.get("isGroup") is not None and convo["isGroup"] is not group:
         return None
-    tenant, app = _uuid(settings.TEAMS_TENANT_ID), _uuid(settings.TEAMS_APP_ID)
+    tenant, app = (_uuid(bot[0]), _uuid(bot[1])) if bot else (_uuid(settings.TEAMS_TENANT_ID), _uuid(settings.TEAMS_APP_ID))
     sender = _uuid(actor.get("aadObjectId"))
     channel_tenant = channel.get("tenant") or {}
     if not (tenant and app and sender and isinstance(channel_tenant, dict)):
@@ -108,7 +114,7 @@ def question(activity):
             mentioned = True
     if group and not mentioned:
         return None
-    return Question((tenant, app, sender), cid, mid, group, text.strip())
+    return Question((tenant, app, sender), cid, mid, group, GREETING.sub("", text.strip(), count=1).strip())
 
 
 def _scope(q):
@@ -207,8 +213,8 @@ class TeamsChat:
         self.history = OrderedDict()
         self.limit = asyncio.Semaphore(settings.LLM_MAX_CONCURRENT_ANSWERS)
 
-    async def __call__(self, activity):
-        q = question(activity)
+    async def __call__(self, activity, bot=None):
+        q = question(activity, bot)
         if q is None:
             return None
         thread = _key(q.identity, q.group, q.conversation)
@@ -259,7 +265,7 @@ class TeamsChat:
             self.history.pop(thread, None)
             return "已绑定 EnGenie。现在可以直接提问了。"
         if not q.text or q.text.lower() == "/help":
-            return "私聊可直接提问，群聊请 @EnGenie。发送 /new 开始新对话。\n" + LINK
+            return HELP + "\n" + LINK
         if q.text.lower() == "/new":
             self.history.pop(thread, None)
             return "已清空你在本次聊天中的 EnGenie 上下文。"

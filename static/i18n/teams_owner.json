@@ -1,0 +1,42 @@
+{
+  "messages": {
+    "Teams 本人账号 · EnGenie": "Teams owner account · EnGenie",
+    "Teams 本人账号": "Teams owner account",
+    "用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，每条都带 🤖 标签。回答按提问者本人在 EnGenie 里的权限查询。": "Send and read Teams messages in chosen chats as your own account: no bot to register, every answer goes out under this account with a 🤖 label. Each answer uses the asker's own EnGenie permissions.",
+    "此页面需要启用 JavaScript。": "This page needs JavaScript.",
+    "登录": "Sign in",
+    "登录账号": "Sign-in account",
+    "teams 命令行": "teams command line",
+    "登录状态": "Status",
+    "打开 ": "Open ",
+    "，输入下面的登录码，用上面的账号登录。登录码 5 分钟内有效。": ", enter the code below and sign in with the account above. The code works for 5 minutes.",
+    "退出登录": "Sign out",
+    "只能在公司网络内登录。会话保存在数据目录的 microsoft 文件夹里，相当于这个账号的登录凭据；点「退出登录」即可作废。": "Sign-in works on the corporate network only. The session is kept in the microsoft folder of the data directory and counts as this account's credentials; “Sign out” revokes it.",
+    "监听的聊天": "Watched chats",
+    "要监听的聊天 ID，每行一个": "Chat ids to watch, one per line",
+    "每行一个聊天 ID": "One chat id per line",
+    "保存清单": "Save list",
+    "列出最近的聊天": "List recent chats",
+    "聊天": "Chat",
+    "类型": "Type",
+    "已在清单中": "On the list",
+    "加入清单": "Add to list",
+    "加入清单后请保存": "Added: save the list",
+    "未设置。请在工作站的应用设置页添加 FOS_TEAMS_OWNER_EMAIL，然后重新部署。": "Not set. Add FOS_TEAMS_OWNER_EMAIL on the workstation's app settings page, then redeploy.",
+    "已安装": "Installed",
+    "未安装。镜像构建时没能下载，本人账号通道用不了。": "Not installed. The download failed while the image was built, so the owner channel cannot be used.",
+    "等待登录…": "Waiting for sign-in…",
+    "已登录为": "Signed in as",
+    "未登录": "Not signed in",
+    "上次登录": "Last sign-in",
+    "操作没有完成，请稍后重试。": "That did not complete. Try again later.",
+    "清单已保存。": "List saved.",
+    "退出后，监听清单里的聊天将不再回答，直到重新登录。确定退出？": "After signing out, watched chats get no answers until you sign in again. Sign out?",
+    "只读这些聊天里的新消息，回答其中以「Hi ": "Only new messages in these chats are read. Answer questions that start with “Hi ",
+    "」开头的问题，私聊也一样。提问的人需先在 EnGenie 个人设置的「Teams 聊天」里生成绑定码，再在与这个账号的私聊里发送绑定命令。": "”, in private chats as well. Each asker must first generate a pairing code under Teams chat in their EnGenie profile, then send the pairing command to this account in a private chat.",
+    "还有通道没有绑定：生成绑定码后，按下方说明在对应通道发送。": "A channel is not linked yet: generate a code, then send it on that channel as described below."
+  },
+  "patterns": [
+    {"source": "把下方命令发到你与 {name} 的 Teams 私聊里完成绑定（这条私聊需在站点监听清单中）。绑定码仅可使用一次，10 分钟内有效，请勿发到群聊。", "target": "Send the command below to {name} in a private Teams chat to link (the site admin must have that chat on the watched list). The code works once and expires in 10 minutes. Never send it to a group."}
+  ]
+}

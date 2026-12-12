@@ -1,12 +1,14 @@
 {% load static %}
 {% if teams_chat_enabled %}
 <link rel="stylesheet" href="{% static 'css/teams_link.css' %}">
-<section class="card profile-workflows" id="teams-chat" aria-labelledby="teamsChatTitle">
+<section class="card profile-workflows" id="teams-chat" aria-labelledby="teamsChatTitle"{% if teams_chat_trigger %} data-trigger="{{ teams_chat_trigger }}"{% endif %}>
   <h2 class="card-title" id="teamsChatTitle">Teams 聊天</h2>
   <form method="post" action="{% url 'accounts:teams_link' %}">
     {% csrf_token %}
     <div data-linked{% if not teams_chat_linked %} hidden{% endif %}>
       <p class="profile-hint">已绑定 Teams。可私聊 EnGenie，或在群聊中 @EnGenie。</p>
+      {% if teams_chat_partial %}<p class="profile-hint">还有通道没有绑定：生成绑定码后，按下方说明在对应通道发送。</p>
+      <button class="btn outline sm" name="action" value="generate">生成绑定码</button>{% endif %}
       <details>
         <summary>解除绑定</summary>
         <p class="profile-hint">解除后，该 Teams 账号将无法再以你的身份访问 EnGenie。</p>
@@ -14,7 +16,8 @@
       </details>
     </div>
     <div data-unlinked{% if teams_chat_linked %} hidden{% endif %}>
-      <p class="profile-hint">在 Teams 中私聊 EnGenie，发送下方命令绑定账号。绑定码仅可使用一次，10 分钟内有效。请勿转发或发到群聊。</p>
+      {% if teams_chat_bot %}<p class="profile-hint">在 Teams 中私聊 EnGenie，发送下方命令绑定账号。绑定码仅可使用一次，10 分钟内有效。请勿转发或发到群聊。</p>{% endif %}
+      {% if teams_chat_owner %}<p class="profile-hint">把下方命令发到你与 {{ teams_chat_owner }} 的 Teams 私聊里完成绑定（这条私聊需在站点监听清单中）。绑定码仅可使用一次，10 分钟内有效，请勿发到群聊。</p>{% endif %}
       <div data-command hidden>
         <div class="service-actions">
           <code translate="no"></code>

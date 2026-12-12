@@ -55,6 +55,13 @@ RUN pip freeze --all > /tmp/pinned.txt; \
     pip install --no-cache-dir --index-url "$index" -c /tmp/pinned.txt -r /app/requirements-teams.txt && ok=1 && break; \
 done; [ "$ok" = 1 ] || echo "WARNING: the Teams SDK (requirements-teams.txt) was not installed; the Teams bot cannot start"
 
+# Teams「本人账号」通道（python manage.py run_teams_owner，平台 skills/teams 的接法）用 AIX 的 teams 命令行收发消息：
+# 从公司 Artifactory 取固定版本，按 checksums.txt 核对 sha256 后装到 /usr/local/bin。单独一层，放在依赖和浏览器之后。
+# 装不上也不挡网页部署：通道进程启动时会写明缺它，站点的 Teams 页面上也看得到。
+COPY scripts/install_teams_cli.py /tmp/install_teams_cli.py
+RUN python /tmp/install_teams_cli.py \
+    || echo "WARNING: the teams CLI was not installed; the owner-identity Teams channel cannot start"
+
 # 代码
 COPY . /app
 RUN python manage.py collectstatic --noinput

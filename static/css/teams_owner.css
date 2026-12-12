@@ -1,0 +1,19 @@
+.teams-owner{display:grid;gap:16px;max-width:920px}
+.teams-owner [hidden]{display:none!important}
+.to-facts{display:grid;gap:8px;margin:0 0 14px}
+.to-facts>div{display:grid;grid-template-columns:120px 1fr;gap:12px;font-size:13.5px}
+.to-facts dt{color:var(--dim);font-weight:600}
+.to-facts dd{margin:0;overflow-wrap:anywhere}
+.to-signin{padding:14px;margin-bottom:14px;background:var(--bg);border:1px solid var(--rule-soft);border-radius:8px}
+.to-signin p{margin:0 0 10px;font-size:13.5px;line-height:1.65}
+.to-signin a{overflow-wrap:anywhere}
+.to-signin code{display:block;font-size:26px;font-weight:600;letter-spacing:.08em;user-select:all}
+.to-last{margin:0 0 14px;font-size:13px;color:var(--mute)}
+.to-actions{display:flex;gap:10px;flex-wrap:wrap}
+.teams-owner textarea{width:100%;box-sizing:border-box;font:13px/1.6 var(--fb);padding:10px 12px;border:1px solid var(--rule-soft);border-radius:8px;background:var(--paper);color:var(--text);margin-bottom:14px}
+.teams-owner table{width:100%;margin-top:14px;border-collapse:collapse;font-size:13px}
+.teams-owner th,.teams-owner td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule-soft);vertical-align:top}
+.teams-owner th{color:var(--dim);font-weight:600}
+.teams-owner td code{overflow-wrap:anywhere;user-select:all;font-size:12px}
+.teams-owner output:not(:empty){display:block;font-size:13px;color:var(--mute)}
+@media(max-width:720px){.to-facts>div{grid-template-columns:1fr;gap:2px}}

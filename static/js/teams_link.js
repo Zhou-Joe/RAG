@@ -10,6 +10,8 @@
   const output = form.querySelector('output');
   const generate = form.querySelector('[value="generate"]');
   const cancel = form.querySelector('[value="cancel"]');
+  // The owner channel only hears "Hi EnGenie …"; the bot takes the same command.
+  const trigger = form.closest('section').dataset.trigger || '';
   let expiration, poll, revision = 0;
 
   function clearCommand() {
@@ -65,7 +67,7 @@
       clearCommand();
       display(false, !!data.code);
       if (data.code) {
-        code.textContent = 'link ' + data.code;
+        code.textContent = (trigger ? trigger + ' ' : '') + 'link ' + data.code;
         command.hidden = false;
         watch();
         expiration = setTimeout(() => {

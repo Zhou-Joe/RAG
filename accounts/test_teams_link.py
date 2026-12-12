@@ -1,5 +1,6 @@
 """Pairing stays scoped to a signed-in account, configured bot and verified Teams sender."""
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -11,9 +12,11 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import TeamsChatLink
-from .teams_link import consume, linked_user, profile_context
+from .teams_link import OWNER_CHANNEL, consume, linked_user, profile_context
 
 TENANT, APP, SENDER, OTHER = (str(uuid4()) for _ in range(4))
+ACCOUNT, NEXT_ACCOUNT = str(uuid4()), str(uuid4())
+SIGNED = {"account": "site-owner@example.com", "name": "Site Owner", "object_id": ACCOUNT}
 
 
 @override_settings(TEAMS_TENANT_ID=TENANT, TEAMS_APP_ID=APP)
@@ -193,3 +196,79 @@ class TeamsLinkBrowserTests(StaticLiveServerTestCase):
             finally:
                 browser.close()
         self.assertIsNone(linked_user(TENANT, APP, SENDER))
+
+
+@override_settings(TEAMS_TENANT_ID=TENANT, TEAMS_APP_ID=APP)
+class OwnerChannelLinkTests(TestCase):
+    """The owner channel (kb/teams_owner.py) reuses the table and the code: its tenant column holds a fixed marker,
+    its app column the signed-in account. The one command the profile page shows links every channel."""
+
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("site-owner")
+        self.client.force_login(self.owner)
+        self.url = reverse("accounts:teams_link")
+        signed = patch("kb.teams_signin.identity_file", return_value=dict(SIGNED))
+        signed.start()
+        self.addCleanup(signed.stop)
+
+    def generate(self):
+        response = self.client.post(self.url, {"action": "generate"})
+        self.assertEqual(response.status_code, 200)
+        return response.json()["code"]
+
+    def test_one_code_links_the_bot_and_the_owner_channel(self):
+        code = self.generate()
+        self.assertEqual(TeamsChatLink.objects.filter(user=self.owner, object_id__isnull=True).count(), 2)
+        context = profile_context(self.owner)
+        page = render_to_string("accounts/_teams_link.html", context)
+        self.assertIn('data-trigger="EnGenie"', page)
+        self.assertIn("Site Owner", page)
+        self.assertNotIn(code, page)
+        self.assertEqual(consume(code, TENANT, APP, SENDER), self.owner)
+        context = profile_context(self.owner)
+        self.assertEqual((context["teams_chat_linked"], context["teams_chat_partial"], context["teams_chat_bot"],
+                          context["teams_chat_owner"]), (True, True, True, "Site Owner"))
+        self.assertIn("还有通道没有绑定", render_to_string("accounts/_teams_link.html", context))
+        self.assertEqual(consume(code, str(OWNER_CHANNEL), ACCOUNT, SENDER), self.owner)
+        context = profile_context(self.owner)
+        self.assertEqual((context["teams_chat_linked"], context["teams_chat_partial"]), (True, False))
+        self.assertNotIn("还有通道没有绑定", render_to_string("accounts/_teams_link.html", context))
+        self.assertEqual(linked_user(str(OWNER_CHANNEL), ACCOUNT, SENDER.upper()), self.owner)
+        self.assertIsNone(linked_user(str(OWNER_CHANNEL), APP, SENDER))
+        self.assertIsNone(linked_user(TENANT, ACCOUNT, SENDER))
+
+    def test_the_owner_channel_alone_is_enough_to_pair(self):
+        with override_settings(TEAMS_APP_ID=""):
+            context = profile_context(self.owner)
+            self.assertEqual((context["teams_chat_enabled"], context["teams_chat_bot"], context["teams_chat_owner"],
+                              context["teams_chat_trigger"]), (True, False, "Site Owner", "EnGenie"))
+            page = render_to_string("accounts/_teams_link.html", context)
+            self.assertIn("Site Owner", page)
+            self.assertNotIn("在 Teams 中私聊 EnGenie，发送下方命令绑定账号", page)
+            code = self.generate()
+            row = TeamsChatLink.objects.get()
+            self.assertEqual((str(row.tenant_id), str(row.app_id)), (str(OWNER_CHANNEL), ACCOUNT))
+            self.assertEqual(consume(code, str(OWNER_CHANNEL), ACCOUNT, SENDER), self.owner)
+            self.assertTrue(profile_context(self.owner)["teams_chat_linked"])
+            with override_settings(TEAMS_OWNER_NAME="Genie"):
+                self.assertEqual(profile_context(self.owner)["teams_chat_trigger"], "Genie")
+
+    def test_another_signed_in_account_inherits_nothing_and_the_marker_alone_is_no_channel(self):
+        code = self.generate()
+        self.assertEqual(consume(code, str(OWNER_CHANNEL), ACCOUNT, SENDER), self.owner)
+        self.assertEqual(linked_user(str(OWNER_CHANNEL), ACCOUNT, SENDER), self.owner)
+        with patch("kb.teams_signin.identity_file", return_value={**SIGNED, "object_id": NEXT_ACCOUNT}):
+            self.assertIsNone(linked_user(str(OWNER_CHANNEL), ACCOUNT, SENDER))
+            self.assertIsNone(linked_user(str(OWNER_CHANNEL), NEXT_ACCOUNT, SENDER))
+            context = profile_context(self.owner)
+            self.assertEqual((context["teams_chat_enabled"], context["teams_chat_linked"], context["teams_chat_partial"]),
+                             (True, False, False))
+            with self.assertRaises(ValueError):
+                consume(code, str(OWNER_CHANNEL), ACCOUNT, SENDER)
+        self.assertEqual(linked_user(str(OWNER_CHANNEL), ACCOUNT, SENDER), self.owner)   # the first account is back
+        with patch("kb.teams_signin.identity_file", return_value={"account": SIGNED["account"], "name": "Site Owner"}), \
+                override_settings(TEAMS_APP_ID=""):
+            self.assertFalse(profile_context(self.owner)["teams_chat_enabled"])
+            self.assertEqual(self.client.post(self.url, {"action": "generate"}).status_code, 404)
+            self.assertIsNone(linked_user(str(OWNER_CHANNEL), ACCOUNT, SENDER))
+

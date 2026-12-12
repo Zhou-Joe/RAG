@@ -37,6 +37,23 @@ TEAMS_TENANT_ID = os.environ.get("FOS_TEAMS_TENANT_ID", "").strip()
 TEAMS_APP_ID = os.environ.get("FOS_TEAMS_APP_ID", "").strip()
 TEAMS_GROUP_KBS = tuple(s.strip() for s in os.environ.get("FOS_TEAMS_GROUP_KBS", "").split(",") if s.strip())
 
+
+def _seconds(name: str, default: float) -> float:
+    try:
+        return max(1.0, float(os.environ.get(name, "") or default))
+    except ValueError:
+        return default
+
+
+# Teams「本人账号」通道（kb/teams_owner.py）：不注册机器人，用站点所有者登录的账号收发。登录会话和轮询进度都在数据目录下。
+TEAMS_OWNER_EMAIL = os.environ.get("FOS_TEAMS_OWNER_EMAIL", "").strip().lower()
+TEAMS_OWNER_NAME = os.environ.get("FOS_TEAMS_OWNER_NAME", "EnGenie").strip() or "EnGenie"
+TEAMS_OWNER_POLL = _seconds("FOS_TEAMS_OWNER_POLL", 5)
+TEAMS_OWNER_CHATS = os.environ.get("FOS_TEAMS_OWNER_CHATS", "").strip()  # 站点页面保存清单前的初始值
+TEAMS_CLI = os.environ.get("FOS_TEAMS_CLI", "teams").strip() or "teams"
+TEAMS_OWNER_HOME = Path(os.environ.get("FOS_TEAMS_OWNER_HOME") or (DATA_ROOT / "microsoft"))
+TEAMS_OWNER_STATE = Path(os.environ.get("FOS_TEAMS_OWNER_STATE") or (DATA_ROOT / "teams-owner"))
+
 LLM_EXTRA_BODY = json.loads(os.environ.get("LLM_EXTRA_BODY", "{}"))
 LLM_MAX_CONCURRENT_ANSWERS = max(1, int(os.environ.get("LLM_MAX_CONCURRENT_ANSWERS", "2")))
 LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "16384"))
@@ -239,6 +256,8 @@ LOGGING = {
     "formatters": {"qa_stage": {"format": "{asctime} {levelname} {message}", "style": "{"}},
     "handlers": {"qa_stage": {"class": "logging.StreamHandler", "formatter": "qa_stage"}},
     "loggers": {"kb.teams_socket": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+                "kb.teams_signin": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+                "kb.teams_owner": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.ingestion.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.search.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.streaming": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False}},

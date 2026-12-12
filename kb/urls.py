@@ -9,6 +9,7 @@ from . import sharepoint_views, report_views, tracker_delivery_views, analysis_e
 from . import catalog_groups, desktop_reports, original_table_views
 from . import chat_automation, digest_design_views, digest_library_views
 from . import tracker_layout, tracker_sheet_views, tracker_reference_views
+from . import teams_owner_views
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -130,6 +131,9 @@ urlpatterns = [
     path("settings/", views.site_settings, name="settings"),
     path("restore/", restore.restore_view, name="restore"),
     path("settings/test/", views.settings_test, name="settings_test"),
+    # Teams 本人账号通道（平台接法）：登录、选要监听的聊天
+    path("settings/teams-owner/", teams_owner_views.page, name="teams_owner"),
+    path("settings/teams-owner/api/", teams_owner_views.api, name="teams_owner_api"),
     path("eval/", views.eval_panel, name="eval_panel"),
 
     path("conv/<str:thread_id>/stop/", views.conversation_stop, name="conv_stop"),

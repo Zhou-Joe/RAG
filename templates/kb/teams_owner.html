@@ -1,0 +1,48 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}Teams 本人账号 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/teams_owner.css' %}?v=1">{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-main">
+  <a class="page-back" href="{% url 'kb:settings' %}">站点配置</a>
+  <h1>Teams 本人账号</h1>
+  <p class="page-desc">用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，每条都带 🤖 标签。回答按提问者本人在 EnGenie 里的权限查询。</p>
+</div></header>
+<div class="teams-owner" data-api="{% url 'kb:teams_owner_api' %}" data-csrf="{{ csrf_token }}">
+  <noscript><p class="card">此页面需要启用 JavaScript。</p></noscript>
+  <section class="card">
+    <h2 class="card-title">登录</h2>
+    <dl class="to-facts">
+      <div><dt>登录账号</dt><dd data-owner></dd></div>
+      <div><dt>teams 命令行</dt><dd data-cli></dd></div>
+      <div><dt>登录状态</dt><dd data-signed></dd></div>
+    </dl>
+    <div class="to-signin" data-code hidden>
+      <p>打开 <a data-url target="_blank" rel="noopener"></a>，输入下面的登录码，用上面的账号登录。登录码 5 分钟内有效。</p>
+      <code translate="no" data-user-code></code>
+    </div>
+    <p class="to-last" data-last hidden></p>
+    <div class="to-actions">
+      <button class="btn primary" type="button" data-act="start">登录</button>
+      <button class="btn outline" type="button" data-act="signout" hidden>退出登录</button>
+    </div>
+    <p class="profile-hint">只能在公司网络内登录。会话保存在数据目录的 microsoft 文件夹里，相当于这个账号的登录凭据；点「退出登录」即可作废。</p>
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">监听的聊天</h2>
+    <p class="profile-hint">只读这些聊天里的新消息，回答其中以「Hi <span translate="no">{{ name }}</span>」开头的问题，私聊也一样。提问的人需先在 EnGenie 个人设置的「Teams 聊天」里生成绑定码，再在与这个账号的私聊里发送绑定命令。</p>
+    <textarea data-chats rows="6" aria-label="要监听的聊天 ID，每行一个" placeholder="每行一个聊天 ID" spellcheck="false"></textarea>
+    <div class="to-actions">
+      <button class="btn primary" type="button" data-act="chats">保存清单</button>
+      <button class="btn outline" type="button" data-act="list">列出最近的聊天</button>
+    </div>
+    <table data-recent hidden>
+      <thead><tr><th>聊天</th><th>类型</th><th>ID</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <output role="status" aria-live="polite" data-out></output>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/teams_owner.js' %}?v=1" defer></script>{% endblock %}

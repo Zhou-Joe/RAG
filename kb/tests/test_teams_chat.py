@@ -98,6 +98,18 @@ class TeamsChatTests(TestCase):
         self.assertEqual(self.reply.call_args.args[1]["user_id"], person.pk)
         self.assertNotIn(code, repr(self.bot.history))
 
+    async def test_a_greeting_before_the_text_is_dropped_so_one_command_serves_both_channels(self):
+        person = await get_user_model().objects.acreate(username="greeted")
+        sender = str(uuid4())
+        code = await sync_to_async(_generate)(person, _scope())
+        self.assertEqual(chat.question(message("Hi EnGenie, 订单状态")).text, "订单状态")
+        self.assertEqual(chat.question(message("hey engenie！")).text, "")
+        self.assertEqual(await self.bot(message("Hey Engenie")), chat.HELP + "\n" + chat.LINK)
+        for text in ("EnGenie 订单状态", "hi Engine 订单状态", "hidden Engenie 订单状态"):
+            self.assertEqual(chat.question(message(text)).text, text)
+        self.assertIn("已绑定", await self.bot(message("Hi EnGenie link " + code, sender=sender)))
+        self.reply.assert_not_awaited()
+
     async def test_thread_per_person_per_conversation_and_audience_and_de_duplicate(self):
         person = await get_user_model().objects.acreate(username="other")
         other = str(uuid4())

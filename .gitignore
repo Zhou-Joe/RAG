@@ -52,6 +52,9 @@ blobs/
 tools/
 watch_doc.py
 watch_ocr.py
+# Teams 本人账号通道在本机运行时的登录会话和轮询进度（会话等同账号凭据）
+/microsoft/
+/teams-owner/
 
 # ── 演示截图与幻灯片导出（不入库，本地保留）──
 presentation/
