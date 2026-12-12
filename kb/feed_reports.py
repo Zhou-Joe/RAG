@@ -120,44 +120,53 @@ def _stored_destination(plan):
     from .feed_credentials import _cipher
     try:config = json.loads(_cipher().decrypt(plan.destination.encode())) if plan.destination else {}
     except Exception:raise ValueError('报告发送设置无法解密，请重新保存工作流地址。') from None
-    task_url = config.pop('task_teams_url', '')
-    if task_url and config.get('teams_profile'):
-        config.setdefault('workflows', {})['teams'] = task_url
-        if config.get('kind') == 'teams':
-            config.update(url=task_url, url_kind='teams')
+    for kind in ('email', 'teams'):
+        task_url = config.pop(f'task_{kind}_url', '')
+        if task_url and config.get(f'{kind}_profile'):
+            config.setdefault('workflows', {})[kind] = task_url
+            if config.get('kind') == kind:
+                config.update(url=task_url, url_kind=kind)
     return config
 
 
 def _pack_destination(config):
+    """Store references separately from inactive task links, including for legacy workers."""
     from .feed_credentials import _cipher
-    if config.get('teams_profile'):
-        # Older schedulers only understand task URLs. Keep the inactive URL out
-        # of their send path while a task is linked to an account destination.
-        bindings = workflow_bindings(config)
-        task_url = bindings.pop('teams', '')
-        config = {**config, 'workflows': bindings, 'task_teams_url': task_url}
-        if config.get('kind') == 'teams':
-            config.update(url='', url_kind='')
-    return _cipher(create=True).encrypt(json.dumps(config).encode()).decode()
+    bindings = workflow_bindings(config)
+    packed = dict(config)
+    for kind in ('email', 'teams'):
+        if not config.get(f'{kind}_profile'):
+            continue
+        packed[f'task_{kind}_url'] = bindings.pop(kind, '')
+        packed['workflows'] = bindings
+        if config.get('kind') == kind:
+            packed.update(url='', url_kind='')
+    return _cipher(create=True).encrypt(json.dumps(packed).encode()).decode()
 
 
 def destination(plan):
-    """Resolve an explicitly linked account workflow only when reading the destination."""
-    config = _stored_destination(plan)
-    reference = config.get('teams_profile')
-    if not reference:
-        return config
-    from accounts.teams_workflows import linked_url
+    """Resolve only the plan owner's explicit references, never fall back to a dormant URL."""
+    from accounts.teams_workflows import linked_workflow
 
+    config = _stored_destination(plan)
     bindings = workflow_bindings(config)
-    config['task_teams_workflow_saved'] = bool(bindings.pop('teams', ''))
-    owner = plan.created_by_id
-    url = linked_url(reference, owner) if plan.tracker_id or plan.feed.created_by_id == owner else ''
-    if url:
-        bindings['teams'] = url
-    config['workflows'] = bindings
-    if config.get('kind') == 'teams':
-        config.update(url=url, url_kind='teams')
+    for kind in ('email', 'teams'):
+        reference = config.get(f'{kind}_profile')
+        if not reference:
+            continue
+        config[f'task_{kind}_workflow_saved'] = bool(bindings.pop(kind, ''))
+        owner = plan.created_by_id
+        url, support = ('', False)
+        if plan.tracker_id or plan.feed.created_by_id == owner:
+            url, support = linked_workflow(reference, owner, kind=kind)
+        if kind == 'email':
+            config['task_html_attachments_supported'] = bool(config.get('html_attachments_supported'))
+            config['html_attachments_supported'] = bool(url and support)
+        if url:
+            bindings[kind] = url
+        config['workflows'] = bindings
+        if config.get('kind') == kind:
+            config.update(url=url, url_kind=kind)
     return config
 
 
@@ -171,8 +180,8 @@ def workflow_bindings(config):
 
 def selected_workflow(config):
     kind=config.get('kind');url=workflow_bindings(config).get(kind)
-    if not url and kind == 'teams' and config.get('teams_profile'):
-        raise ValueError('请先在个人信息中保存所选的 Teams 工作流。')
+    if not url and config.get(f'{kind}_profile'):
+        raise ValueError(workflow_setup_hint(config, kind))
     if not url:raise ValueError('请先由任务创建者在「自主数据引擎 → 编辑配置」保存'+('Teams频道' if kind=='teams' else '邮件')+'工作流 URL，再返回对话继续。')
     return workflow_url(url)
 
@@ -184,7 +193,7 @@ def configure(user,feed,data):
     old=_stored_destination(plan);kind=data.get('kind',old.get('kind','desktop'))
     if kind not in ('desktop','email','teams'):raise ValueError('请选择桌面、邮件或 Teams。')
     bindings=workflow_bindings(old)
-    has_binding = kind in bindings or (kind == 'teams' and old.get('teams_profile'))
+    has_binding = kind in bindings or old.get(f'{kind}_profile')
     supplied=data.get('url') or (old.get('pending_url') if not has_binding else None)
     if supplied and kind != 'desktop':bindings[kind]=workflow_url(supplied)
     url=bindings.get(kind,'')
@@ -199,13 +208,19 @@ def configure(user,feed,data):
         if any(c in recipient for c in '\r\n'):raise ValueError('收件人地址不能换行。')
     if 'html_attachments_supported' in data and type(data['html_attachments_supported']) is not bool:
         raise ValueError('HTML 附件支持设置必须为布尔值。')
-    attachment_support=(data['html_attachments_supported'] if 'html_attachments_supported' in data else
-                        old.get('html_attachments_supported',False) if bindings.get('email')==workflow_bindings(old).get('email') else False)
+    attachment_support = bool(old.get('html_attachments_supported'))
+    if not old.get('email_profile') or (kind == 'email' and supplied):
+        if 'html_attachments_supported' in data:
+            attachment_support = data['html_attachments_supported']
+        elif bindings.get('email') != workflow_bindings(old).get('email'):
+            attachment_support = False
     config={'kind':kind,'url':url,'url_kind':kind if url else '', 'workflows':bindings,
         'public_base':address['public_base'],'public_base_source':address['source'],'recipient':recipient,
         'html_attachments_supported':bool(attachment_support)}
-    if old.get('teams_profile') and not (kind == 'teams' and supplied):
-        config['teams_profile'] = old['teams_profile']
+    for channel in ('email', 'teams'):
+        key = f'{channel}_profile'
+        if old.get(key) and not (kind == channel and supplied):
+            config[key] = old[key]
     plan.destination=_pack_destination(config)
     if not isinstance(feed, TrackerReportSource):
         plan.enabled=False
@@ -222,36 +237,61 @@ def save_workflow_settings(user,feed,data):
         value=data.get(kind+'_workflow_url','')
         if not isinstance(value,str):raise ValueError('工作流 URL 格式无效。')
         if value.strip():replacements[kind]=workflow_url(value.strip())
-    source = data.get('teams_workflow_source', 'task' if 'teams' in replacements else None)
-    if source not in (None, 'task') and 'teams' in replacements:
-        raise ValueError('请选择个人信息中的工作流，或填写任务专用链接。')
-    flag_supplied='html_attachments_supported' in data
+    sources = {}
+    for kind in ('email', 'teams'):
+        source = data.get(f'{kind}_workflow_source', 'task' if kind in replacements else None)
+        if source is None:
+            continue
+        if source != 'task' and kind in replacements:
+            raise ValueError('请选择个人信息中的工作流，或填写任务专用链接。')
+        sources[kind] = source
+
+    flag_supplied = 'html_attachments_supported' in data
     if flag_supplied and type(data['html_attachments_supported']) is not bool:
         raise ValueError('HTML 附件支持设置必须为布尔值。')
-    if not replacements and not flag_supplied and source is None:return False
-    if not replacements and not data.get('html_attachments_supported') and source in (None, 'task') and report_plan(feed) is None:return False
-    plan=report_plan(feed,lock=True,create_for=user)
-    config=_stored_destination(plan);bindings=workflow_bindings(config)
-    previous = config.get('teams_profile')
-    reference = previous
-    if source is not None:
-        from accounts.teams_workflows import task_reference
-        reference = task_reference(user, source, previous)
-    changed={kind for kind,value in replacements.items() if bindings.get(kind)!=value}
-    support=(data['html_attachments_supported'] if flag_supplied else
-             False if 'email' in changed else bool(config.get('html_attachments_supported')))
-    if not changed and reference == previous and not config.get('pending_url') and support==bool(config.get('html_attachments_supported')):return False
-    if reference:
-        config['teams_profile'] = reference
-    else:
-        config.pop('teams_profile', None)
-    bindings.update(replacements);config['workflows']=bindings
-    config['html_attachments_supported']=support
-    config.pop('pending_url',None)
-    kind=config.get('kind')
-    if kind in changed:config.update(url=bindings[kind],url_kind=kind)
-    plan.destination=_pack_destination(config)
-    plan.save(update_fields=['destination','updated_at'])
+    if not replacements and not flag_supplied and not sources:
+        return False
+    if (not replacements and not data.get('html_attachments_supported')
+            and all(value == 'task' for value in sources.values()) and report_plan(feed) is None):
+        return False
+
+    from accounts.teams_workflows import task_reference
+    plan = report_plan(feed, lock=True, create_for=user)
+    config = _stored_destination(plan)
+    bindings = workflow_bindings(config)
+    references_changed = False
+    for kind, source in sources.items():
+        key = f'{kind}_profile'
+        previous = config.get(key)
+        reference = task_reference(user, source, previous, kind=kind)
+        if reference != previous:
+            references_changed = True
+            if reference:
+                config[key] = reference
+            else:
+                config.pop(key, None)
+
+    changed = {kind for kind, value in replacements.items() if bindings.get(kind) != value}
+    # This flag belongs to the task URL. A profile's capability comes from its
+    # owner at send time, even if an old client posts a stale checkbox value.
+    previous_support = bool(config.get('html_attachments_supported'))
+    support = previous_support
+    if not config.get('email_profile'):
+        if flag_supplied:
+            support = data['html_attachments_supported']
+        elif 'email' in changed:
+            support = False
+    if not (changed or references_changed or config.get('pending_url') or support != previous_support):
+        return False
+    bindings.update(replacements)
+    config['workflows'] = bindings
+    config['html_attachments_supported'] = support
+    config.pop('pending_url', None)
+    kind = config.get('kind')
+    if kind in changed:
+        config.update(url=bindings[kind], url_kind=kind)
+    plan.destination = _pack_destination(config)
+    plan.save(update_fields=['destination', 'updated_at'])
     return True
 
 
@@ -289,7 +329,13 @@ def select_destination(config,selection=None):
     return result
 
 
-def html_attachment_hint():
+def _uses_profile(delivery, kind):
+    return bool(delivery.get(f'{kind}_profile') or delivery.get(f'{kind}_workflow_source', 'task') != 'task')
+
+
+def html_attachment_hint(delivery=None):
+    if _uses_profile(delivery or {}, 'email'):
+        return '请在 Power Automate 的邮件工作流中映射 attachments 数组的 Name 和 ContentBytes，再到「个人信息 → 投递工作流」确认附件映射。'
     return '请先在现有 Power Automate 邮件工作流中将 attachments 数组的 Name 和 ContentBytes 映射到邮件附件，然后在发送设置勾选支持 HTML 附件。'
 
 
@@ -297,18 +343,21 @@ def require_html_attachment_mapping(config,digest):
     if config.get('kind') == 'desktop':return
     if digest.get('enabled') and digest.get('email_format')=='html_attachment':
         if config.get('kind')!='email':raise ValueError('HTML 附件仅支持邮件发送；Teams 请使用正文和链接。')
-        if not config.get('html_attachments_supported'):raise ValueError(html_attachment_hint())
+        if not config.get('html_attachments_supported'):raise ValueError(html_attachment_hint(config))
 
 
 def workflow_setup_hint(delivery,kind=None):
     kind=kind or delivery.get('kind')
-    if kind == 'teams' and (delivery.get('teams_profile') or delivery.get('teams_workflow_source', 'task') != 'task'):
+    if kind == 'email' and _uses_profile(delivery, kind):
+        if 'html_attachment_mapping' in delivery.get('missing', []) and 'workflow_url' not in delivery['missing']:
+            return html_attachment_hint(delivery)
+        return '请先在个人信息中保存邮件工作流。'
+    if kind == 'teams' and _uses_profile(delivery, kind):
         return '请先在个人信息中保存所选的 Teams 工作流。'
     if delivery.get('source_kind') == 'tracker' and 'html_attachment_mapping' not in delivery.get('missing', []):
-        return '请在本页「投递设置」保存对应的邮件或 Teams 工作流 URL，再继续配置报告。'
+        return '请在本页「投递设置」选用个人工作流或保存任务专用链接，再继续配置报告。'
     if 'html_attachment_mapping' in delivery.get('missing',[]):return html_attachment_hint()
-    label='Teams' if kind=='teams' else '邮件' if kind=='email' else '对应发送方式的'
-    return '请先由任务创建者在「自主数据引擎 → 编辑配置」填写'+label+'工作流 URL 并保存，再返回此对话继续。无需在聊天中粘贴链接。'
+    return '请在「自主数据引擎 → 编辑配置 → 报告投递」选用个人工作流或保存任务专用链接，再返回对话继续。'
 
 
 def summary(feed,selection=None,*,digest=None):
@@ -340,13 +389,16 @@ def summary(feed,selection=None,*,digest=None):
     if digest.get('enabled') and digest.get('email_format')=='html_attachment' and data.get('kind')=='email' and not data.get('html_attachments_supported'):
         missing.append('html_attachment_mapping')
     settings_url = feed.settings_url if tracker_source else reverse('kb:feeds')+'?kb='+feed.kb.slug+'&edit='+str(feed.pk)
-    if data.get('kind') == 'teams' and data.get('teams_profile') and 'workflow_url' in missing:
+    if _uses_profile(data, data.get('kind')) and ('workflow_url' in missing or 'html_attachment_mapping' in missing):
         settings_url = reverse('accounts:profile') + '#teams-workflows'
     return {'configured':not missing,'has_report':bool(plan and plan.spec.get('kind')=='report' and plan.spec.get('columns')),'enabled':bool(plan and plan.enabled),'workflow_saved':bool(selected),'workflow_type':data.get('kind') if selected else '',
         'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed',
         'settings_url':settings_url,
         'workflow_setup_hint':'' if desktop else workflow_setup_hint({**data,'missing':missing,'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed'}),
         'html_attachments_supported':bool(data.get('html_attachments_supported')),
+        'email_workflow_source':(data.get('email_profile') or {}).get('target', 'task'),
+        'task_email_workflow_saved':data.get('task_email_workflow_saved', 'email' in bindings),
+        'task_html_attachments_supported':bool(data.get('task_html_attachments_supported', data.get('html_attachments_supported'))),
         'teams_workflow_source':(data.get('teams_profile') or {}).get('target', 'task'),
         'task_teams_workflow_saved':data.get('task_teams_workflow_saved', 'teams' in bindings),
         'saved_workflow_types':sorted(bindings),'untyped_workflow_saved':bool(data.get('pending_url')),'missing':missing,'kind':data.get('kind'),
@@ -901,7 +953,7 @@ def approve(job,user):
             address=site_address(config)
             if not address['available'] and current.spec.get('digest',{}).get('email_format')!='html_attachment':raise ValueError(address['reason'])
         missing=summary(feed,selection,digest=current.spec.get('digest',{'enabled':False}))['missing']
-        if 'html_attachment_mapping' in missing:raise ValueError(html_attachment_hint())
+        if 'html_attachment_mapping' in missing:raise ValueError(html_attachment_hint(config))
         if missing:raise ValueError('请先补充发送设置：'+'、'.join({'workflow_url':'工作流链接','kind':'邮件或Teams','public_base':'本站公开地址','recipient':'收件邮箱'}[key] for key in missing))
         plan.spec=normalize(current.spec,feed)
         plan.document_based = 'documents' in plan.spec
@@ -1290,9 +1342,10 @@ def capture_feedback(user,feed,text,*,kind_hint=None):
     kind=kind_hint if kind_hint in ('email','teams') else ('email' if email_hint else 'teams') if email_hint!=teams_hint else None
     if kind:config['kind']=kind
     if kind in ('email','teams'):
+        if kind == 'email' and bindings.get(kind) != url:
+            config['html_attachments_supported'] = False
         bindings[kind]=url;config.update(url=url,url_kind=kind);config.pop('pending_url',None)
-        if kind == 'teams':
-            config.pop('teams_profile', None)
+        config.pop(f'{kind}_profile', None)
     else:config.update(pending_url=url)
     config['workflows']=bindings
     email=re.search(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}',hint_text)

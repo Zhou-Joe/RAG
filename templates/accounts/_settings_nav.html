@@ -3,6 +3,6 @@
   <a href="{% url 'accounts:services' %}" {% if request.resolver_match.url_name == "services" %}aria-current="page"{% endif %}>个人 AI 服务</a>
   <a href="{% url 'accounts:memory' %}" {% if request.resolver_match.url_name == "memory" %}aria-current="page"{% endif %}>我的记忆</a>
   <a href="{% url 'accounts:profile' %}#entra-connection">Microsoft Entra</a>
-  <a href="{% url 'accounts:profile' %}#teams-workflows">Teams 工作流</a>
+  <a href="{% url 'accounts:profile' %}#teams-workflows">投递工作流</a>
   <a href="{% url 'accounts:profile' %}#mcp-connections">MCP 连接</a>
 </nav>

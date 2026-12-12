@@ -32,6 +32,110 @@ class FeedWorkflowSettingsTests(TestCase):
     def profile_workflows(self, **data):
         return self.client.post(reverse('accounts:teams_workflows'), data, follow=True)
 
+    def test_email_can_follow_a_profile_or_restore_its_own_link_and_attachment_setting(self):
+        from kb.feed_credentials import _cipher
+        rotated = EMAIL.replace("email-fixture", "rotated-fixture")
+        self.profile_workflows(email_workflow_url=rotated, chat_workflow_url=CHAT)
+        self.action(email_workflow_url=EMAIL, teams_workflow_url=TEAMS, html_attachments_supported=True)
+        plan = reports.configure(self.owner, self.feed, {"kind": "email", "recipient": "reader@example.test"})
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), EMAIL)
+        response = self.action(email_workflow_source="email", teams_workflow_source="chat")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertNotContains(response, "sig=")
+        settings = response.json()["feed"]["workflow_settings"]
+        self.assertEqual(settings["email_workflow_source"], "email")
+        self.assertTrue(settings["task_email_workflow_saved"])
+        self.assertTrue(settings["task_html_attachments_supported"])
+        self.assertFalse(settings["html_attachments_supported"])
+        plan.refresh_from_db()
+        stored = json.loads(_cipher().decrypt(plan.destination.encode()))
+        self.assertNotIn(rotated, json.dumps(stored))
+        self.assertNotIn(CHAT, json.dumps(stored))
+        self.assertEqual(reports.workflow_bindings(stored), {})
+        self.assertEqual(reports.workflow_bindings(reports.destination(plan)), {"email": rotated, "teams": CHAT})
+        # Selecting a different channel in chat must not detach the other reference.
+        reports.configure(self.owner, self.feed, {"kind": "teams"})
+        plan = reports.configure(self.owner, self.feed, {"kind": "email"})
+        self.assertEqual(reports.selected_workflow(reports.destination(plan)), rotated)
+        digest = {"enabled": True, "email_format": "html_attachment"}
+        state = reports.summary(self.feed, digest=digest)
+        self.assertIn("html_attachment_mapping", state["missing"])
+        self.assertIn("个人信息", state["workflow_setup_hint"])
+        self.assertEqual(state["settings_url"], reverse("accounts:profile") + "#teams-workflows")
+        self.profile_workflows(html_attachments_supported="on")
+        self.assertTrue(reports.summary(self.feed, digest=digest)["configured"])
+        self.profile_workflows(remove_email="on")
+        self.assertEqual(self.action(email_workflow_source="email", html_attachments_supported=False).status_code, 200)
+        self.assertEqual(reports.summary(self.feed)["missing"], ["workflow_url"])
+        with self.assertRaisesMessage(ValueError, "个人信息"):
+            reports.selected_workflow(reports.destination(plan))
+        self.action(email_workflow_source="task")
+        plan.refresh_from_db()
+        config = reports.destination(plan)
+        self.assertEqual(reports.workflow_bindings(config), {"email": EMAIL, "teams": CHAT})
+        self.assertTrue(config["html_attachments_supported"])
+        self.assertEqual(config["recipient"], "reader@example.test")
+
+    def test_email_reference_rejects_mixed_channels_and_unowned_links(self):
+        self.client.force_login(self.other)
+        self.profile_workflows(email_workflow_url=EMAIL)
+        self.client.force_login(self.owner)
+        self.assertEqual(self.action(email_workflow_source="email", owner=self.other.pk).status_code, 400)
+        self.profile_workflows(email_workflow_url=EMAIL, channel_workflow_url=CHANNEL)
+        for data in ({"email_workflow_source": "channel"}, {"teams_workflow_source": "email"},
+                     {"email_workflow_source": "email", "email_workflow_url": EMAIL},
+                     {"email_workflow_source": "email", "teams_workflow_source": "unknown"}):
+            with self.subTest(data=list(data)):
+                self.assertEqual(self.action(**data).status_code, 400)
+        self.assertFalse(FeedReportPlan.objects.filter(feed=self.feed).exists())
+        self.action(email_workflow_source="email")
+        plan = reports.configure(self.owner, self.feed, {"kind": "email"})
+        KnowledgeFeed.objects.filter(pk=self.feed.pk).update(created_by=self.other)
+        plan.refresh_from_db()
+        with self.assertRaisesMessage(ValueError, "个人信息"):
+            reports.selected_workflow(reports.destination(plan))
+
+    def test_new_task_url_unlinks_only_email_and_never_inherits_personal_mapping(self):
+        self.profile_workflows(email_workflow_url=EMAIL, channel_workflow_url=CHANNEL,
+                               html_attachments_supported="on")
+        explicit = EMAIL.replace("email-fixture", "explicit-fixture")
+        for entry in ("form", "configure", "chat"):
+            with self.subTest(entry=entry):
+                self.action(email_workflow_source="email", teams_workflow_source="channel")
+                plan = reports.configure(self.owner, self.feed, {"kind": "email"})
+                self.assertTrue(reports.destination(plan)["html_attachments_supported"])
+                if entry == "form":
+                    self.action(email_workflow_url=explicit)
+                elif entry == "configure":
+                    reports.configure(self.owner, self.feed, {"kind": "email", "url": explicit})
+                else:
+                    safe = reports.capture_feedback(self.owner, self.feed, "邮件工作流 " + explicit)
+                    self.assertNotIn(explicit, safe)
+                plan.refresh_from_db()
+                config = reports.destination(plan)
+                self.assertEqual(reports.workflow_bindings(config), {"email": explicit, "teams": CHANNEL})
+                self.assertNotIn("email_profile", config)
+                self.assertFalse(config["html_attachments_supported"])
+
+    def test_profile_mail_sends_to_plan_recipient_using_current_link_and_stops_on_removal(self):
+        spec = self.report_with_saved_row()
+        self.profile_workflows(email_workflow_url=EMAIL)
+        self.action(mode="push", email_workflow_source="email")
+        plan = reports.configure(self.owner, self.feed, {"kind": "email", "recipient": "report@example.test"})
+        rotated = EMAIL.replace("email-fixture", "rotated-fixture")
+        self.profile_workflows(email_workflow_url=rotated)
+        with patch("kb.feed_reports.post_workflow", return_value=202) as post:
+            sent = reports.send(plan, spec=spec, request_key="account-email")
+            self.assertEqual(sent.status, "accepted", sent.error)
+            config, body = post.call_args.args
+            self.assertEqual(config["url"], rotated)
+            self.assertEqual(body["t"], "report@example.test")
+            self.profile_workflows(remove_email="on")
+            failed = reports.send(plan, spec=spec, request_key="removed-account-email")
+            self.assertEqual(failed.status, "failed")
+            self.assertIn("个人信息", failed.error)
+            post.assert_called_once()
+
     def test_account_workflows_are_private_atomic_and_independent_of_task_settings(self):
         self.action(teams_workflow_url=TEAMS)
         with patch('kb.feed_reports.post_workflow') as post:

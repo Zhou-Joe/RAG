@@ -40,18 +40,7 @@
     if (scope.mode === 'days') return t('最近天数') + ' · ' + scope.days + ' · ' + t(scope.include_today === false ? '不含今天' : '含今天');
     return t(labels[scope.mode] || scope.mode);
   }
-  const teamsChoice = get('trackerTeamsSource');
-  const showOverride = () => {
-    if (!teamsChoice) return;
-    const custom = teamsChoice.value === 'task';
-    get('trackerTeamsOverride').hidden = !custom;
-    get('trackerTeamsWorkflow').disabled = !custom;
-  };
-  form?.elements.email_workflow_url.addEventListener('input', () => {
-    form.elements.html_attachments_supported.checked = false;
-  });
-  teamsChoice?.addEventListener('change', showOverride);
-  showOverride();
+  const workflows = form && new window.DeliveryWorkflows(form, tabSignal);
   function drawPlan() {
     if (get('creatingDelivery')) get('creatingDelivery').hidden = saved;
     page.querySelector('.tracker-plan-panels').hidden = !saved;
@@ -100,11 +89,7 @@
     } else {
       panel.append(element('p', saved ? '此草稿尚未生成可确认的投递计划。' : '尚未创建投递计划。'));
     }
-    for (const node of form?.querySelectorAll('[data-workflow-state]') || []) {
-      const type = node.dataset.workflowState;
-      const configured = type === 'teams' ? state.task_teams_workflow_saved : state.saved_workflow_types?.includes(type);
-      node.textContent = configured ? t('已保存') : '';
-    }
+    workflows?.load(state, true);
   }
   function drawRuns() {
     const list = get('trackerRunsList'), zone = state.schedule?.timezone || overview.schedule?.timezone;
@@ -208,10 +193,9 @@
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw Error(data.error || t('保存失败'));
+      if (tabSignal?.aborted) return;
+      if (payload.action === 'settings') workflows.load(data.report);
       sync(data.report);
-      if (payload.action === 'settings') {
-        form.elements.email_workflow_url.value = ''; form.elements.teams_workflow_url.value = '';
-      }
       feedback.textContent = t('已保存');
     } catch (error) { feedback.textContent = error.message; }
     finally { button.disabled = false; }
@@ -219,13 +203,10 @@
   toggle?.addEventListener('click', () => change({action:toggle.dataset.action}, toggle));
   form?.addEventListener('submit', event => {
     event.preventDefault();
-    change({action:'settings', email_workflow_url:form.elements.email_workflow_url.value,
-      teams_workflow_source:teamsChoice.value,
-      teams_workflow_url:teamsChoice.value === 'task' ? form.elements.teams_workflow_url.value : '',
-      html_attachments_supported:form.elements.html_attachments_supported.checked}, form.querySelector('[type=submit]'));
+    change({action:'settings', ...workflows.read()}, form.querySelector('[type=submit]'));
   });
   document.addEventListener('click', event => {
-    if (settings && event.target.closest('a[href="#deliverySettings"]')) { settings.open = true; form.elements.email_workflow_url.focus(); }
+    if (settings && event.target.closest('a[href="#deliverySettings"]')) { settings.open = true; form.elements.email_workflow_source.focus(); }
   }, {signal:tabSignal});
   if (settings && location.hash === '#deliverySettings') settings.open = true;
   document.addEventListener('fos:languagechange', () => { drawPlan(); drawRuns(); }, {signal:tabSignal});

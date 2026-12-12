@@ -370,7 +370,14 @@
     if(job.preview?.answer){const answer=el('div','cx-answer');answer.dataset.nodeKey='answer';answer.innerHTML=md(job.preview.answer);bot.append(answer);}
     else if(job.preview?.setup_required){
       const box=el('div','cx-questions');box.dataset.nodeKey='workflow-settings';box.append(el('p',null,job.preview.setup_hint));
-      const url=job.report_delivery?.settings_url||job.preview.settings_url;if(url){const link=el('a','btn primary','打开编辑配置');link.href=trackerPlan?'#deliverySettings':url;if(!trackerPlan){link.target='_blank';link.rel='noopener';}box.append(link);}
+      const url=job.preview.settings_url||job.report_delivery?.settings_url;
+      if(url){
+        const profile=url.endsWith('#teams-workflows');
+        const link=el('a','btn primary',profile?'管理个人投递工作流':'打开编辑配置');
+        link.href=trackerPlan&&!profile?'#deliverySettings':url;
+        if(!trackerPlan||profile){link.target='_blank';link.rel='noopener';}
+        box.append(link);
+      }
       bot.append(box);
     }
     else if (job.questions?.length) {

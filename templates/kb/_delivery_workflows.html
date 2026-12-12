@@ -1,0 +1,45 @@
+<div class="delivery-workflows" data-workflow-controls data-profiles-url="{% url 'accounts:teams_workflows' %}">
+  <div class="workflow-destinations">
+    <div class="workflow-destination">
+      <div class="field">
+        <label for="{{ prefix }}EmailSource">邮件工作流来源</label>
+        <select id="{{ prefix }}EmailSource" name="email_workflow_source" aria-describedby="{{ prefix }}EmailSourceStatus">
+          <option value="task">任务专用链接</option>
+          <option value="email"{% if tracker_state.email_workflow_source == 'email' %} selected{% elif not email_choice.saved %} disabled{% endif %}
+                  data-label="个人邮件工作流" data-saved="{{ email_choice.saved|yesno:'true,false' }}" data-attachments="{{ email_choice.html_attachments_supported|yesno:'true,false' }}">个人邮件工作流{% if not email_choice.saved %} · 未设置{% endif %}</option>
+        </select>
+        <small id="{{ prefix }}EmailSourceStatus" data-workflow-profile="email" aria-live="polite"></small>
+      </div>
+      <div id="{{ email_field }}" data-workflow-override="email">
+        <div class="field">
+          <label for="{{ prefix }}EmailWorkflow">邮件工作流 URL</label>
+          <input id="{{ prefix }}EmailWorkflow" name="email_workflow_url" type="password" autocomplete="new-password" maxlength="8000" spellcheck="false" aria-describedby="{{ prefix }}EmailWorkflowStatus">
+          <small id="{{ prefix }}EmailWorkflowStatus" data-workflow-state="email"></small>
+        </div>
+        <label class="feed-digest-toggle" for="{{ html_field }}"><input id="{{ html_field }}" name="html_attachments_supported" type="checkbox"><span>此邮件工作流已映射附件</span></label>
+      </div>
+    </div>
+    <div class="workflow-destination">
+      <div class="field">
+        <label for="{{ prefix }}TeamsSource">Teams 工作流来源</label>
+        <select id="{{ prefix }}TeamsSource" name="teams_workflow_source" aria-describedby="{{ prefix }}TeamsSourceStatus">
+          <option value="task">任务专用链接</option>
+          {% for choice in teams_choices %}
+            <option value="{{ choice.target }}"{% if choice.target == tracker_state.teams_workflow_source %} selected{% elif not choice.saved %} disabled{% endif %}
+                    data-label="{{ choice.label }}" data-saved="{{ choice.saved|yesno:'true,false' }}">{{ choice.label }}{% if not choice.saved %} · 未设置{% endif %}</option>
+          {% endfor %}
+        </select>
+        <small id="{{ prefix }}TeamsSourceStatus" data-workflow-profile="teams" aria-live="polite"></small>
+      </div>
+      <div id="{{ teams_field }}" class="field" data-workflow-override="teams">
+        <label for="{{ prefix }}TeamsWorkflow">Teams 工作流 URL</label>
+        <input id="{{ prefix }}TeamsWorkflow" name="teams_workflow_url" type="password" autocomplete="new-password" maxlength="8000" spellcheck="false" aria-describedby="{{ prefix }}TeamsWorkflowStatus">
+        <small id="{{ prefix }}TeamsWorkflowStatus" data-workflow-state="teams"></small>
+      </div>
+    </div>
+  </div>
+  <div class="workflow-actions">
+    <a href="{% url 'accounts:profile' %}#teams-workflows" target="_blank" rel="noopener">管理个人投递工作流</a>
+    <small>留空保留已保存的链接。</small>
+  </div>
+</div>

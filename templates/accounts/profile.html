@@ -1,8 +1,9 @@
 {% extends "kb/_base.html" %}
 {% load static %}
 {% block title %}个人信息 · EnGenie{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/account_profile.css' %}?v=20261205-workflows">
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/account_profile.css' %}?v=20261212-delivery">
 <link rel="stylesheet" href="{% static 'css/mcp_profile.css' %}">
+<script defer src="{% static 'js/delivery_profile.js' %}"></script>
 <script defer src="{% static 'js/mcp_profile.js' %}"></script>{% endblock %}
 {% block content %}
 <header class="page-head">
@@ -69,23 +70,30 @@
     {% endif %}
   </section>
   {% include 'accounts/_teams_link.html' %}
-  <section class="card profile-workflows" id="teams-workflows" aria-labelledby="profileTeamsTitle">
-    <h2 class="card-title" id="profileTeamsTitle">Teams 工作流</h2>
-    <p class="profile-hint">粘贴对应工作流的 HTTPS 触发链接。可在自主数据引擎的「编辑配置」中按任务选用，接收聊天或频道由工作流指定。</p>
+  <section class="card profile-workflows" id="teams-workflows" aria-labelledby="profileDeliveryTitle">
+    <h2 class="card-title" id="profileDeliveryTitle">投递工作流</h2>
+    <p class="profile-hint">填入 Power Automate 的 HTTPS 触发链接，供投递计划和自动任务选用。留空保留原链接，替换后所有使用该链接的任务将同步更新。</p>
     <form method="post" action="{% url 'accounts:teams_workflows' %}">
       {% csrf_token %}
-      <div class="profile-name-fields">
-        {% for workflow in teams_workflows %}
+      <div class="workflow-fields">
+        {% for workflow in delivery_workflows %}
           <div class="field">
-            <label for="profile-teams-{{ workflow.target }}">{{ workflow.label }}</label>
+            <div class="workflow-heading">
+              <label for="profile-teams-{{ workflow.target }}">{% if workflow.target == 'chat' %}Teams 私聊{% elif workflow.target == 'channel' %}Teams 频道{% else %}{{ workflow.label }}{% endif %}</label>
+              <small id="profile-teams-status-{{ workflow.target }}"{% if workflow.saved %} class="is-saved"{% endif %}>{% if workflow.saved %}已保存{% else %}尚未配置{% endif %}</small>
+            </div>
             <input id="profile-teams-{{ workflow.target }}" name="{{ workflow.target }}_workflow_url" type="password"
                    autocomplete="new-password" maxlength="8000" spellcheck="false" aria-describedby="profile-teams-status-{{ workflow.target }}">
-            <small id="profile-teams-status-{{ workflow.target }}">{% if workflow.saved %}已保存，留空保留。{% else %}尚未配置{% endif %}</small>
-            {% if workflow.saved %}<label class="workflow-remove"><input type="checkbox" name="remove_{{ workflow.target }}">移除此链接</label>{% endif %}
+            {% if workflow.target == 'email' %}
+              <input type="hidden" name="html_attachments_present" value="1">
+              <input type="hidden" name="html_attachments_initial" value="{{ workflow.html_attachments_supported|yesno:'1,0' }}">
+              <label class="workflow-option"><input type="checkbox" name="html_attachments_supported"{% if workflow.html_attachments_supported %} checked{% endif %}>此邮件工作流已映射附件</label>
+            {% endif %}
+            {% if workflow.saved %}<label class="workflow-option"><input type="checkbox" name="remove_{{ workflow.target }}">移除此链接</label>{% endif %}
           </div>
         {% endfor %}
       </div>
-      <div class="profile-form-actions"><button class="btn primary" type="submit">保存 Teams 工作流</button></div>
+      <div class="profile-form-actions"><button class="btn primary" type="submit">保存投递工作流</button></div>
     </form>
   </section>
   <section class="card profile-mcp" id="mcp-connections" aria-labelledby="profileMCPTitle">

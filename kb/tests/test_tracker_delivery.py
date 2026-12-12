@@ -55,6 +55,41 @@ class TrackerDeliveryTests(TestCase):
         url = reverse("kb:tracker_delivery_action", args=[self.kb.slug, plan_id])
         return self.client.post(url, data, content_type="application/json")
 
+    def test_tracker_schedule_uses_current_profile_email_with_plan_recipient(self):
+        self.row("A", "2027-03-31")
+        original = WORKFLOW.replace("sig=fixture", "sig=personal")
+        rotated = WORKFLOW.replace("sig=fixture", "sig=updated")
+        self.client.post(reverse("accounts:teams_workflows"), {"email_workflow_url": original})
+        plan = self.plan()
+        response = self.post(plan.pk, action="settings", email_workflow_source="email")
+        self.assertEqual(response.status_code, 200, response.content)
+        state = response.json()["report"]
+        self.assertEqual(state["email_workflow_source"], "email")
+        self.assertTrue(state["task_email_workflow_saved"])
+        self.assertNotContains(response, "sig=")
+        page = self.client.get(self.page)
+        self.assertNotContains(page, "sig=")
+        with patch("kb.feed_reports.post_workflow", return_value=202) as post:
+            job = self.prepare(plan, daily_spec())
+            self.assertNotIn("sig=", json.dumps(job.preview))
+            plan = self.approve(job)
+            self.client.post(reverse("accounts:teams_workflows"), {"email_workflow_url": rotated})
+            post.assert_not_called()
+            sent = reports.run_due(plan.next_run_at)[0]
+            self.assertEqual(sent.status, "accepted", sent.error)
+            post.assert_called_once()
+            config, body = post.call_args.args
+            self.assertEqual(config["url"], rotated)
+            self.assertEqual(body["t"], "owner@example.test")
+        self.client.post(reverse("accounts:teams_workflows"), {"remove_email": "on"})
+        state = reports.summary(TrackerReportSource(plan), {"kind": "email"})
+        self.assertIn("workflow_url", state["missing"])
+        self.assertEqual(state["settings_url"], reverse("accounts:profile") + "#teams-workflows")
+        self.post(plan.pk, action="settings", email_workflow_source="task")
+        plan.refresh_from_db()
+        self.assertTrue(plan.enabled)
+        self.assertEqual(reports.workflow_bindings(reports.destination(plan))["email"], WORKFLOW)
+
     def test_tracker_delivery_reuses_private_teams_workflow_without_exposing_url(self):
         self.client.post(reverse("accounts:teams_workflows"), {"chat_workflow_url": WORKFLOW})
         key = uuid.uuid4()

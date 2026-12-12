@@ -1,8 +1,8 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{% if delivery_kb %}{{ delivery_kb.name }} · 投递计划{% else %}自动任务 · EnGenie{% endif %}{% endblock %}
 {% block extra_head %}
-<link data-library-style rel="stylesheet" href="{% static 'css/feeds.css' %}?v=5-digest-delivery">
-<link data-library-style rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=mcp-2">
+<link data-library-style rel="stylesheet" href="{% static 'css/feeds.css' %}?v=delivery-1">
+<link data-library-style rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=delivery-1">
 {% if not delivery_kb %}<link data-library-style rel="stylesheet" href="{% static 'css/mcp_profile.css' %}?v=mcp-2">{% endif %}
 {% endblock %}
 {% block content %}
@@ -127,4 +127,4 @@
   {% endif %}
 </div>
 {% endblock %}
-{% block scripts %}{% if not delivery_kb %}<script data-library-script src="{% static 'js/mcp_profile.js' %}?v=mcp-2" defer></script>{% endif %}<script data-library-script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script data-library-script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script data-library-script src="{% static 'js/tool_disclosure.js' %}?v=mcp-1" defer></script><script data-library-script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script data-library-script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script data-library-script src="{% static 'js/tracker_delivery.js' %}?v=20261212-tabs" defer></script>{% endif %}{% if not delivery_readonly %}<script data-library-script src="{% static 'js/connector_reports.js' %}?v=20261212-tabs" defer></script><script data-library-script src="{% static 'js/connector.js' %}?v=mcp-2" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if not delivery_kb %}<script data-library-script src="{% static 'js/mcp_profile.js' %}?v=mcp-2" defer></script>{% endif %}<script data-library-script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script data-library-script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script data-library-script src="{% static 'js/tool_disclosure.js' %}?v=mcp-1" defer></script><script data-library-script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script data-library-script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script data-library-script src="{% static 'js/delivery_workflows.js' %}?v=delivery-1" defer></script><script data-library-script src="{% static 'js/tracker_delivery.js' %}?v=delivery-1" defer></script>{% endif %}{% if not delivery_readonly %}<script data-library-script src="{% static 'js/connector_reports.js' %}?v=20261212-tabs" defer></script><script data-library-script src="{% static 'js/connector.js' %}?v=delivery-1" defer></script>{% endif %}{% endblock %}

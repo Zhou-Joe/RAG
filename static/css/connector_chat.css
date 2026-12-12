@@ -158,7 +158,8 @@
 @media(max-width:780px){.tracker-plan-panels{grid-template-columns:minmax(0,1fr);gap:10px}.tracker-plan-panel{padding:13px}.tracker-runs{max-height:240px}}
 .tracker-delivery-settings{margin:10px 0;color:var(--dim)}
 .tracker-delivery-settings summary{width:fit-content;color:var(--brand);font-weight:600;cursor:pointer}
-#trackerDeliveryForm{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));align-items:end;gap:12px;margin-top:12px;padding:14px;border:1px solid var(--rule);border-radius:var(--radius);background:var(--surface)}
+#trackerDeliveryForm{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px;padding:14px;border:1px solid var(--rule);border-radius:var(--radius);background:var(--surface)}
+#trackerDeliveryForm p{margin:0;font-size:13px}
 #trackerDeliveryForm .field{min-width:0;margin:0}
 #trackerDeliveryForm input[type=password]{width:100%;box-sizing:border-box}
 #trackerDeliveryStatus,#trackerDeliveryMessage{font-size:13px;margin:8px 0;color:var(--dim)}

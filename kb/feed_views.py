@@ -57,7 +57,8 @@ def _feed_json(feed,user):
     return {**metadata,'id':str(feed.pk),'name':feed.kb.name,'kb':feed.kb.slug,'kb_name':feed.kb.name,'mode':feed.mode,'write_mode':feed.write_mode,
             'ingest_mode':ingest_mode,'kb_url':reverse('kb:manage_detail',args=[feed.kb.slug]),
             'can_edit':access.can_edit_feed(user,feed),'workflow_settings':{key: report[key] for key in
-                ('saved_workflow_types','html_attachments_supported','teams_workflow_source','task_teams_workflow_saved')},
+                ('saved_workflow_types','html_attachments_supported','teams_workflow_source','task_teams_workflow_saved',
+                 'email_workflow_source','task_email_workflow_saved','task_html_attachments_supported')},
             'report':report,'url':'' if is_mcp else feed.url,'header_env':feed.header_env,'allow_private':feed.allow_private,
             'cron':feed.cron,'timezone':feed.timezone,'enabled':feed.enabled,'token_configured':bool(feed.token_digest),
             'next_run_at':feed.next_run_at.isoformat() if feed.next_run_at else None,
@@ -73,7 +74,7 @@ def _feed_json(feed,user):
 
 @login_required
 def index(request):
-    from accounts.models import PersonalTeamsWorkflow
+    from accounts.teams_workflows import choices_for, email_choice_for
     libraries=_managed(request.user)
     selected = request.GET.get('kb', '')
     filters = access.managed_kbs(request.user).filter(Q(parent=None) | Q(is_folder=True) |
@@ -81,7 +82,7 @@ def index(request):
     if selected and not filters.filter(slug=selected).exists():
         return render(request, 'kb/feed_unavailable.html', status=403)
     return render(request,'kb/feeds.html',{'libraries':libraries,'filter_libraries':filters,'selected_kb':selected,
-        'teams_workflows':PersonalTeamsWorkflow.Target.choices,
+        'teams_choices': choices_for(request.user), 'email_choice': email_choice_for(request.user),
         'departments':access.all_departments(),'is_global_admin':access.is_global_admin(request.user)})
 
 

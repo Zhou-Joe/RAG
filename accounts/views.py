@@ -177,11 +177,11 @@ def profile(request):
         from kb.sharepoint_entra import importable_sources, profile_summary
         from .mcp import profile_entries
         from . import teams_link
-        from .teams_workflows import choices_for
+        from .teams_workflows import choices_for, email_choice_for
         entra = profile_summary(request.user)
         response = render(request, "accounts/profile.html", {
             "mcp_connections": profile_entries(request.user),
-            "teams_workflows": choices_for(request.user),
+            "delivery_workflows": [email_choice_for(request.user), *choices_for(request.user)],
             **teams_link.profile_context(request.user),
             "personal_entra": entra,
             "entra_sources": () if entra else importable_sources(request.user).values("kb__slug", "kb__name"),

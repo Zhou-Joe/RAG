@@ -4,6 +4,7 @@
  const list=document.getElementById('feedList'),message=document.getElementById('feedMessage'),form=document.getElementById('feedForm');
  const editor=document.getElementById('feedEditor'),filter=document.getElementById('feedFilter'),error=document.getElementById('feedFormError');
  const auth=new FeedAuthForm(form.querySelector('[data-auth-widget]'));
+ const workflows=new window.DeliveryWorkflows(form);
  const labels={running:'更新中',completed:'已完成',failed:'失败',manual:'手动',cron:'定时',push:'脚本推送',import:'本地导入'};
  let initialEdit=new URLSearchParams(location.search).get('edit');
  let timer,controller,disposed=false,sequence=0,fingerprint='';
@@ -230,13 +231,7 @@
    document.getElementById('feedTimestampLink').href=feed.ai_edit_url+'&edit=timestamp';
    document.getElementById('feedTimestampField').textContent=feed.timestamp_field||'采集时间';
   }
-  const workflows=feed?.workflow_settings;
-  const linkStatus=saved=>saved?'已保存，留空保留；填写新链接可替换。':'尚未配置；需要此发送方式时填写。';
-  document.getElementById('feedEmailWorkflowStatus').textContent=linkStatus(workflows?.saved_workflow_types?.includes('email'));
-  document.getElementById('feedTeamsWorkflowStatus').textContent=linkStatus(workflows?.task_teams_workflow_saved ?? workflows?.saved_workflow_types?.includes('teams'));
-  form.elements.teams_workflow_source.value=workflows?.teams_workflow_source || 'task';
-  showTeamsSource();
-  form.elements.html_attachments_supported.checked=feed?.workflow_settings?.html_attachments_supported===true;
+  workflows.load(feed?.workflow_settings);
   document.getElementById('feedUrlLabel').textContent=feed?.source_type==='browser'?'网页来源地址':'标准数据 API 地址';
   document.getElementById('feedSourceHint').textContent=(feed?.source_type==='browser'?'此来源使用 EnGenie 已试采的网页操作步骤。要调整采集内容，请与 EnGenie 对话并查看新样例。':'API 返回 fos-rag-feed/v1 JSON。网页或其他接口格式可通过 EnGenie 创建自动采集任务。')+(feed?.ingest_mode==='documents'?' 每条采集记录作为文档；入库方式已固定，其他设置仍可修改。':'');
   document.getElementById('feedEditorTitle').textContent=feed?'编辑数据源':'新建自动更新知识库';
@@ -246,16 +241,7 @@
   if(mcp){form.elements.url.value='';form.elements.mode.value='pull';}
   fields();editor.showModal();form.elements.kb_name.focus();
  }
- function showTeamsSource(){
-  const select=form.elements.teams_workflow_source;
-  const task=select.value==='task';
-  document.getElementById('feedTaskTeamsField').hidden=!task;
-  form.elements.teams_workflow_url.disabled=!task;
-  document.getElementById('feedTeamsSourceStatus').textContent=task?'':'发送时使用个人信息中保存的最新链接。';
- }
  form.elements.kb.addEventListener('change',()=>{const option=form.elements.kb.selectedOptions[0];if(option?.value)form.elements.kb_name.value=option.textContent;fields();});form.elements.mode.addEventListener('change',fields);
- form.elements.teams_workflow_source.addEventListener('change',showTeamsSource);
- form.elements.email_workflow_url.addEventListener('input',()=>{form.elements.html_attachments_supported.checked=false;});
  filter.addEventListener('change',()=>{
   updateDeliveryLink();tasks=[];expanded='';offset=0;fingerprint='';message.textContent='';
   list.replaceChildren(node('p',t('加载中…'),'feed-empty'));refresh();
@@ -266,7 +252,7 @@
   event.preventDefault();const save=document.getElementById('feedSave');save.disabled=true;error.textContent='';
   try{
    const data=Object.fromEntries(new FormData(form));delete data.csrfmiddlewaretoken;data.action=data.id?'update':'create';delete data.allow_private;
-   data.html_attachments_supported=form.elements.html_attachments_supported.checked;
+   Object.assign(data,workflows.read());
    if(form.elements.url.disabled){
     data.mode='pull';
     delete data.url;

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 
-from accounts.teams_workflows import choices_for
+from accounts.teams_workflows import choices_for, email_choice_for
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
@@ -176,6 +176,7 @@ def page(request, slug):
         "can_manage": True,
         "feed_plans": report_controls.with_last_result(feed_plans),
         "output_plans": report_controls.with_last_result(outputs), "teams_choices": choices_for(request.user),
+        "email_choice": email_choice_for(request.user),
         "can_cross_analyze": access.accessible_kbs(request.user).order_by().values("pk")[1:2].exists(),
         "delivery_kb": kb, "delivery_readonly": readonly, "documents_first": documents_first, "tracker_plans": plans, "tracker_plan": current, "can_choose_digest": True,
         "tracker_plan_id": current.pk if current else uuid.uuid4(),

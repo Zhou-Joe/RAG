@@ -37,13 +37,17 @@ class Role(models.TextChoices):
 
 
 class PersonalTeamsWorkflow(models.Model):
+    """Personal delivery endpoints. Keep the original model and existing Teams links."""
+
     class Target(models.TextChoices):
+        EMAIL = "email", "邮件"
         CHAT = "chat", "个人聊天"
         CHANNEL = "channel", "团队频道"
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     target = models.CharField(max_length=12, choices=Target.choices)
     encrypted_url = models.TextField()
+    html_attachments_supported = models.BooleanField(default=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "target"], name="unique_personal_teams_target")]

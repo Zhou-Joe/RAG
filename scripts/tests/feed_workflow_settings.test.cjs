@@ -2,29 +2,46 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../../static/js/feeds.js'),'utf8');
 
+const workflowSource=fs.readFileSync(path.join(__dirname,'../../static/js/delivery_workflows.js'),'utf8');
+
 function fixture(){
- const nodes=new Map(),node=()=>({value:'',textContent:'',checked:false,disabled:false,events:{},focus(){},addEventListener(name,handler){this.events[name]=handler;}});
+ const nodes=new Map(),node=()=>({value:'',textContent:'',checked:false,disabled:false,events:{},dataset:{},focus(){},addEventListener(name,handler){this.events[name]=handler;}});
  const form={elements:{},events:{},reset(){this.elements.html_attachments_supported.checked=false;},addEventListener(name,handler){this.events[name]=handler;}};
- for(const name of ['id','kb_name','mode','url','cron','timezone','write_mode','kb','html_attachments_supported','email_workflow_url','teams_workflow_url','teams_workflow_source'])form.elements[name]=node();
- form.elements.teams_workflow_source.value='task';
+ for(const name of ['id','kb_name','mode','url','cron','timezone','write_mode','kb','html_attachments_supported','email_workflow_url','email_workflow_source','teams_workflow_url','teams_workflow_source'])form.elements[name]={...node(),name};
+ const options={};
+ for(const [kind,targets] of [['email',['task','email']],['teams',['task','chat','channel']]]){
+  const select=form.elements[kind+'_workflow_source'];
+  select.value='task';
+  select.options=targets.map(value=>{
+   const option={value,dataset:{saved:'true',label:value,attachments:'true'},get selected(){return select.value===value;}};
+   options['option[value="'+value+'"]']=option;
+   return option;
+  });
+  Object.defineProperty(select,'selectedOptions',{get:()=>select.options.filter(option=>option.selected)});
+ }
  form.elements.kb.options=[{value:'fixture',textContent:'Library'}];
- const document={getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+ const document={addEventListener(){},getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);}};
+ const root={dataset:{profilesUrl:'/settings'},querySelector:key=>options[key]||document.getElementById(key)};
+ form.querySelector=()=>root;
  let closes=0,refreshes=0;const calls=[];
- const scope={document,form,error:node(),message:node(),auth:{load(){},read:()=>({mode:'saved'})},filter:{value:'fixture',selectedOptions:[{value:'fixture',textContent:'Library'}],options:[{value:'fixture',textContent:'Library'}]},
+ const scope={document,window:{addEventListener(){}},form,error:node(),message:node(),auth:{load(){},read:()=>({mode:'saved'})},filter:{value:'fixture',selectedOptions:[{value:'fixture',textContent:'Library'}],options:[{value:'fixture',textContent:'Library'}]},
   editor:{showModal(){},close(){closes++;}},fields(){},refresh:async()=>refreshes++,
   post:async data=>{calls.push(data);return {message:'Saved',feed:{kb:'fixture',kb_name:'Library',authentication:{}}};},
   FormData:class{
    constructor(){
-    this.values=[['id','feed-id'],['kb','fixture'],['email_workflow_url',''],['teams_workflow_source',form.elements.teams_workflow_source.value]];
-    if(!form.elements.teams_workflow_url.disabled)this.values.push(['teams_workflow_url',form.elements.teams_workflow_url.value]);
-    if(form.elements.html_attachments_supported.checked)this.values.push(['html_attachments_supported','on']);
+    this.values=[['id','feed-id'],['kb','fixture']];
+    for(const field of ['email_workflow_url','teams_workflow_url','email_workflow_source','teams_workflow_source']){
+     if(!form.elements[field].disabled)this.values.push([field,form.elements[field].value]);
+    }
+    if(!form.elements.html_attachments_supported.disabled&&form.elements.html_attachments_supported.checked)this.values.push(['html_attachments_supported','on']);
    }
    [Symbol.iterator](){return this.values[Symbol.iterator]();}
   }};
  vm.createContext(scope);
+ vm.runInContext(workflowSource,scope);
+ scope.workflows=new scope.window.DeliveryWorkflows(form);
  vm.runInContext(source.slice(source.indexOf(' function edit(feed){'),source.indexOf(" form.elements.kb.addEventListener('change'"))+'\nglobalThis.openFeed=edit;',scope);
  vm.runInContext(source.slice(source.indexOf(" form.addEventListener('submit',async event=>{"),source.indexOf(" list.addEventListener('click'")),scope);
- vm.runInContext(source.slice(source.indexOf(" form.elements.teams_workflow_source.addEventListener"),source.indexOf(" filter.addEventListener('change'")),scope);
  return {scope,form,calls,open:feed=>scope.openFeed(feed),submit:()=>form.events.submit({preventDefault(){}}),closes:()=>closes,refreshes:()=>refreshes};
 }
 
@@ -68,6 +85,54 @@ test('a saved profile selection reopens and excludes the task URL from submissio
  h.open();
  assert.equal(source.value,'task');
  assert.equal(input.disabled,false);
+});
+
+test('personal email omits task URL and attachment capability and preserves the inactive task setting',async()=>{
+ const h=fixture(),fields=h.form.elements,select=fields.email_workflow_source;
+ h.open({id:'feed-id',workflow_settings:{email_workflow_source:'email',task_email_workflow_saved:true,
+  task_html_attachments_supported:false,html_attachments_supported:true}});
+ assert.equal(select.value,'email');
+ assert.equal(fields.email_workflow_url.disabled,true);
+ assert.equal(fields.html_attachments_supported.disabled,true);
+ assert.match(h.scope.workflows.fields[0].profile.textContent,/已映射附件/);
+ select.value='task';select.events.change();
+ assert.equal(fields.html_attachments_supported.checked,false);
+ assert.equal(fields.html_attachments_supported.disabled,false);
+ assert.equal(fields.email_workflow_url.disabled,false);
+ fields.email_workflow_url.value='task-only';
+ fields.html_attachments_supported.checked=true;
+ select.value='email';select.events.change();
+ await h.submit();
+ assert.equal(h.calls[0].email_workflow_source,'email');
+ assert.equal('email_workflow_url' in h.calls[0],false);
+ assert.equal('html_attachments_supported' in h.calls[0],false);
+ h.open();
+ assert.equal(select.value,'task');
+ assert.equal(fields.email_workflow_url.value,'');
+ assert.equal(fields.html_attachments_supported.checked,false);
+});
+
+test('a removed personal workflow stays selected and returning from profile refreshes only current availability',async()=>{
+ const h=fixture(),controller=h.scope.workflows,fields=h.form.elements;
+ const restored={email_choice:{target:'email',saved:true,html_attachments_supported:false},teams_choices:[]};
+ const removed={email_choice:{target:'email',saved:false},teams_choices:[]};
+ h.open({id:'feed-id',workflow_settings:{email_workflow_source:'email'}});
+ h.scope.fetch=async()=>({ok:true,json:async()=>removed});
+ await controller.refresh();
+ assert.equal(fields.email_workflow_source.value,'email');
+ assert.equal(fields.email_workflow_url.disabled,true);
+ assert.match(controller.fields[0].profile.textContent,/已移除/);
+ fields.teams_workflow_url.value='task-draft';fields.teams_workflow_url.events.input();
+ controller.load({email_workflow_source:'email'},true);
+ assert.equal(fields.teams_workflow_url.value,'task-draft');
+ let finish;
+ h.scope.fetch=()=>new Promise(resolve=>{finish=resolve;});
+ const stale=controller.refresh();
+ h.scope.fetch=async()=>({ok:true,json:async()=>restored});
+ await controller.refresh();
+ finish({ok:true,json:async()=>removed});await stale;
+ assert.match(controller.fields[0].profile.textContent,/未映射附件/);
+ assert.equal(fields.teams_workflow_url.value,'task-draft');
 });
 
 test('MCP schedule edits keep authentication and URLs in the profile and leave other feeds editable',async()=>{

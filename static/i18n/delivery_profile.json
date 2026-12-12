@@ -1,0 +1,23 @@
+{
+  "messages": {
+    "投递工作流": "Delivery workflows",
+    "填入 Power Automate 的 HTTPS 触发链接，供投递计划和自动任务选用。留空保留原链接，替换后所有使用该链接的任务将同步更新。": "Add Power Automate HTTPS trigger URLs for delivery plans and automated tasks. Leave a field blank to keep its URL. Replacing a URL updates all tasks using it.",
+    "Teams 私聊": "Teams personal chat",
+    "保存投递工作流": "Save delivery workflows",
+    "投递工作流已保存。": "Delivery workflows saved.",
+    "请选择有效的邮件工作流。": "Select a valid email workflow.",
+    "请先在个人信息中保存邮件工作流。": "Save an email workflow in your profile first.",
+    "无法解密邮件工作流，请在个人信息中重新保存链接。": "The email workflow could not be decrypted. Save the link again in your profile.",
+    "请先填写邮件工作流链接，再确认附件映射。": "Enter the email workflow URL before confirming the attachment mapping.",
+    "邮件工作流来源": "Email workflow source",
+    "个人邮件工作流": "Personal email workflow",
+    "管理个人投递工作流": "Manage delivery workflows in your profile",
+    "个人工作流已移除，请重新配置或选择任务专用链接。": "This personal workflow was removed. Reconfigure it or choose a task-specific URL.",
+    "已映射附件": "Attachments mapped",
+    "未映射附件": "Attachments not mapped",
+    "留空保留已保存的链接。": "Leave blank to keep the saved URLs.",
+    "请在 Power Automate 的邮件工作流中映射 attachments 数组的 Name 和 ContentBytes，再到「个人信息 → 投递工作流」确认附件映射。": "Map Name and ContentBytes from the attachments array in Power Automate, then confirm the mapping under Profile → Delivery workflows.",
+    "请在本页「投递设置」选用个人工作流或保存任务专用链接，再继续配置报告。": "Select a personal workflow or save a task-specific URL under Delivery settings on this page before continuing.",
+    "请在「自主数据引擎 → 编辑配置 → 报告投递」选用个人工作流或保存任务专用链接，再返回对话继续。": "Choose a personal workflow or save a task-specific URL under Automated data engine → Edit settings → Report delivery, then return to chat."
+  }
+}
