@@ -194,3 +194,21 @@ body:has(.cx-assistant-open) .rag-chat-launcher{display:none}
 #connectorPage:not([data-tracker-plan]){display:flex;flex:1;flex-direction:column;min-height:0}
 #connectorPage:not([data-tracker-plan])>.cx-header{flex:none}
 #connectorPage:not([data-tracker-plan])>.cx-shell{flex:1 0 16rem;height:auto;min-height:0}
+
+/* The active MCP connection stays visible in both the builder and embedded chat. */
+.cx-source{display:inline-flex;align-items:center;gap:10px;max-width:100%;margin:0 10px 7px 0;vertical-align:middle;flex-wrap:wrap;font-size:13px}
+.cx-source select,.cx-source #connectorMcpName{width:auto;max-width:min(100%,280px);padding:5px 10px;min-height:32px;border-radius:8px;border:1px solid var(--rule);font:inherit;color:var(--text);background-color:var(--surface);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.cx-source select{padding-inline-end:28px;cursor:pointer}
+.cx-source a{font-size:12px;color:var(--brand)}
+.cx-source a:hover{text-decoration:underline}
+.cx-mcp-tools{max-width:min(100%,440px);margin-top:18px}
+.cx-mcp-tools h3{font-size:12px;color:var(--dim);margin:0 0 8px}
+.cx-mcp-tools>div,.cx-mcp-plan{display:flex;align-items:center;flex-wrap:wrap;gap:6px;overflow-wrap:anywhere}
+.cx-mcp-tools>div{justify-content:center;max-height:120px;overflow:auto}
+.cx-mcp-plan{margin-bottom:10px;font-size:13px}
+.cx-mcp-tools code,.cx-mcp-plan code{padding:4px 8px;border-radius:6px;background:var(--brand-soft);color:var(--brand);font-size:12px;white-space:normal;max-width:100%}
+@media(max-width:520px){
+  .cx-source{display:flex;margin-inline-end:0;gap:6px}
+  .cx-source select,.cx-source #connectorMcpName{flex:1;min-width:110px;min-height:38px}
+  .cx-source a{display:inline-flex;align-items:center;min-height:38px}
+}

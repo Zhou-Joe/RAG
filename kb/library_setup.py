@@ -16,6 +16,9 @@ PURPOSE_HINTS = {
 
 def library_settings(post):
     purpose = post.get("purpose")
+    if purpose == "outlook":
+        # A mailbox shares the cloud source lifecycle, indexing and exclusion rules.
+        purpose = Purpose.SHAREPOINT
     if purpose is None:  # Forms and clients predating the chooser.
         purpose = Purpose.SHEETS if post.get("table_query") == "on" else Purpose.DOCUMENTS
     elif purpose not in Purpose.values:

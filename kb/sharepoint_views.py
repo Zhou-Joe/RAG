@@ -10,7 +10,7 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from . import access, sharepoint_sync
-from .models import PersonalEntraConnection, SharePointSource
+from .models import Document, PersonalEntraConnection, SharePointSource
 from .sharepoint_client import FolderClient, FolderError, check_config, folder_head, pack, unpack, selected, selection
 from .sharepoint_entra import connection_from_form, runtime_config
 
@@ -28,6 +28,9 @@ def configure(kb, post, user, source=None):
     enabled = post.get("sp_start") == "on"
     if enabled:
         check_config(config, fields["auth_mode"])
+    if source is None and stored.get("outlook", {}).get("grouping") in ("thread", "message"):
+        from .models import KbTracker
+        KbTracker.objects.get_or_create(kb=kb, defaults={"enabled": True})
     source = source or SharePointSource(kb=kb)
     for key, value in fields.items():
         setattr(source, key, value)
@@ -44,13 +47,16 @@ def configure(kb, post, user, source=None):
 @login_required
 @require_POST
 @never_cache
-@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url")
+@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
 def preview(request, slug=None):
     if not access.can_use_kbs(request.user):
         raise Http404
     source = _source(request.user, slug) if slug is not None else None
     try:
         fields, _, config = connection_from_form(request.POST, request.user, source)
+        if fields["provider"] == "outlook":
+            from .outlook_client import OutlookClient
+            return JsonResponse(OutlookClient(config, fields["auth_mode"]).preview(timezone.now()))
         client = FolderClient(config, fields["auth_mode"])
         files = client.listing(fields["provider"], fields["folder"])
         only = selection(config)
@@ -81,9 +87,29 @@ def preview(request, slug=None):
         return JsonResponse({"ok": False, "message": str(exc)}, status=400)
 
 
+def _failed_mail(source):
+    # Only retry local revisions still bound to this mailbox. Never bring back an excluded file.
+    active = source.files.filter(paused=False, excluded_name="", pending__isnull=False)
+    return Document.objects.filter(pk__in=active.values("pending_id"), status=Document.Status.FAILED)
+
+
+def _retry_mail_index(source):
+    from .pipeline import process_document_async
+    failed = _failed_mail(source)
+    ids = list(failed.select_for_update().values_list("pk", flat=True))
+    if not ids:
+        raise FolderError("没有需要重试的邮件文档。")
+    for start in range(0, len(ids), 500):
+        failed.filter(pk__in=ids[start:start + 500]).update(
+            status=Document.Status.PENDING, error_msg="", stage_detail="等待重试", updated_at=timezone.now())
+    for pk in ids:
+        transaction.on_commit(lambda pk=pk: process_document_async(pk), robust=True)
+
+
 def _context(source):
     rows = source.runs.all()[:30]
     return {"source": source, "kb": source.kb, "runs": rows,
+            "failed_mail": _failed_mail(source).count() if source.provider == "outlook" else 0,
             "busy": bool(source.lease and source.lease_until and source.lease_until > timezone.now()),
             "queued": bool(source.requested), "file_count": source.files.filter(current__isnull=False).count(),
             "pending_count": source.files.filter(pending__isnull=False).count()}
@@ -99,7 +125,7 @@ def activity(request, slug):
 @login_required
 @require_http_methods(["GET", "POST"])
 @never_cache
-@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url")
+@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
 def settings(request, slug):
     source = _source(request.user, slug)
     if request.method == "POST":
@@ -108,13 +134,16 @@ def settings(request, slug):
         try:
             with transaction.atomic():
                 now = timezone.now()
-                if action != "restore_file":
+                retrying = action == "retry_mail_index" and source.provider == "outlook"
+                if not retrying and (action != "restore_file" or source.provider == "outlook"):
                     if not SharePointSource.objects.filter(sharepoint_sync.available(now), pk=source.pk).update(lease=None, lease_until=None):
                         raise FolderError("正在同步，请在本轮结束后修改。")
                     source.refresh_from_db()
                     source.runs.filter(status="running").update(status="failed", finished_at=now,
                                                                error="上次同步中断。")
-                if action == "save":
+                if retrying:
+                    _retry_mail_index(source)
+                elif action == "save":
                     configure(source.kb, request.POST, request.user, source)
                 elif action == "pause":
                     source.enabled, source.next_run_at, source.requested = False, None, ""
@@ -130,9 +159,16 @@ def settings(request, slug):
                     key = request.POST.get("remote_id", "")
                     if not source.files.filter(remote_id=key).exclude(excluded_name="").update(excluded_name=""):
                         raise FolderError("找不到已排除的文件。")
+                    if source.provider == "outlook":
+                        # The deleted mail may precede the last successful incremental scan.
+                        stored = unpack(source)
+                        stored.pop("outlook_since", None)
+                        source.connection = pack(stored)
+                        source.save(update_fields=["connection"])
                 else:
                     raise FolderError("未知操作。")
-            notice = {"save": "连接配置已保存。", "pause": "已暂停定时同步。",
+            notice = {"retry_mail_index": "已将失败的邮件文档重新加入本地处理队列。",
+                      "save": "连接配置已保存。", "pause": "已暂停定时同步。",
                       "sync": "同步已排队。", "resume": "已恢复定时同步。",
                       "restore_file": "文件将在下次同步时重新入库。"}[action]
         except ValueError as exc:
@@ -153,7 +189,7 @@ def settings(request, slug):
     context["excluded_files"] = source.files.exclude(excluded_name="").order_by("excluded_name", "pk").values("remote_id", "excluded_name")
     try:
         config = unpack(source)
-        context.update(layout=config.get("layout", "single"), tenant=config.get("tenant_id", ""),
+        context.update(outlook=config.get("outlook", {}), layout=config.get("layout", "single"), tenant=config.get("tenant_id", ""),
                        app_id=config.get("client_id", ""), has_list=bool(config.get("list_url")),
                        has_content=bool(config.get("content_url")), has_secret=bool(config.get("secret")),
                        only="\n".join(config.get("only") or []), cap=config.get("cap") or "")

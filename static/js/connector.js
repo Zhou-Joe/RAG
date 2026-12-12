@@ -99,6 +99,103 @@
     if (!response.ok || !payload.ok) throw new Error(payload.error || '请求失败，请重试。');
     return payload;
   }
+  const source = document.getElementById('connectorSource');
+  const sourceSelect = document.getElementById('connectorSourceSelect');
+  const sourceProfile = source?.querySelector('a'), retrySources = source?.querySelector('button');
+  const mcpTools = document.getElementById('connectorMcpTools');
+  let connections = [], connectionRequest = 0;
+  function syncMcpSource(job) {
+    if (!source) return;
+    const locked = Boolean(job || page.dataset.feedId || page.dataset.threadUrl);
+    const saved = job?.mcp_connection ? job : thread.find(turn => turn.mcp_connection);
+    source.hidden = locked && !saved;
+    sourceSelect.hidden = locked;
+    sourceSelect.disabled = submitting || locked;
+    if (locked) {
+      if (saved) {
+        const name = source.querySelector('#connectorMcpName');
+        name.hidden = false;
+        name.translate = !saved.mcp_name;
+        name.textContent = saved.mcp_name ? 'MCP · ' + saved.mcp_name : 'MCP 连接不可用';
+        sourceProfile.textContent = '管理 MCP 连接';
+        retrySources.hidden = true;
+      }
+      return;
+    }
+    source.querySelector('#connectorMcpName').hidden = true;
+    const mcp = Boolean(sourceSelect.value);
+    welcome.querySelector('#connectorWebHint').hidden = mcp;
+    welcome.querySelector('#connectorMcpHint').hidden = !mcp;
+    welcome.querySelector('.cx-prompts').hidden = mcp;
+    const tools = connections.find(item => item.id === sourceSelect.value)?.tools || [];
+    mcpTools.hidden = !tools.length;
+    mcpTools.querySelector('div').replaceChildren(...tools.map(tool => el('code', null, tool)));
+  }
+  async function loadConnections() {
+    if (!source || thread.length || page.dataset.feedId || page.dataset.threadUrl) return;
+    const ticket = ++connectionRequest;
+    retrySources.hidden = true;
+    try {
+      const data = await request(source.dataset.connectionsUrl);
+      if (ticket !== connectionRequest || thread.length) return;
+      const selected = sourceSelect.value, group = sourceSelect.querySelector('optgroup');
+      connections = data.connections;
+      const options = connections.map(item => {
+        const option = el('option', null, 'MCP · ' + item.name);
+        option.value = item.id;
+        option.translate = false;
+        return option;
+      });
+      // A removed selection must never silently submit as a web/API collection.
+      if (selected && !connections.some(item => item.id === selected)) {
+        const missing = el('option', null, 'MCP 连接不可用');
+        missing.value = selected;
+        missing.disabled = true;
+        options.unshift(missing);
+      }
+      group.replaceChildren(...options);
+      group.hidden = !options.length;
+      sourceSelect.value = selected;
+      sourceProfile.textContent = connections.length ? '管理 MCP 连接' : '添加 MCP 连接';
+      syncMcpSource(null);
+    } catch {
+      if (ticket === connectionRequest && !tabSignal?.aborted && !thread.length) retrySources.hidden = false;
+    }
+  }
+  if (source) {
+    sourceSelect.addEventListener('change', () => syncComposer(null));
+    retrySources.addEventListener('click', loadConnections);
+    let returning = false;
+    sourceProfile.addEventListener('click', () => { returning = true; });
+    const refreshOnReturn = () => {
+      if (!returning || document.hidden) return;
+      returning = false;
+      loadConnections();
+    };
+    window.addEventListener('focus', refreshOnReturn, {signal:tabSignal});
+    document.addEventListener('visibilitychange', refreshOnReturn, {signal:tabSignal});
+    loadConnections();
+  }
+  function draftMessage(last, text) {
+    if (last) return {feedback:text};
+    const selected = sourceSelect?.value;
+    if (!selected) return {prompt:text};
+    if (!connections.some(item => item.id === selected)) throw new Error('请选择可用的 MCP 连接。');
+    return {prompt:text, mcp_connection:selected};
+  }
+  function mcpSummary(job) {
+    const info = el('div', 'cx-mcp-plan');
+    const name = el('strong', null, job.mcp_name ? 'MCP · ' + job.mcp_name : 'MCP 连接不可用');
+    if (job.mcp_name) name.translate = false;
+    info.append(name);
+    const tools = job.mcp_tools || job.spec?.mcp?.steps?.map(step => step.tool) || [];
+    for (const tool of tools) {
+      const item = el('code', null, tool);
+      item.translate = false;
+      info.append(item);
+    }
+    return info;
+  }
   function schedule(spec) {
     const cron = spec.cron || '0 * * * *', zone = spec.timezone || 'Asia/Shanghai', parts = cron.trim().split(/\s+/);
     let label = '按自定义时间计划';
@@ -161,6 +258,8 @@
       const test=el('button','btn outline','发送测试报告');test.type='button';test.dataset.reportTest=job.report_test_url;test.disabled=!job.preview.valid||(!job.spec.trigger&&job.preview.items===0)||!['ready','enabled','revised'].includes(job.status);actions.append(test);card.append(actions);if(delivery?.kind!=='desktop')card.append(el('p','cx-note',trackerPlan?'工作流链接保存在本页的投递设置中。':'工作流链接在编辑配置中保存，报告内容和发送时间可在对话中调整。发送测试仅发送一次，不会启用定时报告。工作流接收请求后仍需查看邮件/Teams或工作流运行记录。'));
       return card;
     }
+    const mcp = Boolean(job.mcp_connection || job.spec?.mcp);
+    if (mcp) card.append(mcpSummary(job));
     if (job.status === 'enabled' || job.first_run) {
       const run = job.first_run;
       const documentMode=ingestMode(job)==='documents';
@@ -178,7 +277,8 @@
     }
     if (!job.preview?.valid) return card;
     const outputMode=ingestMode(job),updating=thread.some(turn=>turn.feed_id);
-    card.append(el('h3', null, job.spec.name), el('p', 'cx-meta', `${job.spec.url} · ${schedule(job.spec)} · 试采 ${job.preview.items} 条${outputMode==='documents'?'（拟生成文档）':''}`));
+    const sourcePrefix = mcp ? '' : job.spec.url + ' · ';
+    card.append(el('h3', null, job.spec.name), el('p', 'cx-meta', `${sourcePrefix}${schedule(job.spec)} · 试采 ${job.preview.items} 条${outputMode==='documents'?'（拟生成文档）':''}`));
     const ingestField=el('div','field');ingestField.dataset.nodeKey='ingest-mode';
     const ingestLabel=el('label',null,'采集结果入库方式');ingestLabel.htmlFor='cx-ingest-mode-'+job.id;
     const ingestSelect=el('select');ingestSelect.id=ingestLabel.htmlFor;ingestSelect.dataset.cxIngestMode=job.id;
@@ -223,8 +323,13 @@
     config.append(info); card.append(config);
     const actions = el('div', 'cx-actions');
     const enable = el('button', 'btn primary', updating?'确认修改并更新原脚本':'确认数据并开始自动更新'); enable.type = 'button'; enable.dataset.cxEnable = job.id; enable.disabled = job.status !== 'ready';
-    const download = el('a', 'btn outline', '下载采集脚本'); download.href = job.download_url; download.setAttribute('download', '');
-    actions.append(enable, download);
+    actions.append(enable);
+    if (!mcp && job.download_url) {
+      const download = el('a', 'btn outline', '下载采集脚本');
+      download.href = job.download_url;
+      download.setAttribute('download', '');
+      actions.append(download);
+    }
     card.append(actions, el('p', 'cx-note', outputMode==='documents'?'确认后每条采集记录成为知识库文档；文档处理完成后，可用追踪表 AI 按你配置的字段提炼。':updating?'确认后更新原脚本，按所选方式写入追踪表；已有历史保留。':'确认后在「业务数据」建立采集库与追踪表，并按所选方式定时写入。'));
     return card;
   }
@@ -319,7 +424,7 @@
     if(page.dataset.feedId&&named){const title=page.querySelector('.cx-heading h1');if(title){title.dataset.i18nIgnore='';title.textContent='EnGenie · '+named.kb_name;}}
     for(const detail of messages.querySelectorAll('details[data-detail-key]'))detailStates.set(detail.dataset.detailKey,detail.open);
     if (!thread.length) { messages.replaceChildren(welcome); welcome.querySelectorAll('.cx-prompt').forEach(b => { b.hidden = false; }); return; }
-    const nodes=thread.map((job,index)=>{const signature=JSON.stringify([index===thread.length-1,job.status,job.event_cursor,job.first_run,job.error,job.metrics,job.report_delivery,job.kb_name,job.spec?.name,job.spec?.title,job.spec?.digest,job.preview?.source_feed,job.preview?.digest_preview,window.FOSI18n?.language,ingestMode(job),[...selectedFields(job)]]);const previous=[...messages.children].find(node=>node.dataset.jobId===job.id);if(previous?.dataset.signature===signature)return previous;const node=turn(job,index);node.dataset.signature=signature;return node;});
+    const nodes=thread.map((job,index)=>{const signature=JSON.stringify([index===thread.length-1,job.status,job.event_cursor,job.first_run,job.error,job.metrics,job.report_delivery,job.kb_name,job.mcp_name,job.mcp_tools,job.spec?.name,job.spec?.title,job.spec?.digest,job.preview?.source_feed,job.preview?.digest_preview,window.FOSI18n?.language,ingestMode(job),[...selectedFields(job)]]);const previous=[...messages.children].find(node=>node.dataset.jobId===job.id);if(previous?.dataset.signature===signature)return previous;const node=turn(job,index);node.dataset.signature=signature;return node;});
     const old=[...messages.children];
     nodes.forEach((node,index)=>{const previous=old.find(item=>item.dataset.jobId===node.dataset.jobId);if(previous&&previous!==node)patchNode(previous,node);const current=previous||node;if(messages.children[index]!==current)messages.insertBefore(current,messages.children[index]||null);});
     for(const node of old)if(!thread.some(job=>job.id===node.dataset.jobId))node.remove();
@@ -351,7 +456,8 @@
       if(job?.id && !chatAnswer)parent.postMessage({type:'automation:draft',draft:job.id},location.origin);
       parent.postMessage({type:'automation:dirty',dirty:Boolean(prompt.value)},location.origin);
     }
-    digestSourceLink.hidden = !reportMode.hidden;
+    syncMcpSource(job);
+    digestSourceLink.hidden = !reportMode.hidden || Boolean(sourceSelect?.value || job?.mcp_connection);
     clearContext.hidden=!page.dataset.feedId&&!thread.some(turn=>turn.feed_id);
     clearContext.disabled=running||job?.status==='enabling'||submitting||stopping||confirming||clearing;
     clearContext.textContent=clearing?'正在清空…':'清空上下文';clearContext.setAttribute('aria-busy',String(clearing));
@@ -366,6 +472,7 @@
       : job?.status === 'answered' ? '继续提问，或告诉 EnGenie 想怎样调整任务…'
       : job?.status === 'ready' ? '想调整哪里？直接说，例如：标题改用设备名；加一个持续时长字段…'
       : job?.status === 'enabled' ? '告诉 EnGenie 想怎样调整这个任务…'
+      : sourceSelect?.value || job?.mcp_connection ? '描述要采集的数据、字段和更新频率…'
       : '告诉 EnGenie 数据在哪、要采集什么、多久更新一次…';
     if(embedded && !job && !editingTimestamp){
       prompt.placeholder = !reportMode.hidden && digestOption.checked ? '描述摘要或触发条件…'
@@ -408,7 +515,7 @@
     try {
       const last = thread.at(-1);
       if (last && !['answered','ready', 'needs_info', 'failed', 'cancelled','enabled'].includes(last.status)) throw new Error('当前任务尚未结束，请稍候或先停止。');
-      const data = last ? { feedback: text } : { prompt: text };
+      const data = draftMessage(last, text);
       if(embedded){
         data.via_chat=true;
         if(chatAnswer)data.chat_answer=chatAnswer;
@@ -475,7 +582,7 @@
     if(newTask.disabled)return;
     if(trackerPlan){window.TrackerDelivery.openPlan('');return;}
     newTask.disabled=true;
-    try{const response=await forget();if(response&&!response.ok)throw new Error('临时记录清理失败，请稍后重试。');generation++;clearTimeout(timer);thread=[];eventCache.clear();detailStates.clear();toolDisclosures.clear();completedTools.clear();writeModes.clear();page.dataset.feedId='';prompt.value='';const url=new URL(location.href);url.searchParams.delete('feed');url.searchParams.delete('edit');history.replaceState(history.state,'',url);page.querySelector('.cx-heading h1').textContent='EnGenie · 自动任务';page.querySelector('.cx-heading p').textContent='告诉我数据在哪，剩下的我们一起完成。';render();syncComposer(null);prompt.focus();}
+    try{const response=await forget();if(response&&!response.ok)throw new Error('临时记录清理失败，请稍后重试。');generation++;clearTimeout(timer);thread=[];eventCache.clear();detailStates.clear();toolDisclosures.clear();completedTools.clear();writeModes.clear();page.dataset.feedId='';delete page.dataset.threadUrl;if(sourceSelect){sourceSelect.value='';loadConnections();}prompt.value='';const url=new URL(location.href);url.searchParams.delete('feed');url.searchParams.delete('edit');history.replaceState(history.state,'',url);page.querySelector('.cx-heading h1').textContent='EnGenie · 自动任务';page.querySelector('.cx-heading p').textContent='告诉我数据在哪，剩下的我们一起完成。';render();syncComposer(null);prompt.focus();}
     catch(error){hint.textContent=error.message;newTask.disabled=false;return;}
     autoOption.checked = true;
   });

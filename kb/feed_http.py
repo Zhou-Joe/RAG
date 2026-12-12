@@ -41,6 +41,12 @@ def fetch_batch(feed):
     if getattr(feed,'adapter_spec',None):
         from .connector_runtime import request_url,request_options,build_batch
         spec=feed.adapter_spec
+        if spec.get('source_type')=='mcp':
+            from .connector_runtime import validate_spec
+            from .feed_protocol import validate_batch
+            from .mcp_collection import collect
+            validate_spec(spec)
+            return validate_batch(build_batch(spec,collect(feed))),''
         if spec.get('source_type')=='browser':
             from .connector_browser import collect
             from .feed_protocol import validate_batch
@@ -106,20 +112,50 @@ def environment_headers(mapping):
     return result
 
 
-def read_url(url,*,allow_private=False,headers=None,method='GET',json_body=None,form_body=None,limit=MAX_BYTES,timeout_seconds=None):
+class ResponseLimitExceeded(ValueError):
+    """A completed HTTP handshake led to a response beyond the local byte limit."""
+
+
+class TransferDeadlineExceeded(ValueError):
+    """Data was still arriving, but the total time allowed for this transfer elapsed."""
+
+
+class ResponseInterrupted(ValueError):
+    """The peer stopped responding or broke the HTTP response while we were reading it."""
+
+    def __init__(self, kind):
+        self.kind = kind
+        super().__init__("工具网络请求失败：" + kind)
+
+
+def read_url(url,*,allow_private=False,headers=None,method='GET',json_body=None,form_body=None,limit=MAX_BYTES,
+             timeout_seconds=None,total_seconds=None,checkpoint=None):
     """供连接器工具使用的有限请求，复用地址校验与固定 DNS 连接。"""
     host,address=resolve_target(url,allow_private);original=httpx.URL(url)
     values={'Accept-Encoding':'identity','User-Agent':'FOS-Connector-Agent/1',**(headers or {}),'Host':original.netloc.decode('ascii')}
-    start=time.monotonic();data=bytearray()
+    deadline = time.monotonic() + (total_seconds or timeout_seconds or 30)
+    data=bytearray()
     if json_body is not None and form_body is not None:raise ValueError('请求体不能同时使用 JSON 和表单。')
     body={'data':form_body} if form_body is not None else {'json':json_body}
     try:
-        with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 20,connect=5),follow_redirects=False,trust_env=False) as client:
+        with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 20,connect=20 if checkpoint is not None else 5),follow_redirects=False,trust_env=False) as client:
             with client.stream(method,original.copy_with(host=address),headers=values,**body,extensions={'sni_hostname':host}) as response:
                 if response.headers.get('content-encoding','identity').lower() not in ('','identity'):raise ValueError('服务返回压缩内容，无法进行有界采样。')
+                # Power Automate publishes the exact uncompressed length before sending the mail data.
+                # Keep the streaming guard for chunked responses and inaccurate header values.
+                length = response.headers.get('content-length', '')
+                if response.status_code == 200 and length.isascii() and length.isdecimal() and (
+                        len(length) > 20 or int(length) > limit):
+                    raise ResponseLimitExceeded('工具响应超过大小限制。')
                 for chunk in response.iter_raw():
-                    if time.monotonic()-start>(timeout_seconds or 30):raise ValueError('工具请求超时。')
+                    if checkpoint is not None:
+                        checkpoint()
+                    if time.monotonic() > deadline:
+                        raise TransferDeadlineExceeded('工具请求超时。')
+                    if len(data) + len(chunk) > limit:
+                        raise ResponseLimitExceeded('工具响应超过大小限制。')
                     data.extend(chunk)
-                    if len(data)>limit:raise ValueError('工具响应超过大小限制。')
                 return response.status_code,dict(response.headers),bytes(data)
+    except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+        raise ResponseInterrupted(type(exc).__name__) from exc
     except httpx.HTTPError as exc:raise ValueError('工具网络请求失败：'+type(exc).__name__) from exc

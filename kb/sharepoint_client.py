@@ -14,7 +14,7 @@ from cryptography.fernet import InvalidToken
 
 from .document_formats import PPT_MAX_BYTES, PPT_SIZE_ERROR, PRESENTATION_TYPES
 from .feed_credentials import _cipher
-from .feed_http import read_url
+from .feed_http import ResponseInterrupted, ResponseLimitExceeded, TransferDeadlineExceeded, read_url
 from .tracker_archives import MANUAL_FILE_TYPES
 
 MAX_FILE = 50 * 1024 * 1024
@@ -26,6 +26,18 @@ FLOW_HOSTS = (".environment.api.powerplatform.com", ".logic.azure.com",
 
 class FolderError(ValueError):
     """A user-facing message which can safely be persisted in run history."""
+
+
+class ResponseTooLarge(FolderError):
+    """A smaller time range may fit in the workflow response."""
+
+
+class SlowDownload(FolderError):
+    """A workflow download may succeed with a smaller query window."""
+
+
+class InterruptedDownload(SlowDownload):
+    """The workflow timed out or disconnected before sending the complete response."""
 
 
 class WorkflowUnavailable(FolderError):
@@ -138,16 +150,22 @@ def credential_value(value):
 
 def form_config(post, source=None, *, personal_entra=False):
     old = unpack(source)
-    provider = post.get("sp_provider", source.provider if source else "sharepoint")
+    creating_mail = post.get("purpose") == "outlook"
+    provider = post.get("sp_provider", source.provider if source else "outlook" if creating_mail else "sharepoint")
+    if (source and (source.provider == "outlook") != (provider == "outlook")) or (creating_mail and provider != "outlook"):
+        raise FolderError("不能在文件夹和邮箱之间切换来源，请新建知识库。")
     mode = post.get("sp_auth", source.auth_mode if source else "application")
     layout = post.get("sp_layout", old.get("layout", "single"))
-    if (provider not in ("sharepoint", "onedrive") or mode not in ("application", "bearer", "signed")
+    if (provider not in ("sharepoint", "onedrive", "outlook") or mode not in ("application", "bearer", "signed")
             or layout not in ("single", "separate")):
         raise FolderError("请选择有效的工作流和认证方式。")
     try:
         minutes = int(post.get("sp_interval", "60"))
     except (TypeError, ValueError):
         minutes = 0
+    if provider == "outlook":
+        from .outlook_client import outlook_config
+        return outlook_config(post, old, mode, layout, minutes, personal_entra)
     if minutes not in INTERVALS:
         raise FolderError("请选择有效的同步频率。")
     config = {"layout": layout}
@@ -210,8 +228,24 @@ def _json(raw, message):
 def _request(url, **options):
     try:
         return read_url(url, method="POST", **options)
+    except FolderError:
+        raise  # The sync lease was lost during the download.
     except ValueError as exc:
-        raise FolderError("连接超时、响应过大或网络不可用，请检查工作流运行历史。") from exc
+        # Only the workflow JSON request benefits from splitting the search window.
+        if options.get("form_body") is not None:
+            raise WorkflowUnavailable("无法获取 Microsoft Entra 令牌，请检查服务器到登录服务的网络连接。") from None
+        if isinstance(exc, ResponseLimitExceeded):
+            raise ResponseTooLarge("工作流响应过大，请缩小同步范围。") from exc
+        if isinstance(exc, TransferDeadlineExceeded):
+            raise SlowDownload("工作流数据下载超时，请缩小同步范围或稍后重试。") from exc
+        if isinstance(exc, ResponseInterrupted):
+            reason = {
+                "ReadTimeout": "等待工作流返回数据超时",
+                "ReadError": "读取工作流数据时连接中断",
+                "RemoteProtocolError": "工作流返回的 HTTP 响应不完整或格式无效",
+            }.get(exc.kind, "工作流响应中断")
+            raise InterruptedDownload(reason + "，请检查工作流运行历史。") from None
+        raise FolderError("无法连接或读取工作流响应，请检查服务器网络和工作流运行历史。") from None
 
 
 @dataclass(frozen=True)
@@ -331,13 +365,17 @@ class FolderClient:
             self.expires = time.monotonic() + max(0, ttl - 60)
         return {"Authorization": "Bearer " + self.token}
 
-    def _call(self, url, body, limit):
-        status, headers, raw = _request(url, headers=self._headers(), json_body=body, limit=limit, timeout_seconds=110)
+    def _call(self, url, body, limit, **transfer):
+        status, headers, raw = _request(url, headers=self._headers(), json_body=body, limit=limit, timeout_seconds=110, **transfer)
         if status != 200:
             if status in (401, 403):
                 raise WorkflowUnavailable(f"工作流拒绝访问（HTTP {status}）。请检查令牌、触发器允许的身份及租户策略。")
+            if status == 413:
+                raise ResponseTooLarge("工作流返回 HTTP 413。请缩小同步范围。")
             if status == 409:
                 raise WorkflowUnavailable("目录工作流报告清单不完整，请检查分页或缩小范围。")
+            if status == 504 and self.config.get("outlook"):
+                raise InterruptedDownload("Outlook 工作流网关超时（HTTP 504），请检查工作流运行历史。")
             if status in (429, 503, 504):
                 raise WorkflowUnavailable(f"工作流暂时不可用（HTTP {status}），请稍后重试。")
             raise FolderError(f"工作流返回 HTTP {status}。请检查「响应」动作和运行历史。")

@@ -12,6 +12,7 @@
     tracker_analyze:'Analyze records and prepare report',tracker_visualize:'Create interactive data view',write_analysis:'Prepare analysis',check_analysis:'Check analysis progress',request_verified_export:'Prepare verified export',
     browser_open:'Open webpage',browser_snapshot:'Inspect page structure',browser_action:'Interact with webpage',browser_network:'Inspect network data',
     browser_read_response:'Read API response',browser_extract:'Extract page fields',test_browser_connector:'Replay and validate collection',
+    list_mcp_tools:'List MCP tools',probe_mcp:'Test MCP tool',
     probe_api:'Test API data',search_api_docs:'Search documentation',read_api_documentation:'Read documentation',inspect_api_sample:'Inspect API sample',
     inspect_connector_environment:'Check collection environment',test_mapping:'Validate data mapping',show_data_preview:'Preview collected data',
     ask_user_questions:'Request missing information',set_source_access:'Configure source access',preview_calculation:'Preview calculation',

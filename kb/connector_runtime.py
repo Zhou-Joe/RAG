@@ -162,11 +162,16 @@ def request_options(spec,cursor='',*,profiles=()):
 def validate_spec(spec):
     allowed={'name','url','query','method','json_body','form_body','cursor_location','records_path','single_record','id_paths','title_path','title_prefix','body_fields','metadata_paths','ingest_mode',
              'updated_at_path','updated_at_format','source_url_path','deleted_path','next_cursor_path','cursor_param','cron','timezone','header_env',
-             'source_type','browser','on_error','write_mode'}
+             'source_type','browser','mcp','mcp_connection','on_error','write_mode'}
     if not isinstance(spec,dict) or not spec.keys()<=allowed:raise ValueError('连接器配置包含不支持的字段。')
     validate_request(spec)
     if not isinstance(spec.get('name'),str) or not spec['name'].strip() or len(spec['name'])>100:raise ValueError('请提供连接器名称。')
-    if spec.get('source_type','api') not in ('api','browser'):raise ValueError('source_type 仅支持 api 或 browser。')
+    if spec.get('source_type','api') not in ('api','browser','mcp'):raise ValueError('source_type 仅支持 api、browser 或 mcp。')
+    if spec.get('source_type')=='mcp':
+        from .mcp_collection import validate_mcp_spec
+        validate_mcp_spec(spec)
+    elif 'mcp' in spec or 'mcp_connection' in spec:
+        raise ValueError('只有 MCP 任务可以指定 MCP 连接和取数步骤。')
     if spec.get('ingest_mode','tracker') not in ('tracker','documents'):raise ValueError('ingest_mode 仅支持 tracker（结构化记录）或 documents（每条记录一份文档）。')
     if spec.get('write_mode','append') not in ('append','upsert'):raise ValueError('write_mode 仅支持 append（追加保留历史）或 upsert（覆盖相同 ID）。')
     if spec.get('source_type')=='browser':

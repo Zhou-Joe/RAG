@@ -73,7 +73,7 @@
    else if(task.schedule.cron==='0 * * * *')schedule=t('每小时');
    else schedule=window.FeedReportControls.scheduleText(task.schedule);
   }
-  const meta=[t(taskNames[task.source||task.kind]),task.conditional?t('条件触发'):'',schedule].filter(Boolean);
+  const meta=[t(taskNames[task.source||task.kind]),task.source_type==='mcp'?'MCP':'',task.conditional?t('条件触发'):'',schedule].filter(Boolean);
   heading.append(name,node('small',meta.join(' · ')));
   const state=node('span',t(statusNames[status(task)]),'task-state');state.dataset.state=status(task);
   const last=node('span',undefined,'task-timing'),upcoming=node('span',undefined,'task-timing');
@@ -130,7 +130,7 @@
    }
    shortcut('打开知识库',task.kb_url);
    if(task.kind==='collection'){
-    if(feed.mode==='pull')actions.append(button(t('立即更新'),'run',task.id));
+    if(feed.mode==='pull' && (task.source_type!=='mcp'||feed.can_edit))actions.append(button(t('立即更新'),'run',task.id));
     else if(feed.can_edit)actions.append(button(t('生成／轮换推送令牌'),'rotate_token',task.id));
     if(feed.can_edit){
      actions.append(button(t(task.enabled?'暂停后续更新':'启用更新'),task.enabled?'pause':'resume',task.id));
@@ -140,6 +140,11 @@
     if(feed.kb_url!==feed.tracker_url)shortcut('查看追踪表',feed.tracker_url);
     shortcut('数据分析',feed.analysis_url);
     links.prepend(node('span',feed.items+' '+t(feed.ingest_mode==='documents'?'份文档':'条记录')+' · '+task.schedule.timezone,'feed-meta'));
+    if(feed.source_type==='mcp' && feed.can_edit){
+     const source=node('span',feed.mcp_name?'MCP · '+feed.mcp_name:t('MCP 连接不可用'),'feed-meta');
+     source.translate=false;
+     links.prepend(source);
+    }
     container.replaceChildren(actions,links,history(task,feed.runs));return;
    }
    if(task.kind==='analysis')actions.append(link('计划详情',task.manage));
@@ -173,6 +178,17 @@
   previous.disabled=!offset;next.disabled=offset+pageSize>=shown.length;
  }
  function reset(){expanded='';offset=0;render();}
+ function updateScheduler(data){
+  const scheduler=document.getElementById('feedScheduler');
+  const collections=data.tasks.filter(task=>task.kind==='collection');
+  const hasMcp=Boolean(data.mcp_scheduler_recent);
+  const onlyMcp=hasMcp && collections.every(task=>task.source_type==='mcp');
+  scheduler.classList.toggle('offline',!data.scheduler_recent && !onlyMcp);
+  const label=onlyMcp?'MCP 调度正常'
+   :data.scheduler_recent?'调度服务正常'
+   :hasMcp?'MCP 调度正常，常规采集调度未响应':'调度服务最近未响应';
+  scheduler.textContent=t(label);
+ }
  async function refresh(){
   clearTimeout(timer);if(disposed||document.hidden)return;const ticket=++sequence;
   try{
@@ -182,9 +198,7 @@
    tasks=data.tasks;
    const current=JSON.stringify(tasks);
    if(current!==fingerprint){fingerprint=current;render();}
-   const scheduler=document.getElementById('feedScheduler');
-   scheduler.classList.toggle('offline',!data.scheduler_recent);
-   scheduler.textContent=t(data.scheduler_recent?'调度服务正常':'调度服务最近未响应');
+   updateScheduler(data);
    if(initialEdit){
     const task=tasks.find(item=>item.kind==='collection'&&item.id===initialEdit);initialEdit=null;
     if(task?.can_edit){
@@ -198,11 +212,18 @@
  function fields(){
   form.querySelector('.feed-pull-fields').hidden=form.elements.mode.value!=='pull';
   form.querySelector('.feed-push-hint').hidden=form.elements.mode.value!=='push';
-  form.elements.url.required=form.elements.mode.value==='pull';
+  form.elements.url.required=!form.elements.url.disabled && form.elements.mode.value==='pull';
  }
  function edit(feed){
   form.reset();error.textContent='';form.elements.id.value=feed?.id||'';
-  auth.load(feed?.authentication);
+  const mcp=feed?.source_type==='mcp';
+  document.getElementById('feedMcpSource').hidden=!mcp;
+  const mcpName=document.getElementById('feedMcpName');
+  mcpName.translate=!feed?.mcp_name;
+  mcpName.textContent=feed?.mcp_name?'MCP · '+feed.mcp_name:'MCP 连接不可用';
+  for(const id of ['feedModeField','feedUrlField','feedSourceHint','feedAuthFields'])document.getElementById(id).hidden=mcp;
+  form.elements.url.disabled=mcp;
+  auth.load(mcp?null:feed?.authentication);
   const timestampEditor=document.getElementById('feedTimestampEditor');
   timestampEditor.hidden=!feed?.ai_edit_url;
   if(feed?.ai_edit_url){
@@ -222,6 +243,7 @@
   document.getElementById('feedLibraryFields').hidden=!!feed;
   if(feed){form.elements.kb_name.value=feed.kb_name;for(const key of ['mode','url','cron','timezone','write_mode'])form.elements[key].value=feed[key];if(form.elements.header_env)form.elements.header_env.value=JSON.stringify(feed.header_env,null,2);if(form.elements.allow_private)form.elements.allow_private.checked=feed.allow_private;}
   else {form.elements.kb.value=filter.value;form.elements.kb_name.value=filter.selectedOptions[0]?.value?filter.selectedOptions[0].textContent:'';}
+  if(mcp){form.elements.url.value='';form.elements.mode.value='pull';}
   fields();editor.showModal();form.elements.kb_name.focus();
  }
  function showTeamsSource(){
@@ -245,7 +267,12 @@
   try{
    const data=Object.fromEntries(new FormData(form));delete data.csrfmiddlewaretoken;data.action=data.id?'update':'create';delete data.allow_private;
    data.html_attachments_supported=form.elements.html_attachments_supported.checked;
-   data.authentication=auth.read();const result=await post(data);message.textContent=result.message;auth.load(result.feed.authentication);
+   if(form.elements.url.disabled){
+    data.mode='pull';
+    delete data.url;
+    delete data.header_env;
+   }else data.authentication=auth.read();
+   const result=await post(data);message.textContent=result.message;auth.load(result.feed.authentication);
    if(![...filter.options].some(option=>option.value===result.feed.kb)){const option=node('option',result.feed.kb_name);option.value=result.feed.kb;filter.append(option);form.elements.kb.append(option.cloneNode(true));}
    for(const select of [filter,form.elements.kb])for(const option of select.options)if(option.value===result.feed.kb)option.textContent=result.feed.kb_name;
    if(data.action==='create')filter.value=result.feed.kb;

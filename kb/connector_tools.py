@@ -191,6 +191,11 @@ def check_spec(job,spec):
     if getattr(job,'kb_id',None) and isinstance(spec,dict):
         from .models import KnowledgeBase
         spec={**spec,'name':KnowledgeBase.objects.values_list('name',flat=True).get(pk=job.kb_id)}
+    if getattr(job,'mcp_connection_id',None):
+        from .mcp_collection import bind_spec
+        spec=bind_spec(job,spec)
+    elif isinstance(spec,dict) and spec.get('source_type')=='mcp':
+        raise ValueError('请先选择个人设置中已授权的 MCP 连接。')
     validate_spec(spec)
     from .feed_protocol import validate_url
     validate_url(spec['url'],allow_fragment=spec.get('source_type')=='browser')
@@ -208,7 +213,9 @@ def check_spec(job,spec):
 
 def sample_preview(job,spec,sample):
     spec=check_spec(job,spec)
-    if sample is None:raise ValueError('尚无响应样例，请使用 probe_api 或请用户提供脱敏 JSON。')
+    if sample is None:
+        if spec.get('source_type')=='mcp':raise ValueError('尚无响应样例，请使用 probe_mcp 试采。')
+        raise ValueError('尚无响应样例，请使用 probe_api 或请用户提供脱敏 JSON。')
     payload=validate_batch(build_batch(spec,sample))
     if not payload['items']:raise ValueError('样例没有记录，无法验证稳定 ID 和必需字段；请提供非空样例。')
     preview={'valid':True,'items':len(payload['items']),'deleted':len(payload['deleted']),'write_mode':spec.get('write_mode','append'),
@@ -225,7 +232,7 @@ def sample_preview(job,spec,sample):
             if value not in (None,'',[]):present+=1
         coverage.append({'label':field['label'],'present':present,'total':len(records)-exempt,'not_applicable':exempt})
     preview['field_coverage']=coverage
-    if spec.get('source_type','api')=='api':
+    if spec.get('source_type','api') in ('api','mcp'):
         absent=object()
         unmapped=[field['label']+' ('+field['path']+')'
             for field in spec['body_fields']
@@ -242,6 +249,8 @@ def sample_preview(job,spec,sample):
                     for column in field['columns']
                     if all(lookup(row,column['path'],absent) is absent for row in rows))
         if unmapped:
+            if spec.get('source_type')=='mcp':
+                raise ValueError('MCP 真实样例中所有记录都不存在已配置字段路径：'+('、'.join(unmapped))+'。请用 inspect_api_sample 核对试采结果，按最后一步返回的数据修正路径。')
             raise ValueError('API 真实样例中所有记录都不存在已配置字段路径：'+('、'.join(unmapped))+'. 请按 probe_api 的 item_fields 或 inspect_api_sample 修正路径；确属可缺失业务字段才明确设 required=false。')
     missing=[field['label'] for field in coverage if field['present']<field['total']]
     issues=[{'title':item['title'],'message':item.get('metadata',{}).get('collection_warning')} for item in payload['items'] if item.get('metadata',{}).get('collection_warning')]

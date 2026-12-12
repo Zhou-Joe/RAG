@@ -1,0 +1,68 @@
+<div class="sp-fields" data-sp-fields data-outlook-fields data-has-entra="{{ personal_entra|yesno:'true,false' }}" data-entra-status-url="{% url 'accounts:entra_connection' %}" data-preview-url="{% if source %}{% url 'kb:sharepoint_test' kb.slug %}{% else %}{% url 'kb:sharepoint_preview' %}{% endif %}">
+  <input type="hidden" name="sp_provider" value="outlook">
+  <input type="hidden" name="sp_auth" value="application">
+  <input type="hidden" name="sp_layout" value="single">
+  {% if source and source.entra_owner_id and source.entra_owner_id != request.user.pk %}<input type="hidden" name="sp_entra_scope" value="personal">{% endif %}
+  <label>Outlook 工作流 URL<input type="url" name="sp_list_url" autocomplete="off" spellcheck="false" {% if has_list %}placeholder="已保存，留空保留"{% endif %}></label>
+  <small data-sp-personal>
+    <span data-sp-saved{% if not personal_entra %} hidden{% endif %}>已使用个人 Entra 连接。</span>
+    <a data-sp-profile href="{% url 'accounts:profile' %}#entra-connection" target="_blank" rel="noopener"{% if personal_entra %} hidden{% endif %}>在个人信息中设置 Entra 连接</a>
+    <span>在 Power Automate 中指定工作邮箱或共享邮箱及邮件文件夹。</span>
+  </small>
+  <details class="ol-setup">
+    <summary>如何设置 Outlook 云端流？</summary>
+    <ol>
+      <li>新建云端流，选择「收到 HTTP 请求时」。将触发权限设为租户中的特定用户，填入 Entra 企业应用的服务主体对象 ID。请求正文架构留空。</li>
+      <li>
+        <span>使用工作账号连接 Office 365 Outlook，添加「获取电子邮件 (V3)」并重命名为 GetEmails。选择文件夹，使用共享邮箱时填写原始邮箱地址。</span>
+        <p>将「仅获取未读邮件」和「仅限有附件的邮件」设为「否」。在以下字段中使用 fx 表达式。</p>
+        <dl>
+          <dt>搜索查询</dt><dd><code translate="no">triggerBody()?['searchQuery']</code><button type="button" data-ol-copy>复制</button></dd>
+          <dt>顶部</dt><dd><code translate="no">triggerBody()?['top']</code><button type="button" data-ol-copy>复制</button></dd>
+          <dt>包括附件</dt><dd><code translate="no">triggerBody()?['includeAttachments']</code><button type="button" data-ol-copy>复制</button></dd>
+        </dl>
+      </li>
+      <li>
+        <span>添加「响应」，状态码为 200，将 Content-Type 设为 application/json。正文用 fx 填入以下表达式。</span>
+        <div><code translate="no">body('GetEmails')</code><button type="button" data-ol-copy>复制</button></div>
+      </li>
+      <li>保存工作流，将触发器生成的 HTTP POST URL 粘贴到上方并测试连接。</li>
+    </ol>
+  </details>
+  <div class="sp-field-row">
+    <label>导入内容<select name="ol_mode">
+      <option value="both"{% if not outlook.mode or outlook.mode == "both" %} selected{% endif %}>正文和附件</option>
+      <option value="body"{% if outlook.mode == "body" %} selected{% endif %}>仅正文</option>
+      <option value="attachments"{% if outlook.mode == "attachments" %} selected{% endif %}>仅附件</option>
+    </select></label>
+    <label>回溯天数<input type="number" min="1" max="3650" step="1" name="ol_days" list="outlookDays" value="{{ outlook.days|default:7 }}" required></label>
+    <datalist id="outlookDays"><option value="7"></option><option value="30"></option><option value="90"></option></datalist>
+  </div>
+  <label>追踪表记录方式<select name="ol_grouping" aria-describedby="olGroupingHint"{% if source %} disabled{% endif %}>
+    <option value="thread"{% if not source or outlook.grouping == 'thread' %} selected{% endif %}>每个会话一条，自动追加回复和附件</option>
+    <option value="message"{% if outlook.grouping == 'message' %} selected{% endif %}>每封邮件一条，包含其附件</option>
+    <option value="separate"{% if source and not outlook.grouping or outlook.grouping == 'separate' %} selected{% endif %}>正文和附件分别作为独立文档</option>
+  </select></label>
+  <small id="olGroupingHint">
+    <span data-ol-thread>按会话合并时，缺少会话 ID 的邮件单独记录。</span>
+    <span data-ol-grouped>分组时自动启用追踪表，可稍后配置抽取字段。</span>
+    <span>记录方式在建库后固定。</span>
+  </small>
+  <div class="sp-field-row">
+    <label>发件人（可选）<input name="ol_sender" maxlength="254" autocomplete="off" spellcheck="false" value="{{ outlook.sender }}" placeholder="邮箱地址或 @域名"></label>
+    <label>主题包含（可选）<input name="ol_subject" maxlength="200" autocomplete="off" value="{{ outlook.subject }}"></label>
+  </div>
+  <div class="sp-test">
+    <button class="btn outline" type="button" data-sp-test>测试邮箱连接</button>
+    <output data-sp-result aria-live="polite"></output>
+  </div>
+  <label>同步频率<select name="sp_interval">
+    <option value="5"{% if source.interval_minutes == 5 %} selected{% endif %}>每 5 分钟</option>
+    <option value="15"{% if source.interval_minutes == 15 %} selected{% endif %}>每 15 分钟</option>
+    <option value="30"{% if source.interval_minutes == 30 %} selected{% endif %}>每 30 分钟</option>
+    <option value="60"{% if not source or source.interval_minutes == 60 %} selected{% endif %}>每小时</option>
+    <option value="360"{% if source.interval_minutes == 360 %} selected{% endif %}>每 6 小时</option>
+    <option value="1440"{% if source.interval_minutes == 1440 %} selected{% endif %}>每天</option>
+  </select></label>
+  <label class="sp-check"><input type="checkbox" name="sp_start"{% if not source or source.enabled %} checked{% endif %}>保存后开始定时同步</label>
+</div>

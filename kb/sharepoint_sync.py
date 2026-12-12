@@ -213,7 +213,18 @@ def _mapping(run, file):
     return SharePointFile.objects.select_for_update(of=("self",)).select_related("pending__kb").filter(source_id=run.source_id, remote_id=file.key).first()
 
 
-def _stage(run, client, file, *, has_pending):
+def _attach_mail_documents(kb, file, new_ids):
+    """A new source invalidates any running extraction, never its accepted values."""
+    tracker = KbTracker.objects.select_for_update().get(kb=kb)
+    group, _ = tracker.items.get_or_create(outlook_key=file.group_key, defaults={"name": file.group_name})
+    Document.objects.filter(pk__in=new_ids).update(tracker_item=group)
+    # Recreate a deleted tracker row only when genuinely new material arrives.
+    tracker.rows.update_or_create(item=group, defaults={
+        "status": TrackerRow.Status.PENDING, "error": "", "proposed_values": {}, "proposed_sources": {},
+    })
+
+
+def _stage(run, client, file, *, has_pending, group_uploads=None):
     from .views import _create_manual_document
     if has_pending or SharePointFile.objects.filter(source_id=run.source_id, remote_id=file.key, paused=True).exists():
         with transaction.atomic():
@@ -246,11 +257,47 @@ def _stage(run, client, file, *, has_pending):
             item.pending, item.pending_version = doc, version
             item.save()
             _wake_document(doc.pk)
+            if group_uploads is not None:
+                group_uploads.append((doc, not item.current_id))
             return "updated" if item.current_id else "created"
     except Exception:
         if saved_file:
             saved_file.delete(save=False)
         raise
+
+
+def _stage_mail_group(run, client, members, counts):
+    """Publish a conversation's pending sources together, before indexing can start."""
+    from collections import Counter
+    uploads, outcomes = [], Counter()
+    error = ""
+    try:
+        with transaction.atomic():
+            for file, pending in members:
+                try:
+                    outcome = _stage(run, client, file, has_pending=pending, group_uploads=uploads)
+                except FolderError as exc:
+                    # Keep other readable material and leave the checkpoint in place for retry.
+                    if isinstance(exc, WorkflowUnavailable):
+                        raise
+                    outcomes["failed"] += 1
+                    error = error or str(exc)
+                else:
+                    outcomes[outcome] += 1
+            # Replacements inherit membership only after successful publication.
+            new_ids = [doc.pk for doc, fresh in uploads if fresh]
+            if new_ids:
+                _attach_mail_documents(run.source.kb, members[0][0], new_ids)
+    except Exception:
+        # File storage is not transactional. Never remove a committed upload if
+        # a post-commit worker failed to start.
+        for doc, _ in uploads:
+            if not Document.objects.filter(pk=doc.pk).exists():
+                doc.file.delete(save=False)
+        raise
+    for outcome, number in outcomes.items():
+        counts[outcome] += number
+    return error
 
 
 def _remove_missing(run, seen, counts):
@@ -273,6 +320,86 @@ def _remove_missing(run, seen, counts):
             counts["removed"] += 1
 
 
+def _process_batch(run, client, files, counts, checkpoint):
+    source = run.source
+    mailbox = source.provider == "outlook"
+    error = ""
+    only = selection(client.config)
+    cap = client.config.get("cap")
+    cap = cap if type(cap) is int and cap > 0 else 0
+    records = source.files.all()
+    if mailbox:
+        # A bounded email search is never a full inventory of this library.
+        records = records.filter(remote_id__in=files.keys())
+    versions = {key: (current, version, pending, staged, excluded or paused) for key, current, version, pending, staged, excluded, paused in
+                records.values_list("remote_id", "current_id", "current_version", "pending_id", "pending_version",
+                                         "excluded_name", "paused")}
+
+    def outstanding(file):
+        """Left for a later run: in scope, not excluded and no copy of this version staged or indexed.
+        Mirrors the checks the loop makes before it reads a file."""
+        current, version, pending, staged, excluded = versions.get(file.key, (None, "", None, "", ""))
+        return (file.supported and selected(file, only) and not excluded
+                and not (current and not pending and file.version and file.version == version)
+                and not (pending and file.version and file.version == staged))
+
+    streak, first_failure = 0, ""
+    groups = {}
+    order = list(files.values())
+    for index, file in enumerate(order):
+        if not file.supported:
+            counts["skipped"] += 1
+            continue
+        # The listing is still read in full; only the chosen files are downloaded. A file that
+        # drops out of the selection keeps its synced copy: it was seen, not removed remotely.
+        if not selected(file, only):
+            counts["unselected"] += 1
+            continue
+        checkpoint()
+        current, version, pending, _, excluded = versions.get(file.key, (None, "", None, "", ""))
+        if excluded:
+            counts["excluded"] += 1
+            continue
+        if current and not pending and file.version and file.version == version:
+            counts["unchanged"] += 1
+            continue
+        if mailbox and file.group_key:
+            groups.setdefault(file.group_key, []).append((file, bool(pending)))
+            continue
+        try:
+            counts[_stage(run, client, file, has_pending=bool(pending))] += 1
+            streak, first_failure = 0, ""
+        except FolderError as exc:
+            counts["failed"] += 1
+            if not error:
+                error = str(exc) if mailbox else f"{file.name} · {exc}"
+            # A bad file need not prevent independent files from being imported.
+            # Access failures apply to the endpoint, so avoid hammering the tenant.
+            if isinstance(exc, WorkflowUnavailable):
+                break
+            # Ten unreadable files in a row means the content path itself is broken: a workflow
+            # that lists the library but fails every read. Stop with the cause instead of spending
+            # hours on the remaining files. A file rejected locally for its size never reached it.
+            if file.size is None or file.size <= file.max_bytes:
+                streak, first_failure = streak + 1, first_failure or error
+                if streak >= STOP_AFTER_FAILURES:
+                    error = f"连续 {streak} 个文件读取失败，已停止本轮：{first_failure}"
+                    break
+        # A limit is a budget for downloads, taken in listing order; a file that failed to read
+        # has not been imported, so it spends none of it. The rest wait for the next run. The
+        # listing was read in full, so mirror removal below still compares against every file.
+        if cap and counts["created"] + counts["updated"] >= cap:
+            counts["remaining"] = sum(1 for later in order[index + 1:] if outstanding(later))
+            break
+    for members in groups.values():
+        checkpoint()
+        group_error = _stage_mail_group(run, client, members, counts)
+        error = error or group_error
+    if not mailbox and source.mirror_deletes and not error:
+        _remove_missing(run, set(files), counts)
+    return error
+
+
 def execute(source_id):
     run = _claim(source_id)
     if run is None:
@@ -283,11 +410,7 @@ def execute(source_id):
         source = run.source
         if not can_configure(source.kb.created_by, source.kb):
             raise FolderError("知识库所有者已失去管理权限，请检查账号状态。")
-        client = FolderClient(runtime_config(source), source.auth_mode)
         renew_at = source.lease_until - 2 * LEASE_TIME / 3
-        only = selection(client.config)
-        cap = client.config.get("cap")
-        cap = cap if type(cap) is int and cap > 0 else 0
 
         def checkpoint():
             nonlocal renew_at
@@ -296,75 +419,43 @@ def execute(source_id):
                 _fence(run)
                 renew_at = now + LEASE_TIME / 3
 
-        files = client.listing(source.provider, source.folder, checkpoint)
-        versions = {key: (current, version, pending, staged, excluded or paused) for key, current, version, pending, staged, excluded, paused in
-                    source.files.values_list("remote_id", "current_id", "current_version", "pending_id", "pending_version",
-                                             "excluded_name", "paused")}
-
-        def outstanding(file):
-            """Left for a later run: in scope, not excluded and no copy of this version staged or indexed.
-            Mirrors the checks the loop makes before it reads a file."""
-            current, version, pending, staged, excluded = versions.get(file.key, (None, "", None, "", ""))
-            return (file.supported and selected(file, only) and not excluded
-                    and not (current and not pending and file.version and file.version == version)
-                    and not (pending and file.version and file.version == staged))
-
-        streak, first_failure = 0, ""
-        order = list(files.values())
-        for index, file in enumerate(order):
-            if not file.supported:
-                counts["skipped"] += 1
-                continue
-            # The listing is still read in full; only the chosen files are downloaded. A file that
-            # drops out of the selection keeps its synced copy: it was seen, not removed remotely.
-            if not selected(file, only):
-                counts["unselected"] += 1
-                continue
-            checkpoint()
-            current, version, pending, _, excluded = versions.get(file.key, (None, "", None, "", ""))
-            if excluded:
-                counts["excluded"] += 1
-                continue
-            if current and not pending and file.version and file.version == version:
-                counts["unchanged"] += 1
-                continue
-            try:
-                counts[_stage(run, client, file, has_pending=bool(pending))] += 1
-                streak, first_failure = 0, ""
-            except FolderError as exc:
-                counts["failed"] += 1
-                if not error:
-                    error = f"{file.name} · {exc}"
-                # A bad file need not prevent independent files from being imported.
-                # Access failures apply to the endpoint, so avoid hammering the tenant.
-                if isinstance(exc, WorkflowUnavailable):
+        config = runtime_config(source)
+        if source.provider == "outlook":
+            from .outlook_client import OutlookClient
+            client = OutlookClient(config, source.auth_mode)
+            counts["messages"] = 0
+            for files in client.batches(run.started_at, run.trigger == "manual", checkpoint):
+                counts["messages"] = client.messages
+                batch_error = _process_batch(run, client, files, counts, checkpoint)
+                # Partial progress is visible while subsequent attachments download.
+                # Only the final successful run may advance the mailbox checkpoint.
+                if files:
+                    SharePointRun.objects.filter(pk=run.pk, status="running", source__lease=run.pk).update(counts=counts)
+                if batch_error:
+                    error = batch_error
                     break
-                # Ten unreadable files in a row means the content path itself is broken: a workflow
-                # that lists the library but fails every read. Stop with the cause instead of spending
-                # hours on the remaining files. A file rejected locally for its size never reached it.
-                if file.size is None or file.size <= file.max_bytes:
-                    streak, first_failure = streak + 1, first_failure or f"{file.name} · {exc}"
-                    if streak >= STOP_AFTER_FAILURES:
-                        error = f"连续 {streak} 个文件读取失败，已停止本轮：{first_failure}"
-                        break
-            # A limit is a budget for downloads, taken in listing order; a file that failed to read
-            # has not been imported, so it spends none of it. The rest wait for the next run. The
-            # listing was read in full, so mirror removal below still compares against every file.
-            if cap and counts["created"] + counts["updated"] >= cap:
-                counts["remaining"] = sum(1 for later in order[index + 1:] if outstanding(later))
-                break
-        if source.mirror_deletes and not error:
-            _remove_missing(run, set(files), counts)
+                del files
+        else:
+            client = FolderClient(config, source.auth_mode)
+            files = client.listing(source.provider, source.folder, checkpoint)
+            error = _process_batch(run, client, files, counts, checkpoint)
     except FolderError as exc:
         error = str(exc)
     except Exception:
-        logger.exception("SharePoint folder sync failed for run %s", run.pk)
+        logger.exception("Microsoft 365 sync failed for run %s", run.pk)
         error = "同步未完成，请查看服务器日志并重试。"
     now = timezone.now()
     with transaction.atomic():
         source = run.source
+        checkpoint_fields = {}
+        if source.provider == "outlook" and not error and not counts["waiting"]:
+            # Never persist runtime_config: it also contains the owner's decrypted credentials.
+            from .sharepoint_client import pack, unpack
+            stored = unpack(source)
+            stored["outlook_since"] = run.started_at.isoformat()
+            checkpoint_fields["connection"] = pack(stored)
         if SharePointSource.objects.filter(pk=source_id, lease=run.pk).update(
-                lease=None, lease_until=None, requested="",
+                **checkpoint_fields, lease=None, lease_until=None, requested="",
                 next_run_at=now + timedelta(minutes=source.interval_minutes) if source.enabled else None):
             run.finished_at, run.status, run.counts, run.error = now, "failed" if error else "done", counts, error
             run.save(update_fields=["finished_at", "status", "counts", "error"])

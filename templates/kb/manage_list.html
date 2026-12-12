@@ -1,8 +1,8 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}知识库中心 · EnGenie{% endblock %}
 {% block extra_head %}
-<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=3">
-<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=nav1">
+<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=mail1">
+<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=mail1">
 <link rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">
 {% endblock %}
 {% block content %}
@@ -25,7 +25,7 @@
       <option value="documents">文档</option><option value="records">记录追踪</option>
       <option value="spreadsheets">电子表格</option><option value="gallery">照片图库</option></select>
     <select aria-label="数据来源" data-by="origin"><option value="">全部来源</option>
-      <option value="upload">手动上传</option><option value="onedrive">OneDrive</option><option value="sharepoint">SharePoint</option>
+      <option value="upload">手动上传</option><option value="onedrive">OneDrive</option><option value="sharepoint">SharePoint</option><option value="outlook">Outlook</option>
       <option value="feed">自动采集</option><option value="digest">跨库分析</option></select>
     <select aria-label="我的权限" data-by="permission"><option value="">全部权限</option><option value="upload"{% if request.GET.upload == '1' %} selected{% endif %}>可上传</option><option value="manage">可管理</option><option value="contribute">贡献者</option><option value="read">只读</option></select>
     <button type="button" class="btn ghost sm" hidden>清除筛选</button>
@@ -72,7 +72,7 @@
         {% for value, label, hint in library_purposes %}
         {% if value == "sharepoint" %}<strong class="purpose-section">连接来源</strong>
         <a class="kb-purpose-card" data-automation-open href="{% url 'kb:connector_builder' %}"><span><strong>自主数据引擎</strong><small>从网页或接口定时采集数据。</small></span></a>{% endif %}
-        <label class="kb-purpose-card">
+        <label class="kb-purpose-card{% if value == 'outlook' %} purpose-wide{% endif %}">
           <input type="radio" name="purpose" value="{{ value }}" required>
           <span><strong>{{ label }}</strong><small>{{ hint }}</small></span>
         </label>
@@ -88,7 +88,8 @@
       <legend id="kbPurposeName"></legend>
       <div class="field"><label for="kbCreateName">知识库名称</label>
         <input id="kbCreateName" name="name" required maxlength="80" autocomplete="off"></div>
-      <fieldset data-purposes="sharepoint" hidden disabled>{% include "kb/_sharepoint_fields.html" with provider=request.GET.provider %}</fieldset>
+      <fieldset data-purposes="sharepoint outlook" data-sp-container hidden disabled>{% include "kb/_sharepoint_fields.html" with provider=request.GET.provider %}</fieldset>
+      <template id="outlookSetup">{% include "kb/_outlook_fields.html" %}</template>
       <fieldset data-purposes="records" class="field">
         <label for="kbRecordFields">已有登记字段（可选）</label>
         <textarea id="kbRecordFields" name="record_fields" rows="2" aria-describedby="kbFieldHelp"></textarea>
@@ -100,6 +101,7 @@
         <input id="kbCreateDesc" name="description" maxlength="200" aria-describedby="kbDescHelp">
         <small id="kbDescHelp">留空时，首份文档入库后会自动生成一句描述。</small></div>
       <small data-purposes="sharepoint" hidden>同步文件按知识库的访问范围共享。请选择可以读取这些文件的成员范围。</small>
+      <small data-purposes="outlook" hidden>默认仅本人可见。扩大访问范围后，对应成员也能读取已导入的邮件和附件。</small>
       {% include "kb/_access_fields.html" %}
     </fieldset>
     <div class="dialog-err" id="kbCreateErr" role="alert" hidden></div>
@@ -173,7 +175,7 @@ document.addEventListener('click', async (event) => {
   }
 });
 </script>
-<script defer src="{% static 'js/sharepoint.js' %}?v=20261207"></script>
+<script defer src="{% static 'js/sharepoint.js' %}?v=mail2"></script>
 <script src="{% static 'js/tracker_subtables.js' %}?v=2" defer></script>
-<script src="{% static 'js/kb_create.js' %}?v=nav1"></script>
+<script src="{% static 'js/kb_create.js' %}?v=mail1" defer></script>
 {% endblock %}

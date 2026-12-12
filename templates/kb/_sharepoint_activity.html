@@ -4,6 +4,12 @@
   <div><dt>待完成入库</dt><dd>{{ pending_count }}</dd></div>
   <div><dt>下次同步</dt><dd>{% if source.next_run_at %}{{ source.next_run_at|date:"m-d H:i" }}{% else %}—{% endif %}</dd></div>
 </dl>
+{% if failed_mail %}
+<form method="post" action="{% url 'kb:sharepoint_settings' kb.slug %}" class="sp-actions">{% csrf_token %}
+  <span class="sp-error"><b>{{ failed_mail }}</b> <span>份邮件文档已下载，入库失败</span></span>
+  <button class="btn outline" name="action" value="retry_mail_index">仅重试入库</button>
+</form>
+{% endif %}
 <form method="post" action="{% url 'kb:sharepoint_settings' kb.slug %}" class="sp-actions">{% csrf_token %}
   <button class="btn primary" name="action" value="sync"{% if busy or queued %} disabled{% endif %}>立即同步</button>
   {% if source.enabled %}<button class="btn outline" name="action" value="pause"{% if busy %} disabled{% endif %}>暂停定时同步</button>
@@ -16,6 +22,7 @@
       <span>{% if run.status == 'done' %}同步完成{% elif run.status == 'failed' %}同步失败{% else %}同步中{% endif %}</span></div>
     <small>{% if run.trigger == 'initial' %}首次同步{% elif run.trigger == 'schedule' %}定时同步{% else %}手动同步{% endif %}</small>
     {% if run.counts %}<div class="sp-counts">
+      {% if source.provider == "outlook" %}<span><b>{{ run.counts.messages|default:0 }}</b> <span>已匹配邮件</span></span>{% endif %}
       <span><b>{{ run.counts.created }}</b> <span>新增</span></span><span><b>{{ run.counts.updated }}</b> <span>更新</span></span>
       <span><b>{{ run.counts.unchanged }}</b> <span>无变化</span></span>
       {% if run.counts.removed %}<span><b>{{ run.counts.removed }}</b> <span>已移除</span></span>{% endif %}
@@ -29,4 +36,4 @@
     </div>{% endif %}
     {% if run.error %}<p class="sp-error">{{ run.error }}</p>{% endif %}
   </article>
-{% empty %}<p class="sp-empty">首次同步后，这里会列出每次运行的时间和文件变更。</p>{% endfor %}
+{% empty %}<p class="sp-empty">{% if source.provider == 'outlook' %}首次同步后，这里会列出每次运行的时间和邮件导入情况。{% else %}首次同步后，这里会列出每次运行的时间和文件变更。{% endif %}</p>{% endfor %}

@@ -96,6 +96,7 @@ def model_tools(tools):
     from langchain_core.utils.function_calling import convert_to_openai_tool
     from .browser_runtime import MAX_RECORDS, MAX_PAGES
     tools = list(tools)
+    mcp = any(tool.name == 'probe_mcp' for tool in tools)
     documents_available = any(tool.name == "list_delivery_documents" for tool in tools)
     result=[]
     for tool in tools:
@@ -203,6 +204,23 @@ def model_tools(tools):
                     props.pop(alias, None)
                 del report_props['trigger']['properties']['condition']
                 report_props['trigger']['description'] = 'Optional repeat policy. Supply the send criterion in the top-level condition argument.'
+        if tool.name == 'probe_mcp':
+            props['steps'] = {'type':'array', 'minItems':1, 'maxItems':8, 'items':{
+                'type':'object', 'required':['tool'], 'additionalProperties':False, 'properties':{
+                    'tool':{'type':'string'},
+                    'arguments':{'type':'object','description':'工具参数。可引用 {"$step":1,"path":"/id"}、{"$item":"/id"} 或 {"$time":"today","days":-1}。'},
+                    'for_each':{'type':'object','required':['step'], 'properties':{
+                        'step':{'type':'integer','minimum':1},'path':{'type':'string'}}}}}}
+        if mcp and 'spec' in props:
+            spec = props['spec']
+            spec['description'] = '最近一次 probe_mcp 验证的结果如何入库。连接与步骤由系统绑定。'
+            spec['required'].remove('url')
+            fields = spec['properties']
+            for key in ('browser','url','method','query','form_body','json_body','cursor_location','deleted_path','header_env'):
+                fields.pop(key, None)
+            fields['source_type']['enum'] = ['mcp']
+            fields['id_paths']['description'] = '相对单条记录的真实稳定 ID 路径，从 probe_mcp.item_fields 选择。'
+            fields['records_path']['description'] = '从 probe_mcp.record_arrays 选择实际数组路径，根数组为 ""。'
         result.append(schema)
     return result
 

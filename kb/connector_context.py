@@ -28,6 +28,9 @@ def conversation_context(job):
             plan=report_plan(feed)
             if plan and plan.spec.get('kind')=='report':report=plan.spec
         name=current_name(feed);spec=named_spec(spec,name);report=named_spec(report,name)
+    if spec.get('source_type') == 'mcp':
+        spec = {k: v for k, v in spec.items() if k not in ('url', 'mcp_connection')}
+        preview = {k: v for k, v in preview.items() if k != 'mcp_validation'}
     return {'conversation':list(reversed(history)),'previous_connector':spec,'previous_report':report,'previous_examples':preview,'review_feedback':job.feedback,'report_delivery':delivery_context(job)}
 
 
@@ -39,12 +42,12 @@ def normalize_arguments(arguments):
     """兼容本地模型将对象参数二次JSON编码的常见格式，不执行任何代码。"""
     if not isinstance(arguments,dict):return arguments
     result=dict(arguments)
-    for key in ('spec','report','digest','query','json_body','form_body','authentication','fields','computed','record','window'):
+    for key in ('spec','report','digest','query','json_body','form_body','authentication','fields','computed','record','window','steps'):
         value=result.get(key)
-        if isinstance(value,str) and (value.lstrip().startswith('{') or key=='json_body' and value.lstrip().startswith('[')):
+        if isinstance(value,str) and (value.lstrip().startswith('{') or key in ('json_body','steps') and value.lstrip().startswith('[')):
             try:parsed=json.loads(value)
             except (ValueError,TypeError):continue
-            if isinstance(parsed,dict) or key=='json_body' and isinstance(parsed,list):result[key]=parsed
+            if isinstance(parsed,dict) or key in ('json_body','steps') and isinstance(parsed,list):result[key]=parsed
     return result
 
 
@@ -68,7 +71,9 @@ class WorkingMemory:
         # Catalogue pages, document passages and report samples do not have a
         # browser revision. Count new evidence once, without retaining raw text.
         report_evidence = None
-        if name == 'list_delivery_documents' and result.get('documents'):
+        if name == 'list_mcp_tools' and result.get('tools'):
+            report_evidence = [tool.get('name') for tool in result['tools']]
+        elif name == 'list_delivery_documents' and result.get('documents'):
             report_evidence = result['documents']
         elif name == 'read_delivery_document' and result.get('text'):
             report_evidence = [args.get('document_id'), result['text']]
@@ -99,7 +104,7 @@ class WorkingMemory:
         if result.get('error') or result.get('warning') or result.get('ok') is False:
             self.failures=(self.failures+[{'tool':name,'selector':args.get('selector') or args.get('rows'),
                 'reason':str(result.get('error') or result.get('warning') or result.get('missing_fields'))[:250]}])[-10:]
-        if name=='probe_api' and result.get('sample'):
+        if name in ('probe_api', 'probe_mcp') and result.get('sample'):
             key='api:'+fingerprint(result['sample'])
             if key not in self.seen:self.advanced=True;self.seen.add(key)
 

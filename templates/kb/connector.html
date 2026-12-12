@@ -2,7 +2,7 @@
 {% block title %}{% if delivery_kb %}{{ delivery_kb.name }} · 投递计划{% else %}自动任务 · EnGenie{% endif %}{% endblock %}
 {% block extra_head %}
 <link data-library-style rel="stylesheet" href="{% static 'css/feeds.css' %}?v=5-digest-delivery">
-<link data-library-style rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=unified-2">
+<link data-library-style rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=mcp-1">
 {% endblock %}
 {% block content %}
 <div id="connectorPage" {% if delivery_kb %}data-tracker-plan="{{ tracker_plan_id }}" data-readonly="{{ delivery_readonly|yesno:'true,false' }}" data-activity-url="{% url 'kb:tracker_delivery_activity' delivery_kb.slug tracker_plan_id %}" data-create-url="{% url 'kb:tracker_delivery_action' delivery_kb.slug tracker_plan_id %}" {% if tracker_thread %}data-thread-url="{% url 'kb:connector_thread' tracker_thread.pk %}"{% endif %}{% else %}{% if resume_draft %}data-thread-url="{% url 'kb:connector_thread' resume_draft.pk %}" {% endif %}data-create-url="{% url 'kb:connector_create' %}"{% endif %} data-resume-url="{% url 'kb:connector_resume' %}" data-clear-context-url="{% url 'kb:connector_clear_context' %}" data-feed-id="{{ editing_feed.pk|default:'' }}" data-test-auth-url="{% url 'kb:connector_test_auth' %}" data-forget-url="{% url 'kb:connector_forget' %}">
@@ -75,14 +75,28 @@
         </div>{% endif %}
         {% else %}<span class="cx-welcome-kicker">自动采集 · 定时更新</span>
         <h2>你好，我是 EnGenie</h2>
-        <p>发来数据页面或接口地址，告诉我要采集什么、多久更新一次。<br>我会先试采并展示结果，等你确认后再启动自动更新。</p>
+        <p><span id="connectorWebHint">发来数据页面或接口地址，告诉我要采集什么、多久更新一次。</span><span id="connectorMcpHint" hidden>告诉我要从 MCP 采集哪些数据、需要哪些字段、多久更新一次。</span><br>我会先试采并展示结果，等你确认后再启动自动更新。</p>
         <div class="cx-prompts">
           <button type="button" class="cx-prompt" data-prompt="打开上海迪士尼乐园官网的项目页，逐个进入详情，采集项目名称、今天的运营开始和结束时间，并计算持续时长（关闭时间−开启时间），每天早上8点更新。"><span class="cx-prompt-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 11h16m-12 5h3m2 0h3"/></svg></span><span class="cx-prompt-copy"><strong>每天更新开放时间</strong><small>采集项目名称、开放时间与持续时长</small></span><span class="cx-prompt-arrow" aria-hidden="true">↗</span></button>
           <button type="button" class="cx-prompt" data-prompt="这是一个设备状态接口：https://example.com/status 。采集设备编号、温度和报警明细，每小时更新。"><span class="cx-prompt-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5m5 5V5m5 11V8"/></svg></span><span class="cx-prompt-copy"><strong>定时同步设备状态</strong><small>保留设备编号、温度与报警明细</small></span><span class="cx-prompt-arrow" aria-hidden="true">↗</span></button>
-        </div>{% endif %}
+        </div>
+        <section class="cx-mcp-tools" id="connectorMcpTools" hidden>
+          <h3>可用的 MCP 工具</h3><div translate="no"></div>
+        </section>{% endif %}
       </div>
     </div>
     <div class="cx-composer">
+      {% if not delivery_kb %}
+      <div id="connectorSource" class="cx-source" data-connections-url="{% url 'kb:mcp_connections' %}" hidden>
+        <select id="connectorSourceSelect" aria-label="数据来源">
+          <option value="">网页或 API</option>
+          <optgroup label="MCP" hidden></optgroup>
+        </select>
+        <span id="connectorMcpName" hidden></span>
+        <a href="{% url 'accounts:profile' %}#mcp-connections" target="_blank" rel="noopener noreferrer">管理 MCP 连接</a>
+        <button type="button" class="btn sm outline" hidden>重新加载 MCP 连接</button>
+      </div>
+      {% endif %}
       <fieldset id="reportMode" class="fos-segmented cx-report-mode" {% if not can_choose_digest %}hidden{% endif %}
                 {% if editing_feed and not can_choose_digest %}data-readonly-feed="{{ editing_feed.pk }}"{% endif %}>
         <legend class="cx-sr-only">报告处理方式</legend>
@@ -101,4 +115,4 @@
   </section>{% endif %}
 </div>
 {% endblock %}
-{% block scripts %}<script data-library-script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script data-library-script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script data-library-script src="{% static 'js/tool_disclosure.js' %}?v=6-digest-design" defer></script><script data-library-script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script data-library-script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script data-library-script src="{% static 'js/tracker_delivery.js' %}?v=20261212-tabs" defer></script>{% endif %}{% if not delivery_readonly %}<script data-library-script src="{% static 'js/connector_reports.js' %}?v=20261212-tabs" defer></script><script data-library-script src="{% static 'js/connector.js' %}?v=20261212-tabs" defer></script>{% endif %}{% endblock %}
+{% block scripts %}<script data-library-script src="{% static 'js/vendor/marked.min.js' %}" defer></script><script data-library-script src="{% static 'js/vendor/purify.min.js' %}" defer></script><script data-library-script src="{% static 'js/tool_disclosure.js' %}?v=mcp-1" defer></script><script data-library-script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>{% if delivery_kb %}<script data-library-script src="{% static 'js/feed_report_controls.js' %}?v=delete-delivery-1" defer></script><script data-library-script src="{% static 'js/tracker_delivery.js' %}?v=20261212-tabs" defer></script>{% endif %}{% if not delivery_readonly %}<script data-library-script src="{% static 'js/connector_reports.js' %}?v=20261212-tabs" defer></script><script data-library-script src="{% static 'js/connector.js' %}?v=mcp-1" defer></script>{% endif %}{% endblock %}

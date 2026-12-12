@@ -4,7 +4,7 @@
   {% elif kb.is_folder %}
     <strong>数据来源</strong>
     {% if kb.purpose == "sharepoint" and not kb.parent_id and kb.created_by_id == request.user.pk %}
-    <a class="btn sm outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">文件夹同步</a>
+    <a class="btn sm outline" href="{% url 'kb:sharepoint_settings' kb.slug %}">{% if kb.sharepoint_source.provider == 'outlook' %}Outlook 邮箱同步{% else %}文件夹同步{% endif %}</a>
     {% endif %}
     <a class="btn sm outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug|urlencode }}">管理采集任务</a>
   {% endif %}

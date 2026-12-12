@@ -1,7 +1,12 @@
 (() => {
   const t = text => window.FOSI18n?.t(text) || text;
-  for (const fields of document.querySelectorAll('[data-sp-fields]')) {
-    const form = fields.closest('form');
+  const sources = [...document.querySelectorAll('[data-sp-fields]')];
+  const outlookDraft = document.getElementById('outlookSetup')?.content.firstElementChild;
+  if (outlookDraft) sources.push(outlookDraft);
+  for (const fields of sources) {
+    const form = fields.closest('form') || document.getElementById('kbCreateForm');
+    const mail = fields.hasAttribute('data-outlook-fields');
+    const control = name => fields.querySelector('[name="' + name + '"]');
     const result = fields.querySelector('[data-sp-result]');
     const test = fields.querySelector('[data-sp-test]');
     const personalStatus = fields.querySelector('[data-sp-personal]');
@@ -12,11 +17,16 @@
     function update() {
       revision++;
       result.textContent = '';
-      const choices = [form.elements.sp_auth.value, form.elements.sp_layout.value];
+      if (mail) {
+        const grouping = control('ol_grouping').value;
+        fields.querySelector('[data-ol-thread]').hidden = grouping !== 'thread';
+        fields.querySelector('[data-ol-grouped]').hidden = grouping === 'separate';
+      }
+      const choices = [control('sp_auth').value, control('sp_layout').value];
       for (const group of fields.querySelectorAll('[data-sp-when]')) {
         group.hidden = group.disabled = !choices.includes(group.dataset.spWhen);
       }
-      const personal = form.elements.sp_entra_scope?.value !== 'library';
+      const personal = control('sp_entra_scope')?.value !== 'library';
       const saved = fields.dataset.hasEntra === 'true';
       personalStatus.hidden = !personal;
       fields.querySelector('[data-sp-saved]').hidden = !saved;
@@ -24,6 +34,24 @@
       if (appInputs) appInputs.hidden = appInputs.disabled = personal;
     }
     fields.addEventListener('input', update);
+    for (const button of fields.querySelectorAll('[data-ol-copy]')) {
+      button.addEventListener('click', async () => {
+        const expression = button.previousElementSibling;
+        try {
+          await navigator.clipboard.writeText(expression.textContent);
+          button.textContent = t('已复制');
+        } catch {
+          // Plain HTTP intranet pages may lack the clipboard API.
+          const range = document.createRange();
+          range.selectNodeContents(expression);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          button.textContent = t('请手动复制');
+        }
+        setTimeout(() => { button.textContent = t('复制'); }, 1800);
+      });
+    }
     async function refreshProfile() {
       if (refreshingProfile || document.hidden || !personalStatus.getClientRects().length) return;
       refreshingProfile = true;
@@ -38,11 +66,11 @@
       } catch { /* Saving also verifies the current profile on the server. */ }
       finally { refreshingProfile = false; }
     }
+    fields.addEventListener('source:activated', refreshProfile);
     window.addEventListener('focus', refreshProfile);
     document.addEventListener('visibilitychange', refreshProfile);
     form.addEventListener('reset', () => {
-      const identity = fields.querySelector('[data-sp-identity]');
-      if (identity) identity.open = false;
+      for (const details of fields.querySelectorAll('details')) details.open = false;
       queueMicrotask(update);
     });
     update();
@@ -50,22 +78,23 @@
       const version = revision;
       test.disabled = true;
       result.dataset.error = '0';
-      result.textContent = t('正在读取目录和示例文件…');
+      result.textContent = t(mail ? '正在测试邮箱连接…' : '正在读取目录和示例文件…');
       try {
         const response = await fetch(fields.dataset.previewUrl, {method: 'POST', body: new FormData(form)});
         const data = await response.json();
         if (version !== revision) return;
         result.dataset.error = data.ok ? '0' : '1';
         const parts = [];
-        if (Number.isInteger(data.listed)) parts.push(t('目录文件数') + ' ' + data.listed);
-        if (data.sample) parts.push(data.sample);
+        if (mail && Number.isInteger(data.messages)) parts.push(t('匹配邮件') + ' ' + data.messages);
+        if (Number.isInteger(data.listed)) parts.push(t(mail ? '可导入文档' : '目录文件数') + ' ' + data.listed);
+        if (data.sample && !mail) parts.push(data.sample);
         // The listing itself is the only place file names and folders can be seen before a sync.
         const english = window.FOSI18n?.language === 'en';
         const lines = [[...parts, t(data.message)].join(' · ')];
         if (Array.isArray(data.first) && data.first.length) {
-          lines.push(t('清单最前') + (english ? ': ' : '：') + data.first.join(english ? ', ' : '、'));
+          lines.push(t(mail ? '示例' : '清单最前') + (english ? ': ' : '：') + data.first.join(english ? ', ' : '、'));
         }
-        if (Array.isArray(data.folders) && data.folders.length) {
+        if (!mail && Array.isArray(data.folders) && data.folders.length) {
           lines.push(t('文件夹') + (english ? ': ' : '：') + data.folders.map(([name, count]) => name + ' (' + count + ')').join(' · '));
         }
         result.textContent = lines.join('\n');

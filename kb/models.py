@@ -610,6 +610,13 @@ class TrackerItem(models.Model):
     """A named set of original documents registered together on one tracksheet."""
     tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="items")
     name = models.CharField(max_length=200)
+    # The hash survives row deletion and file-revision replacement. Manual groups leave it null.
+    outlook_key = models.CharField(max_length=64, null=True, editable=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["tracker", "outlook_key"], condition=models.Q(outlook_key__isnull=False),
+            name="unique_outlook_tracker_item")]
 
 
 class TrackerRow(models.Model):
@@ -1310,7 +1317,7 @@ class FeedRun(models.Model):
 
 
 class FeedSchedulerState(models.Model):
-    """调度器心跳，只用于管理页展示是否正在执行到期扫描。"""
+    """调度器心跳，用于显示运行状态，并将 MCP 任务交给在线的专用进程。"""
     key = models.CharField(primary_key=True, max_length=50, default='default')
     heartbeat_at = models.DateTimeField()
 
@@ -1332,6 +1339,8 @@ class ConnectorDraft(models.Model):
     api_url = models.URLField(max_length=2000, blank=True)
     header_env = models.JSONField(default=dict, blank=True)
     credential = models.ForeignKey(FeedCredential, null=True, blank=True, on_delete=models.SET_NULL, related_name='drafts')
+    # Keep the id after a connection is removed so a draft cannot switch to unauthenticated HTTP.
+    mcp_connection_id = models.UUIDField(null=True, blank=True, editable=False)
     allow_private = models.BooleanField(default=False)
     sample = models.JSONField(null=True, blank=True)
     status = models.CharField(max_length=20, default='running')
@@ -1472,3 +1481,18 @@ class DesktopUpload(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE)
     document_ids = models.JSONField(default=list)
+
+
+class PersonalMCPConnection(models.Model):
+    """A fixed remote endpoint and the specific tools its owner has approved for reading."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mcp_connections")
+    name = models.CharField(max_length=80)
+    url = models.URLField(max_length=2000)
+    encrypted_token = models.TextField(blank=True)
+    allowed_tools = models.JSONField(default=list)
+    allow_private = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "name"], name="unique_personal_mcp_name")]

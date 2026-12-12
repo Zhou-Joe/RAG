@@ -19,9 +19,10 @@ from django.utils.dateparse import parse_datetime
 from . import access
 from .feed_cron import CronSchedule
 from .feed_protocol import canonical,validate_batch
-from .models import Document,FeedRecord,FeedRun,KnowledgeBase,KnowledgeFeed,KbTracker,TrackerRow
+from .models import Document,FeedRecord,FeedRun,FeedSchedulerState,KnowledgeBase,KnowledgeFeed,KbTracker,TrackerRow
 from .publication import digest
 
+SCHEDULER_TTL = timedelta(minutes=3)
 MAX_RUN_SECONDS=60*60
 # Keep the fencing lease longer than the complete execution budget.
 LEASE_SECONDS=MAX_RUN_SECONDS+5*60
@@ -42,13 +43,15 @@ def rotate_token(feed):
     return token
 
 
-def claim(feed_id,*,trigger='manual',payload=None,request_key='',force=False):
+def claim(feed_id,*,trigger='manual',payload=None,request_key='',force=False,mcp_only=False):
     """单条条件更新实现跨进程互斥；重复 batch_id 返回已有运行。"""
     if payload is not None:validate_batch(payload)
     signature=digest(canonical(payload)) if payload is not None else ''
     now=timezone.now();token=uuid.uuid4().hex
     with transaction.atomic():
         feed=KnowledgeFeed.objects.select_related('kb','created_by').get(pk=feed_id)
+        if mcp_only and (feed.mode != 'pull' or feed.adapter_spec.get('source_type') != 'mcp'):
+            raise FeedBusy('任务的数据来源已更改。')
         authorize(feed)
         if not feed.enabled and not force:raise ValueError('数据源已暂停。')
         old=None
@@ -484,21 +487,28 @@ def start_async(run_id):
     threading.Thread(target=worker,name='knowledge-feed-'+str(run_id),daemon=True).start()
 
 
-def run_due(now=None):
+def run_due(now=None, *, mcp_only=False):
+    """One pool per source. The general scheduler covers MCP if the dedicated one goes offline."""
     now=now or timezone.now();results=[]
-    for feed in KnowledgeFeed.objects.exclude(lease_token='').filter(lease_until__lte=now):
+    pool = KnowledgeFeed.objects.all()
+    if mcp_only:
+        pool = pool.filter(adapter_spec__source_type='mcp', mode='pull')
+    elif FeedSchedulerState.objects.filter(pk='mcp', heartbeat_at__gt=now-SCHEDULER_TTL).exists():
+        # Older API connectors and push feeds may not have a source_type key.
+        pool = pool.exclude(adapter_spec__has_key='source_type', adapter_spec__source_type='mcp')
+    for feed in pool.exclude(lease_token='').filter(lease_until__lte=now):
         with transaction.atomic():
-            released=KnowledgeFeed.objects.filter(pk=feed.pk,lease_token=feed.lease_token,lease_until__lte=now).update(lease_token='',lease_until=None)
+            released=pool.filter(pk=feed.pk,lease_token=feed.lease_token,lease_until__lte=now).update(lease_token='',lease_until=None)
             if released:feed.runs.filter(lease_token=feed.lease_token,status='running').update(status='failed',finished_at=now,payload={},error='执行进程已停止或租约超时，原有版本与游标保留。')
-    ids=list(KnowledgeFeed.objects.filter(enabled=True,mode='pull',next_run_at__lte=now).values_list('pk',flat=True)[:100])
+    ids=list(pool.filter(enabled=True,mode='pull',next_run_at__lte=now).order_by('next_run_at','pk').values_list('pk',flat=True)[:100])
     for feed_id in ids:
-        try:run,fresh=claim(feed_id,trigger='cron')
+        try:run,fresh=claim(feed_id,trigger='cron',mcp_only=mcp_only)
         except FeedBusy:continue
         except KnowledgeFeed.DoesNotExist:continue
         except ValueError as exc:
             # A revoked owner or invalid configuration must be visible and must
             # not produce an unbounded silent retry on every scheduler tick.
-            KnowledgeFeed.objects.filter(pk=feed_id).update(enabled=False)
+            pool.filter(pk=feed_id).update(enabled=False)
             results.append(FeedRun.objects.create(feed_id=feed_id,trigger='cron',status='failed',lease_token='',
                                    error=str(exc)[:1000],finished_at=timezone.now()))
             continue

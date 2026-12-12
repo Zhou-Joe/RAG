@@ -15,7 +15,8 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import RequestDataTooBig
 from django.db import transaction
 from django.db.models import F
-from django.http import FileResponse, JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
+from django.views.decorators.cache import never_cache
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
@@ -31,6 +32,17 @@ from .feed_http import validate_headers
 from .feed_protocol import validate_url, MAX_ITEMS, MAX_BYTES
 from .feed_views import _managed
 from .models import ConnectorDraft, KnowledgeBase, KnowledgeFeed
+
+
+@login_required
+@require_GET
+@never_cache
+def mcp_connections(request):
+    from .mcp_profiles import connections_for
+    _managed(request.user)
+    connections = connections_for(request.user).only('name', 'allowed_tools')
+    return JsonResponse({'ok': True, 'connections': [
+        {'id': str(conn.pk), 'name': conn.name, 'tools': conn.allowed_tools} for conn in connections]})
 
 
 def _response_language(request):
@@ -54,6 +66,12 @@ def _job(request, job_id, *, editing=False):
 def _json(job,*,after=None,before=None):
     from .feed_names import named_spec
     spec=job.spec;preview=job.preview;name=''
+    metadata = {}
+    if job.mcp_connection_id:
+        from .mcp_profiles import source_metadata
+        metadata = source_metadata(job.user, job.mcp_connection_id, spec)
+        spec = {k: v for k, v in spec.items() if k not in ('url', 'mcp_connection')}
+        preview = {k: v for k, v in preview.items() if k != 'mcp_validation'}
     if job.kb_id:
         name=KnowledgeBase.objects.values_list('name',flat=True).get(pk=job.kb_id)
         spec=named_spec(spec,name)
@@ -90,7 +108,7 @@ def _json(job,*,after=None,before=None):
     if not events and after is None and before is None:events=job.events
     latest=activity.order_by('-id').values_list('id',flat=True).first() or 0
     last=rows[-1].pk if rows else after or 0
-    return {'id':str(job.pk),'status':job.status,'response_language':job.response_language,'prompt':job.prompt,'spec':spec,'preview':preview,
+    return {**metadata,'id':str(job.pk),'status':job.status,'response_language':job.response_language,'prompt':job.prompt,'spec':spec,'preview':preview,
         'digest_requested': job.digest_requested,
         'report_delivery':delivery_context(job),
         'events':events,'event_cursor':last,'latest_event_id':latest,'has_more_events':last<latest,
@@ -104,13 +122,13 @@ def _json(job,*,after=None,before=None):
         'tracker_url':reverse('kb:manage_detail' if job.feed_id and job.kb.category == 'business' else 'kb:tracker',
                               args=[job.kb.slug]) if job.kb_id else None,
         'analysis_url':reverse('kb:kb_analysis',args=[job.kb.slug]) if job.kb_id else None,
-        'api_url':job.api_url,'allow_private':job.allow_private,'authentication':summary(job),
+        'api_url':'' if job.mcp_connection_id else job.api_url,'allow_private':job.allow_private,'authentication':summary(job),
         'limits':{'model_calls':MAX_CALLS,'tool_calls':MAX_TOOLS,'seconds':MAX_SECONDS},
         'status_url':reverse('kb:connector_status',args=[job.pk]),'thread_url':reverse('kb:connector_thread',args=[job.pk]),
         'report_download_url':reverse('kb:report_preview_download',args=[job.pk]),'report_test_url':reverse('kb:report_test',args=[job.pk]),
-        'download_url':reverse('kb:connector_download',args=[job.pk]),
+        'download_url':None if job.mcp_connection_id else reverse('kb:connector_download',args=[job.pk]),
         'enable_url':reverse('kb:connector_enable',args=[job.pk]),
-        'credential_url':reverse('kb:connector_credentials',args=[job.pk]),
+        'credential_url':None if job.mcp_connection_id else reverse('kb:connector_credentials',args=[job.pk]),
         'cancel_url':reverse('kb:connector_cancel',args=[job.pk]),
         'refine_url':reverse('kb:connector_refine',args=[job.pk]),'feedback':job.feedback,
         'first_run':{'status':first_run.status,'error':first_run.error,'counts':first_run.counts} if first_run else None,
@@ -171,7 +189,7 @@ def resume(request):
         data=json.loads(request.body);feed_id=uuid.UUID(str(data.get('feed')))
         with transaction.atomic():
             feed=get_object_or_404(KnowledgeFeed.objects.select_related('kb','credential'),pk=feed_id,kb__in=libraries)
-            if not feed.adapter_spec:
+            if not feed.adapter_spec or feed.adapter_spec.get('source_type') == 'mcp':
                 access.require_feed_builder(request.user, feed)
             from .feed_reports import remember_request_site
             remember_request_site(request.user,feed,request)
@@ -192,9 +210,11 @@ def _script_edit_root(user,feed,*,response_language=None) -> ConnectorDraft:
             prompt='编辑自动任务「'+feed.name+'」。', api_url=feed.url, spec={'kind': 'source_settings'},
             preview={'answer': '可以调整记录时间字段、显示格式和历史记录的适用范围。'},
             response_language=normalize_response_language(response_language))
+    source = 'MCP' if feed.adapter_spec.get('source_type') == 'mcp' else feed.url
     fields='、'.join(field['label'] for field in feed.adapter_spec.get('body_fields',[]))
     return ConnectorDraft.objects.create(user=user,kb=feed.kb,feed=feed,status='enabled',retain_context=True,
-        prompt='维护已有采集任务「'+feed.name+'」。来源：'+feed.url+'。字段：'+fields+'。定时计划：'+feed.cron+'，时区：'+feed.timezone+'。请按用户后续要求修改现有脚本。',
+        prompt='维护已有采集任务「'+feed.name+'」。来源：'+source+'。字段：'+fields+'。定时计划：'+feed.cron+'，时区：'+feed.timezone+'。请按用户后续要求修改现有脚本。',
+        mcp_connection_id=feed.adapter_spec.get('mcp_connection'),
         api_url=feed.url,spec={**feed.adapter_spec,'write_mode':feed.write_mode},credential=feed.credential,
         header_env=feed.header_env,allow_private=feed.allow_private,response_language=normalize_response_language(response_language))
 
@@ -208,7 +228,7 @@ def clear_context(request):
         data=json.loads(request.body);feed_id=uuid.UUID(str(data.get('feed')))
         with transaction.atomic():
             feed=get_object_or_404(KnowledgeFeed.objects.select_for_update().select_related('kb','credential'),pk=feed_id,kb__in=libraries)
-            if not feed.adapter_spec:
+            if not feed.adapter_spec or feed.adapter_spec.get('source_type') == 'mcp':
                 access.require_feed_builder(request.user, feed)
             # SQLite 的 select_for_update 不加锁；原值写回先取得写锁，避免与新建修改轮次交错。
             KnowledgeFeed.objects.filter(pk=feed.pk).update(updated_at=F('updated_at'))
@@ -260,11 +280,15 @@ def create(request):
         url = (data.get('api_url') or '').strip()
         if url: validate_url(url,allow_fragment=True)
         kb = get_object_or_404(libraries,slug=data['kb']) if data.get('kb') else None
+        if data.get('mcp_connection') and (url or data.get('authentication') or data.get('header_env')
+                                           or data.get('credential_job') or data.get('sample') is not None):
+            raise ValueError('MCP 任务只使用个人设置中的连接。')
         credential,headers=_credentials(request,data,url)
         chat = data.get('via_chat') is True
         with transaction.atomic() if chat else nullcontext():
             action = chat_automation.lock_action(request.user, data) if chat else None
             job = collector_api.create_draft(user=request.user,requirement=data.get('prompt',''),api_url=url,
+                mcp_connection=data.get('mcp_connection') or None,
                 credential=credential,header_env=headers,allow_private=data.get('allow_private',True),
                 sample=data.get('sample'),kb=kb,created_via='chat' if chat else 'web',conversation=True,
                 collect_then_deliver=chat and data.get("collect_then_deliver") is True,
@@ -364,6 +388,7 @@ def credentials(request,job_id):
     try:
         with transaction.atomic():
             job=_job(request,job_id)
+            if job.mcp_connection_id:raise ValueError('MCP 认证请在个人设置中修改。')
             if job.tracker_plan_id:raise ValueError('请在投递设置中编辑工作流。')
             if job.status=='running':raise ValueError('生成中暂不能修改凭据，请先停止生成。')
             data=json.loads(request.body)
@@ -425,7 +450,12 @@ def refine(request,job_id):
         previous=_job(request,job_id,editing=True)
         data=json.loads(request.body)
         extra={}
-        if 'api_url' in data or 'authentication' in data:
+        if data.get('mcp_connection') and data['mcp_connection'] != str(previous.mcp_connection_id):
+            raise ValueError('更换 MCP 连接请新建采集任务。')
+        if previous.mcp_connection_id:
+            if data.get('api_url') or data.get('authentication') or data.get('header_env'):
+                raise ValueError('MCP 连接只能在个人设置中修改。')
+        elif 'api_url' in data or 'authentication' in data:
             if previous.tracker_plan_id:raise ValueError('追踪表投递使用本库已保存的数据。')
             url=data.get('api_url') or collector_api.source_url(previous) or previous.api_url
             if url: validate_url(url,allow_fragment=True)
@@ -452,6 +482,8 @@ def refine(request,job_id):
 
 def package(spec: dict, resource=None) -> bytes:
     """只打包可信运行时和校验后的配置；无用户文件、密钥或任意生成代码。"""
+    if spec.get('source_type') == 'mcp':
+        raise ValueError('MCP 采集使用个人连接，仅能在 EnGenie 中运行。')
     data = io.BytesIO()
     source = 'from __future__ import annotations\nimport json\nfrom connector_runtime import main\nSPEC = json.loads('+repr(json.dumps(spec,ensure_ascii=False))+')\nif __name__ == "__main__":\n    main(SPEC)\n'
     profiles=export_profiles(resource,include_single_login=spec.get('method')=='POST') if resource is not None else []
@@ -501,7 +533,7 @@ append每次采集追加保留历史，upsert按稳定ID覆盖当前行；在推
 @login_required
 def download(request,job_id):
     job = _job(request,job_id)
-    if job.tracker_plan_id:raise Http404()
+    if job.tracker_plan_id or job.mcp_connection_id:raise Http404()
     if job.status not in ('ready','enabled'): return JsonResponse({'ok':False,'error':'请先完成连接器校验。'},status=400)
     spec = check_spec(job,job.spec)
     return FileResponse(io.BytesIO(package(spec,job)),as_attachment=True,filename='fos-api-connector.zip',content_type='application/zip')

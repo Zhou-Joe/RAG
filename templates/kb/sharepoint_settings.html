@@ -1,15 +1,19 @@
 {% extends "kb/_base.html" %}{% load static %}
-{% block title %}文件夹同步 · {{ kb.name }}{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=3">{% endblock %}
+{% block title %}{% if source.provider == 'outlook' %}Outlook 邮箱同步{% else %}文件夹同步{% endif %} · {{ kb.name }}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=mail1">{% endblock %}
 {% block content %}
 <header class="page-head"><div class="page-head-main">
   <a class="page-back" href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
-  <h1>文件夹同步</h1>
+  <h1>{% if source.provider == 'outlook' %}Outlook 邮箱同步{% else %}文件夹同步{% endif %}</h1>
 </div></header>
 <div class="sp-workspace">
   <section class="sp-panel"><h2>连接设置</h2>
     <form method="post" data-sp-settings>{% csrf_token %}<input type="hidden" name="action" value="save">
-      {% include "kb/_sharepoint_fields.html" with provider=source.provider %}
+      {% if source.provider == 'outlook' %}
+        {% include "kb/_outlook_fields.html" %}
+      {% else %}
+        {% include "kb/_sharepoint_fields.html" with provider=source.provider %}
+      {% endif %}
       <p class="sp-error" data-sp-save-error role="alert" hidden></p>
       <button class="btn primary" type="submit">保存配置</button>
     </form>
@@ -25,4 +29,4 @@
   </details></section>{% endif %}
 </div>
 {% endblock %}
-{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=20261212"></script>{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/sharepoint.js' %}?v=mail2"></script>{% endblock %}

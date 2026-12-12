@@ -10,6 +10,11 @@
   let lastPurpose = '';
   const accessField = form.elements.access_level;
   const defaultAccess = accessField.value;
+  // Keep each connection draft separate. Only the active source belongs to the form.
+  const sourceSlot = form.querySelector('[data-sp-container]');
+  const folder = sourceSlot.firstElementChild;
+  const outlook = byId('outlookSetup').content.firstElementChild;
+  const connected = purpose => purpose === 'sharepoint' || purpose === 'outlook';
 
   function updateOptions() {
     const purpose = form.elements.purpose.value;
@@ -29,8 +34,16 @@
     updateOptions();
     if (on) {
       const purpose = form.elements.purpose.value;
-      if (purpose !== lastPurpose && (purpose === 'sharepoint' || lastPurpose === 'sharepoint')) {
-        accessField.value = purpose === 'sharepoint' ? 'individual' : defaultAccess;
+      if (connected(purpose)) {
+        const fields = purpose === 'outlook' ? outlook : folder;
+        if (fields !== sourceSlot.firstElementChild) {
+          sourceSlot.replaceChildren(fields);
+          window.FOSI18n?.render(fields);
+          fields.dispatchEvent(new Event('source:activated'));
+        }
+      }
+      if (purpose !== lastPurpose && (connected(purpose) || connected(lastPurpose))) {
+        accessField.value = connected(purpose) ? 'individual' : defaultAccess;
         window.KBAccessFields?.sync(form);
       }
       lastPurpose = purpose;
@@ -43,7 +56,10 @@
   }
 
   byId('openKbCreate').addEventListener('click', () => {
+    // Reset both drafts, including the currently detached one.
+    sourceSlot.replaceChildren(folder, outlook);
     form.reset();
+    outlook.remove();
     lastPurpose = '';
     window.KBAccessFields?.sync(form);
     dialog.showModal();
@@ -95,14 +111,15 @@
     }
   });
   const entry = new URL(location.href);
-  const openFolder = entry.searchParams.get('template') === 'sharepoint';
+  const source = entry.searchParams.get('template');
+  const openFolder = connected(source);
   if (openFolder || entry.hash === '#new') {
     if (openFolder) entry.searchParams.delete('template');
     if (entry.hash === '#new') entry.hash = '';
     history.replaceState(null, '', entry.pathname + entry.search + entry.hash);
     byId('openKbCreate').click();
     if (openFolder) {
-      choose.querySelector('[value=sharepoint]').checked = true;
+      choose.querySelector('[value="' + source + '"]').checked = true;
       showSetup(true);
     }
   }

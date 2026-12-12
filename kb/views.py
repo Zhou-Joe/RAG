@@ -508,7 +508,10 @@ def queue_health(request):
         from .sharepoint_client import FolderError, folder_head
         from .sharepoint_entra import runtime_config
         source = sharepoint_sources.filter(kb__slug=slug).first()
-        if source is None:
+        if source is not None and source.provider == "outlook":
+            # Never expose mailbox contents or message metadata in general diagnostics.
+            body["sharepoint_test"] = {"ok": False, "error": "请由知识库所有者在 Outlook 同步设置中测试连接。"}
+        elif source is None:
             body["sharepoint_test"] = {"ok": False, "error": "没有该 SharePoint 知识库"}
         else:
             test, pages, cut = {}, [], False
@@ -1012,6 +1015,8 @@ def _apply_shared_departments(request, kb):
 
 
 def _catalog_kind(kb):
+    if kb.folder_provider == "outlook":
+        return "outlook", "Outlook 邮箱"
     if kb.folder_provider == "onedrive":
         return "onedrive", "OneDrive 文件夹"
     if kb.folder_provider == "sharepoint" or kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
@@ -1029,7 +1034,7 @@ def _catalog_kind(kb):
 
 @_is_manager
 @login_required
-@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url")
+@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
 def manage_list(request):
     """统一资料上传中心 + 手册库管理。
 
@@ -1225,7 +1230,8 @@ def manage_list(request):
     from .library_setup import PURPOSE_HINTS
     return render(request, "kb/manage_list.html", {
         "personal_entra": PersonalEntraConnection.objects.filter(user=request.user).exists(),
-        "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
+        "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()] + [
+            ("outlook", "Outlook 邮箱", "通过 Power Automate 定时同步工作邮箱或共享邮箱的邮件正文和附件。")],
         "kb_shared": [],
         **context,
         "dataset_kinds": StructuredDataset.Kind.choices,
@@ -2352,7 +2358,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     versions = {str(pk): _tracker_stamp(status, stamp, display) for pk, status, stamp, display in states}
     ids = list(versions)
     processing = any(status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING) for _, status, _, _ in states)
-    processing = processing or bool(counts["processing"] and not focus_id)
+    processing = tracker.enabled and (processing or bool(counts["processing"] and not focus_id))
     if not processing and tracker.enabled and tracker.fields:
         processing = docs.filter(status__in=[Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING]).exists()
 

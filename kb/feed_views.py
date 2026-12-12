@@ -8,7 +8,6 @@ import uuid
 import io
 import zipfile
 from collections import Counter
-from datetime import timedelta
 from pathlib import Path
 
 from django.contrib.auth.decorators import login_required
@@ -28,7 +27,7 @@ from .feed_cron import CronSchedule
 from .feed_http import validate_headers
 from .feed_credentials import api_origin, bindings, discard_if_unused, request_headers, store, summary
 from .feed_protocol import MAX_BYTES,load_batch,validate_url
-from .feeds import FeedBusy,authorize,claim,rotate_token,start_async
+from .feeds import SCHEDULER_TTL,FeedBusy,authorize,claim,rotate_token,start_async
 from .models import ConnectorDraft,DEPARTMENT_GENERAL,FeedRun,FeedSchedulerState,KnowledgeBase,KnowledgeFeed
 from .publication import digest
 
@@ -50,11 +49,16 @@ def _feed_json(feed,user):
     ingest_mode=feed.adapter_spec.get('ingest_mode','tracker')
     items=(feed.records.filter(deleted=False).filter(Q(document__isnull=False)|Q(pending_document__isnull=False)).count()
            if ingest_mode=='documents' else feed.tracker_rows.filter(status='done').count())
-    return {'id':str(feed.pk),'name':feed.kb.name,'kb':feed.kb.slug,'kb_name':feed.kb.name,'mode':feed.mode,'write_mode':feed.write_mode,
+    metadata = {}
+    is_mcp = feed.adapter_spec.get('source_type') == 'mcp'
+    if is_mcp and user.pk == feed.created_by_id:
+        from .mcp_profiles import source_metadata
+        metadata = source_metadata(user, feed.adapter_spec.get('mcp_connection'), feed.adapter_spec)
+    return {**metadata,'id':str(feed.pk),'name':feed.kb.name,'kb':feed.kb.slug,'kb_name':feed.kb.name,'mode':feed.mode,'write_mode':feed.write_mode,
             'ingest_mode':ingest_mode,'kb_url':reverse('kb:manage_detail',args=[feed.kb.slug]),
             'can_edit':access.can_edit_feed(user,feed),'workflow_settings':{key: report[key] for key in
                 ('saved_workflow_types','html_attachments_supported','teams_workflow_source','task_teams_workflow_saved')},
-            'report':report,'url':feed.url,'header_env':feed.header_env,'allow_private':feed.allow_private,
+            'report':report,'url':'' if is_mcp else feed.url,'header_env':feed.header_env,'allow_private':feed.allow_private,
             'cron':feed.cron,'timezone':feed.timezone,'enabled':feed.enabled,'token_configured':bool(feed.token_digest),
             'next_run_at':feed.next_run_at.isoformat() if feed.next_run_at else None,
             'items':items,
@@ -114,7 +118,7 @@ def _task_list(user, feeds, plans):
     runs = FeedRun.objects.filter(feed=OuterRef('pk')).order_by('-started_at', '-pk')
     deliveries = (FeedReportDelivery.objects.filter(plan=OuterRef('pk')).exclude(status='preview')
                   .order_by('-created_at', '-pk'))
-    feeds = feeds.annotate(last_status=Subquery(runs.values('status')[:1]),
+    feeds = feeds.annotate(is_mcp=Q(adapter_spec__source_type='mcp'), last_status=Subquery(runs.values('status')[:1]),
                            last_run=Subquery(runs.values('started_at')[:1]))
     plans = plans.annotate(last_status=Subquery(deliveries.values('status')[:1]),
                            last_run=Subquery(deliveries.values('created_at')[:1]),
@@ -131,6 +135,8 @@ def _task_list(user, feeds, plans):
     for feed in feeds.only('pk', 'kb__slug', 'kb__name', 'enabled', 'mode', 'cron', 'timezone',
                            'created_by_id', 'next_run_at', 'updated_at'):
         row = task(feed, feed.kb, 'collection', 'push' if feed.mode == 'push' else 'cron')
+        if feed.is_mcp:
+            row['source_type'] = 'mcp'
         row['can_edit'] = feed.created_by_id == user.pk  # feeds is already restricted to managed libraries.
         row['detail'] = reverse('kb:feed_state', query={'center': 1, 'collection': feed.pk})
         if row['can_edit']:
@@ -215,10 +221,12 @@ def state(request):
     else:
         rows = list(feeds[:101])
         data = {'feeds': [_feed_json(feed, request.user) for feed in rows[:100]], 'truncated': len(rows) > 100}
-    heartbeat = FeedSchedulerState.objects.filter(pk='default').first()
+    beats = dict(FeedSchedulerState.objects.filter(pk__in=('default', 'mcp')).values_list('pk', 'heartbeat_at'))
+    cutoff = timezone.now() - SCHEDULER_TTL
     response = JsonResponse({'ok': True, **data,
-        'scheduler_seen_at':heartbeat.heartbeat_at.isoformat() if heartbeat else None,
-        'scheduler_recent':bool(heartbeat and heartbeat.heartbeat_at>timezone.now()-timedelta(minutes=3))})
+        'scheduler_seen_at':beats['default'].isoformat() if 'default' in beats else None,
+        'scheduler_recent':beats.get('default', cutoff) > cutoff,
+        'mcp_scheduler_recent':beats.get('mcp', cutoff) > cutoff})
     response['Cache-Control']='no-store'
     return response
 
@@ -257,7 +265,7 @@ def action(request):
             zone=data.get('timezone','Asia/Shanghai');cron=data.get('cron','0 * * * *')
             schedule=CronSchedule(cron,zone)
             url=data.get('url','').strip()
-            if mode=='pull':validate_url(url)
+            if command=='create' and mode=='pull':validate_url(url)
             auth=data.get('authentication')
             if auth is not None and not isinstance(auth,dict):raise ValueError('认证配置格式无效。')
             headers=data.get('header_env',{}) if auth is None else {}
@@ -281,6 +289,14 @@ def action(request):
                 else:
                     feed=get_object_or_404(KnowledgeFeed.objects.select_for_update().filter(kb__in=libraries),pk=data.get('id'))
                     if not access.can_edit_feed(request.user,feed):return JsonResponse({'ok':False,'error':'仅此自动任务的创建者可编辑配置。'},status=403)
+                    if feed.adapter_spec.get('source_type') == 'mcp':
+                        if (mode != 'pull' or url not in ('', feed.url) or auth is not None or headers
+                                or data.get('allow_private', feed.allow_private) != feed.allow_private
+                                or data.get('mcp_connection', feed.adapter_spec['mcp_connection']) != feed.adapter_spec['mcp_connection']):
+                            raise ValueError('MCP 任务的连接和授权只能在个人设置中管理。')
+                        url = feed.url
+                    elif mode == 'pull':
+                        validate_url(url)
                     if 'allow_private' not in data:private=feed.allow_private
                     if feed.lease_token and feed.lease_until and feed.lease_until>timezone.now():raise FeedBusy('任务运行中，请结束后再修改配置。')
                     if feed.url!=url or feed.mode!=mode:feed.cursor='';feed.etag=''
@@ -331,6 +347,8 @@ def action(request):
             return JsonResponse({'ok':True,'feed':_feed_json(feed,request.user),'message':'数据源配置已保存。'})
         feed=get_object_or_404(KnowledgeFeed.objects.filter(kb__in=libraries).select_related('kb','created_by'),pk=data.get('id'))
         if command=='run':
+            if feed.adapter_spec.get('source_type') == 'mcp' and not access.can_edit_feed(request.user, feed):
+                return JsonResponse({'ok':False,'error':'只有任务创建者能使用个人 MCP 连接立即更新。'}, status=403)
             if feed.mode!='pull':raise ValueError('脚本数据源请使用推送接口或 feed_import 命令。')
             run,fresh=claim(feed.pk,force=True)
             if fresh:start_async(run.pk)

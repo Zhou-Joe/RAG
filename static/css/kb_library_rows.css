@@ -40,8 +40,9 @@
 .kb-list-glyph[data-cover="table"] { --glyph-color: var(--ok); }
 .kb-list-glyph:is([data-cover="gallery"], [data-cover="automation"]) { --glyph-color: var(--violet); }
 .kb-list-glyph[data-cover="sharepoint"] { --source-tile: #08776e; }
+.kb-list-glyph[data-cover="outlook"] { --source-tile: #125abb; }
 .kb-list-glyph[data-cover="onedrive"] { --source-tile: #2667ae; }
-:is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) {
+:is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"], [data-cover="outlook"]) {
   --glyph-size: 22px;
   color: #fff;
   border-color: #00000014;
@@ -127,7 +128,7 @@
     --glyph-size: 15px;
     width: 22px; height: 22px; border-radius: 5px;
   }
-  :is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"]) {
+  :is(.kb-list-card, .public-list) .kb-list-glyph:is([data-cover="sharepoint"], [data-cover="onedrive"], [data-cover="outlook"]) {
     --glyph-size: 16px;
   }
   .kb-list-meta { min-width: 0; overflow-wrap: anywhere; }

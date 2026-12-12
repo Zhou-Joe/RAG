@@ -1,7 +1,9 @@
 {% extends "kb/_base.html" %}
 {% load static %}
 {% block title %}个人信息 · EnGenie{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'css/account_profile.css' %}?v=20261205-workflows">{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/account_profile.css' %}?v=20261205-workflows">
+<link rel="stylesheet" href="{% static 'css/mcp_profile.css' %}">
+<script defer src="{% static 'js/mcp_profile.js' %}"></script>{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="page-head-main">
@@ -42,7 +44,7 @@
   </section>
   <section class="card profile-entra" id="entra-connection" aria-labelledby="profileEntraTitle">
     <h2 class="card-title" id="profileEntraTitle">Microsoft Entra 连接</h2>
-    <p class="profile-hint">SharePoint 和 OneDrive 知识库可以共用这组应用凭据。更新密钥后，关联的知识库会在下次同步时使用新密钥。</p>
+    <p class="profile-hint">SharePoint、OneDrive 和 Outlook 知识库可以共用这组应用凭据。更新密钥后，关联的知识库会在下次同步时使用新密钥。</p>
     {% if entra_sources %}
     <form class="entra-import" method="post" action="{% url 'accounts:entra_connection' %}">{% csrf_token %}
       <div class="field"><label for="entraSource">从已有知识库导入连接</label>
@@ -84,6 +86,14 @@
       </div>
       <div class="profile-form-actions"><button class="btn primary" type="submit">保存 Teams 工作流</button></div>
     </form>
+  </section>
+  <section class="card profile-mcp" id="mcp-connections" aria-labelledby="profileMCPTitle">
+    <h2 class="card-title" id="profileMCPTitle">MCP 连接</h2>
+    <p class="profile-hint">接入支持 Streamable HTTP 的 MCP 服务，在自主数据引擎中复用已授权的只读工具。</p>
+    {% for connection in mcp_connections %}
+      {% include 'accounts/_mcp_connection.html' with entry=connection %}
+    {% endfor %}
+    {% include 'accounts/_mcp_connection.html' %}
   </section>
 </div>
 {% endblock %}

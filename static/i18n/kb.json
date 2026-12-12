@@ -92,6 +92,8 @@
     "暂无运行记录": "No runs yet",
     "没有符合筛选条件的任务。": "No tasks match these filters.",
     "暂无自动任务。": "No automations yet.",
+    "MCP 调度正常": "MCP scheduler online",
+    "MCP 调度正常，常规采集调度未响应": "MCP scheduler online, regular collection scheduler not responding",
     "调度服务正常": "Scheduler online",
     "调度服务最近未响应": "Scheduler not responding",
     "文档投递": "Document delivery",
@@ -939,6 +941,14 @@
     "清空上下文": "Clear context",
     "新任务": "New task",
     "自动采集 · 定时更新": "Automatic collection · Scheduled updates",
+    "网页或 API": "Web or API",
+    "管理 MCP 连接": "Manage MCP connections",
+    "重新加载 MCP 连接": "Retry loading MCP connections",
+    "MCP 连接不可用": "MCP connection unavailable",
+    "请选择可用的 MCP 连接。": "Choose an available MCP connection.",
+    "可用的 MCP 工具": "Available MCP tools",
+    "告诉我要从 MCP 采集哪些数据、需要哪些字段、多久更新一次。": "Tell me what to collect via MCP, which fields to keep, and how often to update.",
+    "描述要采集的数据、字段和更新频率…": "Describe the data, fields, and update schedule…",
     "发来数据页面或接口地址，告诉我要采集什么、多久更新一次。": "Send a webpage or API URL and tell me what to collect and how often to update it.",
     "我会先试采并展示结果，等你确认后再启动自动更新。": "I'll collect a sample and show you the results. Automatic updates start only after you confirm.",
     "每天更新开放时间": "Update opening hours daily",
@@ -2265,6 +2275,16 @@
       "translate": [
         "schedule"
       ]
+    },
+    {
+      "source": "{schedule} · 试采 {count} 条",
+      "target": "{schedule} · {count} sample records",
+      "translate": ["schedule"]
+    },
+    {
+      "source": "{schedule} · 试采 {count} 条（拟生成文档）",
+      "target": "{schedule} · {count} sample records (as documents)",
+      "translate": ["schedule"]
     },
     {
       "source": "{field} {present}/{total} · {count}条不适用",

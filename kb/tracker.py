@@ -554,9 +554,12 @@ def _queue_backfill(tracker_id, *, reports_only=False):
         status=Document.Status.COMPLETED, kb__table_query=False,
     ).exclude(kb__parent__table_query=True)
     from .spreadsheet_rows import row_documents_q
-    scope = scope.exclude(row_documents_q())
+    # Automatic backfill also covers synchronized mail records. A thread may consist
+    # entirely of row-mode workbook attachments, which still belong to its named record.
+    mail = Q(tracker_item__outlook_key__isnull=False)
+    scope = scope.exclude(row_documents_q() & ~mail)
     if reports_only:
-        scope = scope.filter(split_pdf_reports=True, tracker_item__isnull=True)
+        scope = scope.filter(Q(split_pdf_reports=True, tracker_item__isnull=True) | mail)
     # An enabled child without fields can still register report boundaries for its own PDFs.
     child_trackers = KbTracker.objects.filter(enabled=True).exclude(pk=tracker.pk).values("kb_id")
     scope = scope.exclude(split_pdf_reports=True, kb_id__in=child_trackers)
@@ -569,10 +572,12 @@ def _queue_backfill(tracker_id, *, reports_only=False):
     doc_ids = list(scope_individual.filter(~Q(pk__in=registered) | Q(pk__in=unfinished_reports))
                    .values_list("id", flat=True))
     # An explicit backfill can populate named records created before the tracker had fields.
-    if not reports_only:
-        tracker.rows.filter(item__isnull=False, status=TrackerRow.Status.DONE, values={},
-                            schema_version__lt=tracker.schema_version).update(
-            status=TrackerRow.Status.PENDING, updated_at=timezone.now())
+    if any(not f.get("spreadsheet") for f in tracker.fields):
+        empty = tracker.rows.filter(item__isnull=False, status=TrackerRow.Status.DONE, values={},
+                                    schema_version__lt=tracker.schema_version)
+        if reports_only:
+            empty = empty.filter(item__outlook_key__isnull=False)
+        empty.update(status=TrackerRow.Status.PENDING, updated_at=timezone.now())
     grouped = (scope.filter(tracker_item__tracker=tracker)
                .exclude(tracker_item__row__status__in=finished)
                .exclude(tracker_item__documents__status__in=[

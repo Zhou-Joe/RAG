@@ -7,6 +7,17 @@
 .sp-fields label{display:grid;gap:5px;min-width:0;font-size:13px;font-weight:600;color:var(--text)}
 .sp-fields select,.sp-fields input:not([type=checkbox]){box-sizing:border-box;width:100%;min-width:0;min-height:40px;padding:8px 10px;font:inherit;font-weight:400;color:var(--text);background:var(--surface);border:1px solid var(--rule);border-radius:6px}
 .sp-fields [hidden]{display:none!important}
+.sp-fields[data-outlook-fields]{grid-template-columns:minmax(0,1fr)}
+.sp-fields[data-outlook-fields] small{font-size:12px;line-height:1.55}
+.ol-setup{font-size:13px;line-height:1.6;color:var(--dim);overflow-wrap:anywhere}
+.ol-setup summary{color:var(--brand);font-weight:600}
+.ol-setup ol{padding-inline-start:22px;margin:8px 0}
+.ol-setup li+li{margin-block-start:10px}
+.ol-setup dl,.ol-setup p{margin:6px 0}
+.ol-setup :is(dd,li>div){margin:2px 0 5px;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.ol-setup code{color:var(--text);background:var(--surface-2);border-radius:4px;padding:4px 6px;user-select:all}
+.ol-setup button{padding:3px 6px;border:0;background:transparent;color:var(--brand);cursor:pointer;font:inherit}
+.ol-setup button:hover{text-decoration:underline}
 .sp-fields .sp-check{display:flex;align-items:flex-start;gap:8px;font-weight:400}.sp-check input{accent-color:var(--brand);flex:none;margin-top:3px}
 .sp-field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.sp-fields small,.sp-run small,.sp-metrics dt,.sp-empty{color:var(--dim)}
 .sp-fields details{border-block:1px solid var(--rule);padding:10px 0}.sp-fields summary{cursor:pointer;font-size:13px}.sp-fields details[open] summary,.sp-fields details .sp-check{margin-block:8px}

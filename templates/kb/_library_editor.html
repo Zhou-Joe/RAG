@@ -7,7 +7,7 @@
     <h3 class="workspace-subhead">编辑知识库</h3>
     <div class="field"><label>名称</label>
       <input name="name" maxlength="100" value="{{ kb.name }}" required></div>
-    <div class="field kb-query-mode-info"><span class="kb-query-mode-label">用途</span><strong>{% if kb.table_query %}表格查询{% elif kb.purpose %}{{ kb.get_purpose_display }}{% else %}文档知识问答{% endif %}</strong></div>
+    <div class="field kb-query-mode-info"><span class="kb-query-mode-label">用途</span><strong>{% if kb.table_query %}表格查询{% elif kb.purpose %}{% if kb.purpose == 'sharepoint' and kb.sharepoint_source.provider == 'outlook' %}Outlook 邮箱{% else %}{{ kb.get_purpose_display }}{% endif %}{% else %}文档知识问答{% endif %}</strong></div>
     {% if not kb.parent_id and kb.purpose != 'gallery' %}
     <div class="field"><label for="sheetDefault">表格默认入库方式</label>
       <select id="sheetDefault" name="spreadsheet_default">{% include "kb/_spreadsheet_options.html" with mode=kb.spreadsheet_default_mode %}</select>

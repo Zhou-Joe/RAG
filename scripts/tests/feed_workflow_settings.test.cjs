@@ -69,3 +69,45 @@ test('a saved profile selection reopens and excludes the task URL from submissio
  assert.equal(source.value,'task');
  assert.equal(input.disabled,false);
 });
+
+test('MCP schedule edits keep authentication and URLs in the profile and leave other feeds editable',async()=>{
+ const h=fixture(),field=id=>h.scope.document.getElementById(id);
+ const feed={id:'feed-id',kb_name:'Library',mode:'pull',source_type:'mcp',mcp_name:'Reports',cron:'0 7 * * *'};
+ h.open(feed);
+ assert.equal(field('feedMcpSource').hidden,false);
+ assert.equal(field('feedMcpName').textContent,'MCP · Reports');
+ for(const id of ['feedModeField','feedUrlField','feedAuthFields','feedSourceHint'])assert.equal(field(id).hidden,true);
+ assert.equal(h.form.elements.url.disabled,true);
+ assert.equal(h.form.elements.cron.value,feed.cron);
+ await h.submit();
+ assert.equal(h.calls[0].mode,'pull');
+ for(const name of ['url','header_env','authentication','allow_private','mcp_connection'])assert.equal(name in h.calls[0],false);
+ h.open({...feed,source_type:'api',url:'https://example.org'});
+ assert.equal(field('feedMcpSource').hidden,true);
+ assert.equal(field('feedAuthFields').hidden,false);
+ assert.equal(h.form.elements.url.disabled,false);
+ await h.submit();
+ assert.equal(h.calls[1].authentication.mode,'saved');
+});
+
+test('the task center reports MCP and general scheduler coverage independently',()=>{
+ const indicator={classList:{toggle(name,on){assert.equal(name,'offline');indicator.offline=on;}}};
+ const context={document:{getElementById:id=>id==='feedScheduler'?indicator:null},t:value=>value};
+ vm.runInNewContext(source.slice(source.indexOf(' function updateScheduler(data){'),source.indexOf(' async function refresh(){')),context);
+ const mcp={kind:'collection',source_type:'mcp'},api={kind:'collection'},report={kind:'delivery'};
+ for(const [tasks,general,worker,label,offline] of [
+  [[mcp,report],false,true,'MCP 调度正常',false],
+  [[mcp],true,true,'MCP 调度正常',false],
+  [[mcp,api],false,true,'MCP 调度正常，常规采集调度未响应',true],
+  [[mcp,api],true,true,'调度服务正常',false],
+  [[mcp],true,false,'调度服务正常',false],
+  [[mcp],false,false,'调度服务最近未响应',true],
+  [[api],false,true,'MCP 调度正常，常规采集调度未响应',true],
+  [[],false,true,'MCP 调度正常',false],
+  [[mcp],true,undefined,'调度服务正常',false]
+ ]){
+  context.updateScheduler({tasks,scheduler_recent:general,mcp_scheduler_recent:worker});
+  assert.equal(indicator.textContent,label);
+  assert.equal(indicator.offline,offline);
+ }
+});

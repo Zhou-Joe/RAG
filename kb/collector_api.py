@@ -105,7 +105,7 @@ def _digest_choice(value, *, inherited=False):
         raise ValueError("请选择有效的报告处理方式。")
     return value
 
-def create_draft(*, user, requirement, api_url="", authentication=_UNSET, credential=_UNSET,
+def create_draft(*, user, requirement, api_url="", mcp_connection=None, authentication=_UNSET, credential=_UNSET,
                  header_env=_UNSET, allow_private=True, sample=None, kb=None, created_via="web", conversation=False,
                  response_language=None, tracker_plan=None, digest_requested=None, collect_then_deliver=False):
     """创建采集脚本生成任务并在后台启动，立即返回草稿（不等生成结果）。
@@ -135,6 +135,13 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
         if kb != tracker_plan.tracker.kb:
             raise ValueError("投递计划和知识库不匹配。")
         requirement = capture_feedback(user, TrackerReportSource(tracker_plan), requirement)
+    if mcp_connection is not None:
+        from .mcp_profiles import connection_for
+        if (api_url or credential not in (_UNSET, None) or (header_env is not _UNSET and header_env)
+                or authentication not in (_UNSET, None, {"type": "none"}) or sample is not None or tracker_plan is not None):
+            raise ValueError("MCP 任务只能使用个人设置中的连接，请勿同时填写 API、认证或样例。")
+        connection = connection_for(user, mcp_connection)
+        api_url, allow_private, mcp_connection = connection.url, connection.allow_private, connection.pk
     private = resolve_private(user, allow_private)
     credential, headers = resolve_auth(user, api_url, authentication=authentication,
                                        credential=credential, header_env=header_env)
@@ -149,7 +156,7 @@ def create_draft(*, user, requirement, api_url="", authentication=_UNSET, creden
     secrets = secret_values(type("Auth", (), {"credential": credential, "header_env": headers})())
     with transaction.atomic():
         job = ConnectorDraft.objects.create(
-            user=user, kb=kb, prompt=redact(requirement, secrets), api_url=api_url,
+            user=user, kb=kb, prompt=redact(requirement, secrets), api_url=api_url, mcp_connection_id=mcp_connection,
             collect_then_deliver=collect_then_deliver,
             tracker_plan=tracker_plan, retain_context=tracker_plan is not None or created_via == 'chat', digest_requested=digest_requested,
             credential=credential, header_env=headers, allow_private=private,
@@ -187,7 +194,12 @@ def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, h
         from .feed_reports import source_feed, capture_feedback
         feedback = capture_feedback(user, source_feed(job), feedback)
     with transaction.atomic():
-        url = _chain_url(job) if api_url is _UNSET else (api_url or "")
+        if job.mcp_connection_id:
+            if api_url is not _UNSET or credential is not _UNSET or header_env is not _UNSET:
+                raise ValueError("MCP 连接只能在个人设置中修改。")
+            url, allow_private = job.api_url, job.allow_private
+        else:
+            url = _chain_url(job) if api_url is _UNSET else (api_url or "")
         if url:
             validate_url(url, allow_fragment=True)
         if credential is _UNSET:
@@ -216,7 +228,7 @@ def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, h
             user=user, kb=job.kb, parent=job, tracker_plan_id=job.tracker_plan_id,
             digest_requested=digest_requested,
             collect_then_deliver=job.collect_then_deliver and not digest_requested,
-            feedback=feedback, prompt=job.prompt, api_url=url,
+            feedback=feedback, prompt=job.prompt, api_url=url, mcp_connection_id=job.mcp_connection_id,
             header_env=headers, credential=credential, allow_private=private,
             sample=job.sample if url==job.api_url and credential==job.credential and headers==job.header_env else None,
             retain_context=job.retain_context or bool(job.feed_id), created_via=job.created_via,
@@ -264,6 +276,9 @@ def approve(*, user, job, write_mode=None, department=None, run_now=True, trigge
         if not ConnectorDraft.objects.filter(pk=job.pk, status="ready", feed__isnull=True).update(status="enabling"):
             raise ValueError("连接器正在启用，请稍后查看。")
         spec = check_spec(job, job.spec)
+        if job.mcp_connection_id:
+            from .mcp_collection import verify
+            verify(job, spec, job.preview.get("mcp_validation"))
         existing, seen = None, set()
         ancestor = job.parent if job.parent_id else None
         while ancestor and ancestor.pk not in seen and len(seen) < 100:
@@ -347,12 +362,13 @@ def status(job) -> dict:
     """给非 HTTP 入口（CLI、外部接口、对话工具）用的最小状态视图，不包含凭据明文。"""
     return {
         "id": str(job.pk), "status": job.status, "created_via": job.created_via,
-        "api_url": job.api_url, "allow_private": job.allow_private,
-        "has_credential": bool(job.credential_id or job.header_env),
+        "api_url": "" if job.mcp_connection_id else job.api_url, "allow_private": job.allow_private,
+        "has_credential": bool(job.credential_id or job.header_env or job.mcp_connection_id),
         "questions": job.questions, "answer": job.preview.get("answer", ""), "error": job.error,
         "preview": {"valid": bool(job.preview.get("valid")), "items": job.preview.get("items", 0),
                     "warnings": len(job.preview.get("warnings", []))} if job.preview else {},
-        "spec": job.spec, "feed_id": str(job.feed_id) if job.feed_id else None,
+        "spec": {k: v for k, v in job.spec.items() if k != "url"} if job.mcp_connection_id else job.spec,
+        "feed_id": str(job.feed_id) if job.feed_id else None,
         "kb": job.kb.slug if job.kb_id else "",
         "needs_user": job.status in ("needs_info", "ready", "failed"),
     }
