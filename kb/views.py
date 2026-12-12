@@ -1142,7 +1142,8 @@ def manage_list(request):
     _visible = kb_access.visible_kbs(request.user)
     from .catalog_groups import group_context
     grouping = group_context(request.user, request.GET.get("group", ""), _visible)
-    _visible_pks = [kb.pk for kb in _visible]
+    catalog = grouping["group_libraries"] if grouping["active_group"] else _visible
+    _visible_pks = [kb.pk for kb in catalog]
     _uploadable = set(kb_access.uploadable_kbs(request.user).filter(pk__in=_visible_pks).values_list("pk", flat=True))
     from .models import KnowledgeBasePin
     _pinned_rank = {kb_id: rank for rank, kb_id in enumerate(
@@ -1150,7 +1151,7 @@ def manage_list(request):
         .order_by('-created_at', '-pk').values_list('kb_id', flat=True))}
     from django.db.models import Count, Q
     from django.db.models import Sum
-    folders = [kb.pk for kb in _visible if kb.is_folder and kb.category != 'business']
+    folders = [kb.pk for kb in catalog if kb.is_folder and kb.category != 'business']
     child_counts = dict(KnowledgeBase.objects.filter(parent_id__in=folders, is_folder=False)
                         .filter(kb_access.visible_q(request.user)).order_by().values('parent_id')
                         .annotate(total=Sum('doc_count')).values_list('parent_id', 'total'))
@@ -1163,7 +1164,7 @@ def manage_list(request):
     digest_roots = set(KnowledgeBase.objects.filter(pk__in=_visible_pks,
         tracker__report_plans__writes_tracker=True).values_list('pk', flat=True))
     pinned_kbs, kbs, business_kbs, read_kbs = [], [], [], []
-    for kb in _visible:
+    for kb in catalog:
         kb.can_upload = kb.pk in _uploadable
         kb.accepts_upload = kb.pk in upload_targets
         kb.business_row_count = _business_rows.get(kb.pk, 0)
@@ -1189,19 +1190,27 @@ def manage_list(request):
     from .models import PersonalEntraConnection, StructuredDataset
     datasets = StructuredDataset.objects.filter(active=True).order_by("kind", "-created_at")
     datasets = datasets.filter(Q(kb__in=_visible_pks) | (Q(kb__isnull=True) if kb_access.is_manager(request.user) else Q(pk__in=[])))
-    from .library_setup import PURPOSE_HINTS
-    return render(request, "kb/manage_list.html", {
-        "personal_entra": PersonalEntraConnection.objects.filter(user=request.user).exists(),
-        "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
-        "kb_shared": [],
+    context = {
         **grouping,
         "pinned_kbs": pinned_kbs,
-        "can_cross_analyze": len(_visible_pks) >= 2,
+        "can_cross_analyze": len(_visible) >= 2,
         "available_count": len(kbs) + len(business_kbs),
         "kbs": kbs,
         "business_kbs": business_kbs,
         "read_kbs": read_kbs,
         "datasets": datasets,
+    }
+    if request.GET.get("_fragment") == "catalog":
+        context["is_global_admin"] = kb_access.is_global_admin(request.user)
+        response = render(request, "kb/_catalog_panel.html", context)
+        response["Cache-Control"] = "private, no-store"
+        return response
+    from .library_setup import PURPOSE_HINTS
+    return render(request, "kb/manage_list.html", {
+        "personal_entra": PersonalEntraConnection.objects.filter(user=request.user).exists(),
+        "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()],
+        "kb_shared": [],
+        **context,
         "dataset_kinds": StructuredDataset.Kind.choices,
         **kb_access.access_form_fields(request.user),
     })
@@ -1514,10 +1523,18 @@ def kb_description_draft(request, slug):
     return _description_draft(kb)
 
 
+def _document_action_response(request, slug, message, *, level=messages.SUCCESS, documents_tab=True):
+    from django.urls import reverse
+    if request.headers.get("x-requested-with") == "XMLHttpRequest":
+        return JsonResponse({"ok": True, "message": message})
+    messages.add_message(request, level, message)
+    url = reverse("kb:manage_detail", args=[slug])
+    return redirect(url + "?view=documents#documents" if documents_tab else url)
+
+
 @login_required
 @require_POST
 def doc_descriptions_batch(request, slug):
-    from django.urls import reverse
     from . import access
     from .descriptions import enqueue_all_descriptions, enqueue_missing_descriptions
 
@@ -1538,16 +1555,13 @@ def doc_descriptions_batch(request, slug):
         if os.environ.get("FOS_INGESTION_WORKER", "1") == "1":
             from .ingestion import start
             transaction.on_commit(start, robust=True)
-        messages.success(request, f"已安排为 {count} 份文档生成描述。")
-    else:
-        messages.info(request, "没有需要新加入队列的文档。")
-    return redirect(reverse("kb:manage_detail", args=[kb.slug]) + "?view=documents#documents")
+        return _document_action_response(request, slug, f"已安排为 {count} 份文档生成描述。")
+    return _document_action_response(request, slug, "没有需要新加入队列的文档。", level=messages.INFO)
 
 
 @login_required
 @require_POST
 def doc_availability(request, slug, doc_id):
-    from django.urls import reverse
     from .document_controls import set_enabled
     kb = get_object_or_404(KnowledgeBase, slug=slug)
     mode = request.POST.get("mode")
@@ -1557,8 +1571,7 @@ def doc_availability(request, slug, doc_id):
     if remote and not re.fullmatch(r"[0-9a-f]{64}", remote):
         raise Http404
     name = set_enabled(request.user, kb, doc_id, mode == "enable", remote)
-    messages.success(request, f"已{'启用' if mode == 'enable' else '停用'}「{name}」。")
-    return redirect(reverse("kb:manage_detail", args=[slug]) + "?view=documents#documents")
+    return _document_action_response(request, slug, f"已{'启用' if mode == 'enable' else '停用'}「{name}」。")
 
 
 @login_required
@@ -1607,8 +1620,7 @@ def doc_retry(request, slug, doc_id):
         return JsonResponse({"ok": False, "message": "文档已在处理或已完成，请勿重复重试"}, status=409)
     from .pipeline import process_document_async
     process_document_async(doc.id)
-    messages.success(request, "已加入队列，将从保存进度继续处理。")
-    return redirect("kb:manage_detail", slug=slug)
+    return _document_action_response(request, slug, "已加入队列，将从保存进度继续处理。", documents_tab=False)
 
 
 @login_required
@@ -2299,7 +2311,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     cache_prefix = f"tracker-page:{request.user.pk}:{kb.pk}:"
     cache.set(cache_prefix + cursor, versions, timeout=300)
     layout = not polling or not re.fullmatch(layout_key + r"\.[0-9a-f]{24}", prior)
-    update = {"cursor": cursor, "processing": processing, "counts": counts}
+    update = {"cursor": cursor, "processing": processing, "counts": counts, "user": str(request.user.pk)}
     # Manual cell edits preserve collection time for trend analysis. Re-read the
     # committed row even when its extraction stamp is unchanged.
     forced = set(request.GET.get("rows", "").split(",")) if polling else set()
@@ -3513,6 +3525,15 @@ def search_view(request):
     from .retriever import IMAGE_RESULT_LIMIT
     image_matches = sorted((m for m in sem_all if m.get("is_image")),
                            key=lambda m: m['score'], reverse=True)[:IMAGE_RESULT_LIMIT]
+    results = {
+        "q": q,
+        "lookup": lookup,
+        "semantic_matches": semantic_matches,
+        "image_matches": image_matches,
+    }
+    if request.GET.get("_fragment") == "results":
+        return render(request, "kb/_search_results.html", results)
+
     datasets = (
         StructuredDataset.objects.filter(active=True)
         .select_related("imported_by").order_by("kind", "-created_at")
@@ -3523,10 +3544,7 @@ def search_view(request):
     return render(request, "kb/asset_lookup.html", {
         "can_upload": kb_access.uploadable_kbs(request.user).filter(
             parent__isnull=True, pk__in=kb_access.file_upload_libraries()).exists(),
-        "q": q,
-        "lookup": lookup,
-        "semantic_matches": semantic_matches,
-        "image_matches": image_matches,
+        **results,
         "datasets": datasets,
     })
 

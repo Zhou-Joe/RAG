@@ -190,3 +190,8 @@
 .kb-group-dialog{width:min(30rem,94vw)}.kb-group-choices{max-height:35dvh;overflow:auto;display:grid;gap:.25rem}
 .kb-group-choices label{display:flex;gap:.6rem;padding:.35rem;align-items:baseline;overflow-wrap:anywhere}
 .kb-group-choices [hidden]{display:none}.kb-group-dialog [data-delete-group]{margin-inline-end:auto}
+
+.kb-group-tab[data-loading] { cursor: progress; box-shadow: 0 0 0 2px var(--brand-soft); border-color: var(--brand); }
+#kbCatalogPanel[aria-busy] :is([data-group-open], .kb-pin-toggle) { opacity: .6; cursor: progress; }
+.catalog-error [hidden] { display: none !important; }
+.catalog-error:not([hidden]) { display: flex; align-items: center; gap: .65rem; margin: .8rem 0; color: var(--dim); }

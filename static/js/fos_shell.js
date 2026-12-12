@@ -536,8 +536,12 @@
     close();
     if (item.run) { item.run(); return; }
     if (!item.href) return;
-    if (e && (e.metaKey || e.ctrlKey)) window.open(item.href, '_blank', 'noopener');
-    else go(item.href);
+    if (e && (e.metaKey || e.ctrlKey)) { window.open(item.href, '_blank', 'noopener'); return; }
+    if (item.id === 'q:search') {
+      const event = new CustomEvent('fos:search', {cancelable: true, detail: {query: item.label}});
+      if (!document.dispatchEvent(event)) return;
+    }
+    go(item.href);
   }
   let deferredQuery = '';
   document.addEventListener('fos:question-result', ({detail}) => {

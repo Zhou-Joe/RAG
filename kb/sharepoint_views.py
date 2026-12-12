@@ -3,6 +3,7 @@ from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
@@ -103,6 +104,7 @@ def settings(request, slug):
     source = _source(request.user, slug)
     if request.method == "POST":
         action = request.POST.get("action")
+        is_ajax = request.headers.get("x-requested-with") == "XMLHttpRequest"
         try:
             with transaction.atomic():
                 now = timezone.now()
@@ -130,14 +132,20 @@ def settings(request, slug):
                         raise FolderError("找不到已排除的文件。")
                 else:
                     raise FolderError("未知操作。")
-            messages.success(request, {"save": "连接配置已保存。", "pause": "已暂停定时同步。",
-                                       "sync": "同步已排队。", "resume": "已恢复定时同步。",
-                                       "restore_file": "文件将在下次同步时重新入库。"}[action])
+            notice = {"save": "连接配置已保存。", "pause": "已暂停定时同步。",
+                      "sync": "同步已排队。", "resume": "已恢复定时同步。",
+                      "restore_file": "文件将在下次同步时重新入库。"}[action]
         except ValueError as exc:
-            if request.headers.get("x-requested-with") == "XMLHttpRequest":
+            if is_ajax:
                 return JsonResponse({"ok": False, "message": str(exc)}, status=400)
             messages.error(request, str(exc))
-        if request.headers.get("x-requested-with") == "XMLHttpRequest":
+            return redirect("kb:sharepoint_settings", slug=slug)
+        if is_ajax and action != "save":
+            activity_html = render_to_string("kb/_sharepoint_activity.html", _context(_source(request.user, slug)),
+                                             request=request)
+            return JsonResponse({"ok": True, "message": notice, "activity_html": activity_html})
+        messages.success(request, notice)
+        if is_ajax:
             return JsonResponse({"ok": True})
         return redirect("kb:sharepoint_settings", slug=slug)
     context = _context(source)

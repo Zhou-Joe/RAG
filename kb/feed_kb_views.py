@@ -50,7 +50,8 @@ def analysis_page(request, slug):
     fields = ([f["label"] for f in sheet.definition["fields"]] if sheet else
               list(FIELDS) if documents else visible_fields(library, tracker))
     object_fields = (sheet.definition["view"].get("rows") or fields) if sheet else ()
-    return render(request, "kb/analysis.html", {
+    template = "kb/_analysis_panel.html" if request.GET.get("_fragment") == "analysis" else "kb/analysis.html"
+    return render(request, template, {
         "kb": kb, "source": source, "sources": sources, "tracker": tracker, "current_sheet": sheet,
         "has_data": source is not None, "document_mode": documents, "tracker_fields": fields,
         "feeds": library.feeds.order_by("created_at") if engine == "records" else (),

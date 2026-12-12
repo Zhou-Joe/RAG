@@ -98,7 +98,8 @@ def inbox(request, notice_id=None):
                       "digest": (notice.delivery.digest or {}).get("text", "")})
     before = cursor(request, "before")
     rows, last, more = page_rows(query.filter(pk__lt=before) if before else query, request.user, descending=True)
-    return render(request, "kb/desktop_reports.html", {"reports": rows, "next": last if more else None})
+    template = "kb/_desktop_inbox.html" if request.GET.get("history") == "1" else "kb/desktop_reports.html"
+    return render(request, template, {"reports": rows, "next": last if more else None})
 
 
 @never_cache

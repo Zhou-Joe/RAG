@@ -1,5 +1,62 @@
 (() => {
   const t = value => window.FOSI18n?.t(value) || value;
+  let draftRequest, currentDesign;
+
+  function hideDrafts(list) {
+    const notice = document.createElement('p');
+    notice.setAttribute('role', 'alert');
+    notice.textContent = t('会话已失效，请重新登录。');
+    list.closest('.dg-designer').replaceWith(notice);
+  }
+
+  async function pageDrafts(target, push) {
+    const list = document.getElementById('dgDraftList');
+    if (!list) return;
+    draftRequest?.abort();
+    const controller = new AbortController();
+    draftRequest = controller;
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const threads = list.closest('.dg-threads');
+    if (!push) threads.open = true;
+    list.setAttribute('aria-busy', 'true');
+    try {
+      const response = await fetch(target, {
+        headers: {'X-Digest-Drafts': '1'}, cache: 'no-store', signal: controller.signal,
+      });
+      if (draftRequest !== controller || !list.isConnected || location.pathname !== target.pathname) return;
+      if (response.redirected || [401, 403, 404].includes(response.status)) return hideDrafts(list);
+      if (!response.ok) throw new Error('Draft history unavailable');
+      const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const fresh = doc.getElementById('dgDraftList');
+      if (!fresh) throw new Error('Missing draft history');
+      if (draftRequest !== controller || !list.isConnected || location.pathname !== target.pathname) return;
+      if (fresh.dataset.user !== list.dataset.user) return hideDrafts(list);
+      const focus = list.querySelector('nav a:focus')?.rel;
+      if (push && location.href !== target.href) history.pushState(history.state, '', target);
+      currentDesign = target;
+      threads.querySelector('summary span').textContent = '· ' + fresh.dataset.count;
+      list.replaceWith(fresh);
+      if (focus) (fresh.querySelector('nav a[rel="' + focus + '"]') || fresh.querySelector('nav a'))?.focus({preventScroll:true});
+    } catch {
+      if (draftRequest !== controller || !list.isConnected || location.pathname !== target.pathname) return;
+      if (!push) history.replaceState(history.state, '', currentDesign);
+      window.fosToast?.(t('读取失败，请重试。'), 'err');
+    } finally {
+      clearTimeout(timeout);
+      if (draftRequest === controller) {
+        list.removeAttribute('aria-busy');
+        draftRequest = null;
+      }
+    }
+  }
+
+  window.addEventListener('popstate', () => {
+    if (!currentDesign) return;
+    // A submitted design can replace the original "new" URL with a saved draft.
+    if (location.pathname !== currentDesign.pathname) return location.reload();
+    if (draftRequest || location.search !== currentDesign.search) pageDrafts(new URL(location.href), false);
+  });
+
   function submissionError(response) {
     if (!response) return t('未能取得最新方案，请检查网络后重试。');
     const status = response.status;
@@ -11,6 +68,18 @@
     return t(reason) + ' (HTTP ' + status + ')';
   }
   function bind(page) {
+    draftRequest?.abort();
+    draftRequest = null;
+    currentDesign = new URL(location.href);
+    page.querySelector('.dg-threads')?.addEventListener('click', event => {
+      const link = event.target.closest('#dgDraftList nav a[href]');
+      if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+          event.shiftKey || event.altKey || link.target || link.hasAttribute('download')) return;
+      const target = new URL(link.href);
+      if (target.origin !== location.origin || target.pathname !== location.pathname) return;
+      event.preventDefault();
+      pageDrafts(target, true);
+    });
     const compose = page.querySelector('#dgCompose');
     const checkboxes = [...compose.querySelectorAll('[name=libraries]')];
     const message = compose.elements.message;

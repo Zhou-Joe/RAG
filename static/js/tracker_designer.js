@@ -387,17 +387,24 @@
   bind('retry',async()=>{await api('retry',{sheet:active.id},true);await loadGrid();});
   document.addEventListener('tracker:reviewed',()=>{if(active?.definition.source==='records')loadGrid();});
   document.getElementById('feedKbFeed')?.addEventListener('change',()=>{page=colPage=1;loadGrid();});
-  async function initialize(){
-    const initial = document.getElementById('trackerDesigns');
-    const data = (initial && JSON.parse(initial.textContent)) || await api('list');
-    sheets=data.sheets;rawFields=data.fields;canManage=data.can_manage;
-    if(get('new'))get('new').disabled=!canManage;
+  function requestedSheet(){
     const params = new URL(location.href).searchParams;
     const selected = params.get('tracker_view');
     const rawLink = params.has('record') || params.has('status') ||
       (document.getElementById('trkRecords') && (params.has('page') || params.has('per')));
     const requested = sheets.find(sheet => String(sheet.id) === selected);
-    selectSheet(selected === 'archive' || (!selected && rawLink) ? null : requested || sheets[0] || null, false);
+    return selected === 'archive' || (!selected && rawLink) ? null : requested || sheets[0] || null;
+  }
+  async function initialize(){
+    const initial = document.getElementById('trackerDesigns');
+    const data = (initial && JSON.parse(initial.textContent)) || await api('list');
+    sheets=data.sheets;rawFields=data.fields;canManage=data.can_manage;
+    if(get('new'))get('new').disabled=!canManage;
+    selectSheet(requestedSheet(), false);
+    if (document.getElementById('trkRecords')) window.addEventListener('popstate', () => {
+      const sheet = requestedSheet();
+      if (sheet?.id !== active?.id) selectSheet(sheet, false);
+    });
   }
   initialize().catch(err=>{
     document.documentElement.dataset.designedSheet = '';

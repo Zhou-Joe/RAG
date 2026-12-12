@@ -443,6 +443,8 @@
     "已置顶知识库": "Library pinned",
     "已取消置顶": "Library unpinned",
     "置顶操作失败": "Could not update pin",
+    "已保存，但未能刷新知识库列表。": "Saved, but the library list could not be refreshed.",
+    "该分组已不可用，已返回全部知识库。": "This group is no longer available. Showing all libraries.",
     "刷新知识库列表失败": "Could not refresh the library list",
     "知识库列表不完整，请刷新页面": "The library list is incomplete. Refresh the page.",
     "自动采集": "Auto Collection",
@@ -1791,6 +1793,22 @@
     "读取来源或调用分析模型失败，本次没有写入。请稍后重试。": "Could not read a source or reach the analysis model. No records were written. Please try again."
   },
   "patterns": [
+    {
+      "source": "已启用「{name}」。",
+      "target": "Enabled “{name}”."
+    },
+    {
+      "source": "已停用「{name}」。",
+      "target": "Disabled “{name}”."
+    },
+    {
+      "source": "已找到「{query}」的综合结果",
+      "target": "Results for “{query}”"
+    },
+    {
+      "source": "未找到「{query}」",
+      "target": "No results for “{query}”"
+    },
     {
       "source": "补充提示（可选，最多 {limit} 个字符）",
       "target": "Additional instructions (optional, up to {limit} characters)"

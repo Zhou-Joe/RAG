@@ -9,7 +9,7 @@
     {% if sources|length > 1 %}
     <form class="fkd-analysis-source" method="get">
       <label for="kbAnalysisSource">分析来源</label>
-      <select id="kbAnalysisSource" name="source">
+      <select id="kbAnalysisSource" name="source" aria-controls="kbAnalysisPanel">
         {% for choice in sources %}
         <option value="{{ choice.key }}"{% if choice.key == source.key %} selected{% endif %}{% if choice.kb.pk != kb.pk or choice.sheet %} translate="no"{% endif %}>{% if choice.archived %}归档 · {% if choice.kb.pk != kb.pk %}{{ choice.kb.name }} · {% endif %}{{ choice.sheet.definition.name|default:"原始记录" }}{% elif not choice.tracker %}知识库文档{% elif choice.kb.pk != kb.pk %}{{ choice.kb.name }}{% if choice.sheet %} · {{ choice.sheet.definition.name }}{% endif %}{% elif choice.sheet %}{{ choice.sheet.definition.name }}{% elif choice.tracker.enabled %}当前追踪表{% else %}已暂停的追踪表{% endif %}</option>
         {% endfor %}
@@ -23,21 +23,12 @@
   {% include "kb/_library_actions.html" with page_type="analysis" %}
 </header>
 {% include "kb/_library_nav.html" with current_tab="analysis" %}
-{% if has_data %}
-  <aside class="analysis-context" id="analysisContext" hidden>
-    <span><span id="analysisContextText" translate="no"></span><span id="analysisContextResults" translate="no"></span></span>
-    <a class="btn sm outline" href="?source={% if current_sheet %}sheet%3A{{ current_sheet.pk }}{% else %}{{ source.key|urlencode }}{% endif %}">清除筛选 · 全部历史</a>
-  </aside>
-  {% include "kb/_tracker_analysis_controls.html" %}
-{% else %}
-  <div class="empty"><p>此库暂无可分析的文档或追踪记录。</p>
-    <a class="btn outline" href="{% url 'kb:manage_detail' kb.slug %}">返回知识库</a></div>
-{% endif %}
-{% if show_parameters %}{% include "kb/_tracker_analysis.html" with kb=source.kb %}{% endif %}
-{% if has_data %}{% include "kb/_original_tables.html" %}{% endif %}
+<div role="status" id="kbAnalysisStatus"></div>
+{% include "kb/_analysis_panel.html" %}
 {% endblock %}
 {% block scripts %}
-{% if has_data or show_parameters %}<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script>{% endif %}
-{% if has_data %}<script src="{% static 'js/original_tables.js' %}" defer></script><script src="{% static 'js/kb_analysis.js' %}?v=20261207-2" defer></script>{% endif %}
-{% if show_parameters %}<script type="module" src="{% static 'js/tracker_analysis.js' %}?v=20261203"></script>{% endif %}
+{% if has_data %}
+<script src="{% static 'js/chart_tooltip.js' %}?v=1" defer></script>
+<script type="module" src="{% static 'js/analysis_source.js' %}?v=1"></script>
+{% endif %}
 {% endblock %}

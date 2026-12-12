@@ -100,15 +100,82 @@
 
   const activity = document.querySelector('[data-sp-activity]');
   if (activity) {
-    async function refresh() {
-      if (!document.hidden) {
-        try {
-          const response = await fetch(activity.dataset.spActivity);
-          if (response.ok && !response.redirected) activity.innerHTML = await response.text();
-        } catch { /* Keep the last visible run until the connection returns. */ }
+    const workspace = activity.closest('.sp-workspace');
+    const save = settings.querySelector('[type=submit]');
+    let timer, poll;
+    function renderActivity(html, focusAction) {
+      const focused = activity.contains(document.activeElement) ? document.activeElement.value : focusAction;
+      activity.innerHTML = html;
+      const enabled = activity.querySelector('[data-sp-enabled]').dataset.spEnabled === '1';
+      const start = settings.elements.sp_start;
+      // A later configuration save should respect pause/resume unless the user
+      // has already edited the checkbox as part of their draft.
+      if (start.checked === start.defaultChecked) start.checked = enabled;
+      start.defaultChecked = enabled;
+      if (focused && document.activeElement === document.body) {
+        const buttons = activity.querySelectorAll('button:enabled');
+        const next = Array.from(buttons).find(button => button.value === focused ||
+          (focused !== 'sync' && button.value !== 'sync'));
+        (next || buttons[0])?.focus({preventScroll: true});
       }
-      setTimeout(refresh, activity.querySelector('[data-sp-busy="1"]') ? 3000 : 30000);
     }
-    setTimeout(refresh, 3000);
+    function schedule(delay = activity.querySelector('[data-sp-busy="1"]') ? 3000 : 30000) {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, delay);
+    }
+    async function refresh() {
+      if (document.hidden) { schedule(); return; }
+      const request = new AbortController();
+      poll = request;
+      try {
+        const response = await fetch(activity.dataset.spActivity, {signal: request.signal});
+        if (!response.ok || response.redirected) return;
+        const html = await response.text();
+        if (!request.signal.aborted) renderActivity(html);
+      } catch { /* Keep the last visible run until the connection returns. */ }
+      finally { if (!request.signal.aborted) schedule(); }
+    }
+    workspace.addEventListener('submit', async event => {
+      const form = event.target;
+      if (!form.matches('.sp-actions') || !event.submitter) return;
+      event.preventDefault();
+      if (save.disabled) return;
+      const action = event.submitter.value;
+      const focusAction = form.contains(document.activeElement) ? action : null;
+      // These controls submit only their own action, CSRF token and optional
+      // remote ID. Unsaved connection settings never leave their separate form.
+      const body = new FormData(form);
+      body.set('action', action);
+      clearTimeout(timer);
+      poll?.abort();
+      const controls = workspace.querySelectorAll('.sp-actions button:enabled, [data-sp-settings] [type=submit]:enabled');
+      controls.forEach(button => { button.disabled = true; });
+      try {
+        const response = await fetch(form.getAttribute('action') || location.pathname, {method: 'POST', body,
+          headers: {'X-Requested-With': 'XMLHttpRequest'}});
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+          window.fosToast?.(t(data.message || '请求失败，请重试。'), 'err');
+          return;
+        }
+        renderActivity(data.activity_html, action === 'restore_file' ? null : focusAction);
+        if (action === 'restore_file') {
+          const panel = form.closest('[data-sp-excluded]');
+          form.remove();
+          if (!panel.querySelector('form')) panel.remove();
+          else if (focusAction && document.activeElement === document.body) panel.querySelector('summary').focus({preventScroll:true});
+        }
+        window.fosToast?.(t(data.message), 'ok');
+      } catch {
+        window.fosToast?.(t('请求失败，请重试。'), 'err');
+      } finally {
+        controls.forEach(button => { button.disabled = false; });
+        if (focusAction && form.isConnected && document.activeElement === document.body) {
+          event.submitter.focus({preventScroll: true});
+        }
+        schedule(3000);
+      }
+    });
+    schedule(3000);
   }
 })();

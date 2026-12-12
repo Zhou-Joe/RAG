@@ -1,0 +1,142 @@
+<div id="searchResults" data-user="{{ request.user.pk }}">
+{% if q and lookup %}
+  <div class="result-summary {% if lookup.records or lookup.manual_matches or semantic_matches or image_matches %}has-result{% else %}no-result{% endif %}">
+    <strong>{% if lookup.records or lookup.manual_matches or semantic_matches or image_matches %}已找到「{{ q }}」的综合结果{% else %}未找到「{{ q }}」{% endif %}</strong>
+    <span class="sum-chips">
+      <span class="sum-chip{% if not lookup.direct_count %} zero{% endif %}" title="在导入的业务表格（图纸号 / 部件号 / G-code / 设备 / APEX）里，搜索词直接匹配到的行">业务表 {{ lookup.direct_count }}</span>
+      <span class="sum-chip{% if not lookup.records %} zero{% endif %}" title="沿 图纸号↔部件↔设备↔APEX↔停机记录 的关系链扩展出的相关行（含上面的直接命中）">含关联 {{ lookup.records|length }}</span>
+      <span class="sum-chip{% if not lookup.manual_matches %} zero{% endif %}" title="在手册 / PDF 正文里逐行查找你输入的原文（纯字面匹配，不懂同义词）">手册原文 {{ lookup.manual_matches|length }}</span>
+      <span class="sum-chip{% if not semantic_matches %} zero{% endif %}" title="按意思找（向量+重排）：懂自然语言描述的手册正文命中">语义 {{ semantic_matches|length }}</span>
+      <span class="sum-chip{% if not image_matches %} zero{% endif %}" title="多模态向量独立召回的文档图片（图纸等），按相关度最多展示 8 张">图片 {{ image_matches|length }}</span>
+    </span>
+    {% if lookup.match_mode == "partial" and lookup.records %}<span class="warn-chip">使用了部分匹配</span>{% endif %}
+  </div>
+
+  {% if lookup.related_keys %}
+  <section class="key-chain">
+    <h2>关联路径</h2>
+    <div class="key-grid">
+      {% for label, values in lookup.related_keys.items %}
+      <div class="key-block"><span>{{ label }}</span><strong>{{ values|join:" · " }}</strong></div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% for group in lookup.groups %}
+  <section class="result-section kind-{{ group.kind }}">
+    <div class="section-title">
+      <h2>{{ group.label }}</h2>
+      <span>{{ group.total }} 条{% if group.truncated %}（仅显示前 100 条）{% endif %}</span>
+    </div>
+    <div class="record-list">
+      {% for record in group.records %}
+      <article class="record-card">
+        <div class="record-meta">
+          <strong>{{ record.dataset.source_name }}</strong>
+          <span>{% if record.sheet_name %}{{ record.sheet_name }} · {% endif %}第 {{ record.row_number }} 行</span>
+        </div>
+        <div class="record-keys">
+          {% if record.drawing_no %}<span><b>图纸号</b>{{ record.drawing_no }}</span>{% endif %}
+          {% if record.part_no %}<span><b>部件号</b>{{ record.part_no }}</span>{% endif %}
+          {% if record.part_name %}<span><b>部件</b>{{ record.part_name }}</span>{% endif %}
+          {% if record.g_code %}<span><b>G-code</b>{{ record.g_code }}</span>{% endif %}
+          {% if record.scp_level %}<span><b>SCP</b>{{ record.scp_level }}</span>{% endif %}
+          {% if record.equipment %}<span><b>设备</b>{{ record.equipment }}</span>{% endif %}
+          {% if record.apex_no %}<span><b>APEX</b>{{ record.apex_no }}</span>{% endif %}
+        </div>
+        <details>
+          <summary>查看原始行全部字段</summary>
+          <dl class="raw-grid">
+            {% for key, value in record.raw_data.items %}
+            <div><dt>{{ key }}</dt><dd>{{ value|default_if_none:"—" }}</dd></div>
+            {% endfor %}
+          </dl>
+        </details>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+
+  {# 三栏并列：手册原文（字面匹配）/ 语义（向量+重排）/ 图片（多模态独立召回道） #}
+  <div class="triple-grid">
+  {% if lookup.manual_matches %}
+  <section class="result-section kind-manual">
+    {# 同一文档的多处命中合并为一张卡：首个命中做摘要，每处命中一个 chip（点击跳到该处并高亮）#}
+    {% regroup lookup.manual_matches by doc_id as doc_groups %}
+    <div class="section-title"><h2>手册原文命中</h2><span>{{ lookup.manual_matches|length }} 处</span></div>
+    <div class="manual-list">
+      {% for g in doc_groups %}
+      {% with first=g.list.0 %}
+      <article class="manual-card">
+        <div><strong>{{ first.doc_name }}</strong><span>{{ first.kb_name }} · {{ g.list|length }} 处</span></div>
+        <p>{{ first.snippet }}</p>
+        <div class="hit-chips">
+          {% for m in g.list %}
+          {% if m.chunk_id %}
+          {# 有 chunk 溯源：点击开证据面板（原 PDF 页 + 红框定位） #}
+          <button type="button" class="hit-chip ev-open" data-chunk="{{ m.chunk_id }}"
+                  title="第 {{ forloop.counter }} 处{% if m.section %}（{{ m.section }}）{% endif %}{% if m.page %} · {{ m.page }}{% endif %}：点击在原 PDF 中定位">
+            {{ forloop.counter }}. {{ m.snippet|truncatechars:16 }}{% if m.page_short %} <span class="sem-page">P{{ m.page_short }}</span>{% endif %}
+          </button>
+          {% else %}
+          <a class="hit-chip" href="{{ APP_BASE_PATH }}/kb/doc/{{ m.doc_id }}/html/?h={{ m.highlight|urlencode }}&h={{ m.highlight_short|urlencode }}" target="_blank"
+             title="第 {{ forloop.counter }} 处{% if m.section %}（{{ m.section }}）{% endif %}：{{ m.snippet }}">
+            {{ forloop.counter }}. {{ m.snippet|truncatechars:16 }}
+          </a>
+          {% endif %}
+          {% endfor %}
+        </div>
+      </article>
+      {% endwith %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if semantic_matches %}
+  <section class="result-section kind-semantic">
+    <div class="section-title"><h2>语义命中</h2><span>{{ semantic_matches|length }} 条 · 按意思找</span></div>
+    <div class="manual-list">
+      {% for m in semantic_matches %}
+      <article class="manual-card">
+        <div><strong>{{ m.source }}</strong>{% if m.page %} <span class="sem-page">P{{ m.page|cut:"第 "|cut:" "|cut:"页" }}</span>{% endif %}
+          <span class="match-meta">{% if m.section %}{{ m.section }} · {% endif %}{{ m.via }}{% if m.score != None %}<span class="rel-badge" title="重排序模型给出的匹配度"><span class="rel-bar" style="width:{% widthratio m.score 1 100 %}%"></span><i>{% widthratio m.score 1 100 %}%</i></span>{% endif %}</span>
+        </div>
+        <p>{{ m.text|truncatechars:180 }}</p>
+        <div class="hit-chips">
+          {% if m.chunk_id %}<button type="button" class="hit-chip ev-open" data-chunk="{{ m.chunk_id }}">📍 证据定位</button>{% endif %}
+          <a class="hit-chip" href="{{ APP_BASE_PATH }}/kb/doc/{{ m.doc_id }}/slices/?h={{ m.anchor|urlencode }}" target="_blank" rel="noopener">查看切片上下文</a>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if image_matches %}
+  <section class="result-section kind-image">
+    <div class="section-title"><h2>图片命中</h2><span>{{ image_matches|length }} 张 · 最多 8 张</span></div>
+    <div class="img-hit-grid">
+      {% for m in image_matches %}
+      <div class="img-hit-wrap">
+        <a class="img-hit" href="{{ m.images.0 }}" target="_blank" rel="noopener"
+           title="{{ m.source }}{% if m.section %} · {{ m.section }}{% endif %} · 点击查看原图">
+          <img src="{{ m.images.0 }}" alt="图片命中：{{ m.section|default:m.source }}" loading="lazy">
+          <span class="img-cap">{{ m.section|default:m.source|truncatechars:14 }}</span>
+        </a>
+        {% if m.score != None %}<span class="rel-badge img-rel" title="图文向量相似度（与文本栏的重排序匹配度口径不同）"><span class="rel-bar" style="width:{% widthratio m.score 1 100 %}%"></span><i>{% widthratio m.score 1 100 %}%</i></span>{% endif %}
+        {% if m.chunk_id %}<button type="button" class="img-ev-btn ev-open" data-chunk="{{ m.chunk_id }}" title="在原 PDF 中定位此图">📍 定位</button>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+  </div>
+
+  {% if not lookup.records and not lookup.manual_matches and not semantic_matches and not image_matches %}
+  <div class="empty">没有匹配记录。请检查关键词，或确认业务表已识别出图纸号、部件号、G-code、设备号、APEX 等关联列。</div>
+  {% endif %}
+{% endif %}
+</div>

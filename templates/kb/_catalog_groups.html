@@ -15,6 +15,7 @@
       <label><input type="checkbox" name="libraries" value="{{ item.pk }}"{% if item.pk in group_members %} data-member{% endif %}><span translate="no">{{ item.name }}</span></label>
     {% endfor %}</div>
     <p class="dialog-hint">分组仅自己可见，不改变知识库的访问权限。</p>
+    <div class="dialog-err" role="alert" hidden></div>
     <div class="dialog-actions"><button type="button" class="btn sm danger" data-delete-group hidden>删除分组</button>
       <button type="button" class="btn outline" data-close-group>取消</button><button class="btn primary" type="submit">保存</button></div>
   </form>

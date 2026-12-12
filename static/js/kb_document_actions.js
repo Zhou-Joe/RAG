@@ -44,7 +44,54 @@
     if (button) close(button.closest('.doc-more'), true);
   }, true);
   const batch = document.getElementById('bulkDescriptionsDialog');
+  document.getElementById('openBulkDescriptions').addEventListener('click', () => batch.showModal());
+  batch.querySelector('[data-bulk-cancel]').addEventListener('click', () => batch.close());
   batch.addEventListener('close', () => {
     batch.querySelector('[value=missing]').checked = true;
+    batch.querySelector('[role=alert]').textContent = '';
   });
+
+  // Rows are replaced by the document status poll. Delegate to the stable list.
+  async function submitAction(event) {
+    const form = event.target;
+    if (!form.matches('.doc-sheet-mode,.doc-availability,.doc-retry-form,#bulkDescriptionsDialog form')) return;
+    event.preventDefault();
+    const button = event.submitter || form.querySelector('[type=submit]');
+    if (button.disabled) return;
+    const body = new FormData(form);
+    if (button.name) body.set(button.name, button.value);
+    const errorField = form.querySelector('[role=alert]');
+    if (errorField) errorField.textContent = '';
+    const hadFocus = form.contains(document.activeElement);
+    button.disabled = true;
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST', body, headers: {'X-Requested-With': 'XMLHttpRequest'},
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) {
+        if ([403, 404, 409].includes(response.status)) window.schedulePoll(0);
+        throw new Error(data.message || data.error || '保存失败');
+      }
+      const menu = form.closest('.doc-more');
+      const restoreFocus = hadFocus && document.activeElement === document.body;
+      if (menu?.open) close(menu, restoreFocus || menu.contains(document.activeElement));
+      if (restoreFocus && form.matches('.doc-retry-form')) {
+        form.closest('.doc-actions')?.querySelector('.doc-more summary')?.focus({preventScroll:true});
+      }
+      if (batch.contains(form)) batch.close();
+      window.schedulePoll(0);
+      window.fosToast?.(data.message || '已保存', 'ok');
+    } catch (error) {
+      if (errorField?.isConnected) errorField.textContent = window.FOSI18n?.t(error.message) || error.message;
+      else window.fosToast?.(error.message, 'err');
+    } finally {
+      button.disabled = false;
+      if (hadFocus && document.activeElement === document.body && button.isConnected) {
+        button.focus({preventScroll:true});
+      }
+    }
+  }
+  list.addEventListener('submit', submitAction);
+  batch.addEventListener('submit', submitAction);
 })();

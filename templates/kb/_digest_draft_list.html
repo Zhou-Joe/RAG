@@ -1,0 +1,12 @@
+<div id="dgDraftList" data-user="{{ request.user.pk }}" data-count="{{ drafts.paginator.count }}">
+  <ul class="dg-list">
+    {% for item in drafts %}<li><a href="{% url 'kb:digest_design_draft' item.pk %}{% if automation_embedded %}?embed=1{% endif %}"{% if item.pk == draft.pk %} aria-current="page"{% endif %}>{% if item.display_title %}<span translate="no">{{ item.display_title|truncatechars:60 }}</span>{% else %}<span>设计对话</span>{% endif %}</a>
+    <span>{% if item.active_turn.status == 'running' %}正在设计{% elif item.plan_id %}已关联计划{% else %}草稿{% endif %}</span>
+    <time>{{ item.updated_at|date:'Y-m-d H:i' }}</time></li>{% endfor %}
+  </ul>
+  {% if drafts.has_other_pages %}<nav class="dg-actions">
+    {% if drafts.has_previous %}<a rel="prev" href="{% querystring draft_page=drafts.previous_page_number %}">上一页</a>{% endif %}
+    <span aria-live="polite">{{ drafts.number }} / {{ drafts.paginator.num_pages }}</span>
+    {% if drafts.has_next %}<a rel="next" href="{% querystring draft_page=drafts.next_page_number %}">下一页</a>{% endif %}
+  </nav>{% endif %}
+</div>

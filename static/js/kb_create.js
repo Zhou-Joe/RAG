@@ -71,7 +71,6 @@
     saving = true;
     submit.disabled = back.disabled = byId('kbCreateCancel').disabled = true;
     error.hidden = true;
-    let created = false;
     try {
       const response = await fetch(location.href, {
         method: 'POST', body: new FormData(form),
@@ -79,18 +78,17 @@
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(t(data.message || '创建失败'));
-      created = true;
       if (data.url) { location.assign(data.url); return; }
       dialog.close();
-      await refreshLibrarySections();
+      if (!await refreshLibrarySections()) return;
       const entry = document.querySelector('.kb-list-card[data-slug="' + CSS.escape(data.slug) + '"] .kb-name-link');
       const section = entry?.closest('details');
       if (section) section.open = true;
       entry?.focus();
       window.fosToast?.(t(data.message), 'ok');
     } catch (ex) {
-      if (created) location.reload();
-      else { error.textContent = ex.message; error.hidden = false; }
+      error.textContent = ex.message;
+      error.hidden = false;
     } finally {
       saving = false;
       submit.disabled = back.disabled = byId('kbCreateCancel').disabled = false;

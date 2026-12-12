@@ -1,4 +1,4 @@
-<header class="sp-section-head"><h2>同步活动</h2><span class="sp-state" data-sp-busy="{% if busy or queued %}1{% else %}0{% endif %}">{% if busy %}同步中{% elif queued %}等待同步{% elif source.enabled %}定时同步已开启{% else %}定时同步已暂停{% endif %}</span></header>
+<header class="sp-section-head"><h2>同步活动</h2><span class="sp-state" data-sp-enabled="{{ source.enabled|yesno:'1,0' }}" data-sp-busy="{% if busy or queued %}1{% else %}0{% endif %}">{% if busy %}同步中{% elif queued %}等待同步{% elif source.enabled %}定时同步已开启{% else %}定时同步已暂停{% endif %}</span></header>
 <dl class="sp-metrics">
   <div><dt>已入库</dt><dd>{{ file_count }}</dd></div>
   <div><dt>待完成入库</dt><dd>{{ pending_count }}</dd></div>

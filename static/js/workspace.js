@@ -35,15 +35,33 @@
   const search = form.querySelector('input');
   const selects = [...form.querySelectorAll('select')];
   const clear = form.querySelector('button');
+  const fields = [['q', search], ...selects.map(select => [select.dataset.by, select])];
+  function restoreFilters() {
+    const params = new URL(location.href).searchParams;
+    for (const [key, input] of fields) {
+      const value = key === 'permission' && params.get('upload') === '1' ? 'upload' : params.get(key);
+      input.value = value || '';
+      if (input.selectedIndex === -1) input.value = '';
+    }
+    filter();
+  }
+  function saveFilters() {
+    const url = new URL(location.href);
+    for (const [key, input] of fields) {
+      if (key === 'permission' && url.searchParams.get('upload') === '1') {
+        if (input.value === 'upload') continue;
+        url.searchParams.delete('upload');
+      }
+      if (input.value) url.searchParams.set(key, input.value);
+      else url.searchParams.delete(key);
+    }
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+    filter();
+  }
   function filter() {
     const text = search.value.toLocaleLowerCase().trim();
     const active = !!text || selects.some(s => !!s.value);
     clear.hidden = !active;
-    const url = new URL(location.href);
-    if (url.searchParams.has('upload') && form.querySelector('[data-by=permission]').value !== 'upload') {
-      url.searchParams.delete('upload');
-      history.replaceState(history.state, '', url);
-    }
     let matches = 0;
     for (const section of document.querySelectorAll('[data-kb-category]')) {
       if (section.id === 'kbBusinessSection') {
@@ -75,13 +93,14 @@
     }
     document.getElementById('catalogNoMatch').hidden = !active || !!matches;
   }
-  form.addEventListener('input',filter);
-  form.addEventListener('change',filter);
+  search.addEventListener('input', saveFilters);
+  for (const select of selects) select.addEventListener('change', saveFilters);
   clear.addEventListener('click',() => {
     search.value='';
     selects.forEach(s=>s.value='');
-    filter(); search.focus();
+    saveFilters(); search.focus();
   });
   document.addEventListener('kb-libraries-changed',filter);
-  document.addEventListener('DOMContentLoaded',filter);
+  document.addEventListener('DOMContentLoaded', restoreFilters);
+  window.addEventListener('popstate', restoreFilters);
 })();

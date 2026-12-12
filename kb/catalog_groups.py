@@ -5,7 +5,7 @@ from uuid import UUID
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError, transaction
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.decorators.http import require_POST
@@ -29,6 +29,7 @@ def group_context(user, key, libraries):
 def save_group(request, pk=None):
     if not access.can_use_kbs(request.user):
         raise Http404
+    ajax = request.headers.get("x-requested-with") == "XMLHttpRequest"
     url = reverse("kb:manage_list")
     try:
         with transaction.atomic():
@@ -38,7 +39,7 @@ def save_group(request, pk=None):
                 raise ValueError("分组已更新，请重新打开后再编辑。")
             if pk and request.POST.get("action") == "delete":
                 group.delete()
-                return redirect(url)
+                return JsonResponse({"ok": True, "group": ""}) if ajax else redirect(url)
             name = request.POST.get("name", "").strip()
             if not name or len(name) > 80:
                 raise ValueError("请输入不超过 80 个字符的分组名称。")
@@ -59,6 +60,11 @@ def save_group(request, pk=None):
             group.save()
             group.libraries.set(ids)
     except (IntegrityError, ValueError) as exc:
-        messages.error(request, "已有同名分组。" if isinstance(exc, IntegrityError) else str(exc))
+        message = "已有同名分组。" if isinstance(exc, IntegrityError) else str(exc)
+        if ajax:
+            return JsonResponse({"ok": False, "message": message}, status=400)
+        messages.error(request, message)
         return redirect(url + (f"?group={pk}" if pk else ""))
+    if ajax:
+        return JsonResponse({"ok": True, "group": str(group.pk)})
     return redirect(f"{url}?group={group.pk}")

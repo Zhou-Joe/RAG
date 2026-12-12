@@ -7,16 +7,6 @@
   {% else %}<h1>投递收件箱</h1><p class="page-desc">查看最近 7 天投递给你的报告。</p>{% endif %}
 </div></header>
 {% if digest %}<section class="inbox-digest"><h2>EnGenie Digest</h2><div translate="no">{{ digest|linebreaksbr }}</div></section>{% endif %}
-<ul class="report-inbox">
-  {% for notice in reports %}<li>
-    <div>{% if not selected %}<a class="inbox-title" href="{% url 'kb:desktop_report' notice.pk %}" translate="no">{{ notice.title }}</a>{% endif %}
-      <div class="inbox-meta"><span>{% if notice.conditional %}条件投递{% else %}报告投递{% endif %}</span>
-        <time datetime="{{ notice.created_at|date:'c' }}">{{ notice.created_at|date:"Y-m-d H:i" }}</time>
-        <span translate="no">{% firstof notice.delivery.plan.tracker.kb.name notice.delivery.plan.feed.kb.name %}</span></div>
-    </div>
-    <div class="inbox-files"><a class="btn sm outline" href="{% url 'kb:desktop_report_file' notice.pk 'xlsx' %}" download>下载 Excel</a>
-      {% if notice.has_html %}<a class="btn sm outline" href="{% url 'kb:desktop_report_file' notice.pk 'html' %}" download>下载 HTML 报告</a>{% endif %}</div>
-  </li>{% empty %}<li class="empty">当前没有可查看的报告。</li>{% endfor %}
-</ul>
-{% if next %}<a class="btn outline" href="?before={{ next }}">更早的报告</a>{% endif %}
+{% include "kb/_desktop_inbox.html" %}
 {% endblock %}
+{% block scripts %}{% if not selected %}<script defer src="{% static 'js/digest_library_history.js' %}?v=3"></script>{% endif %}{% endblock %}

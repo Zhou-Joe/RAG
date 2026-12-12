@@ -2,7 +2,7 @@
 {% block title %}知识库中心 · EnGenie{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=3">
-<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=groups1">
+<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=nav1">
 {% endblock %}
 {% block content %}
 <header class="page-head">
@@ -40,8 +40,6 @@
   </label>
 </div>
 </div>
-{% include "kb/_catalog_groups.html" %}
-<div class="empty" id="catalogNoMatch" role="status" hidden>没有匹配的知识库。</div>
 <script>
 (() => {
   const picker = document.getElementById('kbCatalogViews');
@@ -55,27 +53,16 @@
 })();
 </script>
 
-{% if active_group %}
-<section id="kbGroupSection" data-kb-category>
-  <div class="section-bar"><h2 translate="no">{{ active_group.name }}</h2><span class="count-chip" data-match-count>{{ group_libraries|length }}</span></div>
-  <div class="kb-list-grid">{% for kb in group_libraries %}{% include "kb/_manage_library_card.html" %}{% empty %}<p class="empty">这个分组里还没有可见的知识库。</p>{% endfor %}</div>
-</section>
-{% else %}
-<section id="kbFavoriteSection" data-kb-category {% if not pinned_kbs %}data-kb-empty="true" hidden{% endif %}>
-  <div class="section-bar kb-favorite-bar">
-    <div><h2>已置顶</h2><p>你置顶的知识库集中在这里，方便快速打开。</p></div>
-    <span class="count-chip" data-match-count>{{ pinned_kbs|length }}</span>
-  </div>
-  <div class="kb-list-grid" id="kbFavoriteGrid">
-    {% for kb in pinned_kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
-  </div>
-</section>
-
-{% endif %}
+<div class="catalog-error" id="catalogError" role="alert" hidden>
+  <span></span> <button type="button" class="btn outline sm">重试</button>
+  <a class="btn outline sm" href="{{ APP_BASE_PATH }}/accounts/login/" hidden>登录</a>
+</div>
+{% include "kb/_catalog_panel.html" %}
 <dialog id="kbCreateDialog" class="fos-dialog kb-create" aria-labelledby="kbCreateTitle">
   <form id="kbCreateForm" method="post">
     {% csrf_token %}
-    <input type="hidden" name="action" value="create_kb">{% if active_group %}<input type="hidden" name="catalog_group" value="{{ active_group.pk }}">{% endif %}
+    <input type="hidden" name="action" value="create_kb">
+    <input type="hidden" name="catalog_group" value="{{ active_group.pk|default:'' }}">
     <h2 id="kbCreateTitle">新建知识库</h2>
     <fieldset id="kbPurposeStep">
       <legend>你要管理什么资料？</legend>
@@ -92,7 +79,7 @@
         <strong class="purpose-section">分析已有库</strong>
         <label class="kb-purpose-card purpose-wide">
           <input type="radio" name="purpose" value="digest" {% if not can_cross_analyze %}disabled{% endif %} data-design-url="{% url 'kb:digest_design_new' %}">
-          <span><strong>跨库分析追踪表</strong><small>{% if can_cross_analyze %}与 EnGenie 设计分析规则，从多个知识库定时写入结果。{% else %}至少需要两个可读取的知识库。{% endif %}</small></span>
+          <span><strong>跨库分析追踪表</strong><small data-cross-ready{% if not can_cross_analyze %} hidden{% endif %}>与 EnGenie 设计分析规则，从多个知识库定时写入结果。</small><small data-cross-unavailable{% if can_cross_analyze %} hidden{% endif %}>至少需要两个可读取的知识库。</small></span>
         </label>
       </div>
     </fieldset>
@@ -123,71 +110,9 @@
   </form>
 </dialog>
 
-{% if not active_group %}
-<section id="kbManualSection" data-kb-category>
-  <div class="section-bar">
-    <div><h2>可管理与贡献的知识库</h2></div>
-    <span class="count-chip" data-match-count>{{ available_count }}</span>
-  </div>
-  <div class="kb-list-grid" id="kbAllGrid">
-    <div id="kbManualGrid" class="catalog-subgroup">
-      {% for kb in kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
-    </div>
-    <div id="kbBusinessGrid" class="catalog-subgroup">
-      {% for kb in business_kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
-    </div>
-    {% if not kbs and not business_kbs %}<div class="empty">暂无其他可管理的知识库。</div>{% endif %}
-  </div>
-</section>
-<section id="kbBusinessSection" data-kb-category {% if not datasets or not is_global_admin %}data-kb-empty="true" hidden{% endif %}>
-  <div class="section-bar dataset-bar"><div><h2>已导入的业务表</h2></div></div>
-  <div class="kb-list-grid">
-    {% if is_global_admin %}{% for dataset in datasets %}
-    <article class="kb-list-card kb-import-card">
-      {% include "kb/_catalog_cover.html" with icon="table" only %}
-      <div class="kb-list-identity">
-        <strong translate="no">{{ dataset.source_name }}</strong>
-        <small>{{ dataset.get_kind_display }} · <time datetime="{{ dataset.created_at|date:'c' }}" translate="no">{{ dataset.created_at|date:"Y-m-d H:i" }}</time></small>
-      </div>
-      <div class="kb-list-meta">{{ dataset.row_count }} 行</div>
-    </article>
-    {% endfor %}{% endif %}
-  </div>
-</section>
-
-<section id="kbReadSection" data-kb-category {% if not read_kbs %}data-kb-empty="true" hidden{% endif %}>
-  <div class="section-bar public-bar">
-    <div><h2>公共知识库</h2><p>其它部门或「通用」范围开放给你的库：可查阅、可检索、可问答；上传与修改由所属部门或全局管理员维护。</p></div>
-    <span class="count-chip"><span data-match-count>{{ read_kbs|length }}</span> 个只读库</span>
-  </div>
-  <ul class="public-list">
-    {% for kb in read_kbs %}
-    <li {% include "kb/_catalog_attributes.html" with readonly=True %}>
-      <button type="button" class="kb-pin-toggle kb-pin-inline" data-pin-url="{% url 'kb:kb_pin' kb.slug %}" data-pin-state="0" aria-pressed="false" aria-label="置顶" title="置顶">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M9 3h6l-.9 5.4 2.9 2.9v1.8H7v-1.8l2.9-2.9L9 3Z"/><path d="M12 13.1V21"/></svg>
-      </button>
-      {% include "kb/_catalog_cover.html" with icon=kb.catalog_icon only %}
-      <a href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
-      {% if kb.auto_collected %}{% include "kb/_auto_collection_badge.html" %}{% endif %}
-      <span class="pl-meta">
-        <span>{{ kb.access_label }}</span>
-        · <span>{{ kb.catalog_kind }}</span>
-        {% if kb.category == 'business' %}
-        · <span class="pl-num">{{ kb.business_row_count }}</span> <span>条记录</span>
-        {% else %}
-        · <span class="pl-num">{{ kb.list_doc_count }}</span> <span>文档</span>
-        {% endif %}
-        {% if kb.auto_updates_enabled %}{% include "kb/_auto_update_icon.html" %}{% endif %}
-      </span>
-      <a class="pl-open" href="{% url 'kb:manage_detail' kb.slug %}">打开</a>
-    </li>
-    {% endfor %}
-  </ul>
-</section>
-{% endif %}
 {% endblock %}
 
-{% block scripts %}<script src="{% static 'js/kb_groups.js' %}" defer></script><script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
+{% block scripts %}<script src="{% static 'js/kb_groups.js' %}?v=nav1" defer></script><script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
 <style>
 .kb-create{min-width:0;width:min(590px,94vw);max-height:90dvh;overflow:auto}
 .kb-create h2{font:600 23px/1.25 var(--fd);margin:24px 0 18px;color:var(--text)}
@@ -216,33 +141,13 @@ function getCSRFToken(){
   const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
   return m ? decodeURIComponent(m[1]) : '';
 }
-async function refreshLibrarySections(){
-  const response = await fetch(location.href, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
-  if (!response.ok) throw new Error('刷新知识库列表失败');
-  const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
-  const ids = document.getElementById('kbGroupSection') ? ['kbGroupSection'] : ['kbFavoriteSection', 'kbManualSection', 'kbBusinessSection', 'kbReadSection'];
-  for (const id of ids) {
-    const current = document.getElementById(id);
-    const fresh = doc.getElementById(id);
-    if (!current || !fresh) throw new Error('知识库列表不完整，请刷新页面');
-    fresh.hidden = fresh.dataset.kbEmpty === 'true';
-    current.replaceWith(fresh);
-    window.FOSI18n?.render(fresh);
-  }
-  const picker=document.querySelector('.kb-group-choices'), choices=doc.querySelector('.kb-group-choices');
-  if(picker && choices) picker.replaceChildren(...choices.childNodes);
-  const revision=doc.querySelector('#kbGroupDialog [name=revision]')?.value;
-  if(revision)document.querySelectorAll('#kbGroupDialog [name=revision]').forEach(input=>{input.value=revision;});
-  document.dispatchEvent(new CustomEvent('kb-libraries-changed'));
-}
 let kbPinPending = false;
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('.kb-pin-toggle');
-  if (!button || kbPinPending) return;
+  if (!button || kbPinPending || button.closest('[aria-busy=true]')) return;
   const restoreFocus = document.activeElement === button;
   kbPinPending = true;
   button.disabled = true;
-  let saved = false;
   try {
     const response = await fetch(button.dataset.pinUrl, {
       method: 'POST',
@@ -251,8 +156,7 @@ document.addEventListener('click', async (event) => {
     });
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.message || '置顶操作失败');
-    saved = true;
-    await refreshLibrarySections();
+    if (!await refreshLibrarySections()) return;
     if (restoreFocus && document.activeElement === document.body) {
       const updated = document.querySelector('.kb-pin-toggle[data-pin-url="' + CSS.escape(button.dataset.pinUrl) + '"]');
       const summary = updated?.closest('details:not([open])')?.querySelector('summary');
@@ -260,8 +164,7 @@ document.addEventListener('click', async (event) => {
     }
     if (window.fosToast) fosToast(data.pinned ? '已置顶知识库' : '已取消置顶', 'ok');
   } catch (error) {
-    if (saved) location.reload();
-    else if (window.fosToast) fosToast(error.message || '置顶操作失败', 'err');
+    if (window.fosToast) fosToast(error.message || '置顶操作失败', 'err');
   } finally {
     kbPinPending = false;
     if (button.isConnected) button.disabled = false;
@@ -269,5 +172,5 @@ document.addEventListener('click', async (event) => {
 });
 </script>
 <script defer src="{% static 'js/sharepoint.js' %}?v=20261207"></script>
-<script src="{% static 'js/kb_create.js' %}?v=20261212"></script>
+<script src="{% static 'js/kb_create.js' %}?v=nav1"></script>
 {% endblock %}

@@ -127,6 +127,10 @@ def designer(request, draft_id=None, plan_id=None):
         run = {}
     if request.method == 'GET' and draft and request.GET.get('activity') == '1':
         return JsonResponse({'turn': run, 'revision': draft.revision})
+    if request.method == 'GET' and request.headers.get('X-Digest-Drafts') == '1':
+        return render_builder(request, 'kb/_digest_draft_list.html', {
+            'draft': draft, 'drafts': _history(user, request.GET.get('draft_page'), allowed),
+        })
     source_ids = (draft.source_ids if draft and draft.revision else plan.spec['sources'] if plan else
                   [str(pk) for pk in choices.filter(slug=request.GET.get('kb')).values_list('pk', flat=True)])
     talking = request.method == 'POST' and request.POST.get('action') == 'talk'

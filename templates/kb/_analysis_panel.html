@@ -1,0 +1,14 @@
+<div id="kbAnalysisPanel" data-user="{{ request.user.pk }}" data-source="{{ source.key }}">
+{% if has_data %}
+  <aside class="analysis-context" id="analysisContext" hidden>
+    <span><span id="analysisContextText" translate="no"></span><span id="analysisContextResults" translate="no"></span></span>
+    <a class="btn sm outline" href="?source={% if current_sheet %}sheet%3A{{ current_sheet.pk }}{% else %}{{ source.key|urlencode }}{% endif %}">清除筛选 · 全部历史</a>
+  </aside>
+  {% include "kb/_tracker_analysis_controls.html" %}
+{% else %}
+  <div class="empty"><p>此库暂无可分析的文档或追踪记录。</p>
+    <a class="btn outline" href="{% url 'kb:manage_detail' kb.slug %}">返回知识库</a></div>
+{% endif %}
+{% if show_parameters %}{% include "kb/_tracker_analysis.html" with kb=source.kb %}{% endif %}
+{% if has_data %}{% include "kb/_original_tables.html" %}{% endif %}
+</div>

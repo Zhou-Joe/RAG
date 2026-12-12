@@ -127,6 +127,7 @@
     </fieldset>
     <div class="field"><label for="batchDescriptionTemplate">描述模板（可选）</label>
       <textarea name="template" id="batchDescriptionTemplate" maxlength="1000" rows="3" placeholder="例如，{项目名称}｜{报告日期}｜{主要结论}"></textarea></div>
+    <div class="dialog-hint" role="alert"></div>
     <div class="dialog-actions"><button type="button" class="btn outline" data-bulk-cancel>取消</button>
       <button type="submit" class="btn primary">开始批量更新</button></div>
   </form>
@@ -202,8 +203,8 @@
 {% endblock %}
 
 {% block scripts %}<script src="{% static 'js/kb_access.js' %}?v=20261207-2" defer></script>
-{% if can_manage %}<script src="{% static 'js/kb_document_actions.js' %}?v=1" defer></script>
-<script src="{% static 'js/kb_descriptions.js' %}?v=3" defer></script>{% endif %}
+{% if can_manage %}<script src="{% static 'js/kb_document_actions.js' %}?v=2" defer></script>
+<script src="{% static 'js/kb_descriptions.js' %}?v=4" defer></script>{% endif %}
 <script>
 // ── 名称/描述 编辑弹窗（POST kb_rename，AJAX；与全站 fos-dialog 同款）──
 (function(){
@@ -235,7 +236,15 @@
       });
       const data = await r.json().catch(() => ({}));
       if (!data.ok) { err.textContent = data.message || '保存失败'; err.hidden = false; return; }
-      if (data.spreadsheet_changed) { location.reload(); return; }
+      if (data.spreadsheet_changed) {
+        // Update inherited options without rebuilding the staged upload queue.
+        const label = fd.get('spreadsheet_default') === 'rows' ? '跟随知识库（按行追踪）' : '跟随知识库（向量索引）';
+        const template = document.getElementById('sheetUploadOptions');
+        if (template) template.content.querySelector('option[value=""]').textContent = label;
+        document.querySelectorAll('#uploadQueue option[value=""],.doc-sheet-mode option[value=""]')
+          .forEach(option => { option.textContent = label; });
+        schedulePoll(0);
+      }
       document.querySelector('h1').childNodes[0].textContent = data.name + ' ';
       if (data.description) txt.setAttribute('translate', 'no');
       else txt.removeAttribute('translate');
@@ -273,24 +282,8 @@
   });
 })();
 
-document.getElementById('docList')?.addEventListener('submit', async event => {
-  const form = event.target.closest('.doc-sheet-mode');
-  if (!form) return;
-  event.preventDefault();
-  const button = form.querySelector('button');
-  button.disabled = true;
-  try {
-    const response = await fetch(form.action, {method:'POST', body:new FormData(form)});
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.message || '保存失败');
-    location.reload();
-  } catch (error) {
-    form.querySelector('[role=alert]').textContent = window.FOSI18n?.t(error.message) || error.message;
-    button.disabled = false;
-  }
-});
-
 // PDF 的整页画面检索开关。
+const visualUpdates = new Map();
 (function(){
   const list = document.getElementById('docList');
   if (!list) return;
@@ -320,20 +313,23 @@ document.getElementById('docList')?.addEventListener('submit', async event => {
         body: new URLSearchParams({ enable: turningOn ? '1' : '0' }),
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok || data.ok === false) throw new Error(data.message || ('HTTP ' + r.status));
+      if (!r.ok || !data.ok) throw new Error(data.message || '保存失败');
       if (turningOn) {
         btn.dataset.on = '1'; btn.textContent = '关闭视觉模式';
         if (window.fosToast) fosToast('已开启视觉模式，页面向量后台生成中（完成后片段数自动更新）', 'ok');
-        setTimeout(() => location.reload(), 2500);
+        // Visual indexing runs after the document is marked complete. Check until
+        // chunks arrive, with a deadline for failed or empty index jobs.
+        visualUpdates.set(docId, {chunks: btn.dataset.chunks, until: Date.now() + 60000});
       } else {
         delete btn.dataset.on; btn.textContent = '开启视觉模式';
         if (window.fosToast) fosToast(data.queued ? data.message : '已关闭视觉模式，整页向量已移除', 'ok');
-        setTimeout(() => location.reload(), 1200);
+        visualUpdates.delete(docId);
       }
+      schedulePoll(0);
     } catch (err) {
-      btn.disabled = false; btn.textContent = old;
+      btn.textContent = old;
       if (window.fosToast) fosToast('操作失败：' + (err.message || err), 'err');
-    }
+    } finally { btn.disabled = false; }
   });
 })();
 
@@ -871,7 +867,7 @@ function updateDocumentList(data) {
       const controls = row.querySelector('.record-controls');
       if (controls && old?.querySelector('.record-controls')?.open) controls.open = true;
       if (old) {
-        const menu = old.querySelector('.doc-more[open]');
+        const menu = old.querySelector('.doc-more[open],.doc-more:focus-within');
         const docId = menu?.closest('[data-doc-id]').dataset.docId;
         const nextMenu = menu && (docId === row.dataset.docId
           ? row.querySelector('.doc-more')
@@ -882,7 +878,7 @@ function updateDocumentList(data) {
         if (nextMode && mode && !mode.selectedOptions[0]?.defaultSelected) nextMode.value = mode.value;
         const target = document.activeElement === mode && nextMode ? nextMode : nextMenu?.querySelector('summary');
         old.replaceWith(row);
-        if (nextMenu) nextMenu.open = true;
+        if (nextMenu) nextMenu.open = menu.open;
         if (focused) target?.focus({preventScroll:true});
       } else docList.append(row);
       current.set(id, row);
@@ -901,9 +897,10 @@ function updateDocumentList(data) {
 }
 
 // Keep one polling loop. A missing or expired cursor returns a complete snapshot.
-let pollCursor = '{{ document_poll_cursor|escapejs }}', pollTimer, polling = false;
+let pollCursor = '{{ document_poll_cursor|escapejs }}', pollTimer, polling = false, refreshPending = false;
 function schedulePoll(delay) {
   clearTimeout(pollTimer);
+  if (polling && !delay) { refreshPending = true; return; }
   pollTimer = setTimeout(poll, delay);
 }
 async function poll() {
@@ -913,9 +910,12 @@ async function poll() {
     const url = new URL("{% url 'kb:doc_status' kb.slug %}", location.origin);
     url.searchParams.set('listing', '1');
     if (pollCursor) url.searchParams.set('cursor', pollCursor);
-    const resp = await fetch(url);
+    const resp = await fetch(url, {cache: 'no-store'});
+    if (resp.redirected) { location.assign(resp.url); return; }
+    if (resp.status === 403 || resp.status === 404) { location.replace("{% url 'kb:manage_list' %}"); return; }
     if (!resp.ok) throw new Error(String(resp.status));
     const data = await resp.json();
+    if (refreshPending) return; // A change was saved while this older snapshot was in flight.
     updateDocumentList(data);
     const description = document.getElementById('kbDescText'), field = document.getElementById('kbEditDescription');
     if (description && description.dataset.value !== data.kb_description) {
@@ -930,11 +930,18 @@ async function poll() {
     const listCount = document.getElementById('docListCount'), chunks = document.getElementById('kbChunkCount');
     if (listCount) listCount.textContent = data.list_count;
     if (chunks) chunks.textContent = data.chunk_count;
-    if (data.processing) schedulePoll(2000);
+    for (const [id, pending] of visualUpdates) {
+      const button = docList.querySelector(`.page-embed-btn[data-doc-id="${id}"]`);
+      if (!button?.dataset.on || pending.chunks !== button.dataset.chunks || Date.now() >= pending.until) {
+        visualUpdates.delete(id);
+      }
+    }
+    if (data.processing || visualUpdates.size) schedulePoll(2000);
   } catch(e) {
     schedulePoll(5000);
   } finally {
     polling = false;
+    if (refreshPending) { refreshPending = false; schedulePoll(0); }
   }
 }
 

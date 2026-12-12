@@ -1,5 +1,5 @@
 {% load tz %}{% timezone plan.timezone %}
-<section id="digestHistory" class="dg-panel" data-pending="{{ pending|yesno:'true,false' }}" aria-live="polite"><h2>运行历史</h2>
+<section id="digestHistory" data-report-history data-user="{{ request.user.pk }}" class="dg-panel" data-pending="{{ pending|yesno:'true,false' }}" aria-live="polite"><h2>运行历史</h2>
     {% if runs %}<ul class="dg-list dg-history">{% for run in runs %}<li><time>{{ run.scheduled_for|date:"Y-m-d H:i:s" }}</time><span>
       {% if run.status == 'accepted' %}<span>已写入</span> {{ run.digest.written }} <span>条记录</span>{% elif run.status == 'pending' %}已排队{% elif run.status == 'preparing' %}正在分析{% elif run.status == 'skipped' %}已跳过{% else %}失败{% endif %}</span>
       {% if run.error %}<small>{{ run.error }}</small>{% endif %}</li>{% endfor %}</ul>

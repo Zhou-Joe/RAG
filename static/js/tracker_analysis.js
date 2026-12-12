@@ -108,8 +108,8 @@ function categoryChart(data) {
   return container;
 }
 
-function init(panel) {
-  const get=id=>document.getElementById(id);
+export function initTrackerAnalysis(panel, signal) {
+  const get=id=>panel.querySelector('#'+id);
   const controls={item:get('taItem'),parameter:get('taParameter'),grain:get('taGrain'),start:get('taStart'),end:get('taEnd')};
   const status=get('taStatus'), error=get('taError'), empty=get('taEmpty'), result=get('taResult');
   const metric=get('taMetric'), search=get('taSearch');
@@ -202,7 +202,7 @@ function init(panel) {
   }
   async function loadOptions(query='',initial=false) {
     const current=++optionsVersion;
-    const response=await request(queryURL({q:query}));
+    const response=await request(queryURL({q:query}),signal);
     if(current!==optionsVersion)return;
     if(initial) {
       controls.parameter.replaceChildren(...response.parameters.map(name=>{const option=node('option','',name);option.value=name;return option;}));
@@ -232,20 +232,27 @@ function init(panel) {
   get('taReset').addEventListener('click',()=>{controls.start.value='';controls.end.value='';void load();});
   metric.addEventListener('change',render);
   panel.querySelectorAll('[data-ta-view]').forEach(button=>button.addEventListener('click',()=>setView(button.dataset.taView)));
+  let observer;
   if(typeof ResizeObserver!=='undefined') {
     let lastWidth=0;
-    new ResizeObserver(entries=>{
+    observer=new ResizeObserver(entries=>{
       const width=entries[0].contentRect.width;
       if(Math.abs(width-lastWidth)>1){lastWidth=width;drawChart();}
-    }).observe(get('taChart'));
+    });
+    observer.observe(get('taChart'));
   }
   search.addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{
     void loadOptions(search.value.trim()).catch(exc=>{error.textContent=exc.message;error.hidden=false;});
   },300);});
   search.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();clearTimeout(searchTimer);void loadOptions(search.value.trim()).catch(exc=>showError(exc.message));}});
-  void loadOptions('',true).then(load).catch(exc=>{status.textContent='分析未完成';showError(exc.message);});
-}
-
-if(typeof document!=='undefined') {
-  const panel=document.getElementById('trackerAnalysis');if(panel)init(panel);
+  signal.addEventListener('abort',()=>{
+    version++;optionsVersion++;
+    clearTimeout(searchTimer);
+    controller?.abort();
+    observer?.disconnect();
+    get('taChart')._fosChartTooltip?.destroy();
+  },{once:true});
+  void loadOptions('',true).then(()=>{if(!signal.aborted)return load();}).catch(exc=>{
+    if(!signal.aborted){status.textContent='分析未完成';showError(exc.message);}
+  });
 }

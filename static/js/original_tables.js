@@ -1,5 +1,4 @@
-(() => {
-  const root=document.querySelector('#originalTables'); if (!root) return;
+export function initOriginalTables(root, signal) {
   const get=k=>root.querySelector('[data-'+k+']'), t=s=>window.FOSI18n?.t(s)||s;
   const options=(select, pairs, value)=>{select.replaceChildren(...pairs.map(([v,n])=>new Option(n,v)));if(value!==undefined)select.value=value;};
   const node=(tag,label)=>{const n=document.createElement(tag);if(label!==undefined)n.textContent=label;return n;};
@@ -69,10 +68,11 @@
   get('time').onchange=async()=>{
     if(saving)return;const id=token;const selected=selects();saving=true;get('time').disabled=true;
     try{await api({...selected,kind:'timestamp',timestamp_field:get('time').value},true);
-      if(JSON.stringify(selected)===JSON.stringify(selects())){sort='time';desc=true;page=1;await rows();}}
+      if(!signal.aborted&&JSON.stringify(selected)===JSON.stringify(selects())){sort='time';desc=true;page=1;await rows();}}
     catch(e){if(id===token)failure(id,e);}finally{saving=false;get('time').disabled=false;}
   };
   get('from').onchange=get('to').onchange=()=>{page=1;rows();};get('time-sort').onclick=()=>{desc=sort==='time'?!desc:true;sort='time';page=1;rows();};
   get('reset').onclick=()=>{reset();rows();};get('prev').onclick=()=>{page--;rows();};get('next').onclick=()=>{page++;rows();};
   get('retry').onclick=()=>get('source').value==='documents'&&!get('table').value?(get('document').value?tables():documents()):rows();
-})();
+  signal.addEventListener('abort',()=>{token++;clearTimeout(debounce);controller?.abort();},{once:true});
+}

@@ -52,14 +52,14 @@
           <small>切换方式会从原件重建，已编辑的导入行会被替换。</small>
           <button class="btn sm outline" type="submit">应用</button><span role="alert"></span>
         </form>{% endif %}
-        <form method="post" action="{% if doc.folder_file and kb.parent_id %}{% url 'kb:doc_availability' kb.parent.slug doc.id %}{% else %}{% url 'kb:doc_availability' kb.slug doc.id %}{% endif %}">
+        <form class="doc-availability" method="post" action="{% if doc.folder_file and kb.parent_id %}{% url 'kb:doc_availability' kb.parent.slug doc.id %}{% else %}{% url 'kb:doc_availability' kb.slug doc.id %}{% endif %}">
           {% csrf_token %}{% if doc.folder_file %}<input type="hidden" name="folder_file" value="{{ doc.folder_file }}">{% endif %}
           {% if doc.status == 'disabled' %}<button type="submit" class="btn sm outline" name="mode" value="enable">重新启用文档</button>
           {% else %}<button type="submit" class="btn sm outline" name="mode" value="disable" title="保留本地文件，停用检索和自动同步。">停用文档</button>{% endif %}
         </form>
         {% if doc.folder_file or doc.kb_id not in feed_owned_child_ids %}
         {% if doc.status == 'completed' and doc.file_type == 'pdf' and not doc.folder_file %}
-        <button type="button" class="btn sm outline page-embed-btn" data-doc-id="{{ doc.id }}"{% if doc.page_embed %} data-on="1"{% endif %}
+        <button type="button" class="btn sm outline page-embed-btn" data-doc-id="{{ doc.id }}" data-chunks="{{ doc.chunk_count }}"{% if doc.page_embed %} data-on="1"{% endif %}
                 data-name="{{ doc.original_name }}"{% if doc.visual_album %} data-visual-album="1"{% endif %}
                 title="适用于以图纸或图片为主的 PDF，可按整页画面检索。文字型 PDF 默认通过 OCR 识别正文。">{% if doc.page_embed %}关闭视觉模式{% else %}开启视觉模式{% endif %}</button>
         {% endif %}

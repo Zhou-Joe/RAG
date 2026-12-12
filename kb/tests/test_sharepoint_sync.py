@@ -479,6 +479,19 @@ class SyncTests(TestCase):
         self.source.refresh_from_db()
         self.assertTrue(self.source.enabled)
 
+    def test_activity_response_includes_current_controls_without_saved_credentials_or_flash(self):
+        url = reverse("kb:sharepoint_settings", args=[self.kb.slug])
+        response = self.client.post(url, {"action": "pause"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        data = response.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["message"], "已暂停定时同步。")
+        self.assertIn('value="resume"', data["activity_html"])
+        self.assertNotContains(response, CONFIG["secret"])
+        self.assertNotContains(response, LIST)
+        self.assertEqual(list(self.client.get(url).context["messages"]), [])
+        regular = self.client.post(url, {"action": "resume"}, follow=True)
+        self.assertEqual([str(message) for message in regular.context["messages"]], ["已恢复定时同步。"])
+
     def test_create_atomic_draft_and_preview_without_writes(self):
         url = reverse("kb:manage_list")
         options = dict(action="create_kb", purpose="sharepoint", name="Policy", access_level="individual",
@@ -739,6 +752,51 @@ class SyncTests(TestCase):
 
 
 class FolderDocumentBrowserTests(StaticLiveServerTestCase):
+    def test_sync_controls_preserve_unsaved_connection_and_use_only_saved_credentials(self):
+        from playwright.sync_api import expect, sync_playwright
+        from kb.browser_runtime import launch_options
+
+        owner = get_user_model().objects.create_user("folder-owner")
+        self.client.force_login(owner)
+        kb = KnowledgeBase.objects.create(name="Contracts", slug="folder-activity", purpose="sharepoint",
+                                          created_by=owner, is_folder=True, visibility="individual")
+        source = SharePointSource.objects.create(kb=kb, auth_mode="bearer", enabled=True, connection=pack(CONFIG))
+        url = self.live_server_url + reverse("kb:sharepoint_settings", args=[kb.slug])
+        with patch("kb.sharepoint_sync.wake"), sync_playwright() as playwright:
+            browser = playwright.chromium.launch(**launch_options())
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(5000)
+                page.context.add_cookies([{"name": settings.SESSION_COOKIE_NAME, "url": self.live_server_url,
+                                          "value": self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
+                page.goto(url)
+                draft = page.locator("[name=sp_list_url]")
+                token = page.locator("[name=sp_token]")
+                start = page.locator("[name=sp_start]")
+                draft.fill("https://example.test/draft")
+                token.fill("draft-token")
+                activity = page.locator("[data-sp-activity]")
+                for action, notice in (("pause", "已暂停定时同步。"), ("sync", "同步已排队。"), ("resume", "已恢复定时同步。")):
+                    with page.expect_request(lambda request: request.method == "POST") as submitted:
+                        activity.locator(f'button[value="{action}"]').click()
+                    self.assertNotIn("draft", submitted.value.post_data)
+                    self.assertNotIn("sp_token", submitted.value.post_data)
+                    expect(page.locator("#toastHost")).to_contain_text(notice)
+                    expect(start).to_be_checked(checked=action == "resume")
+                    expect(draft).to_have_value("https://example.test/draft")
+                    expect(token).to_have_value("draft-token")
+                expect(activity.locator("[value=sync]")).to_be_disabled()
+                previous = activity.locator("[value=sync]").element_handle()
+                start.uncheck()
+                page.wait_for_function("button => !button.isConnected", arg=previous)
+                expect(start).not_to_be_checked()
+                expect(draft).to_have_value("https://example.test/draft")
+            finally:
+                browser.close()
+        source.refresh_from_db()
+        self.assertTrue(source.enabled)
+        self.assertEqual(unpack(source), CONFIG)
+
     def test_owner_generates_summary_removes_from_child_and_restores_in_settings(self):
         from playwright.sync_api import expect, sync_playwright
         from kb.browser_runtime import launch_options
@@ -780,11 +838,15 @@ class FolderDocumentBrowserTests(StaticLiveServerTestCase):
                 expect(page).to_have_url(root_url)
                 expect(row).to_have_count(0)
                 page.goto(self.live_server_url + reverse("kb:sharepoint_settings", args=[root.slug]))
+                page.locator("[name=sp_list_url]").fill("https://example.test/unsaved")
                 page.get_by_text("已排除的文件", exact=True).click()
                 restore = page.get_by_role("button", name="恢复文件同步")
                 expect(restore).to_be_visible()
                 restore.click()
                 expect(restore).to_have_count(0)
+                expect(page.locator("[data-sp-excluded]")).to_have_count(0)
+                expect(page.locator("[name=sp_list_url]")).to_have_value("https://example.test/unsaved")
+                expect(page.locator("#toastHost")).to_contain_text("文件将在下次同步时重新入库。")
             finally:
                 browser.close()
         item.refresh_from_db()

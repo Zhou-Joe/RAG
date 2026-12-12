@@ -1,0 +1,81 @@
+<div id="kbCatalogPanel" data-group="{{ active_group.pk|default:'' }}" data-owner="{{ request.user.pk }}">
+{% include "kb/_catalog_groups.html" %}
+<div class="empty" id="catalogNoMatch" role="status" hidden>没有匹配的知识库。</div>
+{% if active_group %}
+<section id="kbGroupSection" data-kb-category>
+  <div class="section-bar"><h2 translate="no">{{ active_group.name }}</h2><span class="count-chip" data-match-count>{{ group_libraries|length }}</span></div>
+  <div class="kb-list-grid">{% for kb in group_libraries %}{% include "kb/_manage_library_card.html" %}{% empty %}<p class="empty">这个分组里还没有可见的知识库。</p>{% endfor %}</div>
+</section>
+{% else %}
+<section id="kbFavoriteSection" data-kb-category {% if not pinned_kbs %}data-kb-empty="true" hidden{% endif %}>
+  <div class="section-bar kb-favorite-bar">
+    <div><h2>已置顶</h2><p>你置顶的知识库集中在这里，方便快速打开。</p></div>
+    <span class="count-chip" data-match-count>{{ pinned_kbs|length }}</span>
+  </div>
+  <div class="kb-list-grid" id="kbFavoriteGrid">
+    {% for kb in pinned_kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
+  </div>
+</section>
+
+<section id="kbManualSection" data-kb-category>
+  <div class="section-bar">
+    <div><h2>可管理与贡献的知识库</h2></div>
+    <span class="count-chip" data-match-count>{{ available_count }}</span>
+  </div>
+  <div class="kb-list-grid" id="kbAllGrid">
+    <div id="kbManualGrid" class="catalog-subgroup">
+      {% for kb in kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
+    </div>
+    <div id="kbBusinessGrid" class="catalog-subgroup">
+      {% for kb in business_kbs %}{% include "kb/_manage_library_card.html" %}{% endfor %}
+    </div>
+    {% if not kbs and not business_kbs %}<div class="empty">暂无其他可管理的知识库。</div>{% endif %}
+  </div>
+</section>
+<section id="kbBusinessSection" data-kb-category {% if not datasets or not is_global_admin %}data-kb-empty="true" hidden{% endif %}>
+  <div class="section-bar dataset-bar"><div><h2>已导入的业务表</h2></div></div>
+  <div class="kb-list-grid">
+    {% if is_global_admin %}{% for dataset in datasets %}
+    <article class="kb-list-card kb-import-card">
+      {% include "kb/_catalog_cover.html" with icon="table" only %}
+      <div class="kb-list-identity">
+        <strong translate="no">{{ dataset.source_name }}</strong>
+        <small>{{ dataset.get_kind_display }} · <time datetime="{{ dataset.created_at|date:'c' }}" translate="no">{{ dataset.created_at|date:"Y-m-d H:i" }}</time></small>
+      </div>
+      <div class="kb-list-meta">{{ dataset.row_count }} 行</div>
+    </article>
+    {% endfor %}{% endif %}
+  </div>
+</section>
+
+<section id="kbReadSection" data-kb-category {% if not read_kbs %}data-kb-empty="true" hidden{% endif %}>
+  <div class="section-bar public-bar">
+    <div><h2>公共知识库</h2><p>其它部门或「通用」范围开放给你的库：可查阅、可检索、可问答；上传与修改由所属部门或全局管理员维护。</p></div>
+    <span class="count-chip"><span data-match-count>{{ read_kbs|length }}</span> 个只读库</span>
+  </div>
+  <ul class="public-list">
+    {% for kb in read_kbs %}
+    <li {% include "kb/_catalog_attributes.html" with readonly=True %}>
+      <button type="button" class="kb-pin-toggle kb-pin-inline" data-pin-url="{% url 'kb:kb_pin' kb.slug %}" data-pin-state="0" aria-pressed="false" aria-label="置顶" title="置顶">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path d="M9 3h6l-.9 5.4 2.9 2.9v1.8H7v-1.8l2.9-2.9L9 3Z"/><path d="M12 13.1V21"/></svg>
+      </button>
+      {% include "kb/_catalog_cover.html" with icon=kb.catalog_icon only %}
+      <a href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
+      {% if kb.auto_collected %}{% include "kb/_auto_collection_badge.html" %}{% endif %}
+      <span class="pl-meta">
+        <span>{{ kb.access_label }}</span>
+        · <span>{{ kb.catalog_kind }}</span>
+        {% if kb.category == 'business' %}
+        · <span class="pl-num">{{ kb.business_row_count }}</span> <span>条记录</span>
+        {% else %}
+        · <span class="pl-num">{{ kb.list_doc_count }}</span> <span>文档</span>
+        {% endif %}
+        {% if kb.auto_updates_enabled %}{% include "kb/_auto_update_icon.html" %}{% endif %}
+      </span>
+      <a class="pl-open" href="{% url 'kb:manage_detail' kb.slug %}">打开</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+</div>

@@ -1,11 +1,10 @@
-(() => {
-  const $ = id => document.getElementById(id);
+export function initAnalysis(root, signal) {
+  const $ = id => root.querySelector('#' + id);
   const panel = $('feedKbAggregate');
   if (!panel) return;
   const endpoint = panel.dataset.url;
   const trackerMode = panel.dataset.mode === 'tracker';
   const documentMode = panel.dataset.mode === 'documents';
-  const sourceSelect = $('kbAnalysisSource');
   const origin = new URLSearchParams(location.search);
   const batchScope = origin.get('scope') === 'latest' && panel.dataset.mode === 'feed';
   const inherited = origin.get('field') && origin.get('value') ? {
@@ -49,7 +48,6 @@
     }
     return true;
   }
-  sourceSelect?.addEventListener('change', () => sourceSelect.form.requestSubmit());
   const state = {summaryOffset: 0, summaryToken: 0, fields: [], objects: [], trendSeries: [], trendMeta: {},
     hiddenObjects: new Set(), numericFields: [], temporalFields: [], objectChoices: [], objectOffset: 0,
     optionsToken: 0, optionsLoading: false, analysisLoading: false, optionsError: false};
@@ -196,7 +194,7 @@
   }
 
   async function request(kind, offset) {
-    const response = await fetch(`${endpoint}?${params(kind, offset)}`, {headers: {'Accept': 'application/json'}});
+    const response = await fetch(`${endpoint}?${params(kind, offset)}`, {signal, headers: {'Accept': 'application/json'}});
     if (!response.headers.get('Content-Type')?.includes('application/json')) {
       throw new Error(uiText('未能加载分析数据，请重试。'));
     }
@@ -846,10 +844,10 @@
   });
   document.addEventListener('pointerdown', event => {
     if (!$('feedKbTrendValueWrap').contains(event.target)) setObjectOpen(false);
-  });
+  }, {signal});
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !$('feedKbObjectPopover').hidden) { event.preventDefault(); setObjectOpen(false, true); }
-  });
+  }, {signal});
   $('feedKbTrendField').addEventListener('change', () => {
     clearObjects(); markAnalysisChanged(); void loadOptions();
   });
@@ -875,7 +873,7 @@
     if (state.hiddenObjects.has(name)) state.hiddenObjects.delete(name); else state.hiddenObjects.add(name);
     drawTrend();
   });
-  document.addEventListener('fos:languagechange', () => { syncPeriodControls(); renderChips(); renderObjectChoices(); });
+  document.addEventListener('fos:languagechange', () => { syncPeriodControls(); renderChips(); renderObjectChoices(); }, {signal});
   document.querySelectorAll('[data-fkd-view]').forEach(button => button.addEventListener('click', () => {
     const chartView = button.dataset.fkdView === 'chart';
     $('feedKbChart').hidden = !chartView;
@@ -902,7 +900,14 @@
     setRangePreset($('feedKbAnalysisPreset').value);
     renderChips();
     await loadAnalysis();
-    if (await loadOptions() && $('feedKbAnalysisPreset').value === 'all') setRangePreset('all');
+    if (!signal.aborted && await loadOptions() && $('feedKbAnalysisPreset').value === 'all') setRangePreset('all');
   }
+  signal.addEventListener('abort', () => {
+    ++state.summaryToken;
+    ++state.optionsToken;
+    clearTimeout(searchTimer);
+    clearTimeout(filterTimer);
+    $('feedKbChart')._fosChartTooltip?.destroy();
+  }, {once: true});
   void initialize();
-})();
+}

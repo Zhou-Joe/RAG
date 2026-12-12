@@ -21,7 +21,7 @@
   {% endif %}
   {% if displayed_fields and not maintenance %}{% include "kb/_tracker_layout.html" %}{% endif %}
 </div>
-<div id="trkRecords" data-cursor="{{ tracker_cursor }}" data-processing="{{ processing|yesno:'true,false' }}">
+<div id="trkRecords" data-user="{{ request.user.pk }}" data-cursor="{{ tracker_cursor }}" data-processing="{{ processing|yesno:'true,false' }}">
   {% include "kb/_tracker_records.html" %}
 </div>
 
@@ -87,7 +87,7 @@
 {% include "kb/_tracker_record_editor.html" %}
 
 {% load static %}<script src="{% static 'js/tracker_record_editor.js' %}?v=1" defer></script>
-<script src="{% static 'js/tracker_live.js' %}?v=4" defer></script>
+<script src="{% static 'js/tracker_live.js' %}?v=5" defer></script>
 <script src="{% static 'js/tracker_review.js' %}?v=2-field-sources" defer></script>
 
 <script>
