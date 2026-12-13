@@ -67,6 +67,44 @@ class PersonalTeamsConnection(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
 
+class WeChatConnection(models.Model):
+    """One private ClawBot connection per EnGenie user. No chat bodies in this table."""
+
+    class State(models.TextChoices):
+        WAITING = "waiting", "等待扫码"
+        SCANNED = "scanned", "等待确认"
+        PIN = "pin", "等待验证码"
+        CONNECTED = "connected", "已连接"
+        EXPIRED = "expired", "二维码过期"
+        INVALID = "invalid", "连接失效"
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    session_key = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    state = models.CharField(max_length=12, choices=State, default=State.WAITING)
+    bot_id = models.CharField(max_length=255, null=True, unique=True, editable=False)
+    peer_id = models.CharField(max_length=255, null=True, unique=True, editable=False)
+    encrypted_config = models.TextField(blank=True, editable=False)
+    expires_at = models.DateTimeField(null=True)
+    linked_at = models.DateTimeField(null=True)
+    last_seen = models.DateTimeField(null=True)
+    seen = models.JSONField(default=list)
+    lease_owner = models.UUIDField(null=True, editable=False)
+    lease_until = models.DateTimeField(null=True, editable=False)
+    last_error = models.CharField(max_length=24, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(state="connected", bot_id__isnull=False, peer_id__isnull=False,
+                             linked_at__isnull=False, expires_at__isnull=True)
+                    | (~models.Q(state="connected") & models.Q(bot_id__isnull=True, peer_id__isnull=True))
+                ),
+                name="wechat_link_verified_identity",
+            ),
+        ]
+
+
 class TeamsChatLink(models.Model):
     """One pending code or one verified Teams identity per user and bot."""
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)

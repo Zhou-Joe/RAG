@@ -65,6 +65,15 @@ class Question:
     group: bool
     text: str
 
+    channel = "teams"
+
+    def scope(self):
+        return _scope(self)
+
+    def llm_options(self):
+        return {"teams_chat": True,
+                "teams_memory": "" if not self.group else ("asker" if _account_channel(self) else "others")}
+
 
 def question(activity, bot=None):
     """One Teams message as a question. `bot` is the (tenant, app) that received it: the configured bot by default,
@@ -133,11 +142,19 @@ def _scope(q):
             return None
     else:
         link = teams_link.linked_identity(*q.identity)
+    return access_scope(link, restrict_group=q.group and not _account_channel(q),
+                        revision=getattr(link, "updated_at", None))
+
+
+def access_scope(link, *, restrict_group=False, revision=None):
+    """Re-read the caller's libraries and visible fields on every turn and before publication.
+
+    The link revision must only reflect binding or audience changes, never a polling heartbeat.
+    """
     if not link or not access.can_use_kbs(link.user):
         return None
     user = link.user
-    owner_channel = _account_channel(q)
-    if q.group and not owner_channel:
+    if restrict_group:
         # The bot channel in a group: only explicitly approved, generally shared roots and their shared children.
         shared = KnowledgeBase.objects.filter(access.kb_q(user), visibility="shared", department=DEPARTMENT_GENERAL)
         roots = shared.filter(parent=None, slug__in=settings.TEAMS_GROUP_KBS)
@@ -152,13 +169,13 @@ def _scope(q):
         departments = access.user_departments(user)
     allowed = set(slugs)
     fields = {s: v for s, v in field_visibility_scope(user).items() if s in allowed}
-    stamp = _key(user.pk, link.pk, link.linked_at, getattr(link, "updated_at", None), slugs, departments, fields)
+    stamp = _key(user.pk, link.pk, link.linked_at, revision, slugs, departments, fields)
     return user, stamp, slugs, departments
 
 
 def _prepare(q, previous):
     close_old_connections()
-    scope = _scope(q)
+    scope = q.scope()
     if not scope:
         return None
     user, stamp, slugs, departments = scope
@@ -167,27 +184,25 @@ def _prepare(q, previous):
         cache = {}
         if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
             kept = previous[2]
-    owner_channel = _account_channel(q)
     cfg = {
-        "llm": {**llm_settings(), "teams_chat": True,
-                "teams_memory": "" if not q.group else ("asker" if owner_channel else "others")},
+        "llm": {**llm_settings(), **q.llm_options()},
         "top_k": retrieval_settings()["top_k"],
         "allowed_kb_slugs": slugs, "department": departments, "user_id": user.pk,
         "use_personal_memory": False, "question": q.text,
         "published_history": [message for ask, reply, _ in kept
                               for message in (("human", ask), ("ai", reply))],
     }
-    # Personal memory in Teams, a channel that keeps no copy of its messages: a turn is the text the channel took
+    # Personal memory on external channels: a turn is the text the channel took
     # from the verified sender. Whoever asks is answered from their own memory and may teach it there, in a group
     # of the owner channel as well as one-to-one. A reply others read is kept to the question asked, so that no
     # memory is volunteered. The bot channel brings nothing personal into a group.
-    if not q.group or owner_channel:
+    if not q.group or _account_channel(q):
         cfg.update(use_personal_memory=True, memory_external=True, memory_input=q.text)
     return stamp, cfg, kept
 
 
 def _publishable(q, stamp, turns):
-    scope = _scope(q)
+    scope = q.scope()
     if not scope or stamp != scope[1]:
         return False
     user, _, slugs, _ = scope
@@ -220,7 +235,7 @@ async def _answer(thread, cfg):
     answer = "".join(pieces).strip()
     if not answer or verified is False or (cfg["llm"].get("qa_enhance") and not verified):
         return None
-    if settings.TEAMS_SHOW_SOURCES:
+    if cfg["llm"].get("wechat_chat") or settings.TEAMS_SHOW_SOURCES:
         labels = []
         for item in source_map(citations):
             name = item["kb_name"] if item["kind"] == "tracker" else item["source"]
@@ -239,17 +254,14 @@ async def _answer(thread, cfg):
     return answer, citations
 
 
-class TeamsChat:
-    """One instance per socket worker. The adapter serializes each Teams chat."""
+class TextChat:
+    """Bounded, per-conversation memory for authenticated text adapters. Callers serialize each conversation."""
     def __init__(self):
         self.seen = OrderedDict()
         self.history = OrderedDict()
         self.limit = asyncio.Semaphore(settings.LLM_MAX_CONCURRENT_ANSWERS)
 
-    async def __call__(self, activity, bot=None):
-        q = question(activity, bot)
-        if q is None:
-            return None
+    async def _dispatch(self, q):
         thread = _key(q.identity, q.group, q.conversation)
         event = _key(thread, q.activity)
         if event in self.seen:
@@ -261,7 +273,7 @@ class TeamsChat:
             return await self._handle(q, thread)
         except Exception as exc:
             # Raw SDK and model errors can contain message contents or credentials.
-            logger.warning("Teams question failed (%s)", type(exc).__name__)
+            logger.warning("%s question failed (%s)", q.channel, type(exc).__name__)
             return RETRY
         finally:
             await sync_to_async(close_old_connections)()
@@ -284,6 +296,42 @@ class TeamsChat:
                                now - next(iter(self.history.values()))[1] >= HISTORY_SECONDS):
             self.history.popitem(last=False)
 
+    async def _generate(self, thread, cfg):
+        return await _answer(thread, cfg)
+
+    async def _ask(self, q, thread, *, unlinked=None, changed=None):
+        if q.text.lower() == "/new":
+            self.history.pop(thread, None)
+            return "已清空你在本次聊天中的 EnGenie 上下文。"
+        if len(q.text) > MAX_CHARS:
+            return f"请将问题缩短到 {MAX_CHARS} 个字符以内。"
+        async with self.limit:
+            prepared = await sync_to_async(_prepare)(q, self.history.get(thread))
+            if not prepared:
+                self.history.pop(thread, None)
+                return unlinked
+            stamp, cfg, prior = prepared
+            result = await self._generate(q.channel + "-" + _key(thread, stamp), cfg)
+            if not result:
+                return RETRY
+            answer, citations = result
+            turns = prior + [(q.text, answer, citations)]
+            if not await sync_to_async(_publishable)(q, stamp, turns):
+                self.history.pop(thread, None)
+                return changed
+            self._remember(thread, stamp, turns)
+            return answer
+
+
+class TeamsChat(TextChat):
+    """One instance per socket worker. The adapter serializes each Teams chat."""
+
+    async def __call__(self, activity, bot=None):
+        q = question(activity, bot)
+        if q is None:
+            return None
+        return await self._dispatch(q)
+
     async def _handle(self, q, thread):
         personal = q.identity[0] == str(teams_link.PERSONAL_CHANNEL)
         if personal and (not q.text or q.text.lower() == "/help" or re.match(r"^/?link(?:\s|$)", q.text, re.I)):
@@ -303,24 +351,4 @@ class TeamsChat:
             return "已绑定 EnGenie。现在可以直接提问了。"
         if not q.text or q.text.lower() == "/help":
             return HELP + "\n" + LINK
-        if q.text.lower() == "/new":
-            self.history.pop(thread, None)
-            return "已清空你在本次聊天中的 EnGenie 上下文。"
-        if len(q.text) > MAX_CHARS:
-            return f"请将问题缩短到 {MAX_CHARS} 个字符以内。"
-        async with self.limit:
-            prepared = await sync_to_async(_prepare)(q, self.history.get(thread))
-            if not prepared:
-                self.history.pop(thread, None)
-                return CHANGED if personal else LINK
-            stamp, cfg, prior = prepared
-            result = await _answer("teams-" + _key(thread, stamp), cfg)
-            if not result:
-                return RETRY
-            answer, citations = result
-            turns = prior + [(q.text, answer, citations)]
-            if not await sync_to_async(_publishable)(q, stamp, turns):
-                self.history.pop(thread, None)
-                return CHANGED
-            self._remember(thread, stamp, turns)
-            return answer
+        return await self._ask(q, thread, unlinked=CHANGED if personal else LINK, changed=CHANGED)

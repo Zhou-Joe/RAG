@@ -1,7 +1,7 @@
 """accounts app: 登录/注册/登出/用户部门管理 URL"""
 from django.urls import path
 
-from . import entra, mcp, memory, services, teams_link, teams_personal, teams_workflows, views
+from . import entra, mcp, memory, services, teams_link, teams_personal, teams_workflows, views, wechat
 
 app_name = "accounts"
 
@@ -15,6 +15,8 @@ urlpatterns = [
     path("profile/", views.profile, name="profile"),
     path("profile/mcp/", mcp.update, name="mcp_connections"),
     path("profile/entra/", entra.connection, name="entra_connection"),
+    path("profile/wechat/", wechat.page, name="wechat"),
+    path("profile/wechat/api/", wechat.api, name="wechat_api"),
     path("profile/teams/", teams_personal.page, name="teams_personal"),
     path("profile/teams/api/", teams_personal.api, name="teams_personal_api"),
     path("profile/teams-chat/", teams_link.pairing, name="teams_link"),

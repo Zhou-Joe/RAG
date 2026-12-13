@@ -58,12 +58,18 @@
 .record-upload-options[hidden],.record-upload-options [hidden]{display:none}
 #itemUploadError{color:var(--danger)}
 #uploadForm{scroll-margin-top:24px}
-#docList .append-document{display:inline-flex;align-items:center;gap:3px;color:var(--brand);white-space:nowrap}
-.record-detail .append-document{margin-left:auto}
+.doc-list.grid .doc-actions{flex-wrap:wrap}
+.append-control{display:flex;flex-direction:column;align-items:center;gap:5px}
+#docList .append-document{display:inline-flex;align-items:center;gap:4px;color:var(--brand);white-space:nowrap}
 #appendSelection:not([hidden]){display:flex;gap:8px;align-items:center;flex-wrap:wrap;text-align:left;padding:10px 12px;margin:0 auto 18px;max-width:640px;border-radius:var(--radius);background:var(--brand-soft);font-size:14px;color:var(--brand)}
 #appendTarget{color:var(--text);flex:1;min-width:min(145px,100%);overflow-wrap:anywhere}
+#appendTrackerHint{flex-basis:100%;font-size:13px;color:var(--text)}
 #cancelAppend{margin-left:auto}
-@media(max-width:520px){.doc-list .doc-item:has(.append-document){flex-wrap:wrap}#docList .append-document,#cancelAppend{min-height:40px}.doc-list:not(.grid) .doc-item:has(.append-document)>.doc-main{min-width:min(160px,100%)}}
+@media(max-width:520px){
+  .doc-list:not(.grid) .doc-item:has(.append-document){flex-wrap:wrap}
+  .doc-list:not(.grid) .doc-item:has(.append-document)>.doc-main{min-width:min(160px,100%)}
+  #docList .append-document,#cancelAppend{min-height:44px}
+}
 #addTrackerRecord[hidden],#kbUploadEntry[hidden],.upload-area[data-uploading] .uq-remove,#recordPreview[hidden]{display:none}
 .uq-remove{flex:none;padding:5px 9px;border:0;background:transparent;color:var(--brand);font:inherit;cursor:pointer}
 #recordPreview{display:flex;gap:4px;align-items:baseline;flex-wrap:wrap;margin:10px 0 2px;font-weight:600}
@@ -71,7 +77,8 @@
 .upload-folder-icon{margin-right:5px}
 .doc-view-toggle .dvt-btn{display:inline-flex;align-items:center;gap:5px}
 .doc-view-toggle .kb-ui-icon{width:14px;height:14px}
-.doc-list .record-entry{flex-direction:column;align-items:stretch;gap:6px}
+.doc-list:not(.grid) .record-entry{flex-wrap:wrap;row-gap:6px}
+.doc-list:not(.grid) .record-controls{flex-basis:100%;min-width:0}
 .record-open{color:var(--text);text-decoration:none}
 .record-open:hover,.record-open:focus-visible{color:var(--brand)}
 .record-icon{display:inline-flex;align-items:center;justify-content:center;padding:5px;border-radius:5px;background:var(--brand-soft);color:var(--brand)}
@@ -133,6 +140,7 @@
       <span>追加到</span>
       <strong id="appendTarget" translate="no">{% if append_row %}{{ append_row.record_name }}{% elif append_doc %}{{ append_doc.append_name|default:append_doc.sources.0.original_name }}{% endif %}</strong>
       <button id="cancelAppend" type="button" class="btn sm ghost">取消追加</button>
+      <small id="appendTrackerHint"{% if not tracker.enabled %} hidden{% endif %}>文档入库后会自动更新这条追踪记录，保留手动编辑的字段。</small>
     </div>
     {% endif %}
     <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF、Word（DOCX）、PowerPoint（PPT/PPTX，最大 100 MB）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片。可多选或拖入文件夹。{% endif %}</span></label>
@@ -382,6 +390,7 @@ function setRecordUploadOptions(html){
   window.FOSI18n?.render(slot);
   document.getElementById('itemUploadError').textContent = '';
   syncUploadChoices();
+  schedulePoll(0); // Refresh per-record status when tracking is enabled or disabled.
 }
 
 function syncUploadChoices(){
@@ -393,6 +402,7 @@ function syncUploadChoices(){
   pageEmbedOpt.disabled = pdfOption.hidden || uploadBtn.disabled;
   const choices = document.getElementById('recordMode');
   const selection = document.getElementById('appendSelection');
+  if (selection) document.getElementById('appendTrackerHint').hidden = !choices;
   const append = Boolean(selection && !selection.hidden);
   const mode = append ? 'append' : choices?.form.elements.record_mode.value || 'individual';
   const grouped = mode === 'group';
@@ -751,7 +761,10 @@ uploadForm.addEventListener('submit', async (e) => {
         lockQueue(false);
         clearAppend();
         document.getElementById('uploadPanel').open = false;
-        window.fosToast?.('已追加文档，正在处理。', 'ok');
+        const message = document.getElementById('recordMode')
+          ? '已追加文档。入库后会自动更新这条追踪记录，保留手动编辑的字段。'
+          : '已追加文档，正在处理。';
+        window.fosToast?.(window.FOSI18n?.t(message) || message, 'ok');
         schedulePoll(0);
         return;
       }

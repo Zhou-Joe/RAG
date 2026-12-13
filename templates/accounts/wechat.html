@@ -1,0 +1,53 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}微信接入 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/wechat.css' %}">{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="page-head-main">
+    <a class="page-back" href="{% url 'accounts:profile' %}">个人设置</a>
+    <h1>微信接入</h1>
+    <p class="page-desc">在微信 ClawBot 私聊中直接发文字，查询你的知识库和追踪表。</p>
+  </div>
+</header>
+{% include 'accounts/_settings_nav.html' %}
+<section class="card wx-connect" data-api="{% url 'accounts:wechat_api' %}" data-csrf="{{ csrf_token }}" aria-labelledby="wxTitle">
+  <noscript>此页面需要启用 JavaScript。</noscript>
+  <div class="wx-heading">
+    <span class="wx-icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+        <path d="M8 15.8 4 18l1-4a6 6 0 0 1-2.4-4.6c0-3.8 3.5-6.4 7.7-6.4 3.9 0 7 2.2 7.5 5.4"/>
+        <path d="M21.5 14.3a5 5 0 0 1-1.9 3.8l.8 3.2-3.6-1.9c-.6.1-1.1.2-1.7.2-3.6 0-6.4-2.3-6.4-5.3S11.5 9 15.1 9s6.4 2.3 6.4 5.3Z"/>
+        <path d="M13.2 14h.1m3.6 0h.1" stroke-linecap="round"/>
+      </svg>
+    </span>
+    <h2 class="card-title" id="wxTitle">微信 ClawBot</h2>
+    <span role="status" data-status>正在检查连接…</span>
+  </div>
+  <p data-hint></p>
+  <div class="wx-code" data-code hidden>
+    <img width="200" height="200" alt="微信连接二维码" draggable="false">
+    <p>请用本人的微信扫码。不要分享二维码。</p>
+    <p data-expiry hidden><span>有效期至</span> <time translate="no"></time></p>
+  </div>
+  <form data-pin-form method="post" hidden>
+    <label for="wxPin">微信手机端显示的 PIN 码</label>
+    <div class="wx-actions">
+      <input id="wxPin" type="password" autocapitalize="none" spellcheck="false" autocomplete="one-time-code" pattern="[0-9A-Za-z]{1,32}" maxlength="32" required>
+      <button type="submit" class="btn primary" data-act="pin">确认连接</button>
+    </div>
+  </form>
+  <div class="wx-receiver" data-receiver hidden>
+    <strong data-service></strong>
+    <span data-last hidden><span>上次在线</span> <time translate="no"></time></span>
+    <p data-offline>若长时间未上线，请联系管理员检查微信接收服务。</p>
+  </div>
+  <p data-error role="alert"></p>
+  <div class="wx-actions">
+    <button class="btn primary" type="button" data-act="start" hidden>连接微信</button>
+    <button class="btn outline" type="button" data-act="disconnect" hidden>取消连接</button>
+    <button class="btn outline" type="button" data-act="refresh" hidden>刷新状态</button>
+  </div>
+  <p class="wx-note">EnGenie 按你的知识库权限和个人记忆回答。问题和回答会经过微信。仅接收你发给 ClawBot 的消息，不读取好友聊天或群聊。</p>
+</section>
+{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/wechat.js' %}"></script>{% endblock %}

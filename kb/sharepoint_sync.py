@@ -178,8 +178,9 @@ def _transfer_tracker_records(old, doc):
         row.proposed_values = {}
         row.proposed_sources = {}
         row.error = ""
-        row.status = (TrackerRow.Status.PENDING if row.tracker.enabled and row.tracker.fields
-                      else TrackerRow.Status.DONE)
+        # A remote revision must not finish an explicit append while tracking is paused.
+        needs_extraction = row.append_requested_at is not None or (row.tracker.enabled and row.tracker.fields)
+        row.status = TrackerRow.Status.PENDING if needs_extraction else TrackerRow.Status.DONE
         row.save(update_fields=["document", "field_sources", "proposed_values", "proposed_sources",
                                 "status", "error", "updated_at"])
 

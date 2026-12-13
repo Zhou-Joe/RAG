@@ -413,7 +413,8 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, updated_at=started, **identity)
         return started
 
-    # 重试场景：把旧值带进提示词（保旧优先），差异走人工确认
+    # Only an explicit append can publish changed values without a review.
+    appending = row.append_requested_at is not None
     prior = dict(row.values) if row.values else None
 
     try:
@@ -430,21 +431,32 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         else:
             data = _extract_document(doc, tracker, prior, keep_alive)
         values = {}
+        retained = set()
         parents = {f["label"] for f in tracker.fields}
         for f in tracker.fields:
-            v = data.get(f["label"])
+            label = f["label"]
+            v = data.get(label)
+            # An explicit null reference marks an edit, including a deliberate
+            # clear. Missing attribution is common for AI values on single files.
+            if appending and label in row.field_sources and row.field_sources[label] is None:
+                values[label] = row.values.get(label, "")
+                retained.add(label)
+                continue
             if f.get("type") == "subtable":
                 from .tracker_subtables import normalize_detail
                 if v in (None, ""):
-                    v = (prior or {}).get(f["label"], [])
-                values[f["label"]] = normalize_detail(v, f, parents)
+                    v = [] if appending else (prior or {}).get(label, [])
+                values[label] = normalize_detail(v, f, parents)
             elif isinstance(v,(dict,list)):
                 text=json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
                 if len(text)>_MAX_CELL_CHARS:
                     raise ValueError(f"字段「{f['label']}」的 JSON 超过 {_MAX_CELL_CHARS} 字符，请拆分字段后重试；未保存截断的 JSON。")
-                values[f["label"]]=text
+                values[label]=text
             else:
-                values[f["label"]]=str(v).strip()[:_MAX_CELL_CHARS] if v is not None else ""
+                values[label]=str(v).strip()[:_MAX_CELL_CHARS] if v is not None else ""
+            if appending and prior and label in prior and values[label] in ("", "[]", "{}", "null"):
+                values[label] = prior[label]
+                retained.add(label)
 
         # 终态写入均为 compare-and-set：仅当行仍处于 running（本次认领未被
         # 抢走）才落库，防止并发写入方互相覆盖（输家静默放弃）。
@@ -480,21 +492,27 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
             from .tracker_evidence import compact_field_sources
             previous_sources = compact_field_sources(row, row.field_sources)
             for key, value in values.items():
-                if prior and value == prior.get(key) and key in previous_sources:
+                if key in retained:
+                    field_sources.pop(key, None)
+                    if key in previous_sources:
+                        field_sources[key] = previous_sources[key]
+                elif prior and value == prior.get(key) and key in previous_sources:
                     if previous_sources[key] is None or key not in field_sources:
                         field_sources[key] = previous_sources[key]
-            if prior and any(values[k] != (prior.get(k) or "") for k in values):
+            if not appending and prior and any(values[k] != (prior.get(k) or "") for k in values):
                 n = active.update(
                     proposed_values=values, proposed_sources=field_sources, status=TrackerRow.Status.PROPOSED,
                     error="", updated_at=_tz.now())
                 return bool(n)
             from .feed_timestamps import time_values
             timestamp = time_values(values, record.feed.timestamp_rule) if record and tracker.kb_id == record.feed.kb_id else {}
+            if appending and row.event_time_rule.get("field") in values:
+                timestamp = time_values(values, row.event_time_rule)
             from .tracker_subtables import write_approved
             n = write_approved(
-                tracker, active, values, live=live, learn_labels=data.keys(),
+                tracker, active, values, live=live, learn_labels=data.keys() - retained,
                 **timestamp, field_sources=field_sources, proposed_values={}, proposed_sources={},
-                status=TrackerRow.Status.DONE,
+                status=TrackerRow.Status.DONE, append_requested_at=None,
                 schema_version=tracker.schema_version,
                 error="", updated_at=_tz.now())
             return bool(n)
@@ -541,7 +559,14 @@ def _queue_backfill(tracker_id, *, reports_only=False):
     tracker = KbTracker.objects.select_for_update().filter(pk=tracker_id, enabled=True).first()
     if not tracker:
         return []
-    reports_only = reports_only or not any(not field.get("spreadsheet") for field in tracker.fields)
+    has_fields = any(not field.get("spreadsheet") for field in tracker.fields)
+    reports_only = reports_only or not has_fields
+    if has_fields:
+        # A group can finish indexing before it has any extraction fields.
+        # Keep the append request until its first actual extraction succeeds.
+        tracker.rows.filter(item__isnull=False, status=TrackerRow.Status.DONE,
+                            append_requested_at__isnull=False).update(
+                                status=TrackerRow.Status.PENDING, updated_at=timezone.now())
     # 遮蔽规则与自动钩子一致：子库 tracker 仅在「启用且已配置字段」时接管
     # 自己的文档（停用/空字段的子库 tracker 不遮蔽，父文件夹表可覆盖）
     shadowed_kb_ids = set(
@@ -559,7 +584,11 @@ def _queue_backfill(tracker_id, *, reports_only=False):
     mail = Q(tracker_item__outlook_key__isnull=False)
     # Files appended while tracking was off stay grouped. On reactivation, resume
     # only unfinished groups, including those made entirely of workbook attachments.
-    pending_group = Q(tracker_item__tracker=tracker, tracker_item__row__status=TrackerRow.Status.PENDING)
+    pending_group = Q(tracker_item__tracker=tracker) & (
+        Q(tracker_item__row__status=TrackerRow.Status.PENDING) |
+        # A failed attachment may have finished retrying while the tracker was off.
+        Q(tracker_item__row__status=TrackerRow.Status.FAILED, tracker_item__row__append_requested_at__isnull=False)
+    )
     scope = scope.exclude(row_documents_q() & ~mail & ~pending_group)
     if reports_only:
         scope = scope.filter(Q(split_pdf_reports=True, tracker_item__isnull=True) | mail | pending_group)
@@ -575,7 +604,7 @@ def _queue_backfill(tracker_id, *, reports_only=False):
     doc_ids = list(scope_individual.filter(~Q(pk__in=registered) | Q(pk__in=unfinished_reports))
                    .values_list("id", flat=True))
     # An explicit backfill can populate named records created before the tracker had fields.
-    if any(not f.get("spreadsheet") for f in tracker.fields):
+    if has_fields:
         empty = tracker.rows.filter(item__isnull=False, status=TrackerRow.Status.DONE, values={},
                                     schema_version__lt=tracker.schema_version)
         if reports_only:

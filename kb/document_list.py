@@ -20,6 +20,7 @@ class DocumentEntry:
     tracker_description: str = ""
     tracker_pending: bool = False
     append_name: str | None = None
+    append_status: str = ""
 
     @property
     def described_sources(self):
@@ -80,19 +81,24 @@ def _add_tracker_descriptions(kb, scope, entries):
         return
     labels = [name for name in visible_fields(kb, tracker) if name.strip().casefold() in {
         "描述", "摘要", "概述", "记录描述", "记录摘要", "内容摘要", "description", "summary", "record description", "record summary"}]
-    if not labels:
+    if not labels and not any(entry.sources[0].tracker_item_id for entry in entries.values()):
         return
     # An item summary can describe every attachment. Use it only when all members are visible.
     rows = tracker.rows.filter(Q(document__in=scope, document__tracker_item__isnull=True) | visible_items(scope),
                                source_row__isnull=True, feed__isnull=True, report_number=0)
     from .tracker_items import active_record_rows
     rows = active_record_rows(rows)
+    if not labels:
+        rows = rows.filter(append_requested_at__isnull=False)
     by_item = {entry.sources[0].tracker_item_id: entry for entry in entries.values()}
-    for doc_id, item_id, state, *values in rows.order_by().values_list(
-            "document_id", "item_id", "status", *(KeyTransform(label, "values") for label in labels)):
+    for doc_id, item_id, state, appended, *values in rows.order_by().values_list(
+            "document_id", "item_id", "status", "append_requested_at",
+            *(KeyTransform(label, "values") for label in labels)):
         entry = by_item.get(item_id) if item_id else entries.get(str(doc_id))
         if entry:
-            entry.tracker_pending = state in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING)
+            if appended and state in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING, TrackerRow.Status.FAILED):
+                entry.append_status = state
+            entry.tracker_pending = bool(labels) and state in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING)
             if state in (TrackerRow.Status.DONE, TrackerRow.Status.PROPOSED):
                 value = next((v for v in values if isinstance(v, str) and v.strip()), "")
                 entry.tracker_description = short_sentence(value)
@@ -135,7 +141,8 @@ def document_entries(kb, scope, *, metadata_only=False, manager=None):
 
 def entry_versions(entries, feed_owned_child_ids, can_manage):
     return {
-        key: (entry.record_name, entry.tracker_description, entry.tracker_pending, entry.append_name, can_manage, tuple(
+        key: (entry.record_name, entry.tracker_description, entry.tracker_pending, entry.append_name,
+              entry.append_status, can_manage, tuple(
             (doc.pk, doc.updated_at, doc.status, doc.kb_id in feed_owned_child_ids,
              getattr(doc, "retryable_revision", False)) for doc in entry.sources
         )) for key, entry in entries.items()
@@ -144,7 +151,8 @@ def entry_versions(entries, feed_owned_child_ids, can_manage):
 
 def list_needs_poll(kb, entries):
     return kb.description_state in DESCRIPTION_ACTIVE or any(
-        entry.processing or entry.tracker_pending or any(doc.description_state in DESCRIPTION_ACTIVE for doc in entry.sources)
+        entry.processing or entry.tracker_pending or entry.append_status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING)
+        or any(doc.description_state in DESCRIPTION_ACTIVE for doc in entry.sources)
         for entry in entries.values())
 
 

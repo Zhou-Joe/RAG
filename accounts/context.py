@@ -2,6 +2,13 @@
 from __future__ import annotations
 
 
+def _show_wechat(user):
+    # Only evaluated when rendering the personal settings navigation.
+    from kb.wechat_connection import enabled
+    from .models import WeChatConnection
+    return enabled() or WeChatConnection.objects.filter(user=user, state=WeChatConnection.State.CONNECTED).exists()
+
+
 def user_department(request):
     """模板里可用的账号信息：
 
@@ -39,7 +46,7 @@ def user_department(request):
         } for name in depts]
         others = [d for d in depts if d != DEPARTMENT_GENERAL]
         return {"user_department": dept, "user_departments": depts,
-                "user_department_roles": rows,
+                "user_department_roles": rows, "show_wechat": lambda: _show_wechat(user),
                 # 顶栏等窄位置用：除了「通用」还有部门就只列那些（「通用」人人都有，不占地方）
                 "user_department_label": "、".join(others or depts),
                 "user_is_manager": is_manager, "user_is_staff": is_staff}

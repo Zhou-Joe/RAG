@@ -626,7 +626,7 @@ class TrackerRow(models.Model):
 
     重试带旧值重抽（提示词要求保旧）：结果有变化 → 状态 proposed 挂起，
     proposed_values 存新值，等管理员在改前/改后对比弹窗里逐字段采纳；
-    首次抽取或结果与旧值一致 → 直接 done。
+    首次抽取或结果与旧值一致 → 直接 done。显式追加文档自动更新原行，保留手改和缺失的字段。
     """
 
     class Status(models.TextChoices):
@@ -658,6 +658,8 @@ class TrackerRow(models.Model):
     proposed_values = models.JSONField("待确认的新值", default=dict, blank=True)
     field_sources = models.JSONField("已登记字段的来源", default=dict, blank=True)
     proposed_sources = models.JSONField("待确认字段的来源", default=dict, blank=True)
+    # Keep the explicit append request across ingestion, worker restarts and retries.
+    append_requested_at = models.DateTimeField("待更新的追加时间", null=True, editable=False)
     schema_version = models.PositiveIntegerField("抽取时的字段结构版本", default=0)
     status = models.CharField(
         "状态", max_length=12, choices=Status.choices, default=Status.PENDING,
@@ -750,6 +752,8 @@ class SiteConfig(models.Model):
     # 模型是否支持图片输入（视觉）。开启后 kb_search 命中图片时把图以
     # LangChain 多模态内容块随工具结果返回，模型可真正「看图」回答。
     all_remote_apis_enabled = models.BooleanField("允许全部远程 API", default=False)
+    wechat_enabled = models.BooleanField("开启微信接入", default=False)
+    wechat_enabled_since = models.DateTimeField("微信最近开启时间", null=True, editable=False)
     llm_remote_enabled = models.BooleanField("允许远程回答 API", default=False)
     llm_vision = models.BooleanField("LLM 支持图片输入", default=False)
     # 问答管线增强：回答前先做「问题理解/改写」（query_plan），回答后用

@@ -1216,13 +1216,13 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
             retrieval_state['input_context'] = overview_context
     from .citation_numbers import CitationGuide
     citation_names = dict(_readable_libraries(KnowledgeBase.objects.all()).values_list('slug', 'name'))
-    text_only = llm_cfg.get("teams_chat", False)
+    text_only = llm_cfg.get("teams_chat", False) or llm_cfg.get("wechat_chat", False)
     citation_guide = CitationGuide(cite_sink, citation_names)
     if retrieval_state is not None:
         retrieval_state['citation_guide'] = citation_guide
     from .prompt_context import chat_instructions, knowledge_prompt
     system_prompt = chat_instructions(search_scope, enhanced=llm_cfg.get("qa_enhance", False), text_only=text_only,
-                                      memory=llm_cfg.get("teams_memory"))
+                                      memory=llm_cfg.get("teams_memory"), wechat=llm_cfg.get("wechat_chat", False))
     catalog = ""
     if record_scope:
         from .chat_scope import record_tools
@@ -1325,7 +1325,7 @@ async def run_agent_stream(
         personal, memory_complete, memory_total = [], False, 0
         previous_teaching_ids = set()
         # A chat other people can read on the bot channel gets no memory tools at all. A channel that keeps no
-        # copy of its messages (Teams) names its turn by memory_external instead of a stored message.
+        # copy of its messages (Teams or WeChat) names its turn by memory_external instead of a stored message.
         using_memory = bool(user_id and (config or {}).get('use_personal_memory'))
         stored_turn = bool(config and config.get('conversation_id') and config.get('user_message_id'))
         if using_memory and stored_turn:
@@ -1772,9 +1772,11 @@ async def run_agent_stream(
                 return
         except Exception:
             pass
-        if ((config or {}).get("llm") or {}).get("teams_chat"):
-            # Model errors may include prompts. The Teams worker must not log those.
-            yield SSE_ERROR, {"message": "Teams 问答未完成。", "code": type(e).__name__}
+        llm = (config or {}).get("llm") or {}
+        if llm.get("teams_chat") or llm.get("wechat_chat"):
+            # Never emit raw exceptions into chat workers. Model errors may include prompts.
+            channel = "微信" if llm.get("wechat_chat") else "Teams"
+            yield SSE_ERROR, {"message": f"{channel} 问答未完成。", "code": type(e).__name__}
             return
         traceback.print_exc()
         yield SSE_ERROR, {"message": str(e)}

@@ -56,6 +56,9 @@ TEAMS_CLI = os.environ.get("FOS_TEAMS_CLI", "teams").strip() or "teams"
 TEAMS_OWNER_HOME = Path(os.environ.get("FOS_TEAMS_OWNER_HOME") or (DATA_ROOT / "microsoft"))
 TEAMS_OWNER_STATE = Path(os.environ.get("FOS_TEAMS_OWNER_STATE") or (DATA_ROOT / "teams-owner"))
 
+# Deployment permission only. SiteConfig.wechat_enabled defaults to off.
+WECHAT_ENABLED = os.environ.get("FOS_WECHAT_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+
 LLM_EXTRA_BODY = json.loads(os.environ.get("LLM_EXTRA_BODY", "{}"))
 LLM_MAX_CONCURRENT_ANSWERS = max(1, int(os.environ.get("LLM_MAX_CONCURRENT_ANSWERS", "2")))
 LLM_MAX_OUTPUT_TOKENS = int(os.environ.get("LLM_MAX_OUTPUT_TOKENS", "16384"))
@@ -259,6 +262,7 @@ LOGGING = {
     "handlers": {"qa_stage": {"class": "logging.StreamHandler", "formatter": "qa_stage"}},
     "loggers": {"kb.teams_socket": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.teams_signin": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+                "kb.wechat": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.teams_personal": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
             "kb.teams_owner": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.ingestion.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},

@@ -1,5 +1,6 @@
 """Exercise the upload decision using real browser file drops and the Django upload view."""
 import re
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -65,6 +66,7 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             action.click()
             expect(page.locator("#uploadPanel")).to_have_attribute("open", "")
             expect(page.locator("#appendTarget")).to_contain_text("Request.txt")
+            expect(page.locator("#appendTrackerHint")).to_be_hidden()
             page.locator("#cancelAppend").click()
             expect(page.locator("#appendTarget")).to_be_hidden()
             action.click()
@@ -72,7 +74,10 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
             expect(page.locator("#uploadQueue li")).to_have_count(2)
             expect(page.locator("#appendTarget")).to_contain_text("Request.txt")
             page.locator("#uploadBtn").click()
+            expect(page.locator("#toastHost")).to_contain_text("已追加文档，正在处理。")
             expect(page.locator("#docList .record-entry .record-source-row")).to_have_count(3)
+            expect(page.locator("#docList [data-append-status]")).to_have_count(0)
+            expect(page.locator("#docList [data-append-document]")).to_have_count(1)
             expect(page.locator("#docList > .doc-item")).to_have_count(1)
             expect(page.locator("#dvtGrid")).to_have_attribute("aria-pressed", "true")
             self.assertTrue(page.evaluate("window.beforeAppend === document"))
@@ -86,16 +91,45 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         child = KnowledgeBase.objects.create(name="Original", slug="single-record", parent=self.kb)
         doc = Document.objects.create(kb=child, original_name="Order.txt", file_type="txt", status="completed")
         row = tracker.rows.create(document=doc, status="done", values={"Reference": "ORD-42"})
-        with self.browser_page() as page:
+        with self.browser_page(url=self.url + "tracker/") as page:
             page.evaluate("window.beforeAppend = document")
+            page.locator(f"#record-{row.pk} .trk-expand").click()
+            expect(page.locator(f"#record-detail-{row.pk}")).to_be_visible()
+            expect(page.locator('#pageContent [href*="append_to="], #pageContent [data-append-document]')).to_have_count(0)
+            page.locator(".library-nav").get_by_role("link", name="文档", exact=True).click()
+            expect(page.locator(".library-nav [aria-current=page]")).to_have_text("文档")
+            action = page.locator("#docList [data-append-document]")
+            status = page.locator("#docList [data-append-status]")
             for name, count in (("Invoice.txt", 2), ("Receipt.txt", 3)):
-                page.locator("#docList [data-append-document]").click()
+                expect(action).to_have_count(1)
+                action.click()
                 expect(page.locator("#appendTarget")).to_contain_text("Order.txt")
+                expect(page.locator("#appendTrackerHint")).to_be_visible()
+                expect(page.locator("#appendTrackerHint")).to_contain_text("保留手动编辑的字段")
                 self.drop(page, name)
                 expect(page.locator("#uploadQueue li")).to_have_count(1)
                 page.locator("#uploadBtn").click()
+                expect(page.locator("#toastHost")).to_contain_text("自动更新这条追踪记录")
                 expect(page.locator("#docList .record-entry .record-source-row")).to_have_count(count)
+                expect(status).to_have_text("追踪记录等待更新")
                 self.assertTrue(page.evaluate("window.beforeAppend === document"))
+            # Keep polling after indexing finishes, even when the tracker has no summary field.
+            def set_state(state):
+                from django.db import connections
+                try:
+                    tracker.rows.filter(pk=row.pk).update(status=state)
+                    if state == "running":
+                        Document.objects.filter(kb__parent=self.kb).update(status="completed")
+                finally:
+                    connections.close_all()
+
+            # The synchronous Playwright browser owns this thread's event loop.
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(set_state, "running").result()
+                expect(status).to_have_text("正在更新追踪记录", timeout=10000)
+                worker.submit(set_state, "failed").result()
+                expect(status).to_have_text("追踪记录更新失败", timeout=10000)
+                expect(action).to_have_count(1)
         saved = tracker.rows.get()
         self.assertEqual((saved.pk, saved.values), (row.pk, {"Reference": "ORD-42"}))
         self.assertIsNone(saved.document_id)

@@ -142,8 +142,12 @@ def _item_for_upload(kb, tracker, user, title, target_id, target_doc):
         if not Document.objects.filter(pk=row.document_id, tracker_item__isnull=True).update(tracker_item=item):
             raise ValueError("找不到可以补充材料的记录。")
         row.item, row.document = item, None
+    # Persist the user's request across indexing, restarts and retries. Ordinary
+    # re-extraction of this same record must still go through change review.
+    row.append_requested_at = timezone.now()
     row.status, row.proposed_values, row.proposed_sources, row.error = TrackerRow.Status.PENDING, {}, {}, ""
-    row.save(update_fields=["item", "document", "status", "proposed_values", "proposed_sources", "error", "updated_at"])
+    row.save(update_fields=["item", "document", "append_requested_at", "status",
+                            "proposed_values", "proposed_sources", "error", "updated_at"])
     return item
 
 

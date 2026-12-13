@@ -69,6 +69,15 @@ class GroupedRecordTests(TestCase):
         self.assertEqual(len(_queue_backfill(tracker.pk, reports_only=True)), 1)
         self.assertTrue(run_extraction(original.pk))
         self.assertEqual(tracker.rows.get().status, "done")
+        tracker.fields = [{"label": "Status"}]
+        tracker.save(update_fields=["fields"])
+        self.assertEqual(len(_queue_backfill(tracker.pk, reports_only=True)), 1)
+        with patch("kb.tracker_record_research.extract_record", return_value=({"Status": "Approved"}, {})):
+            self.assertTrue(run_extraction(original.pk))
+        row.refresh_from_db()
+        self.assertEqual(row.values, {"Status": "Approved"})
+        self.assertIsNone(row.append_requested_at)
+        self.assertEqual(_queue_backfill(tracker.pk, reports_only=True), [])
 
     def test_append_checks_whole_record_and_rejects_ambiguous_targets(self):
         from kb.views import _create_manual_document
@@ -256,7 +265,8 @@ class GroupedRecordTests(TestCase):
         self.assertEqual(result['rows'][0]['document_name'], '轴承 B-17')
         full = self.client.get(self.data,{'kind':'record','row':row.pk}).json()
         self.assertEqual({source['name'] for source in full['sources']}, set(names))
-        self.assertContains(self.client.get(full['append_url'].split('#')[0]), '轴承 B-17')
+        self.assertNotIn("append_url", full)
+        self.assertContains(self.client.get(self.page), "data-append-document=", count=1)
         self.assertEqual(self.client.get(self.data,{'kind':'summary','op':'count'}).json()['total_matched'], 1)
         self.assertEqual(backfill_async(self.tr), 0)
         self.assertContains(self.client.get(self.tracker), '合格证.txt')
@@ -264,7 +274,7 @@ class GroupedRecordTests(TestCase):
         self.assertEqual(self.client.get(self.data).status_code, 404)
         self.assertEqual(self.client.get(full['sources'][0]['url']).status_code, 404)
 
-    def test_supplement_an_existing_single_row_preserves_identity_and_review(self):
+    def test_legacy_append_to_single_row_updates_once_then_retries_require_review(self):
         from kb.views import _create_manual_document
         doc = _create_manual_document(self.kb, SimpleUploadedFile('original.pdf', b'source'), self.user)
         self.complete(doc, '材料为 Q355')
@@ -274,16 +284,122 @@ class GroupedRecordTests(TestCase):
         row.refresh_from_db(); doc.refresh_from_db()
         self.assertIsNone(row.document_id)
         self.assertEqual(doc.tracker_item_id, row.item_id)
+        self.assertIsNotNone(row.append_requested_at)
         added = row.item.documents.exclude(pk=doc.pk).get()
         self.complete(added, '强度 470')
-        with patch('kb.tracker_record_research.extract_record',return_value=({"材质":"Q355","强度":"470"},{})):
+        with patch('kb.tracker_record_research.extract_record',return_value=({"材质":"Q355","强度":"470"},{})) as extract:
             self.assertTrue(run_extraction(added.pk))
+            self.assertFalse(run_extraction(doc.pk))
+            extract.assert_called_once()
+        row.refresh_from_db()
+        self.assertEqual((self.tr.rows.count(), row.status, row.values['强度']), (1, 'done', '470'))
+        self.assertEqual(row.proposed_values, {})
+        self.assertIsNone(row.append_requested_at)
+        with patch("kb.tracker.run_extraction_async") as enqueue:
+            self.client.post(self.tracker, {"action": "row_retry", "row_id": row.pk})
+            enqueue.assert_called_once()
+        with patch('kb.tracker_record_research.extract_record', return_value=({"材质":"Q355","强度":"520"}, {})):
+            self.assertTrue(run_extraction(doc.pk))
         row.refresh_from_db()
         self.assertEqual(row.status,'proposed')
-        self.assertEqual(row.values['强度'],'')
+        self.assertEqual(row.values['强度'],'470')
         self.client.post(self.tracker,{'action':'row_confirm','row_id':row.pk,'choices':'{"强度":"new"}'})
         row.refresh_from_db()
-        self.assertEqual((self.tr.rows.count(),row.status,row.values['强度']),(1,'done','470'))
+        self.assertEqual((self.tr.rows.count(),row.status,row.values['强度']),(1,'done','520'))
+
+    def test_document_append_retries_and_retains_manual_edits_and_omitted_values(self):
+        self.tr.fields += [{"label": key} for key in ("审定", "备注", "批次", "长度")]
+        self.tr.fields.append({"label": "明细", "type": "subtable", "auto": True,
+                               "fields": [{"label": "项目", "type": "text"}]})
+        self.tr.save(update_fields=["fields"])
+        self.upload(["original.txt", "drawing.txt"])
+        row = self.tr.rows.get()
+        row.item.documents.update(status="completed")
+        original = row.item.documents.get(original_name="original.txt")
+        row.status = "done"
+        row.values = {"材质": "Q235", "强度": "390", "审定": "人工确认", "备注": "",
+                      "批次": "A", "长度": "2", "明细": '[{"项目":"焊缝"}]'}
+        row.field_sources = {"审定": None, "备注": None, "批次": [{"doc_id": str(original.pk)}]}
+        row.save()
+        previous, sources = dict(row.values), dict(row.field_sources)
+        options = {"record_mode": "append", "target_document": original.pk, "tracker_upload_key": str(uuid4())}
+        self.assertTrue(self.upload(["decision.txt"], **options).json()["ok"])
+        row.refresh_from_db()
+        requested = row.append_requested_at
+        self.assertIsNotNone(requested)
+        added = row.item.documents.get(original_name="decision.txt")
+        self.complete(added, "材质改为 Q355")
+        with patch("kb.tracker_record_research.extract_record", side_effect=ValueError("model failed")):
+            self.assertFalse(run_extraction(added.pk))
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.values, row.append_requested_at), ("failed", previous, requested))
+        updates = {"材质": "Q355", "审定": "AI", "备注": "自动添加", "批次": "  ", "长度": None, "明细": []}
+        added_refs = [{"doc_id": str(added.pk)}]
+        with patch("kb.tracker_record_research.extract_record",
+                   return_value=(updates, dict.fromkeys(updates, added_refs))) as extract:
+            self.assertTrue(run_extraction(added.pk))
+            self.assertEqual(extract.call_args.args[4], previous)
+        row.refresh_from_db()
+        self.assertEqual(row.values, {**previous, "材质": "Q355"})
+        self.assertEqual(row.field_sources, {**sources, "材质": added_refs})
+        self.assertEqual((row.status, row.proposed_values, row.append_requested_at), ("done", {}, None))
+        self.assertTrue(self.upload(["decision.txt"], **options).json()["ok"])
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.append_requested_at, row.item.documents.count()), ("done", None, 3))
+
+    def test_resume_after_retrying_failed_attachment_while_tracker_was_off(self):
+        from kb.tracker import _queue_backfill
+
+        self.upload(["material.txt"])
+        row = self.tr.rows.get()
+        original = row.item.documents.get()
+        self.complete(original, "材质 Q235")
+        row.status, row.values = "done", {"材质": "Q235"}
+        row.save()
+        self.tr.set_enabled(False)
+        self.assertTrue(self.upload(["revision.txt"], record_mode="append", target_document=original.pk).json()["ok"])
+        added = row.item.documents.get(original_name="revision.txt")
+        Document.objects.filter(pk=added.pk).update(status="failed")
+        source_failed(added)
+        self.complete(added, "材质修订为 Q355")
+        self.assertFalse(run_extraction(added.pk))
+        self.tr.enabled = True
+        self.tr.save(update_fields=["enabled"])
+        self.assertEqual(len(_queue_backfill(self.tr.pk, reports_only=True)), 1)
+        with patch("kb.tracker_record_research.extract_record", return_value=({"材质": "Q355"}, {})):
+            self.assertTrue(run_extraction(added.pk))
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.values["材质"], row.append_requested_at), ("done", "Q355", None))
+
+    def test_remote_revision_does_not_finish_an_append_while_tracking_is_off(self):
+        from kb.sharepoint_sync import _transfer_tracker_records
+        from kb.tracker import _queue_backfill
+        from kb.views import _create_manual_document
+
+        self.upload(["original.txt"])
+        row = self.tr.rows.get()
+        original = row.item.documents.get()
+        self.complete(original, "材质 Q235")
+        row.status, row.values = "done", {"材质": "Q235"}
+        row.save()
+        self.tr.set_enabled(False)
+        self.assertTrue(self.upload(["extra.txt"], record_mode="append", target_document=original.pk).json()["ok"])
+        self.complete(row.item.documents.get(original_name="extra.txt"), "强度 470 MPa")
+        replacement = _create_manual_document(self.kb, SimpleUploadedFile("new.txt", b"revised"), self.user)
+        self.complete(replacement, "材质 Q355")
+        _transfer_tracker_records(original, replacement)
+        row.refresh_from_db()
+        self.assertEqual(row.status, "pending")
+        self.assertIsNotNone(row.append_requested_at)
+        self.assertEqual(row.item.documents.count(), 2)
+        self.tr.enabled = True
+        self.tr.save(update_fields=["enabled"])
+        self.assertEqual(len(_queue_backfill(self.tr.pk, reports_only=True)), 1)
+        result = {"材质": "Q355", "强度": "470 MPa"}
+        with patch("kb.tracker_record_research.extract_record", return_value=(result, {})):
+            self.assertTrue(run_extraction(replacement.pk))
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.values, row.append_requested_at), ("done", result, None))
 
     def test_failed_or_foreign_group_does_not_leave_partial_uploads(self):
         self.assertFalse(self.upload(['valid.txt','bad.exe']).json()['ok'])
@@ -393,7 +509,7 @@ class GroupedRecordTests(TestCase):
         self.kb.save(update_fields=['visibility'])
         self.client.force_login(self.reader)
         self.assertEqual(self.client.get(self.data).json()['total_matched'], 1)
-        self.assertFalse(self.client.get(self.data, {'kind':'record','row':row.pk}).json()['append_url'])
+        self.assertNotIn("append_url", self.client.get(self.data, {'kind':'record','row':row.pk}).json())
         open_url = reverse('kb:document_html', args=[row.item.documents.get(original_name='open.txt').pk])
         status_url = reverse('kb:doc_status', args=[self.kb.slug])
         snapshot = self.client.get(status_url, {'listing': '1'}).json()

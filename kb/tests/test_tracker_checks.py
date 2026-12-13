@@ -355,24 +355,25 @@ class TrackerCounterMigrationTests(TransactionTestCase):
     def test_upgrade_seeds_existing_trackers_and_sheets_without_resetting_versions(self):
         from django.db.migrations.executor import MigrationExecutor
         def migrate(target):
-            MigrationExecutor(connection).migrate([('kb', target)])
+            return MigrationExecutor(connection).migrate([("kb", target)]).apps
 
         target = '0104_backfill_tracker_counters'
         # Restore the latest schema, including tables added after the counters migration.
         latest = MigrationExecutor(connection).loader.graph.leaf_nodes("kb")
         self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
-        migrate('0102_tracker_row_order_indexes')
-        kb = KnowledgeBase.objects.create(name='Old tracker', slug='old-tracker')
-        tracker = KbTracker.objects.create(kb=kb, fields=[{'label': 'A'}])
-        sheet = TrackerSheet.objects.create(tracker=tracker, definition={})
-        migrate('0103_tracker_change_counters')
-        fresh = KbTracker.objects.create(kb=KnowledgeBase.objects.create(name='New tracker', slug='new-tracker'))
-        TrackerRow.objects.create(tracker=fresh)
+        old = migrate('0102_tracker_row_order_indexes')
+        kb = old.get_model("kb", "KnowledgeBase").objects.create(name='Old tracker', slug='old-tracker')
+        tracker = old.get_model("kb", "KbTracker").objects.create(kb=kb, fields=[{'label': 'A'}])
+        sheet = old.get_model("kb", "TrackerSheet").objects.create(tracker=tracker, definition={})
+        current = migrate('0103_tracker_change_counters')
+        library = current.get_model("kb", "KnowledgeBase").objects.create(name='New tracker', slug='new-tracker')
+        fresh = current.get_model("kb", "KbTracker").objects.create(kb=library)
+        current.get_model("kb", "TrackerRow").objects.create(tracker=fresh)
         before = counter(f't{fresh.pk}')
         self.assertIsNone(counter(f't{tracker.pk}'))
-        migrate(target)
+        updated = migrate(target)
         self.assertEqual((counter(f't{tracker.pk}'), counter(f's{sheet.pk}'), counter(f't{fresh.pk}')), (1, 1, before))
-        KnowledgeBase.objects.filter(pk=kb.pk).update(active_fields=['A'])
+        updated.get_model("kb", "KnowledgeBase").objects.filter(pk=kb.pk).update(active_fields=['A'])
         self.assertEqual((counter(f't{tracker.pk}'), counter(f's{sheet.pk}')), (2, 2))
 
 

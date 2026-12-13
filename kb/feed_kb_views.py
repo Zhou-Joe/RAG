@@ -21,7 +21,7 @@ from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
-from .tracker_items import item_name_expression, visible_items, accepts_items
+from .tracker_items import item_name_expression, visible_items
 from . import access
 from .active_fields import extraction_fields, shows_all_fields, visible_fields
 from .tracker_subtables import inherited_fields
@@ -441,10 +441,6 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
             from .pdf_reports import source_link
             sources.append(source_link(row.document_id, row.report_source))
         field_sources = field_links(row.field_sources, members, fields)
-        append_url = ""
-        if (not row.feed_id and row.source_row is None and access.can_manage_kb(request.user, kb)
-                and accepts_items(kb, tracker) and (row.item_id or (row.document_id and not row.document.tracker_item_id and not row.document.split_pdf_reports))):
-            append_url = reverse("kb:manage_detail", args=[kb.slug]) + f"?append_to={row.pk}#uploadForm"
         review = None
         if row.status == TrackerRow.Status.PROPOSED and access.can_manage_kb(request.user, kb):
             review = {"row": row.pk, "doc": row.record_name, "fields": fields,
@@ -453,7 +449,7 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
                       "old_sources": field_sources,
                       "new_sources": field_links(row.proposed_sources, members, fields)}
         response = JsonResponse({"ok": True, "row_id": row.pk, "source_id": row.external_id, "review": review,
-                                 "sources": sources, "field_sources": field_sources, "append_url": append_url,
+                                 "sources": sources, "field_sources": field_sources,
                                  "source_sheet": row.source_sheet, "source_row": row.source_row,
                                  "values": {key: cell(row.values[key], 2000) for key in fields if key in row.values}})
         response["Cache-Control"] = "private, no-store"

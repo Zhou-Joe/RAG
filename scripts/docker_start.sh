@@ -32,6 +32,14 @@ else
     echo "Teams bot: not configured (needs FOS_TEAMS_APP_ID, FOS_TEAMS_TENANT_ID and a client secret), not started" >&2
 fi
 
+# 个人微信 ClawBot 通过出站 HTTPS 接收私聊。未绑定时不发起网络请求，禁用时正常退出。
+(
+    until python manage.py run_wechat; do
+        echo "WeChat receiver exited, restarting in 30s" >&2
+        sleep 30
+    done
+) &
+
 # 个人账号按各自的聊天清单监听 Hi EnGenie，不依赖站点共用账号或机器人。
 if command -v "${FOS_TEAMS_CLI:-teams}" >/dev/null 2>&1; then
     while true; do

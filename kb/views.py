@@ -2266,7 +2266,7 @@ def _tracker_stamp(status, updated_at, display=None):
     return stamp if display is None else f'{stamp}/{display}'
 
 
-def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
+def _tracker_row_data(records, kb, tracker, field_labels):
     from .models import TrackerRow
     from .pdf_reports import source_link
 
@@ -2300,8 +2300,6 @@ def _tracker_row_data(records, kb, tracker, field_labels, can_add_sources):
             "doc_name": r.record_name,
             "sources": r.item.documents.all() if r.item_id else [],
             "report_link": source_link(r.document_id, r.report_source) if r.report_source else None,
-            "can_append": bool(can_add_sources and not r.feed_id and not r.source_row
-                               and (r.item_id or (r.document_id and not r.document.tracker_item_id and not r.document.split_pdf_reports))),
             "is_feed": bool(r.feed_id),
             "is_digest_result": r.is_digest_result,
             "status": r.status,
@@ -2325,7 +2323,6 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     from django.template.loader import render_to_string
     from . import access
     from .models import TrackerRow
-    from .tracker_items import accepts_items
 
     polling = request.GET.get("updates") == "1"
     try:
@@ -2385,11 +2382,10 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     document_feed = kb.engine_mode == "documents" if has_feeds else False
     has_upload_form = kb.category != "business" or not has_feeds or document_feed
     can_submit = tracker.enabled and (can_manage or can_contribute) and has_upload_form
-    can_add_sources = can_manage and accepts_items(kb, tracker, has_feeds=has_feeds)
     detail_layout = {f["label"]: [c["label"] for c in f["fields"]]
                      for f in tracker.fields if f.get("type") == "subtable" and f["label"] in fields}
     layout_fields = (ids, paginator.count, page.number, per_page, fields, sort, descending, tracker.schema_version, detail_layout,
-                     tracker.enabled, can_manage, can_contribute, can_add_sources, can_submit, show_analysis, selected, focus_id)
+                     tracker.enabled, can_manage, can_contribute, can_submit, show_analysis, selected, focus_id)
     layout_key = blake2s(repr(layout_fields).encode(), digest_size=12).hexdigest()
     state_key = blake2s(repr(versions).encode(), digest_size=12).hexdigest()
     cursor = f"{layout_key}.{state_key}"
@@ -2416,7 +2412,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     records = (ordered.filter(pk__in=wanted).select_related("document", "item")
                .defer("document__md_content", "document__html_content")
                .prefetch_related(Prefetch("item__documents", queryset=sources)))
-    rows = _tracker_row_data(records, kb, tracker, fields, can_add_sources)
+    rows = _tracker_row_data(records, kb, tracker, fields)
     done = scoped_rows.filter(status=TrackerRow.Status.DONE)
     completed = docs.filter(status=Document.Status.COMPLETED)
     done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)).values("id")
@@ -3794,7 +3790,7 @@ def eval_panel(request):
 def site_settings(request):
     """站点配置页：GET 渲染，POST 保存配置 / 保存为预设 / 加载预设 / 删除预设。"""
     from .config import get_config
-    from . import ops_connection
+    from . import ops_connection, wechat_connection
     from .models import ConfigPreset, PRESET_CATEGORIES, REASONING_EFFORTS
     from django.conf import settings as dj_settings
 
@@ -3836,6 +3832,19 @@ def site_settings(request):
                     return _json_response(False, message)
                 messages.error(request, message)
                 return redirect("kb:settings")
+
+        if action == "wechat_toggle":
+            value = request.POST.get("enabled")
+            if value not in {"0", "1"}:
+                return JsonResponse({"ok": False, "message": "请选择开启或关闭。"}, status=400)
+            if value == "1" and not wechat_connection.deployment_allows():
+                return JsonResponse({"ok": False, "message": "当前部署禁止微信接入。"}, status=403)
+            wechat_connection.set_enabled(value == "1")
+            msg = "已开启微信接入。" if value == "1" else "已关闭微信接入。"
+            if is_ajax:
+                return _json_response(True, msg)
+            messages.success(request, msg)
+            return redirect("kb:settings")
 
         if action == "all_remote_toggle":
             value = request.POST.get("enabled")
@@ -3897,7 +3906,7 @@ def site_settings(request):
                     return _json_response(False, str(exc))
                 messages.error(request, str(exc))
                 return redirect("kb:settings")
-            cfg.save()
+            cfg.save(update_fields=[*fields, "updated_at"])
             preset, created = ConfigPreset.objects.update_or_create(
                 name=name, category=category,
                 defaults={"data": cfg.snapshot(fields)},
@@ -3925,7 +3934,7 @@ def site_settings(request):
             if preset.category == "llm" and "llm_concurrency" not in preset.data:
                 cfg.llm_concurrency = None  # Older endpoint presets use the deployment default.
             setattr(cfg, f"active_preset_{preset.category}", preset.name)
-            cfg.save()
+            cfg.save(update_fields=[*fields, f"active_preset_{preset.category}", "updated_at"])
             msg = f"已切换到配置「{preset.name}」（下一次请求即生效）。"
             if is_ajax: return _json_response(True, msg, eff=_current_eff())
             messages.success(request, msg); return redirect("kb:settings")
@@ -3952,10 +3961,12 @@ def site_settings(request):
             category = request.POST.get("category", "")
             before = {cat: cfg.snapshot(fields) for cat, fields in PRESET_CATEGORIES.items()}
             _apply_form_to_cfg(cfg, request.POST, category)
+            changed = ["updated_at"]
             for cat, fields in PRESET_CATEGORIES.items():
                 if cfg.snapshot(fields) != before[cat]:
                     setattr(cfg, f"active_preset_{cat}", "")
-            cfg.save()
+                    changed.extend([*fields, f"active_preset_{cat}"])
+            cfg.save(update_fields=changed)
             msg = "配置已保存（下一次请求即生效）。"
             if is_ajax: return _json_response(True, msg, eff=_current_eff())
             messages.success(request, msg)
@@ -3989,6 +4000,8 @@ def site_settings(request):
               .values_list("id", flat=True).first()) if _name else None
         active_pid[_cat] = str(_p) if _p else ""
     return render(request, "kb/settings.html", {
+        "wechat_enabled": wechat_connection.deployment_allows() and cfg.wechat_enabled,
+        "wechat_allowed": wechat_connection.deployment_allows(),
         "eff": eff,
         # 运维数据工作台连接状态（无密码值，只有「是否已配置」）。
         "ops": ops_connection.status(),

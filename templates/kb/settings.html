@@ -158,6 +158,25 @@
   </div>
 </div>
 
+<form method="post" class="card setting-switch" id="wechatSetting">
+  {% csrf_token %}
+  <input type="hidden" name="action" value="wechat_toggle">
+  <div class="setting-switch-text">
+    <div class="card-title">微信接入 <span class="state-pill {% if wechat_enabled %}on{% endif %}">{% if wechat_enabled %}已开启{% else %}已关闭{% endif %}</span></div>
+    {% if wechat_allowed %}
+      <p>开启后，每位用户都可以在个人设置中绑定自己的微信。提问和回复会经过微信。</p>
+      <p>关闭后，本站暂停微信收发和新绑定，未完成绑定的二维码立即失效。重新开启后保留原有绑定。</p>
+    {% else %}
+      <p>部署配置已锁定微信接入。设置 FOS_WECHAT_ENABLED=0 或 FOS_LOCAL_ONLY=1 时，本站无法开启微信接入。</p>
+    {% endif %}
+  </div>
+  {% if wechat_allowed %}
+    <button type="submit" name="enabled" value="{{ wechat_enabled|yesno:'0,1' }}" class="btn {% if wechat_enabled %}outline{% else %}primary{% endif %}">{% if wechat_enabled %}关闭微信接入{% else %}开启微信接入{% endif %}</button>
+  {% else %}
+    <button type="button" class="btn outline" disabled>部署已锁定</button>
+  {% endif %}
+</form>
+
 <!-- ============ 运维数据工作台连接（整页仅站点管理员可打开） ============ -->
 <div class="fos-tag">
   <div class="th">运维数据工作台<span class="stamp">/tools/operations/ 只读凭据 · 保存即生效</span></div>
