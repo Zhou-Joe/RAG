@@ -1,4 +1,4 @@
-"""The site page for the Teams「本人账号」channel: sign in, and choose which chats to watch. Site admins only."""
+"""The site page for the Teams「共用账号」channel: sign in, and choose which chats to watch. Site admins only."""
 from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import render

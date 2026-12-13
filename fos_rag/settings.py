@@ -47,7 +47,7 @@ def _seconds(name: str, default: float) -> float:
         return default
 
 
-# Teams「本人账号」通道（kb/teams_owner.py）：不注册机器人，用站点所有者登录的账号收发。登录会话和轮询进度都在数据目录下。
+# 个人账号和共用账号都用 Teams 命令行。只有共用账号需要配置邮箱、初始清单和站点进度目录。
 TEAMS_OWNER_EMAIL = os.environ.get("FOS_TEAMS_OWNER_EMAIL", "").strip().lower()
 TEAMS_OWNER_NAME = os.environ.get("FOS_TEAMS_OWNER_NAME", "EnGenie").strip() or "EnGenie"
 TEAMS_OWNER_POLL = _seconds("FOS_TEAMS_OWNER_POLL", 5)
@@ -259,7 +259,8 @@ LOGGING = {
     "handlers": {"qa_stage": {"class": "logging.StreamHandler", "formatter": "qa_stage"}},
     "loggers": {"kb.teams_socket": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.teams_signin": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
-                "kb.teams_owner": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+                "kb.teams_personal": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
+            "kb.teams_owner": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.ingestion.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.search.timing": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False},
                 "kb.streaming": {"handlers": ["qa_stage"], "level": "INFO", "propagate": False}},

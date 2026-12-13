@@ -1,11 +1,11 @@
 {% extends "kb/_base.html" %}{% load static %}
-{% block title %}Teams 本人账号 · EnGenie{% endblock %}
+{% block title %}Teams 共用账号 · EnGenie{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{% static 'css/teams_owner.css' %}?v=1">{% endblock %}
 {% block content %}
 <header class="page-head"><div class="page-head-main">
   <a class="page-back" href="{% url 'kb:settings' %}">站点配置</a>
-  <h1>Teams 本人账号</h1>
-  <p class="page-desc">用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，带「EnGenie：」署名。谁提问，就按提问者本人在 EnGenie 里的权限和记忆回答，群聊也一样；有别人的聊天里回答大家都看得到，所以只把可以公开给这些成员的聊天放进清单。</p>
+  <h1>Teams 共用账号</h1>
+  <p class="page-desc">为已配对的用户提供共用账号。回复以这个账号发出，使用提问者本人的知识库权限和记忆。聊天中的所有成员都能看到回答。自己的 Teams 账号可在个人设置中登录。</p>
 </div></header>
 <div class="teams-owner" data-api="{% url 'kb:teams_owner_api' %}" data-csrf="{{ csrf_token }}">
   <noscript><p class="card">此页面需要启用 JavaScript。</p></noscript>
@@ -52,4 +52,4 @@
   <output role="status" aria-live="polite" data-out></output>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/teams_owner.js' %}?v=1" defer></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/teams_owner.js' %}?v=2" defer></script>{% endblock %}

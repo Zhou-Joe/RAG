@@ -1,0 +1,32 @@
+.teams-personal{max-width:820px;display:grid;gap:18px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.teams-personal [hidden]{display:none!important}
+.teams-personal .card{margin:0;padding:24px}
+.teams-personal .card-title{margin:0}
+.teams-personal p,.teams-personal output,.teams-personal details{font-size:14px;line-height:1.6;color:var(--dim);margin:10px 0 0}
+.teams-personal [data-account]{font-weight:600;color:var(--text);margin-top:2px}
+.teams-personal p:empty,.teams-personal output:empty{display:none}
+.teams-personal [data-error],.teams-personal .tp-error{color:var(--danger)}
+.teams-personal .tp-row,.teams-personal .tp-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;justify-content:space-between}
+.teams-personal .tp-actions{margin-top:20px;justify-content:flex-start}
+.teams-personal [data-code],.teams-personal .tp-example{background:var(--brand-soft);border-radius:10px;padding:12px 16px;color:var(--text)}
+.teams-personal .tp-example strong{color:var(--brand)}
+.teams-personal [data-code]{margin-top:16px}
+.teams-personal [data-code] p{margin:0 0 12px}
+.teams-personal code{font-size:22px;letter-spacing:.1em;user-select:all}
+.teams-personal [data-act="refresh"]{margin-top:10px}
+.teams-personal .tp-selection{font-weight:600;color:var(--text);margin:20px 0 8px}
+.teams-personal [data-count]{color:var(--brand)}
+.teams-personal [data-recent]:not(:empty){max-height:22rem;overflow:auto;border:1px solid var(--rule);border-radius:10px}
+.teams-personal [data-recent] label{display:flex;align-items:center;gap:10px;margin:0;padding:12px;font-size:14px;cursor:pointer}
+.teams-personal [data-recent] label+label{border-top:1px solid var(--rule-soft)}
+.teams-personal [data-recent] label:has(:checked){background:var(--brand-soft)}
+.teams-personal [data-recent] input{margin:0;flex-shrink:0;width:16px;height:16px;accent-color:var(--brand)}
+.teams-personal [data-recent] small{margin-left:auto;color:var(--dim);flex-shrink:0}
+.teams-personal summary{cursor:pointer;width:fit-content;color:var(--brand)}
+.teams-personal details label,.teams-personal output{display:block;margin-top:10px}
+.teams-personal textarea{display:block;width:100%;margin-top:8px;resize:vertical}
+@media(max-width:540px){
+  .teams-personal .card{padding:18px}
+  .teams-personal .btn{white-space:normal;height:auto;min-height:40px}
+  .teams-personal .tp-actions .btn{flex:1}
+}

@@ -32,10 +32,16 @@ else
     echo "Teams bot: not configured (needs FOS_TEAMS_APP_ID, FOS_TEAMS_TENANT_ID and a client secret), not started" >&2
 fi
 
-# Teams「本人账号」通道（docs/teams-chat.md；用已登录账号的 teams 命令行轮询指定聊天）是独立进程，同样共用数据目录、
-# 数据库和推理服务。设了 FOS_TEAMS_OWNER_EMAIL 且镜像里有 teams 命令行才启动；登录在站点的「Teams 本人账号」页完成，
-# 没登录时进程空等，不退出。进程退出后 30 秒拉起。
-if [ -n "${FOS_TEAMS_OWNER_EMAIL:-}" ] && command -v teams >/dev/null 2>&1; then
+# 个人账号按各自的聊天清单监听 Hi EnGenie，不依赖站点共用账号或机器人。
+if command -v "${FOS_TEAMS_CLI:-teams}" >/dev/null 2>&1; then
+    while true; do
+        python manage.py run_teams_personal || echo "Teams personal channel exited (code $?), restarting in 30s" >&2
+        sleep 30
+    done &
+fi
+
+# 保留共用账号，供已配对的用户使用。
+if [ -n "${FOS_TEAMS_OWNER_EMAIL:-}" ] && command -v "${FOS_TEAMS_CLI:-teams}" >/dev/null 2>&1; then
     echo "Teams owner channel: configured, starting" >&2
     while true; do
         python manage.py run_teams_owner || echo "Teams owner channel exited (code $?), restarting in 30s" >&2

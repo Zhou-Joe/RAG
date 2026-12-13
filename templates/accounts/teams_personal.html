@@ -1,0 +1,61 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}Teams 本人账号 · EnGenie{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/teams_personal.css' %}">{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="page-head-main">
+    <a class="page-back" href="{% url 'accounts:profile' %}#teams-chat">个人设置</a>
+    <h1>Teams 本人账号</h1>
+    <p class="page-desc">登录后选择私聊或群聊，无需安装机器人或生成绑定码。</p>
+  </div>
+</header>
+{% include 'accounts/_settings_nav.html' %}
+<div class="teams-personal" data-api="{% url 'accounts:teams_personal_api' %}" data-csrf="{{ csrf_token }}">
+  <noscript><p class="card">此页面需要启用 JavaScript。</p></noscript>
+  <section class="card" aria-labelledby="personalLoginTitle">
+    <div class="tp-row">
+      <div>
+        <h2 class="card-title" id="personalLoginTitle">Microsoft 登录</h2>
+        <p role="status" data-status>正在检查登录状态…</p>
+        <p data-account translate="no"></p>
+      </div>
+      <button type="button" class="btn primary" data-act="start" hidden>登录 Teams</button>
+      <button type="button" class="btn outline" data-act="signout" hidden>退出登录</button>
+    </div>
+    <div data-code hidden>
+      <p>在 Microsoft 登录页输入此代码，并确认使用你本人的工作账号。请勿分享登录码。</p>
+      <div class="tp-row">
+        <code data-user-code translate="no"></code>
+        <a class="btn primary" data-url target="_blank" rel="noopener noreferrer">打开 Microsoft 登录页</a>
+      </div>
+    </div>
+    <p data-error role="alert"></p>
+    <button type="button" class="btn outline sm" data-act="refresh" hidden>刷新状态</button>
+  </section>
+  <section class="card" aria-labelledby="personalChatsTitle">
+    <div class="tp-row">
+      <h2 class="card-title" id="personalChatsTitle">选择聊天</h2>
+      <button type="button" class="btn outline sm" data-act="list" hidden>读取最近聊天</button>
+    </div>
+    <p>只有你本人在选定的聊天中发送以下开头的消息，才会唤起 EnGenie。</p>
+    <p class="tp-example"><strong translate="no">Hi {{ name }}</strong> <span>今天有哪些待办事项？</span></p>
+    <p>EnGenie 会使用你的知识库权限和个人记忆，以你的 Teams 账号发送回答。聊天中的所有成员都能看到回答。</p>
+    <div data-picker hidden>
+      <p class="tp-selection"><span>已选聊天</span> <strong data-count></strong></p>
+      <div data-recent></div>
+      <p data-empty hidden>没有找到最近聊天，可以手动添加聊天 ID。</p>
+      <details>
+        <summary>手动编辑聊天 ID</summary>
+        <label for="personalChatIds">每行一个聊天 ID。清空并保存可停止所有聊天中的唤起。</label>
+        <textarea id="personalChatIds" data-chats rows="4" translate="no" autocomplete="off" spellcheck="false"></textarea>
+      </details>
+      <div class="tp-actions">
+        <button type="button" class="btn primary" data-act="chats">保存选择</button>
+        <button type="button" class="btn outline" data-act="check">检查访问权限</button>
+      </div>
+      <output data-result role="status"></output>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script defer src="{% static 'js/teams_personal.js' %}"></script>{% endblock %}

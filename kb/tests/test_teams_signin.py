@@ -10,6 +10,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import skipIf
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
 
@@ -163,7 +164,7 @@ class FakeCli(SimpleTestCase):
             for call in (signin.identity, signin.start):
                 with self.assertRaisesRegex(signin.SignInError, "FOS_TEAMS_OWNER_EMAIL"):
                     call()
-        with self.assertRaisesRegex(signin.NotSignedIn, "Teams 本人账号"):
+        with self.assertRaisesRegex(signin.NotSignedIn, "Teams 共用账号"):
             signin.identity(fresh=True)
 
     def test_cli_errors_rate_limits_and_the_chat_list(self):
@@ -202,6 +203,100 @@ class FakeCli(SimpleTestCase):
         with self.assertRaises(signin.NotSignedIn):
             signin.identity()
         self.assertGreater(len(self.lines("calls.jsonl")), count)
+
+    def test_personal_login_is_private_and_never_falls_back_to_the_site_owner(self):
+        signin.start()
+        self.assertTrue(self.approve(OWNER)["ok"])
+        site = signin.identity()
+        key = uuid4()
+        with override_settings(TEAMS_OWNER_EMAIL=""), signin.personal_session(key):
+            self.assertEqual(signin.home(), self.root / "home" / "personal" / key.hex)
+            self.assertEqual(signin.owner(), "")
+            with patch.dict(os.environ, FOS_TEAMS_OWNER_EMAIL=OWNER):
+                self.assertNotIn("FOS_TEAMS_OWNER_EMAIL", signin.cli_env())
+            self.assertFalse(signin.status()["signed_in"])
+            self.assertEqual(signin.site_identity_file(), site)
+            with self.assertRaises(signin.NotSignedIn):
+                signin.list_chats()
+            self.assertNotIn(OWNER, signin.start()["message"])
+            self.assertTrue(self.approve(OTHER)["ok"])
+            self.assertEqual(signin.identity(fresh=True)["account"], OTHER)
+            self.assertEqual(signin.site_identity_file(), site)
+            self.assertTrue(signin.list_chats())
+            self.assertEqual(self.lines("calls.jsonl")[-1]["home"], str(signin.home()))
+            with self.assertRaises(signin.SignInError):
+                signin.start()
+            with signin.personal_session(str(uuid4())):
+                self.assertFalse(signin.identity_file())
+                with self.assertRaises(signin.NotSignedIn):
+                    signin.identity()
+            self.assertEqual(signin.owner(), OTHER)
+            signin.sign_out()
+            self.assertFalse(signin.identity_file())
+            self.assertFalse(signin.last_result())
+            self.assertFalse((signin.home() / ".aix").exists())
+        self.assertEqual(signin.identity(fresh=True), site)
+        self.assertEqual(self.session()["account"], OWNER)
+
+    def test_two_concurrent_logins_keep_their_own_workers_and_sessions(self):
+        a, b = uuid4(), uuid4()
+        first = self.root / "ctl-a"
+        first.mkdir()
+        # The stand-ins inherit the approval folder when their login processes start.
+        with signin.personal_session(a), patch.dict(os.environ, FAKE_TEAMS_DIR=str(first)):
+            info_a = signin.start()
+        with signin.personal_session(b):
+            self.assertFalse(signin.pending())
+            signin.start()
+            self.assertTrue(self.approve(OTHER)["ok"])
+            self.assertEqual(signin.identity()["account"], OTHER)
+        self.assertFalse(signin.identity_file())
+        with signin.personal_session(str(a)):
+            self.assertEqual(signin.pending(), info_a)
+            self.assertIsNone(signin.last_result())
+            (first / "approve").write_text(OWNER, encoding="utf-8")
+            self.assertTrue(signin.wait(15)["ok"])
+            self.assertEqual(signin.identity()["account"], OWNER)
+            signin.sign_out()
+        with signin.personal_session(b):
+            self.assertEqual(signin.identity(fresh=True)["account"], OTHER)
+            self.assertTrue(signin.last_result()["ok"])
+
+    def test_sign_out_revokes_a_login_finishing_in_another_worker(self):
+        with signin.personal_session(uuid4()):
+            signin.start()
+            worker = signin._current_worker()["thread"]
+            # A different web process has no access to the original background thread.
+            with patch.object(signin, "_current_worker", return_value={}):
+                signin.sign_out()
+            self.control("approve", OTHER)
+            worker.join(15)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(signin.pending())
+            self.assertFalse(signin.last_result())
+            self.assertFalse(signin.identity_file())
+            self.assertFalse((signin.home() / ".aix").exists())
+            with self.assertRaises(signin.NotSignedIn):
+                signin.identity(fresh=True)
+
+    def test_personal_session_fails_closed_when_microsoft_identity_changes(self):
+        for replacement in (str(uuid4()), "not-an-object-id", None):
+            with self.subTest(replacement=replacement), signin.personal_session(uuid4()):
+                signin.start()
+                self.assertTrue(self.approve(OTHER)["ok"])
+                session = signin.home() / ".aix" / "fake-session.json"
+                session.write_text(json.dumps({"account": OTHER, "id": replacement}), encoding="utf-8")
+                with self.assertRaises(signin.SignInError):
+                    signin.identity(fresh=True)
+                self.assertFalse(signin.identity_file())
+                with self.assertRaises(signin.NotSignedIn):
+                    signin.list_chats()
+
+    def test_personal_session_rejects_invalid_keys(self):
+        for key in ("../site", "0" * 32, None):
+            with self.subTest(key=key), self.assertRaises(ValueError), signin.personal_session(key):
+                self.fail("An invalid key must not select a CLI home")
+        self.assertEqual(signin.home(), self.root / "home")
 
 
 class InstallTeamsCliTests(SimpleTestCase):

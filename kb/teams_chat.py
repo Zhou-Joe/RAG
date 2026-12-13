@@ -1,6 +1,6 @@
 """Teams message policy and text-only bridge to the existing EnGenie chat agent.
 
-Only the authenticated Teams socket adapter may supply activities. Never expose
+Only trusted Teams socket and signed-in CLI adapters may supply activities. Never expose
 this callback as a public HTTP endpoint.
 """
 import asyncio
@@ -20,6 +20,7 @@ from django.db import close_old_connections
 from django.db.models import Q
 
 from accounts import teams_link
+from accounts.models import PersonalTeamsConnection
 from . import access
 from .config import llm_settings, retrieval_settings
 from .history import field_visibility_scope
@@ -119,12 +120,23 @@ def question(activity, bot=None):
     return Question((tenant, app, sender), cid, mid, group, GREETING.sub("", text.strip(), count=1).strip())
 
 
+def _account_channel(q):
+    return q.identity[0] in (str(teams_link.OWNER_CHANNEL), str(teams_link.PERSONAL_CHANNEL))
+
+
 def _scope(q):
-    link = teams_link.linked_identity(*q.identity)
+    if q.identity[0] == str(teams_link.PERSONAL_CHANNEL):
+        link = PersonalTeamsConnection.objects.select_related("user").filter(
+            session_key=q.identity[1], object_id=q.identity[2], linked_at__isnull=False, user__is_active=True,
+        ).first()
+        if not link or q.conversation not in link.chats:
+            return None
+    else:
+        link = teams_link.linked_identity(*q.identity)
     if not link or not access.can_use_kbs(link.user):
         return None
     user = link.user
-    owner_channel = q.identity[0] == str(teams_link.OWNER_CHANNEL)
+    owner_channel = _account_channel(q)
     if q.group and not owner_channel:
         # The bot channel in a group: only explicitly approved, generally shared roots and their shared children.
         shared = KnowledgeBase.objects.filter(access.kb_q(user), visibility="shared", department=DEPARTMENT_GENERAL)
@@ -140,7 +152,7 @@ def _scope(q):
         departments = access.user_departments(user)
     allowed = set(slugs)
     fields = {s: v for s, v in field_visibility_scope(user).items() if s in allowed}
-    stamp = _key(user.pk, link.pk, link.linked_at, slugs, departments, fields)
+    stamp = _key(user.pk, link.pk, link.linked_at, getattr(link, "updated_at", None), slugs, departments, fields)
     return user, stamp, slugs, departments
 
 
@@ -155,7 +167,7 @@ def _prepare(q, previous):
         cache = {}
         if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
             kept = previous[2]
-    owner_channel = q.identity[0] == str(teams_link.OWNER_CHANNEL)
+    owner_channel = _account_channel(q)
     cfg = {
         "llm": {**llm_settings(), "teams_chat": True,
                 "teams_memory": "" if not q.group else ("asker" if owner_channel else "others")},
@@ -273,6 +285,10 @@ class TeamsChat:
             self.history.popitem(last=False)
 
     async def _handle(self, q, thread):
+        personal = q.identity[0] == str(teams_link.PERSONAL_CHANNEL)
+        if personal and (not q.text or q.text.lower() == "/help" or re.match(r"^/?link(?:\s|$)", q.text, re.I)):
+            name = settings.TEAMS_OWNER_NAME
+            return f"发送「Hi {name} 你的问题」提问，发送「Hi {name} /new」开始新对话。回答会发到当前聊天。"
         if re.match(r"^/?link(?:\s|$)", q.text, re.I):
             if q.group:
                 return "请勿在群里发送绑定码。请重新生成绑定码后私聊我完成绑定。"
@@ -296,7 +312,7 @@ class TeamsChat:
             prepared = await sync_to_async(_prepare)(q, self.history.get(thread))
             if not prepared:
                 self.history.pop(thread, None)
-                return LINK
+                return CHANGED if personal else LINK
             stamp, cfg, prior = prepared
             result = await _answer("teams-" + _key(thread, stamp), cfg)
             if not result:

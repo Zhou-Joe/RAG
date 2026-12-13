@@ -4,3 +4,5 @@
 #teams-chat code{font-size:14px;overflow-wrap:anywhere;user-select:all}
 #teams-chat summary{font-size:13px;color:var(--dim);cursor:pointer}
 #teams-chat output:not(:empty){display:block;margin-top:12px;color:var(--mute);font-size:13px}
+#teams-chat .service-heading .profile-hint{margin:0}
+#teams-chat h3{border-top:1px solid var(--rule-soft);margin:20px 0 10px;padding-top:16px;font-size:14px}

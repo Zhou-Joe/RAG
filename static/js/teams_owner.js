@@ -66,7 +66,7 @@
 
   function display(data) {
     q('[data-owner]').textContent = data.owner || t('未设置。请在工作站的应用设置页添加 FOS_TEAMS_OWNER_EMAIL，然后重新部署。');
-    q('[data-cli]').textContent = data.installed ? (data.version || t('已安装')) : t('未安装。镜像构建时没能下载，本人账号通道用不了。');
+    q('[data-cli]').textContent = data.installed ? (data.version || t('已安装')) : t('未安装。镜像构建时没能下载，共用账号通道用不了。');
     q('[data-signed]').textContent = data.signin ? t('等待登录…') : data.signed_in ? t('已登录为') + ' ' + data.account : data.error || t('未登录');
     q('[data-act=signout]').hidden = !(data.signed_in || data.signin);
     q('[data-act=bind]').disabled = !data.signed_in;

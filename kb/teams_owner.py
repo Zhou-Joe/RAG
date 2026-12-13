@@ -1,4 +1,4 @@
-"""Teams「本人账号」通道：用已登录账号的 teams 命令行轮询指定聊天，回答「Hi EnGenie …」。
+"""Teams「共用账号」通道：用已登录账号的 teams 命令行轮询指定聊天，回答「Hi EnGenie …」。
 
 平台 skills/teams 的接法：不注册机器人，消息以登录账号的名义发出，带「EnGenie：」文字署名。
 绑定和回答沿用 Socket Mode 通道（kb/teams_chat.py），这里只换传输层：提问者是谁取自消息自带的
@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 import time
+from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -27,8 +28,8 @@ DIRECT = re.compile(r"19:([0-9a-f-]{36})_([0-9a-f-]{36})@unq\.gbl\.spaces", re.I
 CHAT_ID = re.compile(r"^19:\S{5,200}$")
 SEPARATORS = re.compile(r"[\s,;，；]+")
 MAX_CHATS = 50
-HINT = "本人账号通道：把命令写成「Hi {name} link 绑定码」，在与这个账号的私聊里发送。"
-SELF_HINT = "这个账号自己的消息：请在站点的「Teams 本人账号」页点「把我的 EnGenie 账号绑定到这个 Teams 账号」。"
+HINT = "共用账号通道：把命令写成「Hi {name} link 绑定码」，在与这个账号的私聊里发送。"
+SELF_HINT = "这个账号自己的消息：请在站点的「Teams 共用账号」页点「把我的 EnGenie 账号绑定到这个 Teams 账号」。"
 
 
 def _write_json(path: Path, value) -> None:
@@ -88,7 +89,9 @@ def check_chats(chats):
         return chat, bool(teams.run("message", "list", "--chat-id=" + chat, "--limit=1", timeout=20))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        return [chat for chat, ok in pool.map(readable, chats) if not ok]
+        # Each CLI call must use the identity of the requesting user, also on worker threads.
+        tasks = [pool.submit(copy_context().run, readable, chat) for chat in chats]
+        return [chat for chat, ok in (task.result() for task in tasks) if not ok]
 
 
 class Teams:
@@ -171,6 +174,17 @@ class Channel:
             close_old_connections()
         return answered
 
+    def address(self, chat, sender, owner):
+        from accounts.models import PersonalTeamsConnection
+
+        # The personal worker answers this sender in this chat. Keep the shared
+        # channel available to all other paired senders and in other chats.
+        watched = PersonalTeamsConnection.objects.filter(
+            object_id=sender, linked_at__isnull=False, user__is_active=True,
+        ).values_list("chats", flat=True).first()
+        if chat not in (watched or ()):
+            return OWNER_CHANNEL, owner
+
     def handle(self, chat, message):
         """One Teams message: ignore it, or answer it in the same chat. → the reply, or None."""
         text = str(message.get("content") or "").strip()
@@ -185,6 +199,10 @@ class Channel:
         owner = teams_chat._uuid(self.owner.get("object_id"))
         if not sender or not owner:
             return None
+        address = self.address(chat, sender, owner)
+        if not address:
+            return None
+        tenant, recipient = address
         # Private only when nobody but the asker and the signed-in account is in the chat: their one-to-one, or the
         # account's own chat with itself. Anything else answers as a group: other people can read it.
         pair = DIRECT.fullmatch(chat.lower())
@@ -193,23 +211,23 @@ class Channel:
         activity = {
             "id": mid, "type": "message", "channelId": "msteams",
             "conversation": {"id": chat, "conversationType": "personal" if direct else "groupchat",
-                             "isGroup": not direct, "tenantId": str(OWNER_CHANNEL)},
+                             "isGroup": not direct, "tenantId": str(tenant)},
             "from": {"id": str(message.get("senderId") or ""), "aadObjectId": sender},
-            "recipient": {"id": owner},
-            "channelData": {"tenant": {"id": str(OWNER_CHANNEL)}},
+            "recipient": {"id": recipient},
+            "channelData": {"tenant": {"id": str(tenant)}},
             "text": text,
         }
         if not direct:
             # The group rule in teams_chat wants a real mention of who was addressed: here that is the trigger itself.
             tag = f"<at>{self.name}</at>"
             activity["text"] = tag + " " + text
-            activity["entities"] = [{"type": "mention", "text": tag, "mentioned": {"id": owner, "name": self.name}}]
-        reply = self.loop.run_until_complete(self.chat(activity, bot=(OWNER_CHANNEL, owner)))
+            activity["entities"] = [{"type": "mention", "text": tag, "mentioned": {"id": recipient, "name": self.name}}]
+        reply = self.loop.run_until_complete(self.chat(activity, bot=address))
         if not reply:
             return None
-        if reply == teams_chat.LINK and sender == owner:
+        if tenant == OWNER_CHANNEL and reply == teams_chat.LINK and sender == owner:
             reply += "\n\n" + SELF_HINT   # the account itself is not linked: the pairing command is not for it
-        elif teams_chat.LINK in reply:   # carries the pairing command: say how it is written here
+        elif tenant == OWNER_CHANNEL and teams_chat.LINK in reply:   # carries the pairing command: say how it is written here
             reply += "\n\n" + HINT.format(name=self.name)
         return reply if self.post(chat, reply) else None
 
@@ -217,7 +235,7 @@ class Channel:
         return self.teams.send(chat, self.sign + text)
 
     def run_forever(self):
-        logger.info("Teams 本人账号通道：监听 %d 个聊天，触发词「Hi %s」。", len(self.chats()), self.name)
+        logger.info("Teams 共用账号通道：监听 %d 个聊天，触发词「Hi %s」。", len(self.chats()), self.name)
         waiting = False
         while True:
             try:
@@ -225,10 +243,10 @@ class Channel:
                 waiting = False
             except teams_signin.NotSignedIn:
                 if not waiting:
-                    logger.warning("Teams 本人账号通道：等待在「%s」页登录。", teams_signin.PAGE)
+                    logger.warning("Teams 共用账号通道：等待在「%s」页登录。", teams_signin.PAGE)
                     waiting = True
             except Exception as exc:
-                logger.warning("Teams 本人账号通道：本轮检查失败（%s）", type(exc).__name__)
+                logger.warning("Teams 共用账号通道：本轮检查失败（%s）", type(exc).__name__)
             finally:
                 close_old_connections()
             time.sleep(settings.TEAMS_OWNER_POLL)

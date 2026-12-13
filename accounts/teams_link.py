@@ -19,9 +19,11 @@ from .models import TeamsChatLink
 
 LIFETIME = timedelta(minutes=10)
 INVALID = "无法绑定 Teams，请检查账号是否已绑定，或在个人设置中重新生成绑定码。"
-# 「本人账号」通道（kb/teams_owner.py）没有机器人应用：租户一栏记这个固定标记，应用一栏记已登录账号的 Entra 对象 ID。
+# 「共用账号」通道（kb/teams_owner.py）没有机器人应用：租户一栏记这个固定标记，应用一栏记已登录账号的 Entra 对象 ID。
 # 同一张表、同一个绑定码；站点换了登录账号，旧绑定自然失效。
 OWNER_CHANNEL = UUID("5c2b7f10-3a4e-4c8d-9b61-7e0d2f8a4c13")
+# Personal connections use a server-generated session key instead of a pairing code.
+PERSONAL_CHANNEL = UUID("6fd4071f-a3ec-4169-883a-58fb2df4cd70")
 
 
 def _uuid(value):
@@ -39,8 +41,8 @@ def _scope():
 
 
 def _signed_owner():
-    from kb.teams_signin import identity_file
-    return identity_file()
+    from kb.teams_signin import site_identity_file
+    return site_identity_file()
 
 
 def owner_scope():

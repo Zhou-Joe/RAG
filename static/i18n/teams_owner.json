@@ -1,8 +1,8 @@
 {
   "messages": {
-    "Teams 本人账号 · EnGenie": "Teams owner account · EnGenie",
-    "Teams 本人账号": "Teams owner account",
-    "用你自己的 Teams 账号在指定聊天里收发消息：不注册机器人，回答以这个账号的名义发出，带「EnGenie：」署名。谁提问，就按提问者本人在 EnGenie 里的权限和记忆回答，群聊也一样；有别人的聊天里回答大家都看得到，所以只把可以公开给这些成员的聊天放进清单。": "Send and read Teams messages in chosen chats as your own account: no bot to register, every answer goes out under this account with an “EnGenie:” signature. Whoever asks is answered with their own EnGenie permissions and memory, in a group chat as well; everyone in such a chat reads the answer, so keep the list to chats whose people may see it.",
+    "Teams 共用账号 · EnGenie": "Shared Teams account · EnGenie",
+    "Teams 共用账号": "Shared Teams account",
+    "为已配对的用户提供共用账号。回复以这个账号发出，使用提问者本人的知识库权限和记忆。聊天中的所有成员都能看到回答。自己的 Teams 账号可在个人设置中登录。": "The shared account replies to paired users using each asker's library permissions and memory. Everyone in the chat can read replies. To sign in with your own Teams account, go to your profile.",
     "此页面需要启用 JavaScript。": "This page needs JavaScript.",
     "登录": "Sign in",
     "登录账号": "Sign-in account",
@@ -24,7 +24,7 @@
     "加入清单后请保存": "Added: save the list",
     "未设置。请在工作站的应用设置页添加 FOS_TEAMS_OWNER_EMAIL，然后重新部署。": "Not set. Add FOS_TEAMS_OWNER_EMAIL on the workstation's app settings page, then redeploy.",
     "已安装": "Installed",
-    "未安装。镜像构建时没能下载，本人账号通道用不了。": "Not installed. The download failed while the image was built, so the owner channel cannot be used.",
+    "未安装。镜像构建时没能下载，共用账号通道用不了。": "Not installed. The download failed while the image was built, so the owner channel cannot be used.",
     "等待登录…": "Waiting for sign-in…",
     "已登录为": "Signed in as",
     "未登录": "Not signed in",

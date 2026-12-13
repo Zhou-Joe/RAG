@@ -1,6 +1,8 @@
 # accounts models：在 Django auth User 之外扩展 UserProfile（部门等字段）。
 from __future__ import annotations
 
+import uuid
+
 from django.conf import settings
 from django.db import models
 
@@ -51,6 +53,18 @@ class PersonalTeamsWorkflow(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "target"], name="unique_personal_teams_target")]
+
+
+class PersonalTeamsConnection(models.Model):
+    """A private Teams login. The CLI keeps its credentials outside the database."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    session_key = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    object_id = models.UUIDField(null=True, unique=True, editable=False)
+    account = models.CharField(max_length=320, blank=True)
+    linked_at = models.DateTimeField(null=True)
+    chats = models.JSONField(default=list)
+    cursors = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
 
 
 class TeamsChatLink(models.Model):

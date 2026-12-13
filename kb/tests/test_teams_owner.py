@@ -23,7 +23,7 @@ GROUP = "19:example@thread.v2"
 DIRECT = f"19:{OWNER}_{SENDER}@unq.gbl.spaces"
 IDENTITY = {"account": "site-owner@example.com", "name": "Site Owner", "object_id": OWNER}
 SIGN = "EnGenie："
-HINT = "本人账号通道：把命令写成「Hi EnGenie link 绑定码」，在与这个账号的私聊里发送。"
+HINT = "共用账号通道：把命令写成「Hi EnGenie link 绑定码」，在与这个账号的私聊里发送。"
 
 
 class FakeTeams(teams_owner.Teams):
@@ -299,7 +299,7 @@ class OwnerChannelTests(TransactionTestCase):
                 self.channel.run_forever()
         self.assertEqual(poll.call_count, 4)
         self.assertEqual(len(log.output), 3, log.output)
-        self.assertIn("Teams 本人账号通道：监听 0 个聊天，触发词「Hi EnGenie」。", log.output[0])
+        self.assertIn("Teams 共用账号通道：监听 0 个聊天，触发词「Hi EnGenie」。", log.output[0])
         self.assertEqual(sum("等待在" in line for line in log.output), 1)
         self.assertNotIn("SECRET", str(log.output))
 

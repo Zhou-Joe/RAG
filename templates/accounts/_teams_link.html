@@ -1,17 +1,23 @@
 {% load static %}
-{% if teams_chat_enabled %}
-<link rel="stylesheet" href="{% static 'css/teams_link.css' %}">
+{% if user.is_authenticated or teams_chat_enabled %}
+<link rel="stylesheet" href="{% static 'css/teams_link.css' %}?v=2">
 <section class="card profile-workflows" id="teams-chat" aria-labelledby="teamsChatTitle"{% if teams_chat_trigger %} data-trigger="{{ teams_chat_trigger }}"{% endif %}>
   <h2 class="card-title" id="teamsChatTitle">Teams 聊天</h2>
+  <div class="service-heading">
+    <p class="profile-hint">登录自己的 Teams，选择可以唤起 EnGenie 的私聊或群聊。无需绑定码。</p>
+    <a class="btn primary" href="{% url 'accounts:teams_personal' %}">Teams 本人账号</a>
+  </div>
+  {% if teams_chat_enabled %}
+  <h3>{% if teams_chat_bot and teams_chat_owner %}共用账号与机器人（可选）{% elif teams_chat_bot %}机器人（可选）{% else %}共用账号（可选）{% endif %}</h3>
   <form method="post" action="{% url 'accounts:teams_link' %}">
     {% csrf_token %}
     <div data-linked{% if not teams_chat_linked %} hidden{% endif %}>
-      <p class="profile-hint">已绑定 Teams。可私聊 EnGenie，或在群聊中 @EnGenie。</p>
+      {% if teams_chat_bot %}<p class="profile-hint">已绑定 Teams。可私聊 EnGenie，或在群聊中 @EnGenie。</p>{% else %}<p class="profile-hint">已绑定共用账号。</p>{% endif %}
       {% if teams_chat_partial %}<p class="profile-hint">还有通道没有绑定：生成绑定码后，按下方说明在对应通道发送。</p>
       <button class="btn outline sm" name="action" value="generate">生成绑定码</button>{% endif %}
       <details>
         <summary>解除绑定</summary>
-        <p class="profile-hint">解除后，该 Teams 账号将无法再以你的身份访问 EnGenie。</p>
+        <p class="profile-hint">解除这里的绑定不会退出你的 Teams 本人账号。</p>
         <button class="btn outline" name="action" value="unlink">确认解除绑定</button>
       </details>
     </div>
@@ -26,12 +32,13 @@
         <p class="profile-hint">发送后，此处会自动更新绑定状态。</p>
       </div>
       <div class="service-actions">
-        <button class="btn primary" name="action" value="generate">{% if teams_chat_pending %}重新生成绑定码{% else %}生成绑定码{% endif %}</button>
+        <button class="btn outline" name="action" value="generate">{% if teams_chat_pending %}重新生成绑定码{% else %}生成绑定码{% endif %}</button>
         <button class="btn outline" name="action" value="cancel"{% if not teams_chat_pending %} hidden{% endif %}>作废绑定码</button>
       </div>
     </div>
     <output role="status" aria-live="polite"></output>
   </form>
+  {% endif %}
 </section>
-<script defer src="{% static 'js/teams_link.js' %}"></script>
+{% if teams_chat_enabled %}<script defer src="{% static 'js/teams_link.js' %}"></script>{% endif %}
 {% endif %}
