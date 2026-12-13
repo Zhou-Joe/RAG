@@ -229,6 +229,8 @@
     "正在同步，请在本轮结束后修改。": "A sync is running. Make changes after it finishes.",
     "连接配置已保存。": "Connection settings saved.",
     "已暂停定时同步。": "Scheduled sync paused.",
+    "已暂停定时同步，本轮已停止。": "Scheduled sync paused. The run in progress was stopped.",
+    "本轮同步已停止。": "This sync run was stopped.",
     "同步已排队。": "Sync queued.",
     "已恢复定时同步。": "Scheduled sync resumed."
   },

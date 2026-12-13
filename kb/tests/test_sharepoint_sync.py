@@ -558,6 +558,60 @@ class SyncTests(TestCase):
         regular = self.client.post(url, {"action": "resume"}, follow=True)
         self.assertEqual([str(message) for message in regular.context["messages"]], ["已恢复定时同步。"])
 
+    def test_pausing_ends_the_round_in_progress_while_other_changes_still_wait_for_it(self):
+        page = reverse("kb:sharepoint_settings", args=[self.kb.slug])
+        SharePointSource.objects.filter(pk=self.source.pk).update(lease=uuid.uuid4(), lease_until=timezone.now() + timedelta(minutes=5))
+        running = SharePointRun.objects.create(source=self.source, trigger="initial")
+        activity = self.client.get(reverse("kb:sharepoint_activity", args=[self.kb.slug])).content.decode()
+        self.assertIn('<button class="btn outline" name="action" value="pause">暂停定时同步</button>', activity)
+        for action in ("save", "sync", "resume"):
+            response = self.client.post(page, {"action": action}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertEqual((response.status_code, response.json()["message"]), (400, "正在同步，请在本轮结束后修改。"))
+        response = self.client.post(page, {"action": "pause"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        data = response.json()
+        self.assertEqual((data["ok"], data["message"]), (True, "已暂停定时同步，本轮已停止。"))
+        self.assertIn('<button class="btn outline" name="action" value="resume">恢复定时同步</button>', data["activity_html"])
+        self.source.refresh_from_db()
+        self.assertEqual((self.source.enabled, self.source.lease, self.source.lease_until, self.source.next_run_at),
+                         (False, None, None, None))
+        running.refresh_from_db()
+        self.assertEqual((running.status, running.error), ("failed", "已暂停定时同步，本轮已停止。"))
+        self.assertIsNone(sync.execute(self.source.pk))
+
+    def test_a_paused_round_stops_after_the_file_in_hand_and_resuming_continues_with_the_rest(self):
+        good = b"Name,Time\nCastle,08:00\n"
+        rows = [{**ROW, "Id": f"f{number}", "Name": f"file{number:02}.csv", "Size": len(good)} for number in range(1, 4)]
+        page = reverse("kb:sharepoint_settings", args=[self.kb.slug])
+        staged, stage = [], sync._stage
+
+        def stage_then_pause(*args, **kwargs):
+            outcome = stage(*args, **kwargs)
+            staged.append(outcome)
+            if len(staged) == 1:
+                # The owner pauses once the first file is in.
+                response = self.client.post(page, {"action": "pause"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+                self.assertEqual(response.json()["message"], "已暂停定时同步，本轮已停止。")
+            return outcome
+
+        SharePointSource.objects.filter(pk=self.source.pk).update(next_run_at=timezone.now())
+        with patch("kb.sharepoint_sync._stage", side_effect=stage_then_pause), \
+                patch("kb.sharepoint_client.read_url", side_effect=[reply(rows), reply(good)] * 3) as http, \
+                self.captureOnCommitCallbacks(execute=True):
+            stopped = sync.execute(self.source.pk)
+        # The round is closed by the pause and reads nothing after it.
+        self.assertEqual((stopped.status, stopped.error, stopped.counts["created"], stopped.counts["failed"]),
+                         ("failed", "已暂停定时同步，本轮已停止。", 1, 0))
+        self.assertEqual(http.call_count, 2)
+        self.assertEqual(self.source.files.filter(pending__isnull=False).count(), 1)
+        self.assertIsNone(sync.execute(self.source.pk))
+
+        self.client.post(page, {"action": "resume"})
+        with patch("kb.sharepoint_client.read_url", side_effect=[reply(rows), reply(good), reply(good)]), \
+                self.captureOnCommitCallbacks(execute=True):
+            run = sync.execute(self.source.pk)
+        self.assertEqual((run.status, run.counts["created"], run.counts["unchanged"], run.error), ("done", 2, 1, ""))
+        self.assertEqual(self.source.files.filter(pending__isnull=False).count(), 3)
+
     def test_create_atomic_draft_and_preview_without_writes(self):
         url = reverse("kb:manage_list")
         options = dict(action="create_kb", purpose="sharepoint", name="Policy", access_level="individual",

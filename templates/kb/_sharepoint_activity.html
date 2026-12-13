@@ -12,7 +12,7 @@
 {% endif %}
 <form method="post" action="{% url 'kb:sharepoint_settings' kb.slug %}" class="sp-actions">{% csrf_token %}
   <button class="btn primary" name="action" value="sync"{% if busy or queued %} disabled{% endif %}>立即同步</button>
-  {% if source.enabled %}<button class="btn outline" name="action" value="pause"{% if busy %} disabled{% endif %}>暂停定时同步</button>
+  {% if source.enabled %}<button class="btn outline" name="action" value="pause">暂停定时同步</button>
   {% else %}<button class="btn outline" name="action" value="resume"{% if busy %} disabled{% endif %}>恢复定时同步</button>{% endif %}
 </form>
 <h3>最近运行</h3>

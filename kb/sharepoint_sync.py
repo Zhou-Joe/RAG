@@ -30,6 +30,10 @@ _interactive_slots = BoundedSemaphore(2)
 BUSY = (Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING)
 
 
+class RoundStopped(FolderError):
+    """This round no longer holds the lease: the owner paused it, or a later round took over."""
+
+
 def can_configure(user, kb):
     return (kb.parent_id is None and kb.purpose == KnowledgeBase.Purpose.SHAREPOINT
             and kb.created_by_id == getattr(user, "pk", None) and access.can_manage_kb(user, kb))
@@ -53,8 +57,11 @@ def _claim(source_id):
 
 def _fence(run):
     now = timezone.now()
-    if not SharePointSource.objects.filter(pk=run.source_id, lease=run.pk, lease_until__gt=now).update(
-            lease_until=now + LEASE_TIME):
+    held = SharePointSource.objects.filter(pk=run.source_id, lease=run.pk)
+    if not held.filter(lease_until__gt=now).update(lease_until=now + LEASE_TIME):
+        # An expired lease is still this round's until another claims it. A missing one is not.
+        if not held.exists():
+            raise RoundStopped("本轮同步已停止。")
         raise FolderError("同步已由另一轮任务接管。")
 
 
@@ -233,6 +240,9 @@ def _stage(run, client, file, *, has_pending, group_uploads=None):
             action = _existing(_mapping(run, file), file.version)
             if action:
                 return action
+    # Pausing takes the lease back. A round that lost it downloads nothing more.
+    if not SharePointSource.objects.filter(pk=run.source_id, lease=run.pk).exists():
+        raise RoundStopped("本轮同步已停止。")
     raw = client.content(file)
     version = file.version or hashlib.sha256(file.name.encode() + b"\0" + raw).hexdigest()
     saved_file = None
@@ -279,7 +289,7 @@ def _stage_mail_group(run, client, members, counts):
                     outcome = _stage(run, client, file, has_pending=pending, group_uploads=uploads)
                 except FolderError as exc:
                     # Keep other readable material and leave the checkpoint in place for retry.
-                    if isinstance(exc, WorkflowUnavailable):
+                    if isinstance(exc, (WorkflowUnavailable, RoundStopped)):
                         raise
                     outcomes["failed"] += 1
                     error = error or str(exc)
@@ -371,6 +381,9 @@ def _process_batch(run, client, files, counts, checkpoint):
             counts[_stage(run, client, file, has_pending=bool(pending))] += 1
             streak, first_failure = 0, ""
         except FolderError as exc:
+            # A round that lost its lease ends here. That is not one file's failure.
+            if isinstance(exc, RoundStopped):
+                raise
             counts["failed"] += 1
             if not error:
                 error = str(exc) if mailbox else f"{file.name} · {exc}"
@@ -440,6 +453,14 @@ def execute(source_id):
             client = FolderClient(config, source.auth_mode)
             files = client.listing(source.provider, source.folder, checkpoint)
             error = _process_batch(run, client, files, counts, checkpoint)
+    except RoundStopped as exc:
+        # Pausing or a later round has closed this run with its own reason. Keep that reason and
+        # add what this round imported until it noticed. The lease is not ours to release.
+        if not SharePointRun.objects.filter(pk=run.pk, status="running").update(
+                finished_at=timezone.now(), status="failed", counts=counts, error=str(exc)):
+            SharePointRun.objects.filter(pk=run.pk).update(counts=counts)
+        run.refresh_from_db()
+        return run
     except FolderError as exc:
         error = str(exc)
     except Exception:

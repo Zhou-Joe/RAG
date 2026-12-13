@@ -14,6 +14,9 @@ from .models import Document, PersonalEntraConnection, SharePointSource
 from .sharepoint_client import FolderClient, FolderError, check_config, folder_head, pack, unpack, selected, selection
 from .sharepoint_entra import connection_from_form, runtime_config
 
+# What a round in progress is closed with when the owner pauses the library.
+STOPPED = "已暂停定时同步，本轮已停止。"
+
 
 def _source(user, slug):
     source = get_object_or_404(SharePointSource.objects.select_related("kb__created_by"), kb__slug=slug)
@@ -146,7 +149,9 @@ def settings(request, slug):
             with transaction.atomic():
                 now = timezone.now()
                 retrying = action == "retry_mail_index" and source.provider == "outlook"
-                if not retrying and (action != "restore_file" or source.provider == "outlook"):
+                stopped = False
+                # Pausing also ends a round in progress. Every other change waits for it to finish.
+                if not retrying and action != "pause" and (action != "restore_file" or source.provider == "outlook"):
                     if not SharePointSource.objects.filter(sharepoint_sync.available(now), pk=source.pk).update(lease=None, lease_until=None):
                         raise FolderError("正在同步，请在本轮结束后修改。")
                     source.refresh_from_db()
@@ -158,7 +163,15 @@ def settings(request, slug):
                     configure(source.kb, request.POST, request.user, source)
                 elif action == "pause":
                     source.enabled, source.next_run_at, source.requested = False, None, ""
-                    source.save(update_fields=["enabled", "next_run_at", "requested"])
+                    fields = ["enabled", "next_run_at", "requested"]
+                    if source.lease:
+                        # A round in progress gives up at its next checkpoint, after the file it is reading.
+                        stopped = bool(source.lease_until and source.lease_until > now)
+                        source.lease = source.lease_until = None
+                        source.runs.filter(status="running").update(status="failed", finished_at=now,
+                                                                     error=STOPPED if stopped else "上次同步中断。")
+                        fields += ["lease", "lease_until"]
+                    source.save(update_fields=fields)
                 elif action in ("sync", "resume"):
                     check_config(runtime_config(source), source.auth_mode)
                     if action == "resume":
@@ -179,7 +192,7 @@ def settings(request, slug):
                 else:
                     raise FolderError("未知操作。")
             notice = {"retry_mail_index": "已将失败的邮件文档重新加入本地处理队列。",
-                      "save": "连接配置已保存。", "pause": "已暂停定时同步。",
+                      "save": "连接配置已保存。", "pause": STOPPED if stopped else "已暂停定时同步。",
                       "sync": "同步已排队。", "resume": "已恢复定时同步。",
                       "restore_file": "文件将在下次同步时重新入库。"}[action]
         except ValueError as exc:
