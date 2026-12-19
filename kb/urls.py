@@ -131,6 +131,7 @@ urlpatterns = [
     path("settings/", views.site_settings, name="settings"),
     path("restore/", restore.restore_view, name="restore"),
     path("settings/test/", views.settings_test, name="settings_test"),
+    path("settings/usage/", views.usage_report, name="settings_usage"),
     # Teams 本人账号通道（平台接法）：登录、选要监听的聊天
     path("settings/teams-owner/", teams_owner_views.page, name="teams_owner"),
     path("settings/teams-owner/api/", teams_owner_views.api, name="teams_owner_api"),

@@ -4189,6 +4189,27 @@ def settings_test(request):
     return JsonResponse({"results": results, "tested_at": timezone.now().isoformat()})
 
 
+@_is_staff
+@require_http_methods(["GET"])
+@never_cache
+def usage_report(request):
+    """每位用户建了多少知识库、提交了多少文档。仅站点管理员可读，只有姓名、账号和数量。"""
+    from django.contrib.auth import get_user_model
+    from django.db.models import Count
+    # 文件夹下面的内部子库不算用户建的知识库。
+    libraries = dict(KnowledgeBase.objects.filter(parent=None).values_list("created_by")
+                     .annotate(total=Count("id")).values_list("created_by", "total"))
+    documents = dict(Document.objects.values_list("uploaded_by").annotate(total=Count("id"))
+                     .values_list("uploaded_by", "total"))
+    users = [{"name": user.get_full_name() or user.username, "username": user.username,
+              "libraries": libraries.get(user.pk, 0), "documents": documents.get(user.pk, 0)}
+             for user in get_user_model().objects.order_by("username")]
+    return JsonResponse({
+        "users": sorted((row for row in users if row["libraries"] or row["documents"]),
+                        key=lambda row: (-row["documents"], -row["libraries"], row["username"])),
+        "libraries": sum(row["libraries"] for row in users), "documents": sum(row["documents"] for row in users)})
+
+
 def home(request):
     """工作台首页：问候 + 向 EnGenie 提问 + 模块入口 + 最近对话 / 置顶库 + 真实库数据统计。"""
     from django.db.models import Sum
