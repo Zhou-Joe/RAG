@@ -23,7 +23,7 @@
     <input type="search" placeholder="搜索知识库" aria-label="搜索知识库" maxlength="100">
     <select aria-label="资料类型" data-by="type"><option value="">全部类型</option>
       <option value="documents">文档</option><option value="records">记录追踪</option>
-      <option value="spreadsheets">电子表格</option><option value="gallery">照片图库</option></select>
+      <option value="spreadsheets">电子表格</option><option value="gallery">照片图库</option><option value="drawings">工程图纸</option></select>
     <select aria-label="数据来源" data-by="origin"><option value="">全部来源</option>
       <option value="upload">手动上传</option><option value="onedrive">OneDrive</option><option value="sharepoint">SharePoint</option><option value="outlook">Outlook</option>
       <option value="feed">自动采集</option><option value="digest">跨库分析</option></select>
@@ -72,7 +72,7 @@
         {% for value, label, hint in library_purposes %}
         {% if value == "sharepoint" %}<strong class="purpose-section">连接来源</strong>
         <a class="kb-purpose-card" data-automation-open href="{% url 'kb:connector_builder' %}"><span><strong>自主数据引擎</strong><small>从网页、API 或 MCP 定时采集数据。</small></span></a>{% endif %}
-        <label class="kb-purpose-card{% if value == 'outlook' %} purpose-wide{% endif %}">
+        <label class="kb-purpose-card{% if value == 'outlook' or value == 'drawings' %} purpose-wide{% endif %}">
           <input type="radio" name="purpose" value="{{ value }}" required>
           <span><strong>{{ label }}</strong><small>{{ hint }}</small></span>
         </label>

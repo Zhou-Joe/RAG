@@ -1215,7 +1215,12 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
     with _chroma_writer(kb_slug) as vs:
         # A standalone photo's text is just its storage filename. Keep that link
         # separate from the pixels. Older text-only libraries still accept filenames.
-        require_image = gallery_photo or mailbox_photo or (photo and supports_image_embedding(vs._embedding_function))
+        drawing_images = set()
+        if source_doc and source_doc.kb.purpose == "drawings" and source_doc.file_type != "pdf":
+            drawing_images = set(source_doc.drawing_sheets.exclude(data__kind="not_drawing")
+                                 .exclude(image="").values_list("image", flat=True))
+        require_image = (gallery_photo or mailbox_photo or bool(drawing_images)
+                         or (photo and supports_image_embedding(vs._embedding_function)))
         chunk_ids: list[str] = []
         if chunks or visual_only:
             fingerprint = _embedding_fingerprint(embedding_settings())
@@ -1265,6 +1270,8 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                     ChunkProvenance.objects.filter(document_id=doc_id).delete()
             except Exception:
                 logging.getLogger(__name__).exception("chunk 溯源写入失败（不影响向量入库）doc=%s", doc_id)
+            if drawing_images and (not drawing_images.issubset(img_names) or n_img < len(drawing_images)):
+                raise ValueError("图纸画面索引未完成。请检查站点的多模态向量服务后重试。")
             if require_image and not n_img:
                 raise ValueError("图片向量未写入。请检查站点的多模态向量服务后重试。")
             if source_doc and source_doc.page_embed and source_doc.file_type == "pdf":
@@ -1457,7 +1464,14 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
             doc.status = Document.Status.OCR
             doc.stage_detail = "开始 OCR…" if doc.file_type == "pdf" else "正在读取文件…"
             _save_stage(doc, "status", "stage_detail")
-            md, images, content_list = run_ocr_with_images(file_path, doc.file_type, on_progress=update_stage)
+            if doc.kb.purpose == "drawings":
+                from .drawing_reader import drawing_document
+                if doc.chunk_count:
+                    from .spreadsheet_rows import drop_vector_index
+                    drop_vector_index(doc)
+                md, images, content_list = drawing_document(doc, update_stage)
+            else:
+                md, images, content_list = run_ocr_with_images(file_path, doc.file_type, on_progress=update_stage)
             if doc.file_type == "pdf":
                 from .ocr_queue import succeeded
                 succeeded(doc.pk)

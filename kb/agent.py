@@ -1257,6 +1257,14 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
             system_prompt += "\n可用部门范围（JSON）\n" + json.dumps(dept_allowed, ensure_ascii=False)
         from .tracker_prompt import SelectedTrackerHeaders
         library_scope = _readable_libraries(KnowledgeBase.objects.all())
+        if library_scope.filter(purpose="drawings").exists():
+            from .drawing_catalog import lookup_tool
+            tools.append(lookup_tool(library_scope, _child_slugs, _document_allowed, rag_selection))
+            system_prompt += (
+                "\n工程图纸库可用 drawing_lookup 查图号、物料、BOM、反查装配和修订记录。"
+                "核对图号、版本、页码、原图及引用。区分供应商编号、组件和总成，不要推测未列出的技术参数。"
+                "图纸识别与关联关系须工程师复核，不能据此认定放行、适用性、安全性或检验结论。"
+            )
         headers = SelectedTrackerHeaders(library_scope)
         selected_slug = (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")
         catalog = knowledge_prompt(library_scope, _structured_target, catalog_question,

@@ -36,6 +36,7 @@ class KnowledgeBase(models.Model):
         RECORDS = "records", "记录追踪"
         SHEETS = "spreadsheets", "电子表格"
         GALLERY = "gallery", "照片图库"
+        DRAWINGS = "drawings", "工程图纸"
         SHAREPOINT = "sharepoint", "SharePoint 文件夹"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -349,6 +350,24 @@ class Document(models.Model):
     def badge_label(self) -> str:
         return {"pdf": "PDF", "doc": "DOC", "ppt": "PPT", "xls": "XLS", "txt": "TXT",
                 "img": "IMG", "mail": "MAIL"}.get(self.badge_kind, "FILE")
+
+
+class DrawingSheet(models.Model):
+    """One physical sheet or embedded picture. Never merge revision variants by number."""
+    document = models.ForeignKey(Document, related_name="drawing_sheets", on_delete=models.CASCADE)
+    page = models.PositiveIntegerField()  # 1-based PDF page or PPT slide
+    image = models.CharField(max_length=80, blank=True, default="")
+    data = models.JSONField()
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                    null=True, blank=True, related_name="+")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["document_id", "page", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["document", "page", "image"], name="drawing_sheet_source")
+        ]
 
 
 class DocumentSearchLine(models.Model):

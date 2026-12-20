@@ -9,7 +9,7 @@ from . import sharepoint_views, report_views, tracker_delivery_views, analysis_e
 from . import catalog_groups, desktop_reports, original_table_views
 from . import chat_automation, digest_design_views, digest_library_views
 from . import tracker_layout, tracker_sheet_views, tracker_reference_views
-from . import teams_owner_views
+from . import teams_owner_views, drawing_views
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -87,6 +87,10 @@ urlpatterns = [
     path("manage/<kbslug:slug>/pin/", pin_views.kb_pin, name="kb_pin"),
     path("manage/connections/state/", kb_link_views.connections, name="kb_connections"),
     path("manage/<kbslug:slug>/", views.manage_detail, name="manage_detail"),
+    path("manage/<kbslug:slug>/drawings/", drawing_views.register, name="drawings"),
+    path("manage/<kbslug:slug>/drawings/<int:pk>/", drawing_views.detail, name="drawing_detail"),
+    path("manage/<kbslug:slug>/drawings/<int:pk>/source/", drawing_views.source, name="drawing_source"),
+    path("manage/<kbslug:slug>/drawings/<int:pk>/review/", drawing_views.review, name="drawing_review"),
     path("manage/<kbslug:slug>/analysis/", feed_kb_views.analysis_page, name="kb_analysis"),
     path("manage/<kbslug:slug>/analysis/original/", original_table_views.original, name="kb_original_table"),
     path("manage/<kbslug:slug>/analysis/data/", feed_kb_views.analysis_data, name="kb_analysis_data"),

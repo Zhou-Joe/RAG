@@ -1,0 +1,50 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}{{ kb.name }} · 图纸台账{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/drawings.css' %}?v=1">{% endblock %}
+{% block content %}
+<header class="page-head library-head">
+  <div class="page-head-main">
+    <a class="page-back" href="{% url 'kb:manage_list' %}">知识库中心</a>
+    <h1 translate="no">{{ kb.name }}</h1>
+    <p class="page-desc"><span>工程图纸</span> · <span>{{ kb.access_label }}</span></p>
+  </div>
+  <div class="page-actions"><a class="btn outline" href="{% url 'kb:manage_detail' kb.slug %}">管理文档</a></div>
+</header>
+{% include "kb/_library_nav.html" with current_tab="drawings" %}
+<section class="dwg" aria-labelledby="dwg-heading">
+  <div class="dwg-bar"><h2 id="dwg-heading">图纸台账</h2>
+    <div class="dwg-counts"><span><strong>{{ count }}</strong> <span>图页</span></span><span><strong>{{ bom_count }}</strong> <span>明细行</span></span>
+    <a href="?mode=unreviewed"><strong>{{ pending }}</strong> <span>待复核</span></a></div>
+  </div>
+  <form method="get" class="dwg-search" role="search">
+    <select name="mode" aria-label="检索方式">{% for key, name in modes %}<option value="{{ key }}"{% if mode == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+    <input name="q" type="search" maxlength="160" aria-label="检索图纸" value="{{ query }}" placeholder="图号、零件号、材料或关键词">
+    <button class="btn primary" type="submit">搜索</button>
+    {% if query or mode != 'all' %}<a href="{% url 'kb:drawings' kb.slug %}" class="btn outline">重置</a>{% endif %}
+  </form>
+  {% if mode == 'parents' or mode == 'impact' %}<p class="dwg-help">输入完整图号或零件号。结果按层级展示可能受影响的装配，包含不同版本，请核对适用范围。</p>{% endif %}
+  <div class="dwg-scroll" tabindex="0" role="region" aria-labelledby="dwg-heading">
+    <table>
+      <thead><tr><th scope="col">图号</th><th scope="col">图纸标题</th><th scope="col">修订</th><th scope="col">页次</th><th scope="col">类型</th><th scope="col">物料明细</th><th scope="col">复核状态</th></tr></thead>
+      <tbody>
+      {% for s in page %}
+        <tr>
+          <th scope="row"><a href="{% url 'kb:drawing_detail' kb.slug s.pk %}" translate="no">{% firstof s.data.title.drawing s.data.title.vendor_no "—" %}</a>
+            {% if s.data.title.wdc %}<small translate="no">WDC {{ s.data.title.wdc }}</small>{% endif %}</th>
+          <td translate="no"><a href="{% url 'kb:drawing_detail' kb.slug s.pk %}">{% firstof s.data.title.title s.document.description s.document.original_name %}</a>
+            <small>{{ s.document.original_name }} · {{ s.page }}</small>
+            {% if s.match %}<small class="dwg-match">{{ s.match }}</small>{% endif %}</td>
+          <td translate="no">{{ s.data.title.revision|default:"—" }}</td>
+          <td translate="no">{{ s.data.title.sheet|default:"—" }}</td><td>{{ s.data.kind }}</td><td>{{ s.data.bom|length }}</td>
+          <td>{% if s.reviewed_at %}<span class="dwg-reviewed">已复核</span>{% else %}<span class="dwg-pending">待复核</span>{% endif %}{% if s.issues %}<small><span>需核对</span> · {{ s.issues }}</small>{% endif %}</td>
+        </tr>
+      {% empty %}<tr><td colspan="7">{% if count %}没有匹配的图纸。{% else %}请先在文档页上传图纸，识别完成后将在此显示。{% endif %}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="dwg-bar"><p class="dwg-help"><span>匹配图页</span> · {{ page.paginator.count }}</p>
+    {% if page.has_other_pages %}<div>{% if page.has_previous %}<a href="?mode={{ mode }}&amp;q={{ query|urlencode }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %} {{ page.number }} / {{ page.paginator.num_pages }} {% if page.has_next %}<a href="?mode={{ mode }}&amp;q={{ query|urlencode }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}</div>{% endif %}
+  </div>
+  <p class="dwg-help">识别结果仅供查找。设计、制造和检验须由工程师核对受控图纸。</p>
+</section>
+{% endblock %}

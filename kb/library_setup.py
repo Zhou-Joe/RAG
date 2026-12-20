@@ -10,6 +10,7 @@ PURPOSE_HINTS = {
     Purpose.RECORDS: "从一份或多份原文件设计追踪表，按明细、分组或交叉表查询。",
     Purpose.SHEETS: "将工作表逐行导入追踪表，按字段筛选、计数和汇总。",
     Purpose.GALLERY: "按画面搜索照片和 PDF 图册，照片按整图、图册按整页索引。",
+    Purpose.DRAWINGS: "逐张识别图框、明细表、修订和视图，追溯零件与装配关系。",
     Purpose.SHAREPOINT: "通过 Power Automate 定时同步 SharePoint 或企业 OneDrive 文件夹。",
 }
 
@@ -34,5 +35,5 @@ def library_settings(post):
     return {
         "purpose": purpose,
         "table_query": purpose == Purpose.SHEETS,
-        "default_page_embed": purpose == Purpose.GALLERY,
+        "default_page_embed": purpose in (Purpose.GALLERY, Purpose.DRAWINGS),
     }, fields

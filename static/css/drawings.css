@@ -1,0 +1,55 @@
+.dwg{--dwg-gap:clamp(12px,1.4vw,24px);color:var(--text);min-inline-size:0;margin-block:16px 40px;overflow-wrap:anywhere}
+.dwg *{box-sizing:border-box}
+.dwg h2,.dwg figure,.dwg p{margin:0}
+.dwg a:not(.btn){color:var(--brand);text-decoration:underline;text-underline-offset:3px}
+.dwg-bar,.dwg-counts,.dwg-search,.dwg-links{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.dwg-bar{justify-content:space-between;margin-block:12px}
+.dwg-counts{font-size:14px;gap:18px}
+.dwg-help,.dwg-focus p{font-size:13px;color:var(--dim);line-height:1.55}
+.dwg-search{margin-block:16px}
+.dwg input,.dwg select{background:var(--surface);border:1px solid var(--rule);color:var(--text);font:inherit;border-radius:8px;padding:9px 12px;min-inline-size:0;max-inline-size:100%}
+.dwg-search input{flex:1 1 220px}
+.dwg-search select{flex:0 1 auto}
+.dwg-scroll{container-type:inline-size;overflow:auto;max-block-size:72vh;border:1px solid var(--rule);border-radius:12px;background:var(--surface)}
+.dwg table{border-spacing:0;border-collapse:separate;width:100%;font-size:14px;line-height:1.45;text-align:start}
+.dwg th,.dwg td{padding:13px 15px;text-align:start;vertical-align:top;background:var(--surface);border-block-end:1px solid var(--rule);min-width:6.5rem}
+.dwg th{font-weight:600}
+.dwg th:first-child{min-inline-size:12rem;position:sticky;inset-inline-start:0;z-index:1}
+.dwg thead{position:sticky;inset-block-start:0;z-index:2}
+.dwg thead th{background:var(--brand-soft);color:var(--text);white-space:nowrap}
+.dwg tbody tr:last-child>*{border-block-end:0}
+.dwg tbody tr:hover>*{background:var(--brand-soft)}
+.dwg td:nth-child(2){min-inline-size:18rem}
+.dwg-scroll small{font-size:12px;display:block;color:var(--dim);margin-block-start:3px;font-weight:400}
+.dwg-scroll .dwg-match,.dwg-reviewed{color:var(--brand)}
+.dwg-pending{color:var(--text);border-bottom:2px solid #e6a642}
+.dwg-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr);gap:var(--dwg-gap);align-items:start}
+.dwg figure,.dwg-panel{background:var(--surface);border:1px solid var(--rule);border-radius:12px;min-inline-size:0;padding:14px}
+.dwg figure{position:sticky;top:16px}
+.dwg figcaption.dwg-bar{margin:0 0 12px;font-size:14px}
+.dwg-stage{padding:10px;background:#e7edef;border-radius:8px}
+.dwg-paper{position:relative;max-inline-size:100%;margin:auto}
+.dwg-paper img{width:100%;height:auto;display:block;background:white}
+.dwg-paper [data-box]{position:absolute;outline:2px solid #ea5706;background:#ff87242b;pointer-events:none}
+.dwg-focus{margin-top:10px}
+.dwg canvas:not([hidden]){display:block;inline-size:100%;block-size:clamp(120px,20vh,220px);object-fit:contain;background:white;margin-top:8px}
+.dwg-panel{margin-block-end:10px}
+.dwg summary{cursor:pointer;font-weight:600;font-size:14px}
+.dwg-panel[open]>summary{margin-bottom:12px}
+.dwg-check{font-size:14px;border-inline-start:4px solid #e6a642}
+.dwg-row{border-block-start:1px solid var(--rule);padding-block:6px;scroll-margin:100px}
+.dwg-change{border-inline-start:3px solid #e6a642}
+.dwg [data-locate]{display:flex;align-items:baseline;gap:8px 15px;flex-wrap:wrap;font:inherit;font-size:14px;line-height:1.5;inline-size:100%;background:transparent;color:var(--text);border:none;text-align:start;padding:8px;cursor:pointer}
+.dwg [data-locate] b{font-weight:500;overflow-wrap:anywhere}
+.dwg [data-locate] small{font-size:12px;letter-spacing:.02em;color:var(--dim);margin-inline-end:5px;text-transform:uppercase}
+.dwg [data-locate]:hover,.dwg [data-locate][aria-pressed=true]{background:var(--brand-soft)}
+.dwg [data-locate][aria-pressed=true]{box-shadow:inset 3px 0 var(--brand)}
+.dwg-links{gap:8px;font-size:12px;padding-inline:8px}
+.dwg-edit{margin-inline-start:auto;max-width:100%}
+.dwg-edit[open]{flex-basis:100%}
+.dwg-edit summary{font-size:12px;color:var(--dim);font-weight:500}
+.dwg-edit form{display:grid;gap:8px;margin-top:10px}
+.dwg-edit label{display:grid;gap:3px}
+.dwg-edit input{width:100%;font-size:14px}
+@container(max-width:600px){.dwg th:first-child{position:static;min-inline-size:10rem}.dwg th,.dwg td{padding:10px}}
+@media(max-width:900px){.dwg-grid{grid-template-columns:minmax(0,1fr)}.dwg figure{position:static}.dwg-search select{width:100%}}

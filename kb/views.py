@@ -907,6 +907,11 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
     from .spreadsheet_rows import SPREADSHEET_TYPES, checked_mode, is_table_query_kb
     spreadsheet_mode = checked_mode(spreadsheet_mode) if ext in SPREADSHEET_TYPES else ""
     table_query = is_table_query_kb(kb)
+    if kb.purpose == KnowledgeBase.Purpose.DRAWINGS:
+        if ext not in {"pdf", "png", "jpg", "jpeg", "webp", "pptx"}:
+            raise ValueError("工程图纸支持 PDF、PNG、JPG、WebP 和含图纸图片的 PPTX。")
+        if split_pdf_reports:
+            raise ValueError("工程图纸按图页识别，无需拆分报告。")
     if split_pdf_reports and (ext != "pdf" or table_query or kb.purpose == KnowledgeBase.Purpose.GALLERY):
         raise ValueError("按报告分别登记仅适用于文档知识库中的 PDF。")
     if page_embed is None:

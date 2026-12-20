@@ -143,9 +143,9 @@
       <small id="appendTrackerHint"{% if not tracker.enabled %} hidden{% endif %}>文档入库后会自动更新这条追踪记录，保留手动编辑的字段。</small>
     </div>
     {% endif %}
-    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF、Word（DOCX）、PowerPoint（PPT/PPTX，最大 100 MB）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片。可多选或拖入文件夹。{% endif %}</span></label>
+    <label class="upload-label" for="fileInput"><svg class="kb-ui-icon upload-hero-icon" aria-hidden="true" focusable="false"><use href="#kb-i-upload"></use></svg>点击选择文件<span class="upload-hint">{% if kb.table_query %}支持 Excel XLSX / XLSM、CSV 和 TSV，可为每份文件选择入库方式。{% elif kb.purpose == "drawings" %}工程图纸支持 PDF、PNG、JPG、WebP 和含图纸图片的 PPTX。{% elif kb.purpose == "gallery" %}JPG、PNG、WebP 照片直接按整图索引，PDF 图册默认逐页按画面索引。{% else %}支持 PDF、Word（DOCX）、PowerPoint（PPT/PPTX，最大 100 MB）、Excel（XLSX/XLSM）、CSV/TSV、邮件（EML/MSG）、Markdown、TXT 和图片。可多选或拖入文件夹。{% endif %}</span></label>
     <input type="file" name="file" id="fileInput" multiple
-           accept="{% if kb.table_query %}.xlsx,.xlsm,.csv,.tsv{% elif kb.purpose == "gallery" %}.jpg,.jpeg,.png,.webp,.pdf{% else %}.pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.xlsm,.docx,.ppt,.pptx,.eml,.msg,.jpg,.jpeg,.png,.webp{% endif %}{% if item_upload %},.zip{% endif %}">
+           accept="{% if kb.table_query %}.xlsx,.xlsm,.csv,.tsv{% elif kb.purpose == "drawings" %}.pdf,.png,.jpg,.jpeg,.webp,.pptx{% elif kb.purpose == "gallery" %}.jpg,.jpeg,.png,.webp,.pdf{% else %}.pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.xlsm,.docx,.ppt,.pptx,.eml,.msg,.jpg,.jpeg,.png,.webp{% endif %}{% if item_upload %},.zip{% endif %}">
     <input type="file" id="dirInput" webkitdirectory multiple hidden{% if kb.table_query %} accept=".xlsx,.xlsm,.csv,.tsv"{% endif %}>
     <div class="upload-pick-row">
       <button type="button" class="btn sm outline" id="pickDirBtn"><svg class="kb-ui-icon upload-folder-icon" aria-hidden="true" focusable="false"><use href="#kb-i-folder"></use></svg>选择整个文件夹</button>
@@ -158,8 +158,8 @@
     <div id="fileName" role="status" style="margin-top:8px;font-size:12px;color:var(--dim)"></div>
     <details id="uploadSkipped" hidden><summary>已跳过的文件</summary><ul></ul></details>
     <ul class="upload-queue" id="uploadQueue" hidden></ul>
-    {% if kb.purpose != 'gallery' %}<template id="sheetUploadOptions"><select aria-label="表格入库方式">{% include "kb/_spreadsheet_options.html" with inherit=True %}</select></template>{% endif %}
-    {% if not kb.table_query and kb.purpose != 'gallery' %}<template id="pdfReportOption"><label class="uq-report-option"><input type="checkbox"><span>合订 PDF，每份报告一条记录</span></label></template>{% endif %}
+    {% if kb.purpose != 'gallery' and kb.purpose != 'drawings' %}<template id="sheetUploadOptions"><select aria-label="表格入库方式">{% include "kb/_spreadsheet_options.html" with inherit=True %}</select></template>{% endif %}
+    {% if not kb.table_query and kb.purpose != 'gallery' and kb.purpose != 'drawings' %}<template id="pdfReportOption"><label class="uq-report-option"><input type="checkbox"><span>合订 PDF，每份报告一条记录</span></label></template>{% endif %}
     <div id="recordUploadSlot">{% if item_upload %}{% include "kb/_record_upload_options.html" %}{% endif %}</div>
     <div id="itemUploadError" role="alert"></div>
     <button class="btn primary" type="submit" id="uploadBtn" style="margin-top:10px;display:none">开始上传</button>

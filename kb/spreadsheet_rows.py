@@ -73,7 +73,7 @@ def change_default(kb, mode):
     from .models import Document, KnowledgeBase
     mode = checked_mode(mode, inherit=False)
     root = KnowledgeBase.objects.select_for_update().get(pk=kb.pk)
-    if root.parent_id or root.purpose == KnowledgeBase.Purpose.GALLERY:
+    if root.parent_id or root.purpose in (KnowledgeBase.Purpose.GALLERY, KnowledgeBase.Purpose.DRAWINGS):
         raise ValueError('请在所属知识库设置表格默认入库方式。')
     docs = Document.objects.filter(Q(kb=root) | Q(kb__parent=root), file_type__in=SPREADSHEET_TYPES,
                                     spreadsheet_mode='').exclude(status=Document.Status.SUPERSEDED)

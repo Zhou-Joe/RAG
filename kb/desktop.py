@@ -55,7 +55,7 @@ def libraries(request):
             else:
                 purpose = 'documents'
         choices.append({'slug':kb.slug, 'name':kb.name, 'purpose':purpose, 'visibility':kb.visibility,
-                        'split_pdf_reports':not kb.table_query and kb.purpose != 'gallery',
+                        'split_pdf_reports':not kb.table_query and kb.purpose not in ('gallery', 'drawings'),
                         'group_records':accepts_items(kb,tracker,has_feeds=kb.has_feeds)})
     return JsonResponse({'user': str(request.user.pk), 'username': request.user.get_username(),
                          'csrf': get_token(request), 'libraries': choices})

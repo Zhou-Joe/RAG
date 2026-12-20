@@ -1,0 +1,114 @@
+{% extends "kb/_base.html" %}{% load static %}
+{% block title %}{{ title.drawing }} · {{ kb.name }}{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/drawings.css' %}?v=1">{% endblock %}
+{% block content %}
+{% url 'kb:drawings' kb.slug as catalog %}
+{% url 'kb:drawing_review' kb.slug sheet.pk as review %}
+{% url 'kb:drawing_source' kb.slug sheet.pk as source_url %}
+<header class="page-head library-head">
+  <div class="page-head-main">
+    <a href="{{ catalog }}" class="page-back">图纸台账</a>
+    <h1 translate="no">{% if title.title %}{% firstof title.drawing title.vendor_no "—" %} · {{ title.title }}{% else %}{% firstof sheet.document.description title.drawing title.vendor_no sheet.document.original_name %}{% endif %}</h1>
+    <p class="page-desc" translate="no">{{ sheet.document.original_name }} · {{ sheet.page }} · Rev {{ title.revision|default:"—" }} · {{ title.sheet|default:"—" }}</p>
+  </div>
+  <div class="page-actions">
+    {% if title.drawing %}<a class="btn outline" href="{{ catalog }}?mode=impact&amp;q={{ title.drawing|urlencode }}">逐层追溯装配</a>{% endif %}
+    <a href="{% url 'kb:document_html' sheet.document.pk %}" class="btn outline">查看文档</a>
+  </div>
+</header>
+{% include "kb/_library_nav.html" with current_tab="drawings" %}
+<section class="dwg" data-drawing>
+  <div class="dwg-bar">
+    <div>
+      {% if sheet.reviewed_at %}<strong class="dwg-reviewed">已复核</strong> · {{ sheet.reviewed_by|default:"—" }} · {{ sheet.reviewed_at|date:"Y-m-d H:i" }}{% else %}<strong class="dwg-pending">待复核</strong>{% endif %}
+      <p class="dwg-help">识别结果仅供查找。设计、制造和检验须由工程师核对受控图纸。</p>
+    </div>
+    {% if can_review %}
+    <form action="{{ review }}" method="post">{% csrf_token %}<input type="hidden" name="version" value="{{ sheet.updated_at.isoformat }}">
+      {% if sheet.reviewed_at %}<button class="btn outline" name="action" value="reopen">重新复核</button>
+      {% else %}<button class="btn outline" name="action" value="review">标记已复核</button>{% endif %}
+    </form>
+    {% endif %}
+  </div>
+  {% if versions %}
+  <form class="dwg-search" method="get">
+    <select name="compare" aria-label="选择对比图纸" required>
+      <option value="">选择对比图纸</option>
+      {% for s in versions %}<option value="{{ s.pk }}"{% if s.pk == previous.pk %} selected{% endif %}>{{ s.document.original_name }} · {{ s.page }} · Rev {{ s.data.title.revision|default:"—" }} · {{ s.data.title.sheet|default:"—" }}</option>{% endfor %}
+    </select>
+    <button class="btn primary">对比字段</button>
+    {% if previous %}<a class="btn outline" href="{% url 'kb:drawing_detail' kb.slug sheet.pk %}">重置</a>{% endif %}
+  </form>
+  {% endif %}
+  {% if previous %}
+    <details class="dwg-panel" open><summary><span>识别差异</span> · {{ changes|length }}</summary>
+      <p class="dwg-help">比较的是提取值。图页、识别误差和供应商标注也可能造成差异。</p>
+      <div class="dwg-scroll" tabindex="0" role="region" aria-label="识别差异"><table>
+        <thead><tr><th scope="col">字段</th><th scope="col"><a href="{% url 'kb:drawing_detail' kb.slug previous.pk %}">对比图纸</a></th><th scope="col">当前图纸</th></tr></thead>
+        <tbody>{% for group, label, col, old, new, anchor in changes %}
+          <tr><th scope="row">{% if anchor %}<a href="#{{ anchor }}">{% endif %}{{ group }} · {{ label }}{% if col != label %} · {{ col }}{% endif %}{% if anchor %}</a>{% endif %}</th><td translate="no">{{ old|default:"—" }}</td><td translate="no">{{ new|default:"—" }}</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+    </details>
+  {% endif %}
+  <div class="dwg-grid">
+    <figure>
+      <figcaption class="dwg-bar"><strong>原图定位</strong><a href="{{ source_url }}" target="_blank" rel="noopener">打开原图</a></figcaption>
+      <div class="dwg-stage"><div class="dwg-paper"><img data-sheet src="{{ source_url }}" alt="{{ sheet.document.original_name }}"><div data-box hidden></div></div></div>
+      <div class="dwg-focus">
+        <p role="status" data-status>选择字段查看对应区域。AI 估计位置须核对原图。</p>
+        <canvas data-crop hidden role="img" aria-label="选中区域"></canvas>
+      </div>
+    </figure>
+    <div class="dwg-data">
+      {% if warnings %}<details class="dwg-panel dwg-check"><summary><span>需核对</span> · {{ warnings|length }}</summary><ul>{% for warning in warnings %}<li>{{ warning }}</li>{% endfor %}</ul></details>{% endif %}
+      {% for group, label, rows in groups %}
+      <details class="dwg-panel" {% if group == 'title' or group == 'specs' or group == 'bom' %}open{% endif %}>
+        <summary><span>{{ label }}</span> · {{ rows|length }}</summary>
+        {% for row in rows %}
+          <div class="dwg-row{% if row.path in changed %} dwg-change{% endif %}" id="{{ row.path }}">
+            <button type="button" data-locate="{{ row.box }}" aria-pressed="false" data-estimate="{{ row.estimated|yesno:'yes,no' }}">
+              {% for k,caption,v in row.fields %}<span><small>{{ caption }}</small> <b translate="no">{{ v }}</b></span>{% endfor %}
+            </button>
+            <div class="dwg-links">
+              {% for link, number in row.links %}<a href="#{{ link }}">{% if group == 'views' %}BOM{% else %}<span>注释</span>{% endif %} {{ number }}</a>{% endfor %}
+              {% for k,caption,v in row.fields %}
+                {% if group == 'bom' and k == 'part_no' or group == 'bom' and k == 'drawing' or group == 'bom' and k == 'wdc' %}<a href="{{ catalog }}?mode=impact&amp;q={{ v|urlencode }}"><span>使用位置</span> · {{ v }}</a>{% endif %}
+                {% if k == 'next_assembly' or k == 'final_assembly' or group == 'bom' and k == 'drawing' %}<a href="{{ catalog }}?mode=title&amp;q={{ v|urlencode }}">查图纸</a>{% endif %}
+              {% endfor %}
+              {% if can_review %}
+              <details class="dwg-edit"><summary>更正</summary>
+                <form method="post" action="{{ review }}">{% csrf_token %}
+                  <input type="hidden" name="version" value="{{ sheet.updated_at.isoformat }}"><input type="hidden" name="path" value="{{ row.path }}">
+                  {% for k,caption,v in row.editable %}<label>{{ caption }}<input name="{{ k }}" value="{{ v }}" maxlength="2500"></label>{% endfor %}
+                  <p class="dwg-help">更正后将重新索引本文件，并将此页设为待复核。</p>
+                  <button class="btn primary sm" name="action" value="correct">保存更正</button>
+                </form>
+              </details>
+              {% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      </details>
+      {% endfor %}
+      {% if can_review and missing %}
+      <details class="dwg-panel">
+        <summary>补充图框或材料字段</summary>
+        {% for path,k,caption in missing %}
+        <details class="dwg-edit">
+          <summary>{{ caption }}</summary>
+          <form method="post" action="{{ review }}">{% csrf_token %}
+            <input type="hidden" name="version" value="{{ sheet.updated_at.isoformat }}"><input type="hidden" name="path" value="{{ path }}">
+            <label>{{ caption }}<input name="{{ k }}" maxlength="2500" required></label>
+            <p class="dwg-help">更正后将重新索引本文件，并将此页设为待复核。</p>
+            <button class="btn primary sm" name="action" value="correct">保存更正</button>
+          </form>
+        </details>
+        {% endfor %}
+      </details>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script data-library-script src="{% static 'js/drawings.js' %}?v=2" defer></script>{% endblock %}
