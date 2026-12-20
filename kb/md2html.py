@@ -44,6 +44,8 @@ _INLINE_IMG = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _OLIST_RE = re.compile(r"^\s*(\d+)\.\s+(.*)$")
 _ULIST_RE = re.compile(r"^\s*[-*+]\s+(.*)$")
+_FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})(.*)$')
+_TABLE_TAG_RE = re.compile(r"<table(?=[\s>]|$)|</table\s*>", re.IGNORECASE)
 
 # ---- 安全（XSS）：文档由用户上传，渲染进 |safe 前必须消毒 ----
 # 危险 scheme 一律替换为 '#'（markdown 侧链接/图片用；原始 HTML 块由 nh3 处理）
@@ -132,6 +134,24 @@ def _inline(text: str) -> str:
     return text
 
 
+def _multiline_table_ends(lines: list[str]) -> dict[int, int]:
+    """Pair table boundaries once, including nested tables and ignoring unmatched starts."""
+    starts = []
+    ends = {}
+    for index, line in enumerate(lines):
+        if starts and _FENCE_RE.match(line):
+            # An incomplete table must not consume a fenced example or its closing tag.
+            starts.clear()
+        for tag in _TABLE_TAG_RE.finditer(line):
+            if not tag[0].startswith("</"):
+                starts.append(index)
+            elif starts:
+                start = starts.pop()
+                if start != index:
+                    ends[start] = index
+    return ends
+
+
 def md_to_html(md: str) -> str:
     """把 MinerU Markdown 转成 HTML 正文片段。"""
     if not md:
@@ -160,9 +180,13 @@ def md_to_html(md: str) -> str:
     fence_marker = ''
     code_buf: list[str] = []
 
-    for raw in lines:
+    table_ends = _multiline_table_ends(lines)
+    table_end = -1
+    for index, raw in enumerate(lines):
+        if index <= table_end:
+            continue
         # A longer opening fence may safely contain shorter literal fences.
-        fence = re.match(r'^\s*(`{3,}|~{3,})(.*)$', raw)
+        fence = _FENCE_RE.match(raw)
         if fence:
             marker, suffix = fence.groups()
             if in_code_fence and marker[0] == fence_marker[0] \
@@ -184,9 +208,15 @@ def md_to_html(md: str) -> str:
             continue
 
         # ---- 原始 HTML 块：透传前消毒（剥 on* 事件属性 + URL scheme 校验） ----
-        if _RAW_HTML_RE.match(raw):
+        block = _RAW_HTML_RE.match(raw)
+        if block:
             flush_para()
             close_list()
+            # OCR cells may span lines. Sanitizing just the first line implicitly
+            # closes the table and turns the remaining cells into Markdown text.
+            if block[2].lower() == "table" and index in table_ends:
+                table_end = table_ends[index]
+                raw = "\n".join(lines[index:table_end + 1])
             out.append(_sanitize_raw_html(raw))
             continue
 

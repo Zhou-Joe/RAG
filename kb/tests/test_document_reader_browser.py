@@ -53,6 +53,19 @@ class DocumentReaderBrowserTests(StaticLiveServerTestCase):
             finally:
                 browser.close()
 
+    def test_ocr_preview_preserves_cell_breaks_and_column_spans(self):
+        table = ('<table><tr><td colspan="2">Consignee\nExample &amp; Co.</td></tr>\n'
+                 '<tr><td>Quantity</td><td>23</td></tr></table>')
+        Document.objects.filter(file_type="pdf").update(md_content=table, html_content="")
+        with self.reader(1200) as page:
+            viewer = page.locator('#docViewer')
+            expect(viewer.locator('tr')).to_have_count(2)
+            first = viewer.locator('td').first
+            expect(first).to_have_attribute('colspan', '2')
+            self.assertEqual(first.inner_text(), 'Consignee\nExample & Co.')
+            expect(viewer.locator('tr').last.locator('td')).to_have_text(['Quantity', '23'])
+            expect(viewer).not_to_contain_text('</td>')
+
     def test_outline_and_field_link_open_the_correct_ocr_block_on_the_original(self):
         from kb.document_outline import document_index, passage_source, source_query
         doc = Document.objects.get(file_type="pdf")

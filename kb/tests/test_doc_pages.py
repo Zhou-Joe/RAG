@@ -107,6 +107,17 @@ class PageAnchorTests(SimpleTestCase):
         self.assertIn('<td><span class="doc-pg" data-page="5" data-kind="table"></span>戊</td>', out)
         self.assertEqual(out.count('class="doc-pg"'), 3)
 
+    def test_multiline_table_keeps_its_page_anchor_and_later_paragraph(self):
+        table = '<table><tr><td colspan="2">收货单位\n某某公司</td></tr>\n<tr><td>件数</td><td>23</td></tr></table>'
+        body = _html(md=table + '\n\n下一页的说明文字')
+        out = annotate(DOC_ID, body, [
+            {"type": "table", "page_idx": 0, "table_body": table},
+            {"type": "text", "page_idx": 1, "text": "下一页的说明文字"},
+        ])
+        self.assertIn('<td colspan="2"><span class="doc-pg" data-page="0" data-kind="table"></span>收货单位', out)
+        self.assertIn('某某公司</td>', out)
+        self.assertIn('<p><span class="doc-pg" data-page="1" data-kind="text"></span>下一页的说明文字', out)
+
     def test_short_headings_only_match_right_after_the_previous_block(self):
         paragraph = "这一段说明文字写得很长很长很长很长。" * 12
         html = _html(md="## 第一章 总则\n\n" + paragraph + "\n\n## 目录\n\n后面的正文第一段。\n\n后面的正文第二段。")
