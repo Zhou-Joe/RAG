@@ -44,7 +44,7 @@
     <option value="separate"{% if source and not outlook.grouping or outlook.grouping == 'separate' %} selected{% endif %}>正文和附件分别作为独立文档</option>
   </select></label>
   <small id="olGroupingHint">
-    <span data-ol-thread>按会话合并时，缺少会话 ID 的邮件单独记录。</span>
+    <span data-ol-thread>同一会话的正文合并为一个 TXT，附件单独保存。缺少会话 ID 的邮件单独记录。</span>
     <span data-ol-grouped>分组时自动启用追踪表，可稍后配置抽取字段。</span>
     <span>记录方式在建库后固定。</span>
   </small>

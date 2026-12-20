@@ -58,6 +58,7 @@ class OutlookFile(RemoteFile):
     mime: str = field(repr=False, compare=False, default="")
     group_key: str = ""
     group_name: str = ""
+    thread_received: datetime | None = None
 
     def content(self):
         if not self.supported:
@@ -112,7 +113,7 @@ class Message:
         name = re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069<>]", "", self.subject)
         return key, name.strip()[:200].rstrip() or f"Outlook · {self.received:%Y-%m-%d}"
 
-    def _body(self, key, title, group_key, group_name):
+    def _body(self, key, title, group_key, group_name, threaded):
         body = _get(self.data, "body")
         if body is None:
             raise FolderError("未收到邮件正文，请返回完整的 Outlook 邮件记录。")
@@ -136,7 +137,8 @@ class Message:
             title = f"{self.received:%Y-%m-%d %H-%M-%S} UTC {self.subject or 'Outlook'}"
         name = _filename(title + ".txt")
         return OutlookFile(key, key, name, name, hashlib.sha256(raw).hexdigest(), len(raw), None, raw,
-                           group_key=group_key, group_name=group_name)
+                           group_key=group_key, group_name=group_name,
+                           thread_received=self.received if threaded else None)
 
     def files(self, scope, mode, grouping="thread"):
         if mode not in ("body", "attachments", "both"):
@@ -145,7 +147,9 @@ class Message:
         group_key, group_name = self._group(scope, grouping)
         title = _filename(f"{self.received:%Y-%m-%d} {self.subject or 'Outlook'}")
         if mode != "attachments":
-            yield self._body(_hash(message, "body"), title, group_key, group_name)
+            # Only a valid conversation ID can combine multiple bodies.
+            yield self._body(_hash(message, "body"), title, group_key, group_name,
+                             grouping == "thread" and group_key != message)
         if mode == "body":
             return
         attachments = _get(self.data, "attachments")

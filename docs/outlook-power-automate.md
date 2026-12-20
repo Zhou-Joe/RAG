@@ -53,6 +53,10 @@ Expect a JSON object with a `value` array. An empty array means the flow returne
 
 **One record per thread** is the default for a new Outlook library. The first matching message names the record. Later matching messages and supported attachments join the same record using the [Outlook conversation ID](https://learn.microsoft.com/en-us/connectors/office365/#graphclientreceivemessage) returned by Get emails (V3). Messages without a usable conversation ID get their own record. Equal subjects alone never merge messages. Only mail returned by the selected folder and matching the filters is included. Sent Items are outside an Inbox flow.
 
+When body sync is enabled, each thread keeps **one TXT** in received order. New replies extend the report. If Outlook returns an edited message with the same message ID, its section is replaced. An unchanged message adds nothing. Each message includes its original quoted text. Attachments, including TXT attachments, and manually added files stay separate in the same record.
+
+When sync next sees a message in an older thread, it combines the previously synced bodies with the new ones. The old reports remain available until the combined TXT finishes indexing. Use **Sync now** to revisit threads within the configured history range. Paused and excluded files are skipped.
+
 **One record per email** groups each message with its own attachments. **Separate bodies and attachments** keeps individual documents without automatically creating tracker records. Older libraries keep this behavior. Choose grouping when creating the library.
 
 Both grouped modes enable the tracker. Open a row to see the sources. The documents are individually searchable. Configuring extraction fields starts AI processing on ready records. Replies update the same record, preserving accepted values for review if the AI proposes changes. A repeated sync of unchanged messages leaves the record alone.

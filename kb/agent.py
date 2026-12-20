@@ -317,7 +317,7 @@ def _chunk_neighbors(source: str, anchor: str, direction: str, department="",
     import re as _re
 
     from .models import DEPARTMENT_GENERAL, Document
-    from .pipeline import _md_for_embedding, _section_aware_chunk
+    from .pipeline import _document_text_chunks
 
     from . import access
     q = Document.objects.select_related("kb").filter(original_name=source, status=Document.Status.COMPLETED).filter(access.kb_q(user,"kb__") if user is not None else access.shared_q("kb__"))
@@ -330,7 +330,7 @@ def _chunk_neighbors(source: str, anchor: str, direction: str, department="",
         return f"未找到来源文档「{source}」（或不在可见范围内）。"
     if not doc.md_content:
         return f"文档「{source}」无可检索文本。"
-    chunks = _section_aware_chunk(_md_for_embedding(doc.md_content), source)
+    chunks, _ = _document_text_chunks(doc, doc.md_content, source)
     if len(chunks) < 2:
         return f"文档「{source}」只有 1 个片段，没有相邻片段。"
 

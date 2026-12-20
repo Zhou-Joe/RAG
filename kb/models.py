@@ -409,6 +409,26 @@ class SharePointFile(models.Model):
         constraints = [models.UniqueConstraint(fields=["source", "remote_id"], name="unique_sp_folder_file")]
 
 
+class OutlookThreadMessage(models.Model):
+    """One message in a specific TXT revision. The content lives only in the document."""
+    document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name="thread_messages")
+    key = models.CharField(max_length=64)  # Scoped hash used by the original per-message sync.
+    received = models.DateTimeField(db_index=True)
+    start = models.PositiveIntegerField()
+    length = models.PositiveIntegerField()
+    # During consolidation the original stays live until this revision is indexed.
+    legacy_id = models.UUIDField(null=True)
+
+    class Meta:
+        ordering = ["start"]
+        constraints = [models.UniqueConstraint(fields=["document", "key"], name="unique_thread_message")]
+
+    @property
+    def section(self):
+        # The index must distinguish even messages delivered at the same instant.
+        return f"{self.received:%Y-%m-%d %H:%M:%S} UTC · Outlook #{self.pk}"
+
+
 class SharePointRun(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     source = models.ForeignKey(SharePointSource, on_delete=models.CASCADE, related_name="runs")

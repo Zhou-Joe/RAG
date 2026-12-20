@@ -499,6 +499,9 @@ _OPENAI_VISION_LOCK = threading.Lock()
 # 图文同条的 {"text": ..., "image_base64": ...} 和 image_base64 这个键名都被 400 拒绝。
 # 是不是这种服务，由环境变量指明，或从那次 400 的措辞里认出。
 _LLAMA_GATE_ENDPOINTS: set[str] = set()
+# Some OpenAI-compatible embedding servers expect one list of chat messages
+# per input. Remember this only after a successful multimodal response.
+_CHAT_IMAGE_ENDPOINTS: set[tuple[str, str]] = set()
 # A pydantic model keeps no plain class attribute, so the names live here.
 _IMAGE_ITEM_KEYS = ("image", "image_b64", "image_base64")
 
@@ -546,7 +549,7 @@ def openai_gemma_vision_class() -> type:
                     # An image costs far more than a passage: media requests stay small.
                     return max(1, min(8, self._batch()))
 
-                def _create(self, items: list[dict]) -> list[list[float]]:
+                def _create(self, items: list[dict] | list[list[dict]]) -> list[list[float]]:
                     kwargs: dict[str, Any] = {"model": self.model, "input": items}
                     if self.dimensions:
                         kwargs["dimensions"] = self.dimensions
@@ -566,14 +569,41 @@ def openai_gemma_vision_class() -> type:
                             return {"image": cls._bare_b64(item[key])}
                     return item
 
+                @classmethod
+                def _chat_input(cls, item: dict) -> list[dict]:
+                    content = []
+                    if item.get("text"):
+                        content.append({"type": "text", "text": item["text"]})
+                    if cls._is_image(item):
+                        image = cls._its_way(item)["image"]
+                        # The native item formats strip the MIME prefix. The image
+                        # encoders used by _index_image_chunks supply JPEG, PNG or WebP.
+                        mime = "png" if image.startswith("iVBOR") else "webp" if image.startswith("UklGR") else "jpeg"
+                        url = f"data:image/{mime};base64,{image}"
+                        content.append({"type": "image_url", "image_url": {"url": url}})
+                    return [{"role": "user", "content": content}]
+
                 def _request(self, items: list[dict]) -> list[list[float]]:
+                    media = any(self._is_image(item) for item in items)
+                    endpoint = (self._endpoint(), self.model)
+                    if media and endpoint in _CHAT_IMAGE_ENDPOINTS:
+                        return self._create([self._chat_input(item) for item in items])
                     try:
                         return self._create(items)
                     except Exception as exc:
+                        # This schema rejects dictionaries in input, but accepts a
+                        # batch of conversations. One conversation per image keeps
+                        # the response aligned with the original chunks.
+                        if media and getattr(exc, "status_code", None) == 400:
+                            detail = str(exc)
+                            if ("body.input.0" in detail and "list_type" in detail
+                                    and ("ChatCompletion" in detail or "int_type" in detail)):
+                                vectors = self._create([self._chat_input(item) for item in items])
+                                _CHAT_IMAGE_ENDPOINTS.add(endpoint)
+                                return vectors
                         # The refusal names the one key it reads: remember the endpoint and send the
                         # images that way, this time and from then on.
-                        if (self._single_key_images() or not _names_image_key(exc)
-                                or not any(self._is_image(item) for item in items)):
+                        if self._single_key_images() or not _names_image_key(exc) or not media:
                             raise
                     _LLAMA_GATE_ENDPOINTS.add(self._endpoint())
                     return self._create([self._its_way(item) for item in items])
@@ -1138,6 +1168,25 @@ def _index_all_document_pages(vs, doc, kb_slug, content_list):
     return indexed
 
 
+def _document_text_chunks(doc, md, source_name):
+    if doc and doc.file_type == "txt" and doc.kb.purpose == "sharepoint":
+        messages = list(doc.thread_messages.all())
+        if messages:
+            # Split at trusted boundaries before Markdown cleanup or chunk overlap.
+            chunks = []
+            for message in messages:
+                text = md[message.start:message.start + message.length]
+                section = _section_aware_chunk(_md_for_embedding(text), source_name)
+                for chunk in section:
+                    chunk.metadata["section"] = message.section
+                chunks.extend(section)
+            return chunks, None  # TXT files have no page coordinates to map.
+    clean_md = _md_for_embedding(md)
+    if md.strip() and not clean_md.strip():
+        raise ValueError("解析内容清洗后为空，停止索引，请核对原文")
+    return _section_aware_chunk(clean_md, source_name), clean_md
+
+
 def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                  content_list=None, on_progress=None) -> int:
     """切块 + 向量化 → 写入该 KB 的 Chroma。返回 chunk 数。
@@ -1155,15 +1204,18 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
         source_doc = Document.objects.select_related('kb__parent').filter(pk=doc_id).first()
         if source_doc is not None and uses_rows(source_doc):
             raise ValueError('表格查询库不生成向量索引，请使用表格导入流程。')
-    clean_md = _md_for_embedding(md_content)
-    if md_content.strip() and not clean_md.strip():
-        raise ValueError("解析内容清洗后为空，停止索引，请核对原文")
-    gallery_photo = bool(source_doc and source_doc.kb.purpose == "gallery" and source_doc.file_type == "image")
+    photo = bool(source_doc and source_doc.file_type == "image")
+    gallery_photo = photo and source_doc.kb.purpose == "gallery"
+    mailbox_photo = bool(photo and source_doc.kb.parent_id
+                         and getattr(getattr(source_doc.kb.parent, "sharepoint_source", None), "provider", "") == "outlook")
     visual_only = gallery_photo or bool(source_doc and source_doc.visual_album)
-    chunks = [] if visual_only else _section_aware_chunk(clean_md, source_name)
+    chunks, clean_md = ([], "") if visual_only else _document_text_chunks(source_doc, md_content, source_name)
     if not chunks and not doc_id:
         return 0
     with _chroma_writer(kb_slug) as vs:
+        # A standalone photo's text is just its storage filename. Keep that link
+        # separate from the pixels. Older text-only libraries still accept filenames.
+        require_image = gallery_photo or mailbox_photo or (photo and supports_image_embedding(vs._embedding_function))
         chunk_ids: list[str] = []
         if chunks or visual_only:
             fingerprint = _embedding_fingerprint(embedding_settings())
@@ -1193,9 +1245,9 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                 from .provenance import parse_content_list as _parse_cl
                 cl = _parse_cl(content_list) if content_list is not None else None
                 img_items = _image_chunks(md_content, source_name, doc_id,
-                                          content_list=cl, min_bytes=1 if gallery_photo else _IMG_MIN_BYTES)
+                                          content_list=cl, min_bytes=1 if require_image else _IMG_MIN_BYTES)
                 n_img = _index_image_chunks(vs, img_items, kb_slug, source_name,
-                                            doc_id=doc_id, image_only=gallery_photo)
+                                            doc_id=doc_id, image_only=require_image)
                 img_names = [c.metadata.get("image", "") for c, _p in img_items]
             except Exception:
                 logging.getLogger(__name__).exception(
@@ -1213,7 +1265,7 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                     ChunkProvenance.objects.filter(document_id=doc_id).delete()
             except Exception:
                 logging.getLogger(__name__).exception("chunk 溯源写入失败（不影响向量入库）doc=%s", doc_id)
-            if gallery_photo and not n_img:
+            if require_image and not n_img:
                 raise ValueError("图片向量未写入。请检查站点的多模态向量服务后重试。")
             if source_doc and source_doc.page_embed and source_doc.file_type == "pdf":
                 if source_doc.kb.purpose:

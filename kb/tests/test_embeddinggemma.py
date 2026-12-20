@@ -239,6 +239,30 @@ class GemmaServiceProtocolTests(SimpleTestCase):
         self.assertEqual(client.client.create.call_args.kwargs["input"],
                          [{"image_base64": "QUJD"}])
 
+    def test_chat_image_service_preserves_batch_alignment_and_caches_only_success(self):
+        client = self.service_client()
+        key = (client._endpoint(), client.model)
+        self.addCleanup(pipeline._CHAT_IMAGE_ENDPOINTS.discard, key)
+        refused = Refused("validation errors: int_type body.input.0, list_type body.input.0")
+        client.client.create.side_effect = [
+            refused, self.reply([[1.0]]), refused, self.reply([[1.0], [2.0]]), self.reply([[3.0]])]
+        png = "data:image/png;base64,iVBORw0KGgo="
+        parts = [[{"type": "image", "image": IMAGE}],
+                 [{"type": "text", "text": "diagram"}, {"type": "image", "image": png}]]
+        with self.assertRaisesMessage(ValueError, "向量数不匹配"):
+            client.embed_contents(parts)
+        self.assertNotIn(key, pipeline._CHAT_IMAGE_ENDPOINTS)
+        self.assertEqual(client.embed_contents(parts), [[1.0], [2.0]])
+        self.assertEqual(client.client.create.call_args.kwargs["input"], [
+            [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": IMAGE}}]}],
+            [{"role": "user", "content": [{"type": "text", "text": "diagram"},
+                                         {"type": "image_url", "image_url": {"url": png}}]}],
+        ])
+        self.assertIn(key, pipeline._CHAT_IMAGE_ENDPOINTS)
+        self.assertEqual(client._embed_raw([{"image_b64": IMAGE}]), [[3.0]])
+        self.assertEqual(client.client.create.call_count, 5)
+        self.assertEqual(client.client.create.call_args.kwargs["input"][0][0]["role"], "user")
+
 
 class Refused(Exception):
     """What the client raises for a 400: the status rides on the error."""
@@ -382,6 +406,47 @@ class GemmaServiceImageIndexTests(TestCase):
             self.assertEqual(_index_image_chunks(
                 vs, [(chunk, image)], self.kb.slug, "manual.pdf", doc_id=self.doc.pk), 0)
         vs._collection.add.assert_not_called()
+
+    def test_standalone_photos_require_pixels_even_if_filename_vector_succeeds(self):
+        from kb.models import SharePointSource
+
+        parent = KnowledgeBase.objects.create(slug="inbox", name="Inbox", is_folder=True, purpose="sharepoint")
+        SharePointSource.objects.create(kb=parent, provider="outlook")
+        inbox = KnowledgeBase.objects.create(slug="image-file", name="Photo", parent=parent, purpose="sharepoint")
+        for purpose in ("documents", "records", "gallery", "sharepoint", ""):
+            kb = KnowledgeBase.objects.create(slug=purpose or "legacy", name="Photo", purpose=purpose)
+            with self.subTest(purpose=purpose):
+                self.check_photo_index(kb)
+        self.check_photo_index(inbox)
+
+    def check_photo_index(self, kb):
+        from contextlib import nullcontext
+
+        doc = Document.objects.create(kb=kb, file_type="image", original_name="attachment.jpg")
+        store = MagicMock()
+        store._collection.metadata = {}
+        client = MagicMock(spec=["embed_contents"])
+        store._embedding_function = client
+        client.embed_contents.return_value = [[0.1, 0.2]]
+        md = "照片上传：attachment.jpg ![](images/abcd.jpg)"
+        with (tempfile.TemporaryDirectory() as root, override_settings(DATA_DIR=Path(root)),
+              patch("kb.pipeline._chroma_writer", return_value=nullcontext(store)),
+              patch("kb.pipeline._embeddings", return_value=client),
+              patch("kb.index_batches.write_batches", return_value=["text"]),
+              patch("kb.keyword_index.add_chunks")):
+            pipeline.doc_image_dir(doc.pk).mkdir(parents=True)
+            (pipeline.doc_image_dir(doc.pk) / "abcd.jpg").write_bytes(b"jpeg")
+            expected = 1 if kb.purpose == "gallery" else 2
+            self.assertEqual(run_indexing(md, kb.slug, doc.original_name, doc.pk), expected)
+            self.assertEqual([p["type"] for p in client.embed_contents.call_args.args[0][0]], ["image"])
+            store._collection.upsert.assert_called_once()
+            client.embed_contents.side_effect = RuntimeError("service unavailable")
+            with self.assertRaisesMessage(ValueError, "图片向量未写入"):
+                run_indexing(md, kb.slug, doc.original_name, doc.pk)
+            if kb.purpose == "documents":
+                store._embedding_function = object()
+                with patch("kb.pipeline._embeddings", return_value=store._embedding_function):
+                    self.assertEqual(run_indexing(md, kb.slug, doc.original_name, doc.pk), 1)
 
 
 class NativeConnectionTests(TestCase):

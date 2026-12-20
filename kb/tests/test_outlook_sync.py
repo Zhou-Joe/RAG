@@ -174,6 +174,28 @@ class MailSyncTests(TestCase):
         self.source.refresh_from_db()
         return run
 
+    def publish_text(self, doc):
+        from kb.pipeline import _process_document
+        with patch("kb.pipeline.run_indexing", return_value=1), patch("kb.document_outline.document_index"), \
+                patch("kb.descriptions.enqueue_import"), patch("kb.tracker.run_extraction_async"), \
+                patch("kb.sharepoint_sync._clean_indexes"), self.captureOnCommitCallbacks(execute=True):
+            _process_document(str(doc.pk))
+        doc.refresh_from_db()
+        self.assertEqual(doc.status, "completed", doc.error_msg)
+        return doc
+
+    def scan_legacy(self, rows):
+        # Reproduce the original storage layout, with a remote mapping per body.
+        from dataclasses import replace
+        from kb.outlook_messages import Message
+
+        make_body = Message._body
+        with patch.object(Message, "_body", lambda *args: replace(make_body(*args), thread_received=None)):
+            run = self.scan(rows)
+        for pair in self.source.files.filter(pending__isnull=False):
+            self.publish_text(pair.pending)
+        return run
+
     def test_private_profile_mail_ingestion_publishes_once_and_never_mirrors(self):
         self.form["sp_mirror"] = "on"
         self.create()
@@ -218,7 +240,7 @@ class MailSyncTests(TestCase):
         self.assertEqual(row.item.name, first["subject"])
         self.assertNotIn("A-mail-thread", row.item.outlook_key)
         body = row.item.documents.get(file_type="txt")
-        Document.objects.filter(pk=body.pk).update(status="completed", md_content="Inspection")
+        self.publish_text(body)
         self.assertFalse(run_extraction(body.pk))
         Document.objects.filter(file_type="pdf").update(status="completed", md_content="Initial PDF")
         self.assertTrue(run_extraction(body.pk))
@@ -234,10 +256,15 @@ class MailSyncTests(TestCase):
         row.refresh_from_db()
         self.assertEqual(row.updated_at, stamp)
         self.assertEqual(row.status, "done")
-        self.assertEqual(self.scan([reply_mail, first]).counts["created"], 2)
+        run = self.scan([reply_mail, first])
+        self.assertEqual((run.counts["created"], run.counts["updated"]), (1, 1))
+        self.assertEqual(row.item.documents.get(file_type="txt"), body)
+        body = self.publish_text(self.source.files.get(current=body).pending)
+        self.assertIn("Follow-up", body.md_content)
+        self.assertIn("records", body.md_content)
         self.assertEqual(tracker.rows.get().pk, row.pk)
         row.refresh_from_db()
-        self.assertEqual(row.item.documents.count(), 4)
+        self.assertEqual(row.item.documents.count(), 3)
         self.assertEqual(row.values, {"Status": "Accepted"})
         self.assertEqual(row.status, "pending")
         self.assertFalse(run_extraction(body.pk))
@@ -247,7 +274,7 @@ class MailSyncTests(TestCase):
             self.assertTrue(run_extraction(body.pk))
             import json
             payload = json.loads(invoke.call_args.args[1][0]["content"])
-            self.assertEqual(len(payload["documents"]), 4)
+            self.assertEqual(len(payload["documents"]), 3)
         row.refresh_from_db()
         self.assertEqual(row.status, "proposed")
         self.assertEqual(row.values, {"Status": "Accepted"})
@@ -255,11 +282,181 @@ class MailSyncTests(TestCase):
         self.assertEqual(self.scan([reply_mail]).counts["unchanged"], 2)
         row.refresh_from_db()
         self.assertEqual(row.status, "proposed")
-        self.assertEqual(row.item.documents.count(), 4)
+        self.assertEqual(row.item.documents.count(), 3)
         page = self.client.get(reverse("kb:tracker", args=[tracker.kb.slug]))
         self.assertContains(page, f'id="record-{row.pk}"', count=1)
         for pk in row.item.documents.values_list("pk", flat=True):
             self.assertContains(page, reverse("kb:document_html", args=[pk]))
+
+    def test_partial_poll_edits_only_one_message_and_preserves_failed_revision(self):
+        self.form.update(ol_mode="body")
+        self.create()
+        first = {**self.item, "conversationId": "A", "body": "Original",
+                 "receivedDateTime": (timezone.now() - timedelta(days=3)).isoformat()}
+        reply_mail = {**self.item, "conversationId": "A", "internetMessageId": "reply", "body": "Reply v1"}
+        self.assertEqual(self.scan([first]).counts["created"], 1)
+        published = self.publish_text(self.source.files.get().pending)
+        self.assertEqual(self.scan([reply_mail]).counts["updated"], 1)
+        pending = self.source.files.get().pending
+        self.assertEqual(pending.original_name, published.original_name)
+        self.assertEqual(list(published.tracker_item.documents.all()), [published])
+        Document.objects.filter(pk=pending.pk).update(status="failed")
+        edited = {**reply_mail, "body": "Reply v2"}
+        self.assertEqual(self.scan([edited]).counts["updated"], 1)
+        self.assertEqual(self.source.files.get().current, published)
+        revised = self.publish_text(self.source.files.get().pending)
+        self.assertEqual(revised.tracker_item_id, published.tracker_item_id)
+        self.assertLess(revised.md_content.index("Original"), revised.md_content.index("Reply v2"))
+        self.assertNotIn("Reply v1", revised.md_content)
+        self.assertEqual(revised.thread_messages.count(), 2)
+        self.assertEqual(Document.objects.count(), 1)
+        self.queue.reset_mock()
+        self.assertEqual(self.scan([edited, edited]).counts["unchanged"], 1)
+        self.queue.assert_not_called()
+
+    def test_split_pages_merge_in_received_order_even_when_newest_is_downloaded_first(self):
+        self.form.update(ol_mode="body")
+        self.create()
+        newest = {**self.item, "conversationId": "A", "body": "Latest version"}
+        oldest = {**newest, "internetMessageId": "first", "body": "Earlier version",
+                  "receivedDateTime": (timezone.now() - timedelta(minutes=5)).isoformat()}
+        with patch("kb.sharepoint_client.read_url", side_effect=[
+                TOKEN, ResponseLimitExceeded(), reply([newest]), reply([oldest, newest])]), \
+                patch("kb.sharepoint_sync._clean_indexes"), self.captureOnCommitCallbacks(execute=True):
+            run, = sync.run_due()
+        self.assertEqual(run.status, "done", run.error)
+        self.assertEqual((run.counts["messages"], run.counts["waiting"]), (2, 0))
+        report = self.publish_text(self.source.files.get().pending)
+        self.assertEqual(report.md_content.count("Latest version"), 1)
+        self.assertLess(report.md_content.index("Earlier version"), report.md_content.index("Latest version"))
+        self.assertEqual(TrackerRow.objects.get().item.documents.get(), report)
+
+    def test_active_indexing_preserves_checkpoint_until_the_reply_can_merge(self):
+        self.form.update(ol_mode="body")
+        self.create()
+        first = {**self.item, "conversationId": "A"}
+        self.scan([first])
+        doc = self.source.files.get().pending
+        stamp = unpack(self.source)["outlook_since"]
+        Document.objects.filter(pk=doc.pk).update(status="indexing")
+        answer = {**first, "internetMessageId": "next", "body": "Next reply"}
+        self.assertEqual(self.scan([answer]).counts["waiting"], 1)
+        self.assertEqual(unpack(self.source)["outlook_since"], stamp)
+        self.publish_text(doc)
+        self.assertEqual(self.scan([answer]).counts["updated"], 1)
+        self.assertEqual(self.source.files.get().pending.thread_messages.count(), 2)
+
+    def test_consolidates_legacy_bodies_only_after_publish_and_keeps_txt_attachments(self):
+        import base64
+
+        self.create()
+        first = {**self.item, "conversationId": "A", "body": "Original",
+                 "receivedDateTime": (timezone.now() - timedelta(days=5)).isoformat(),
+                 "attachments": [attachment(name="2026-12-01 11-30-00 UTC Note.txt",
+                    contentType="text/plain", contentBytes=base64.b64encode(b"original attachment").decode())]}
+        second = {**first, "body": "Second", "internetMessageId": "second",
+                  "receivedDateTime": (timezone.now() - timedelta(days=3)).isoformat(),
+                  "attachments": [], "hasAttachments": False}
+        self.assertEqual(self.scan_legacy([second, first]).counts["created"], 3)
+        attachment_doc = Document.objects.get(original_name__endswith="Note.txt")
+        row = TrackerRow.objects.get()
+        row.values = {"Decision": "Yes"}
+        row.save()
+        latest = {**self.item, "conversationId": "A", "internetMessageId": "third", "body": "Latest"}
+        run = self.scan([latest])
+        self.assertEqual((run.counts["updated"], run.counts["created"]), (1, 1))
+        self.assertEqual(row.item.documents.filter(file_type="txt").count(), 3)
+        pending = self.source.files.get(pending__file_type="txt").pending
+        self.assertIsNone(pending.tracker_item_id)
+        report = self.publish_text(pending)
+        self.assertEqual(report.md_content.count("Original"), 1)
+        self.assertIn("Second", report.md_content)
+        self.assertIn("Latest", report.md_content)
+        self.assertNotIn("original attachment", report.md_content)
+        self.assertEqual(set(row.item.documents.filter(file_type="txt")), {report, attachment_doc})
+        self.assertEqual(row.item.documents.filter(file_type="pdf").count(), 1)
+        self.assertEqual(TrackerRow.objects.get().values, {"Decision": "Yes"})
+        self.assertEqual(self.source.files.count(), 3)
+        self.assertEqual(self.scan([latest]).counts["unchanged"], 2)
+
+    def test_single_legacy_body_waits_for_changes_and_rechecks_removal_before_publish(self):
+        self.form.update(ol_mode="body")
+        self.create()
+        first = {**self.item, "conversationId": "A", "body": "Original"}
+        self.scan_legacy([first])
+        self.queue.reset_mock()
+        self.assertEqual(self.scan([first]).counts["unchanged"], 1)
+        self.queue.assert_not_called()
+        original = self.source.files.get()
+        answer = {**first, "internetMessageId": "reply", "body": "Latest"}
+        self.assertEqual(self.scan([answer]).counts["updated"], 1)
+        pending = self.source.files.get(pending__isnull=False).pending
+        with patch("kb.sharepoint_sync._clean_indexes"), self.captureOnCommitCallbacks(execute=True):
+            sync.exclude_folder_file(self.source.kb, original.remote_id, self.owner)
+        with self.assertRaises(FolderError):
+            sync.publish(pending)
+        Document.objects.filter(pk=pending.pk).update(status="failed")
+        self.assertEqual(self.scan([first, answer]).counts["excluded"], 1)
+        new = self.publish_text(self.source.files.get(pending__isnull=False).pending)
+        self.assertIn("Latest", new.md_content)
+        self.assertNotIn("Original", new.md_content)
+
+    def test_excluding_the_thread_report_still_allows_new_attachments(self):
+        self.create()
+        first = {**self.item, "conversationId": "A"}
+        self.scan([first])
+        report = self.source.files.get(pending__file_type="txt")
+        self.publish_text(report.pending)
+        with patch("kb.sharepoint_sync._clean_indexes"), patch("kb.tracker.run_extraction_async"), \
+                self.captureOnCommitCallbacks(execute=True):
+            sync.exclude_folder_file(self.source.kb, report.remote_id, self.owner)
+        answer = {**first, "internetMessageId": "next"}
+        run = self.scan([answer, first])
+        self.assertEqual((run.counts["excluded"], run.counts["created"]), (1, 1))
+        self.assertFalse(Document.objects.filter(file_type="txt").exists())
+        self.assertEqual(TrackerRow.objects.get().item.documents.filter(file_type="pdf").count(), 2)
+
+    def test_paused_older_report_only_joins_the_thread_after_reactivation(self):
+        from kb.pipeline import _document_text_chunks
+
+        self.form.update(ol_mode="body")
+        self.create()
+        first = {**self.item, "conversationId": "A", "body": "Original"}
+        self.scan_legacy([first])
+        original = self.source.files.get()
+        original.paused = True
+        original.save(update_fields=["paused"])
+        answer = {**first, "internetMessageId": "reply", "body": "Latest"}
+        self.scan([first, answer])
+        doc = self.publish_text(self.source.files.get(pending__isnull=False).pending)
+        self.assertNotIn("Original", doc.md_content)
+        original.paused = False
+        original.save(update_fields=["paused"])
+        self.assertEqual(self.scan([first]).counts["updated"], 1)
+        report = self.publish_text(self.source.files.get(current=doc).pending)
+        self.assertIn("Original", report.md_content)
+        self.assertIn("Latest", report.md_content)
+        self.assertEqual(TrackerRow.objects.get().item.documents.get(), report)
+        chunks, _ = _document_text_chunks(report, report.md_content, report.original_name)
+        self.assertEqual([c.metadata["section"] for c in chunks], [m.section for m in report.thread_messages.all()])
+        # Both messages have the same timestamp. Each must have its own searchable section.
+        self.assertEqual(len({c.metadata["section"] for c in chunks}), 2)
+        self.assertCountEqual([("Original" in c.page_content, "Latest" in c.page_content) for c in chunks],
+                              [(True, False), (False, True)])
+
+    def test_oversized_thread_leaves_original_live_and_adds_the_new_attachment(self):
+        self.create()
+        first = {**self.item, "conversationId": "A"}
+        self.scan([first])
+        report = self.publish_text(self.source.files.get(pending__file_type="txt").pending)
+        stamp = unpack(self.source)["outlook_since"]
+        answer = {**first, "internetMessageId": "reply", "body": "Another reply"}
+        with patch("kb.sharepoint_client.MAX_FILE", report.file.size + 40):
+            run = self.scan([answer])
+        self.assertEqual((run.status, run.counts["failed"], run.counts["created"]), ("failed", 1, 1))
+        self.assertEqual(unpack(self.source)["outlook_since"], stamp)
+        self.assertEqual(report.tracker_item.documents.get(file_type="txt"), report)
+        self.assertEqual(report.tracker_item.documents.filter(file_type="pdf").count(), 2)
 
     def test_supplement_one_message_without_losing_thread_on_reply(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
@@ -285,20 +482,20 @@ class MailSyncTests(TestCase):
         self.assertEqual(result["item_id"], row.item_id)
         self.assertEqual(self.source.files.count(), 1)
         answer = {**first, "internetMessageId": "<reply@example.org>", "body": "New reply"}
-        self.assertEqual(self.scan([answer, first]).counts["created"], 1)
+        self.assertEqual(self.scan([answer, first]).counts["updated"], 1)
         saved = tracker.rows.get()
         self.assertEqual((saved.pk, saved.item.outlook_key, saved.values), (row.pk, thread, row.values))
-        self.assertEqual(saved.item.documents.count(), 3)
+        self.assertEqual(saved.item.documents.count(), 2)
         self.assertTrue(saved.item.documents.filter(original_name="signed.txt").exists())
-        self.assertEqual(self.source.files.count(), 2)
+        self.assertEqual(self.source.files.count(), 1)
 
     def test_distinct_threads_equal_subject_and_missing_ids_are_isolated(self):
         self.create()
         rows = [{**self.item, "internetMessageId": str(idx), "conversationId": ident}
                 for idx, ident in enumerate(("alpha", "alpha", "beta", "", None))]
-        self.assertEqual(self.scan(rows).counts["created"], 10)
+        self.assertEqual(self.scan(rows).counts["created"], 9)
         self.assertEqual(TrackerRow.objects.count(), 4)
-        self.assertEqual(sorted(g.documents.count() for g in TrackerItem.objects.all()), [2, 2, 2, 4])
+        self.assertEqual(sorted(g.documents.count() for g in TrackerItem.objects.all()), [2, 2, 2, 3])
         self.assertFalse(TrackerRow.objects.filter(document__isnull=False).exists())
 
     def test_per_email_grouping_and_preserving_disabled_state(self):
@@ -352,7 +549,7 @@ class MailSyncTests(TestCase):
         self.assertFalse(TrackerRow.objects.exists())
         self.scan([{**first, "internetMessageId": "reply"}])
         self.assertEqual(TrackerRow.objects.get().item, original)
-        self.assertEqual(original.documents.count(), 4)
+        self.assertEqual(original.documents.count(), 3)
         other = KnowledgeBase.objects.create(name="other", slug="other", created_by=self.owner)
         second = KbTracker.objects.create(kb=other)
         group = second.items.create(name="other", outlook_key=original.outlook_key)

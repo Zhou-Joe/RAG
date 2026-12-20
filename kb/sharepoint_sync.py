@@ -144,11 +144,16 @@ def publish(doc):
     if item.paused:
         from .pipeline import SpreadsheetModeChanged
         raise SpreadsheetModeChanged
-    old = item.current
+    previous = [item.current] if item.current_id else []
+    if doc.file_type == "txt" and item.source.provider == "outlook":
+        from .outlook_threads import originals_to_replace
+        for original in originals_to_replace(item, doc):
+            previous.extend(rev for rev in (original.current, original.pending) if rev)
+            original.delete()
     item.current, item.current_version = doc, item.pending_version
     item.pending, item.pending_version = None, ""
     item.save(update_fields=["current", "current_version", "pending", "pending_version"])
-    if old:
+    for old in previous:
         if old.description_state == DescriptionState.MANUAL and doc.description_state != DescriptionState.MANUAL:
             Document.objects.filter(pk=doc.pk).exclude(description_state=DescriptionState.MANUAL).update(
                 description=old.description, description_state=DescriptionState.MANUAL)
@@ -162,6 +167,8 @@ def publish(doc):
         from .tracker_sheet_ingestion import transfer
         transfer(old, doc)
         _discard(old)
+    if previous and doc.tracker_item_id and doc.file_type == "txt" and doc.thread_messages.exists():
+        TrackerRow.objects.get_or_create(tracker_id=doc.tracker_item.tracker_id, item_id=doc.tracker_item_id)
 
 
 def _transfer_tracker_records(old, doc):
@@ -192,7 +199,7 @@ def _transfer_tracker_records(old, doc):
                                 "status", "error", "updated_at"])
 
 
-def _existing(item, version):
+def _existing(item, version, *, thread=False):
     if not item:
         return None
     if item.excluded_name or item.paused:
@@ -206,8 +213,11 @@ def _existing(item, version):
                 return "retried"
             return "unchanged"
         if item.pending.status in BUSY:
-            # Do not remove a file an ingestion worker is reading.
-            return "waiting"
+            # A later Outlook page may extend the report before the queue claims it.
+            # Lock the same row that _save_stage checks before starting the reader.
+            if not (thread and item.pending.status == Document.Status.PENDING and
+                    Document.objects.select_for_update().filter(pk=item.pending_id, status=Document.Status.PENDING).exists()):
+                return "waiting"
     if version and item.current_id and item.current_version == version:
         if item.pending_id:
             _discard(item.pending)
@@ -232,12 +242,12 @@ def _attach_mail_documents(kb, file, new_ids):
     })
 
 
-def _stage(run, client, file, *, has_pending, group_uploads=None):
+def _stage(run, client, file, *, has_pending, group_uploads=None, thread_messages=None):
     from .views import _create_manual_document
     if has_pending or SharePointFile.objects.filter(source_id=run.source_id, remote_id=file.key, paused=True).exists():
         with transaction.atomic():
             _fence(run)
-            action = _existing(_mapping(run, file), file.version)
+            action = _existing(_mapping(run, file), file.version, thread=bool(thread_messages))
             if action:
                 return action
     # Pausing takes the lease back. A round that lost it downloads nothing more.
@@ -250,27 +260,37 @@ def _stage(run, client, file, *, has_pending, group_uploads=None):
         with transaction.atomic():
             _fence(run)
             item = _mapping(run, file)
-            action = _existing(item, version)
+            action = _existing(item, version, thread=bool(thread_messages))
             if action:
                 return action
             if item is None:
                 item = SharePointFile(source_id=run.source_id, remote_id=file.key)
             previous = item.pending if item.pending_id else item.current
             sheet_mode = previous.spreadsheet_mode if previous and previous.is_spreadsheet else ""
-            if item.pending_id:
-                _discard(item.pending)
             kb = run.source.kb
             revision = uuid.uuid4().hex
             upload = ContentFile(raw, name=f"sharepoint/{revision}/{file.name}")
             doc = _create_manual_document(kb, upload, kb.created_by, child_slug="spfile-" + revision,
                                           spreadsheet_mode=sheet_mode)
             saved_file = doc.file
+            consolidating = False
+            if thread_messages:
+                from .models import OutlookThreadMessage
+                for message in thread_messages:
+                    message.document = doc
+                OutlookThreadMessage.objects.bulk_create(thread_messages)
+                consolidating = any(message.legacy_id for message in thread_messages)
+            replacing = bool(item.current_id or (thread_messages and item.pending_id) or consolidating)
+            if item.pending_id:
+                if thread_messages and item.pending.tracker_item_id:
+                    _transfer_tracker_records(item.pending, doc)
+                _discard(item.pending)
             item.pending, item.pending_version = doc, version
             item.save()
             _wake_document(doc.pk)
             if group_uploads is not None:
-                group_uploads.append((doc, not item.current_id))
-            return "updated" if item.current_id else "created"
+                group_uploads.append((doc, not item.current_id and not consolidating))
+            return "updated" if replacing else "created"
     except Exception:
         if saved_file:
             saved_file.delete(save=False)
@@ -284,9 +304,21 @@ def _stage_mail_group(run, client, members, counts):
     error = ""
     try:
         with transaction.atomic():
+            bodies = [file for file, _ in members if file.thread_received is not None]
             for file, pending in members:
                 try:
-                    outcome = _stage(run, client, file, has_pending=pending, group_uploads=uploads)
+                    messages = None
+                    if file.thread_received is not None:
+                        if file is not bodies[0]:
+                            continue
+                        from .outlook_threads import thread_report
+                        file, messages = thread_report(run.source, bodies)
+                        if file is None:
+                            outcomes["excluded"] += 1
+                            continue
+                        pending = False  # The combined file has its own mapping, checked inside _stage.
+                    outcome = _stage(run, client, file, has_pending=pending, group_uploads=uploads,
+                                     thread_messages=messages)
                 except FolderError as exc:
                     # Keep other readable material and leave the checkpoint in place for retry.
                     if isinstance(exc, (WorkflowUnavailable, RoundStopped)):
@@ -371,7 +403,8 @@ def _process_batch(run, client, files, counts, checkpoint):
         if excluded:
             counts["excluded"] += 1
             continue
-        if current and not pending and file.version and file.version == version:
+        if current and not pending and file.version and file.version == version and not (
+                mailbox and file.thread_received is not None):
             counts["unchanged"] += 1
             continue
         if mailbox and file.group_key:
