@@ -188,6 +188,26 @@ class ImageSearchCoreTests(TestCase):
         self.assertIn("复核 3 张", out[0]["text"])
         self.assertEqual(get_llm.return_value.invoke.call_count, 3)
 
+    def test_competing_figures_do_not_exclude_close_photo_matches(self):
+        # The flat distribution would normally leave just the first photo
+        # for review. The next two are close despite five similar PDF figures.
+        rows = [dict(CANDS[0], distance=0.60 + n * 0.002, image=f"fig{n}.png") for n in range(8)]
+        for i in (0, 6, 7):
+            rows[i].update(source=f"photo{i}.JPG", doc_id=f"photo{i}")
+        out, cite, get_llm = self._run(rows, MATCH_JSON, {"vision": True})
+        self.assertEqual(get_llm.return_value.invoke.call_count, 3)
+        self.assertEqual([item["doc_id"] for item in cite], ["photo0", "photo6", "photo7"])
+        self.assertIn("确认匹配 3 张", out[0]["text"])
+
+    def test_photo_group_cannot_displace_a_strong_figure_or_promote_weak_matches(self):
+        rows = [dict(CANDS[0], distance=0.6, source="lead.jpg"),
+                dict(CANDS[1], distance=0.61),
+                dict(CANDS[2], distance=0.66, source="weak.png")]
+        _, cite, get_llm = self._run(rows, MATCH_JSON, {"vision": True})
+        self.assertEqual(get_llm.return_value.invoke.call_count, 2)
+        self.assertEqual([url for c in cite for url in c["images"]],
+                         ["/kb/doc/d1/img/img-a.png", "/kb/doc/d1/img/img-b.png"])
+
     def test_review_gate_below_15_skipped(self):
         # 头名概率 ~100%、第 2/3 名远低于 15% → 只有头名送审
         out, cite, get_llm = self._run(CANDS, MATCH_JSON, {"vision": True})

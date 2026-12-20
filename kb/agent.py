@@ -52,8 +52,8 @@ _VISION_MAX_SIDE = 1568  # 缩边上限（主流多模态输入档；与照片�
 # ── 图片精确检索 kb_image_search：向量召回 → 概率门槛 → 多模态逐张复核 ──
 _IMG_LANE_CANDIDATES = 8   # 向量召回候选数
 _IMG_PROB_TEMP = 0.05      # softmax 温度（余弦相似度差 0.05 ≈ 概率权重 2.7 倍）
-_IMG_REVIEW_PROB = 0.15    # 复核门槛：单张相对概率 ≥15% 才送多模态复核
-_IMG_REVIEW_TOPN = 3       # 复核名额：概率排前 3 名（与门槛取交集，允许不足 3 张）
+_IMG_REVIEW_PROB = 0.15    # 全部候选或独立照片中的相对概率门槛
+_IMG_REVIEW_TOPN = 3       # 每次最多复核 3 张
 _IMG_JUDGE_SYS = (
     "你是图片匹配审核员：给定用户的找图需求和一张候选图片，判断图片是否匹配需求。"
     '只输出一个 JSON 对象、不要输出任何其它文字：'
@@ -161,6 +161,26 @@ def _softmax_probs(dists: list, temp: float = _IMG_PROB_TEMP) -> list[float]:
     exps = [math.exp((s - top) / temp) for s in sims]
     total = sum(exps) or 1.0
     return [e / total for e in exps]
+
+
+def _image_review_indices(candidates, probs):
+    """Keep the strongest matches and use spare reviews for close photo matches."""
+    from .tracker_archives import MANUAL_FILE_TYPES
+
+    chosen = [i for i, p in enumerate(probs[:_IMG_REVIEW_TOPN]) if p >= _IMG_REVIEW_PROB] or [0]
+    photos = [i for i, row in enumerate(candidates)
+              if MANUAL_FILE_TYPES.get(Path(row.get("source") or "").suffix[1:].lower()) == "image"]
+    if 0 in photos and len(photos) < len(candidates):
+        # In a mixed library, several diagrams can dilute a strong photo match.
+        # Apply the same threshold within photos, retaining only those with at
+        # least half the leading photo's weight. Never displace an existing pick.
+        threshold = max(probs[0] / 2, _IMG_REVIEW_PROB * sum(probs[i] for i in photos))
+        for i in photos:
+            if len(chosen) >= _IMG_REVIEW_TOPN:
+                break
+            if i not in chosen and probs[i] >= threshold:
+                chosen.append(i)
+    return sorted(chosen)
 
 
 def _parse_img_verdict(text: str) -> dict:
@@ -367,7 +387,7 @@ def _image_search_core(query: str, target: str, lane_slugs: list[str],
     """kb_image_search 工具正文（模块级便于测试）。
 
     两段式精确找图：①多模态向量召回图片候选（WeMM 图片专用道），按 softmax
-    计算相对概率；②概率排前 _IMG_REVIEW_TOPN 名且 ≥_IMG_REVIEW_PROB 的候选
+    计算相对概率；②选取最多 _IMG_REVIEW_TOPN 张候选（混合库兼顾独立照片）
     逐张送视觉模型「审图」（llm_cfg 未开视觉时跳过复核，降级为仅向量+OCR
     图注）；确认匹配的图片写入 cite_sink（前端引用区自动展示）。返回给模型
     的文本，视觉模式下确认图片以多模态内容块随结果附上（模型可直接描述图中
@@ -405,12 +425,7 @@ def _image_search_core(query: str, target: str, lane_slugs: list[str],
     except Exception:
         pass
     probs = _softmax_probs([c.get("distance") for c in unique])
-    # 复核门槛：概率排前 3、且单张 ≥15% 的候选送审（交集，允许不足 3 张）；
-    # 全部 <15% 的平坦分布仍保底审头名，避免一次复核都不做、工具空转
-    idx_review = [i for i, p in enumerate(probs)
-                  if i < _IMG_REVIEW_TOPN and p >= _IMG_REVIEW_PROB]
-    if not idx_review:
-        idx_review = [0]
+    idx_review = _image_review_indices(unique, probs)
 
     # ── 第二段：视觉复核（站点 LLM 开启图片输入时逐张「审图」）──
     verdicts: dict[int, dict] = {}
