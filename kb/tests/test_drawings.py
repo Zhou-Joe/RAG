@@ -248,3 +248,107 @@ class DrawingTests(TestCase):
         module.data['title']['next_assembly'] = 'RIDE-1'
         self.assertEqual(catalog.find(scope, 'P80', 'impact'), [module, final])
         self.assertTrue(final.match.startswith('2 · '))
+
+    def test_application_grid_tracks_empty_unreadable_and_multiple_rows(self):
+        from PIL import ImageDraw
+        from kb.drawing_assemblies import assembly_grid, reconcile, read_assemblies
+
+        image = Image.new('RGB', (1240, 850), 'white')
+        pen = ImageDraw.Draw(image)
+        for x in [500, 600, 700]:
+            pen.line((x, 700, x, 764 if x == 600 else 780), fill='black')
+        for y in range(700, 765, 16):
+            pen.line((500, y, 700, y), fill='black')
+        for x, y in [(510, 721), (510, 737), (512, 754), (610, 754)]:
+            pen.rectangle((x, y, x+63, y+3), fill='black')
+        grid = assembly_grid(image)
+        self.assertEqual(grid.columns, (500, 600, 700))
+        self.assertIsNone(assembly_grid(Image.new('RGB', (1240, 850), 'white')))
+        data = reader.normalise({'kind': 'part', 'title': {'drawing': 'X-456'}})
+        reading = dict(labels_visible=True, next_assembly=['X-012', 'X-013'], final_assembly=[])
+        with patch('kb.tracker_sheets.invoke', return_value=reading):
+            read_assemblies(data, image)
+        self.assertEqual(data['title']['next_assembly'], 'X-012 / X-013')
+        self.assertEqual(data['assembly_status'], {'final_assembly': 'blank'})
+        self.assertIn('title.final_assembly', data['positions'])
+        data = reader.normalise({'kind': 'part', 'title': {'drawing': 'X-456', 'next_assembly': 'N/A'}})
+        reconcile(data, image, grid, dict(reading, labels_visible=False))
+        self.assertNotIn('assembly_status', data)
+        reconcile(data, image, grid, dict(reading, uncertain=['next_assembly']))
+        self.assertNotIn('next_assembly', data['title'])
+        self.assertEqual(data['assembly_status']['next_assembly'], 'uncertain')
+        self.assertTrue(any('Next assembly' in s for s in reader.checks(data)))
+
+    def test_assembly_review_anchors_and_where_used(self):
+        child = self.sheet('A-0001')
+        parent = self.sheet('ABCDEFUVW0550')
+        child.data['title']['next_assembly'] = 'ABC DEFUVW0550 / 0551'
+        child.data['assembly_status'] = {'final_assembly': 'uncertain'}
+        child.data['positions'] = {'title.final_assembly': [10, 80, 88, 95]}
+        child.save()
+        self.assertEqual(catalog.find([parent, child], 'A0001', 'parents'), [parent])
+        self.assertEqual(catalog.find([parent, child], 'ABC DEFUVW0550', 'number'), [parent])
+        resp = self.client.get(self.url('detail', child))
+        self.assertContains(resp, 'mode=number&amp;q=ABCDEFUVW0551')
+        self.assertContains(resp, 'data-locate="10,80,88,95"')
+        self.assertContains(resp, '识别不确定')
+        self.assertContains(resp, 'value="title.final_assembly"', count=1)
+        child.data['assembly_status']['next_assembly'] = 'conflict'
+        self.assertFalse(catalog.find([parent, child], 'A0001', 'parents'))
+        with patch('kb.pipeline.process_document_async'):
+            self.client.post(self.url('review', child), {'action': 'correct', 'path': 'title.final_assembly',
+                             'final_assembly': 'X-003', 'version': child.updated_at.isoformat()})
+        child.refresh_from_db()
+        self.assertNotIn('final_assembly', child.data['assembly_status'])
+        self.assertIn('title.final_assembly', child.data['positions'])
+
+    def drawing_tools(self, user, **kwargs):
+        from kb.agent import _build_agent
+        with patch('langchain.agents.create_agent', side_effect=lambda **params: params['tools']), \
+             patch('kb.agent._get_llm', return_value=object()):
+            tools = _build_agent('', 'drawing-agent', {}, 5, None, relationship_user_id=user.pk, **kwargs)
+        return {f.__name__: f for f in tools}
+
+    def test_agent_direct_tools_scope_and_citations(self):
+        from kb.publication import validate_sources
+        sheet = self.sheet('A-008', specs={'material': 'UHMW', 'finish': 'Note 3'},
+                           bom=[{'item': '01', 'qty': '2', 'description': 'Bolt', 'part_no': '0012'},
+                                {'item': '02', 'qty': '5', 'description': 'Nut', 'wdc': '375-02'}])
+        sheet.data['title']['vendor_no'] = 'V-091'
+        sheet.save()
+        doc = sheet.document
+        doc.md_content, _ = reader.document_text([sheet])
+        doc.save()
+        indexed, _ = pipeline._document_text_chunks(doc, doc.md_content, doc.original_name)
+        rows = [dict(text=chunk.page_content, section=chunk.metadata['section'], chunk_id=str(i))
+                for i, chunk in enumerate(indexed)]
+        citations, evidence, state = [], [], {}
+        tools = self.drawing_tools(self.user, citations=citations, evidence=evidence, retrieval_state=state,
+                                   search_scope={'kb': self.kb.slug})
+        with patch('kb.keyword_index.get_chunks', return_value=rows), \
+             patch('kb.tracker_sheets.invoke', side_effect=AssertionError('no inference')), \
+             patch('kb.retriever.search', side_effect=AssertionError('no semantic search')):
+            info = json.loads(tools['drawing_info']('v091'))
+            self.assertEqual(info['sheets'][0]['specs']['material'], 'UHMW')
+            self.assertEqual(info['sheets'][0]['source_url'], self.url('detail', sheet))
+            self.assertFalse(info['sheets'][0]['reviewed'])
+            self.assertFalse(info['needs_selection'])
+            self.assertEqual(citations[0]['doc_id'], str(doc.pk))
+            self.assertTrue(evidence and validate_sources(evidence, self.user.pk))
+            bom = tools['drawing_bom']
+            self.assertEqual(json.loads(bom('A008', item='01'))['sheets'][0]['bom'][0]['qty'], '2')
+            self.assertEqual(json.loads(bom('A008', part_no='37502'))['sheets'][0]['bom'][0]['item'], '02')
+            self.assertEqual(json.loads(bom('A008', part_no='12'))['sheets'][0]['matching_rows'], 0)
+            self.assertEqual(json.loads(bom('A008', limit=1))['sheets'][0]['next_offset'], 1)
+            self.assertEqual(json.loads(bom('A008', offset=1))['sheets'][0]['bom'][0]['item'], '02')
+            self.assertIn('error', json.loads(bom('A008', offset=-1)))
+            self.assertTrue(state['finalized'])
+            self.assertFalse(json.loads(bom('A008', revision='B'))['sheets'])
+            self.assertFalse(json.loads(bom('A008', sheet_id=9999))['sheets'])
+            self.assertNotIn('Bolt', bom('A008', kb_slug='other'))
+            Document.objects.filter(pk=doc.pk).update(status='disabled')
+            self.assertFalse(json.loads(bom('A008'))['sheets'])
+            self.assertFalse(validate_sources(evidence, self.user.pk))
+        stranger = get_user_model().objects.create_user('no-drawings', is_staff=True)
+        self.assertNotIn('drawing_info', self.drawing_tools(stranger))
+        self.assertNotIn('drawing_bom', self.drawing_tools(self.user, allowed_kb_slugs=[]))

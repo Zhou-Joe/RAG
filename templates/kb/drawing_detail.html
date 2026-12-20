@@ -69,12 +69,15 @@
           <div class="dwg-row{% if row.path in changed %} dwg-change{% endif %}" id="{{ row.path }}">
             <button type="button" data-locate="{{ row.box }}" aria-pressed="false" data-estimate="{{ row.estimated|yesno:'yes,no' }}">
               {% for k,caption,v in row.fields %}<span><small>{{ caption }}</small> <b translate="no">{{ v }}</b></span>{% endfor %}
+              {% if row.state == 'blank' %}<span class="dwg-help">原图此栏为空</span>
+              {% elif row.state %}<span class="dwg-pending">识别不确定，点击核对原图</span>{% endif %}
             </button>
             <div class="dwg-links">
+              {% for target in row.targets %}<a href="{{ catalog }}?mode=number&amp;q={{ target|urlencode }}"><span>查图纸</span> · {{ target }}</a>{% endfor %}
               {% for link, number in row.links %}<a href="#{{ link }}">{% if group == 'views' %}BOM{% else %}<span>注释</span>{% endif %} {{ number }}</a>{% endfor %}
               {% for k,caption,v in row.fields %}
                 {% if group == 'bom' and k == 'part_no' or group == 'bom' and k == 'drawing' or group == 'bom' and k == 'wdc' %}<a href="{{ catalog }}?mode=impact&amp;q={{ v|urlencode }}"><span>使用位置</span> · {{ v }}</a>{% endif %}
-                {% if k == 'next_assembly' or k == 'final_assembly' or group == 'bom' and k == 'drawing' %}<a href="{{ catalog }}?mode=title&amp;q={{ v|urlencode }}">查图纸</a>{% endif %}
+                {% if group == 'bom' and k == 'drawing' %}<a href="{{ catalog }}?mode=number&amp;q={{ v|urlencode }}">查图纸</a>{% endif %}
               {% endfor %}
               {% if can_review %}
               <details class="dwg-edit"><summary>更正</summary>
@@ -94,6 +97,7 @@
       {% if can_review and missing %}
       <details class="dwg-panel">
         <summary>补充图框或材料字段</summary>
+        <p class="dwg-help">以下字段尚无记录，可能未填写、未显示在本页或未能识别。请仅按原图补充。</p>
         {% for path,k,caption in missing %}
         <details class="dwg-edit">
           <summary>{{ caption }}</summary>

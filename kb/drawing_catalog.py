@@ -20,12 +20,18 @@ def _ids(row, columns):
     return values - {'', 'NA', 'NONE', 'TBD', 'UNKNOWN', 'TABULATED', 'VARIOUS', 'SEETABLE'}
 
 
+def title_ids(title):
+    return _ids(title, ('drawing', 'vendor_no', 'article', 'wdc'))
+
+
 def drawing_ids(sheet):
-    return _ids(sheet.data['title'], ('drawing', 'vendor_no', 'article', 'wdc'))
+    return title_ids(sheet.data['title'])
 
 
-def _refs(text):
+def assembly_refs(text):
     """A compact SDL...0826/0827/0828 next-assembly reference names three assemblies."""
+    # CAD letter spacing often leaves a gap between a site and its drawing code.
+    text = re.sub(r'\b([A-Z]{3})\s*([A-Z]{6})\s*(\d{4})\b', r'\1\2\3', text.upper())
     prefix = ''
     for term in re.split(r'[/,;、，\s]+', text):
         key = identifier(term)
@@ -49,10 +55,12 @@ def parents(sheets, query, recursive):
         for row in sheet.data['bom']:
             for key in _ids(row, ('part_no', 'drawing', 'vendor_no', 'wdc')):
                 uses[key].append((sheet, 'BOM ' + row.get('item', '?'), key))
-        for key in _refs(sheet.data['title'].get('next_assembly', '')):
-            children[key].append(sheet)
-        if recursive:
-            for key in _refs(sheet.data['title'].get('final_assembly', '')):
+        states = sheet.data.get('assembly_status', {})
+        if not states.get('next_assembly'):
+            for key in assembly_refs(sheet.data['title'].get('next_assembly', '')):
+                children[key].append(sheet)
+        if recursive and not states.get('final_assembly'):
+            for key in assembly_refs(sheet.data['title'].get('final_assembly', '')):
                 for source in drawing_ids(sheet):
                     final[source].append(key)
     for key, links in children.items():
@@ -90,6 +98,9 @@ def parents(sheets, query, recursive):
 
 
 def find(sheets, query='', mode='all'):
+    if mode == 'number':
+        key = identifier(query)
+        return [sheet for sheet in sheets if key in drawing_ids(sheet)] if key else []
     if mode in ('parents', 'impact'):
         return parents(sheets, query, mode == 'impact') if identifier(query) else []
     terms = [identifier(term) for term in query.split() if identifier(term)]
@@ -153,6 +164,29 @@ def compare(before, after):
     return changes
 
 
+def indexed_parts(sheet, documents):
+    """Use the same section boundaries for discovery and direct structured reads."""
+    from .keyword_index import get_chunks
+    from .drawing_reader import sheet_text
+    from .pipeline import _clean_section_name, _md_for_embedding, _SECTION_HEADING
+    doc = sheet.document
+    if doc.pk not in documents:
+        ids = list(doc.drawing_sheets.exclude(data__kind='not_drawing').order_by('page', 'pk')
+                   .values_list('pk', flat=True))
+        documents[doc.pk] = ids, get_chunks(doc.kb.slug, doc.original_name)
+    ids, chunks = documents[doc.pk]
+    if sheet.pk not in ids:
+        return []
+    if len(ids) > 1:
+        section = f'Sheet {ids.index(sheet.pk) + 1}'
+    else:
+        heading = _SECTION_HEADING.match(_md_for_embedding(next(sheet_text(sheet))[0]))
+        section = _clean_section_name(heading.group(1)) if heading else ''
+    parts = [c for c in chunks if c.get('section') == section]
+    return [{**chunk, 'doc_id': str(doc.pk), 'kb_slug': doc.kb.slug,
+             'source': doc.original_name, 'page_label': str(sheet.page)} for chunk in parts]
+
+
 def lookup_tool(libraries, children, allowed, selection):
     def drawing_lookup(kb_slug: str, query: str = '', mode: str = 'all', offset: int = 0) -> str:
         """工程图纸库检索。mode 选 all、title、specs、bom、notes、inspection、views、dimensions、revisions。
@@ -164,24 +198,10 @@ def lookup_tool(libraries, children, allowed, selection):
         scope = children(lib) if lib.is_folder else [lib.slug]
         sheets = available(libraries.filter(slug__in=scope))
         matches = find(sheets, query[:160], mode)
-        from .keyword_index import get_chunks
-        from .drawing_reader import sheet_text
-        from .pipeline import _clean_section_name, _md_for_embedding, _SECTION_HEADING
         rows = []
         documents = {}
         for sheet in matches[offset:offset+10]:
-            doc = sheet.document
-            if doc.pk not in documents:
-                ids = list(doc.drawing_sheets.exclude(data__kind='not_drawing').order_by('page', 'pk')
-                           .values_list('pk', flat=True))
-                documents[doc.pk] = ids, get_chunks(doc.kb.slug, doc.original_name)
-            ids, chunks = documents[doc.pk]
-            if len(ids) > 1:
-                section = f'Sheet {ids.index(sheet.pk) + 1}'
-            else:
-                heading = _SECTION_HEADING.match(_md_for_embedding(next(sheet_text(sheet))[0]))
-                section = _clean_section_name(heading.group(1)) if heading else ''
-            parts = [c for c in chunks if c.get('section') == section]
+            parts = indexed_parts(sheet, documents)
             terms = [identifier(t) for t in query[:160].split() if identifier(t)]
             if mode in ('parents', 'impact'):
                 terms.append(sheet.match.rsplit(' · ', 1)[-1])
@@ -191,9 +211,7 @@ def lookup_tool(libraries, children, allowed, selection):
                 section_label = 'BOM' if mode in ('parents', 'impact') else mode.upper()
                 clean = identifier(text)
                 return (sum(t in clean for t in terms), int(section_label + ' |' in text))
-            for chunk in sorted(parts, key=score, reverse=True)[:2]:
-                rows.append({**chunk, 'doc_id': str(doc.pk), 'kb_slug': doc.kb.slug,
-                             'source': doc.original_name, 'page_label': str(sheet.page)})
+            rows.extend(sorted(parts, key=score, reverse=True)[:2])
         result = json.loads(selection.discover(rows, scope, query=query, limit=20))
         result.update(matching_sheets=len(matches), next_offset=offset+10 if offset+10 < len(matches) else None,
                       limit_reached=offset+10 < len(matches),

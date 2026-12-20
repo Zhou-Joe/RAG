@@ -24,6 +24,9 @@ to EACH object, 0..1000 in FULL sheet coordinates, origin top left, even when re
 Use only clearly legible printed information. Retain signs, symbols, units, leading zeros and grade.
 Transcribe the Disney DWG NO from the title block or separate stamp as drawing. Keep vendor document
 number, WDC and article separate. Do not use child/BOM, next or final assembly numbers as drawing.
+Read NEXT ASSY (下一构件) and FINAL ASSY (最后构件) independently. In the APPLICATION grid
+their values are ABOVE the labels and there can be several per column. On a separate vendor
+approval stamp they may be BELOW the labels. Do not copy values from another sheet.
 Read every revision and BOM row. Read the printed headers before assigning item, qty, part_no,
 wdc, vendor_no or drawing. Item numbers usually form a sequence. Skip blank rows. Never expand
 a vendor prefix into a different number. Do not merge materials
@@ -134,6 +137,9 @@ def checks(data):
     import re
     title = data['title']
     warnings = list(data['warnings'])
+    for key, state in data.get('assembly_status', {}).items():
+        if state in ('conflict', 'uncertain'):
+            warnings.append(key.replace('_', ' ').capitalize() + ' needs verification against the title block')
     if not title.get('drawing'):
         warnings.append('Missing drawing number')
     if not title.get('revision'):
@@ -292,6 +298,9 @@ def recognise(image, pdf=None, number=0):
             for row in ([data[group]] if isinstance(data[group], dict) else data[group]):
                 row.pop('box', None)
     locate(data, regions, pdf=pdf, number=number)
+    if vision and data['kind'] != 'not_drawing':
+        from .drawing_assemblies import read_assemblies
+        read_assemblies(data, image)
     return data
 
 

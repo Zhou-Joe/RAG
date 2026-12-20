@@ -1259,9 +1259,17 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         library_scope = _readable_libraries(KnowledgeBase.objects.all())
         if library_scope.filter(purpose="drawings").exists():
             from .drawing_catalog import lookup_tool
+            from .drawing_tools import direct_tools
             tools.append(lookup_tool(library_scope, _child_slugs, _document_allowed, rag_selection))
+            tools.extend(direct_tools(library_scope, _child_slugs, _document_allowed, rag_selection,
+                                      (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")))
             system_prompt += (
-                "\n工程图纸库可用 drawing_lookup 查图号、物料、BOM、反查装配和修订记录。"
+                "\n工程图纸有完整编号时直接用 drawing_info 查图框、材料、涂层、上下级装配，"
+                "用 drawing_bom 查物料清单、项号、零件、数量。两工具直接返回已读取的结构化数据和来源，"
+                "needs_selection=false 时已选定依据，直接回答。true 时再用 kb_select_evidence 选择采用的已读编号。"
+                "复核状态仅指转录。assembly_status 标记 blank 表示原栏空白，uncertain 或 conflict 须核对，不据此认定编号。"
+                "保留前导零。分清不同版本、图页和副本，不把重复明细相加。明细分页未读完时说明范围。"
+                "模糊检索、反查装配和修订记录可用 drawing_lookup。"
                 "核对图号、版本、页码、原图及引用。区分供应商编号、组件和总成，不要推测未列出的技术参数。"
                 "图纸识别与关联关系须工程师复核，不能据此认定放行、适用性、安全性或检验结论。"
             )
@@ -1650,7 +1658,8 @@ async def run_agent_stream(
                                 config.setdefault('written_memory_refs', {})[kept['entry_id']] = kept['revision']
                             yield SSE_TOKEN, {"text": maintenance_receipt(artifact, config.get('memory_english')) + "\n\n",
                                               "memory_receipt": True}
-                if name in ('kb_read_chunks','kb_select_evidence','kb_show_value','tracker_show_value'):
+                if name in ('kb_read_chunks', 'kb_select_evidence', 'kb_show_value', 'tracker_show_value',
+                            'drawing_info', 'drawing_bom'):
                     yield SSE_CITATIONS, {'citations':public_citations(),'replace':True}
                 # write_analysis 结束 → 发出 code_run，前端在 Pyodide 沙箱执行
                 if name == "write_analysis" and run_id in pending_code:
@@ -1816,6 +1825,8 @@ def _reason_from_tool_calls(tool_calls: list) -> str:
             parts.append("正在查找你以前提过的个人记忆。")
         elif name == "save_personal_memory":
             parts.append("正在更新你的个人记忆。")
+        elif name in ('drawing_info', 'drawing_bom', 'drawing_lookup'):
+            parts.append(_tool_label(name))
         elif name == 'kb_read_chunks':
             parts.append('正在读取所选文档的原文片段。')
         elif name == 'kb_select_evidence':
@@ -1838,6 +1849,9 @@ def _tool_label(name: str) -> str:
         "search_personal_memory": "查找个人记忆…",
         "save_personal_memory": "更新个人记忆…",
         "kb_search": "检索知识库…",
+        "drawing_info": "读取图框和材料信息…",
+        "drawing_bom": "读取图纸物料清单…",
+        "drawing_lookup": "检索工程图纸…",
         "kb_image_search": "查找图片",
         "record_sources": "查看记录来源…",
         "read_record_fields": "读取记录字段…",

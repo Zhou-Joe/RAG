@@ -12,13 +12,13 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from . import access
-from .drawing_catalog import available, compare, drawing_ids, find
+from .drawing_catalog import assembly_refs, available, compare, drawing_ids, find
 from .drawing_reader import COLUMNS, checks, entries, open_image
 from .models import Document, KnowledgeBase
 
 GROUPS = {'title': '图框', 'specs': '材料与表面处理', 'revisions': '修订记录', 'bom': '物料明细',
           'notes': '图纸注释', 'views': '视图与气泡编号', 'dimensions': '尺寸与公差', 'inspection': '检验要求'}
-MODES = {'all': '全部字段', 'parents': '直接使用位置', 'impact': '逐层追溯装配', 'unreviewed': '待复核', **GROUPS}
+MODES = {'all': '全部字段', 'number': '精确图号或编号', 'parents': '直接使用位置', 'impact': '逐层追溯装配', 'unreviewed': '待复核', **GROUPS}
 
 
 def scope(user, slug):
@@ -61,7 +61,12 @@ def field_label(key):
 def sections(sheet):
     groups = {}
     positions = sheet.data.get('positions', {})
-    for group, key, fields, estimate in entries(sheet.data):
+    statuses = sheet.data.get('assembly_status', {})
+    items = list(entries(sheet.data))
+    for key in ('next_assembly', 'final_assembly'):
+        if statuses.get(key) and not sheet.data['title'].get(key):
+            items.append(('title', key, {key: ''}, None))
+    for group, key, fields, estimate in items:
         path = group + '.' + key
         box = positions.get(path) or estimate
         record = {'key': key, 'path': path, 'fields': [(k, field_label(k), v) for k, v in fields.items()],
@@ -71,6 +76,10 @@ def sections(sheet):
             record['editable'] = record['fields']
         else:
             record['editable'] = [(k, field_label(k), fields.get(k, '')) for k in COLUMNS[group]]
+        if group == 'title' and key in ('next_assembly', 'final_assembly'):
+            record['state'] = statuses.get(key)
+            if not record['state']:
+                record['targets'] = list(dict.fromkeys(assembly_refs(fields[key])))
         if group == 'views':
             record['links'] = [('bom.' + str(i), item['item']) for i, item in enumerate(sheet.data['bom'])
                                if item.get('item') in re.split(r'[,，;\s]+', fields.get('balloons', ''))]
@@ -81,7 +90,7 @@ def sections(sheet):
             record['links'] = [('notes.' + str(i), row['number']) for i, row in enumerate(sheet.data['notes'])
                                if row.get('number') in refs]
         groups.setdefault(group, []).append(record)
-    return [(name, GROUPS[name], rows) for name, rows in groups.items()]
+    return [(name, GROUPS[name], groups[name]) for name in GROUPS if name in groups]
 
 
 @login_required
@@ -100,7 +109,8 @@ def detail(request, slug, pk):
     return render(request, 'kb/drawing_detail.html', {
         'kb': kb, 'sheet': sheet, 'title': sheet.data['title'], 'groups': sections(sheet),
         'missing': [(group + '.' + k, k, field_label(k)) for group in ('title', 'specs')
-                    for k in COLUMNS[group] if not sheet.data[group].get(k)],
+                    for k in COLUMNS[group] if not sheet.data[group].get(k)
+                    and not sheet.data.get('assembly_status', {}).get(k)],
         'warnings': checks(sheet.data), 'versions': versions, 'previous': previous, 'changes': differences,
         'changed': {change[-1] for change in differences}, 'can_manage': access.can_manage_kb(request.user, kb),
         'can_review': access.can_manage_kb(request.user, kb) and access.can_manage_kb(request.user, sheet.document.kb),
@@ -171,7 +181,10 @@ def review(request, slug, pk):
                 row.pop(k, None)
         if not any(row.get(k) for k in fields):
             return HttpResponseBadRequest()
-        data.get('positions', {}).pop(group + '.' + key, None)
+        if group == 'title' and key in ('next_assembly', 'final_assembly'):
+            data.get('assembly_status', {}).pop(key, None)
+        else:
+            data.get('positions', {}).pop(group + '.' + key, None)
         sheet.reviewed_at = sheet.reviewed_by = None
         sheet.save()
         doc = sheet.document

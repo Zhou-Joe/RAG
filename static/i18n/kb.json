@@ -1,5 +1,12 @@
 {
   "messages": {
+    "精确图号或编号": "Exact drawing number or ID",
+    "原图此栏为空": "Blank on source sheet",
+    "识别不确定，点击核对原图": "Uncertain reading. Select to check the source.",
+    "以下字段尚无记录，可能未填写、未显示在本页或未能识别。请仅按原图补充。": "These fields may be blank, absent on this sheet or missed during extraction. Fill them in only from the original.",
+    "读取图框和材料信息…": "Reading title block and material…",
+    "读取图纸物料清单…": "Reading bill of materials…",
+    "检索工程图纸…": "Searching engineering drawings…",
     "图纸画面索引未完成。请检查站点的多模态向量服务后重试。": "Incomplete drawing image index. Check the multimodal embedding service and retry.",
     "工程图纸": "Engineering Drawings",
     "逐张识别图框、明细表、修订和视图，追溯零件与装配关系。": "Read title blocks, BOMs, revisions and views, then trace parts to assemblies.",
