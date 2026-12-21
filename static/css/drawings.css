@@ -53,3 +53,30 @@
 .dwg-edit input{width:100%;font-size:14px}
 @container(max-width:600px){.dwg th:first-child{position:static;min-inline-size:10rem}.dwg th,.dwg td{padding:10px}}
 @media(max-width:900px){.dwg-grid{grid-template-columns:minmax(0,1fr)}.dwg figure{position:static}.dwg-search select{width:100%}}
+.dwg :focus-visible{outline:2px solid var(--brand);outline-offset:3px}
+.dwg-set{padding-block:0 14px;border-block-start:1px solid var(--rule);font-size:14px}
+.dwg-tabs,.dwg-versions,.dwg-coverage,.dwg-reading,.dwg-reading>div{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.dwg-tabs strong{min-inline-size:4rem}
+.dwg-tabs a:not(.btn){border:1px solid var(--rule);padding:7px 11px;min-inline-size:36px;border-radius:8px;background:var(--surface);text-decoration:none;text-align:center}
+.dwg-tabs a[aria-current],.dwg-tabs a:hover{background:var(--brand-soft);border-color:var(--brand);font-weight:600}
+.dwg-sources{margin-block-start:12px}
+.dwg-active{font-weight:700}
+.dwg-coverage{font-size:13px;min-inline-size:9rem}
+.dwg-coverage b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.dwg-summary h3{margin:18px 0 6px;font-size:15px;scroll-margin-top:90px}
+.dwg-reading{justify-content:space-between;padding-block:9px;font-size:14px;line-height:1.5;border-block-start:1px solid var(--rule)}
+.dwg-reading>div:first-child{flex:1 1 65%;gap:4px 14px}
+.dwg-reading b{font-weight:500}
+.dwg-reading small{color:var(--dim)}
+.dwg-reading a{white-space:nowrap;font-size:13px}
+@media(max-width:600px){.dwg-counts{gap:10px}.dwg-reading>div{flex-basis:100%}.dwg-tabs a:not(.btn){padding-block:10px}}
+.dwg-register .dwg-compact{display:none}
+.dwg-register :is(td,th):nth-child(3){min-inline-size:4.5rem}
+.dwg-register :is(td,th):nth-child(2){min-inline-size:15rem}
+.dwg-register :is(td,th):last-child{min-inline-size:9.5rem}
+@container(max-width:650px){
+  .dwg-register .dwg-wide{display:none}
+  .dwg-register .dwg-compact{display:block}
+  .dwg-register .dwg-coverage{gap:3px 6px;font-size:12px;min-inline-size:0}
+  .dwg-register :is(td,th):nth-child(2){min-inline-size:11rem}
+}

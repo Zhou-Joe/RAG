@@ -11,18 +11,19 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from . import access
-from .drawing_catalog import assembly_refs, available, compare, drawing_ids, find
+from . import access, drawing_sets
+from .drawing_catalog import assembly_refs, available, compare, drawing_libraries, find
 from .drawing_reader import COLUMNS, checks, entries, open_image
 from .models import Document, KnowledgeBase
 
 GROUPS = {'title': '图框', 'specs': '材料与表面处理', 'revisions': '修订记录', 'bom': '物料明细',
           'notes': '图纸注释', 'views': '视图与气泡编号', 'dimensions': '尺寸与公差', 'inspection': '检验要求'}
-MODES = {'all': '全部字段', 'number': '精确图号或编号', 'parents': '直接使用位置', 'impact': '逐层追溯装配', 'unreviewed': '待复核', **GROUPS}
+MODES = {'all': '全部字段', 'number': '精确图号或编号', 'parents': '直接使用位置', 'impact': '逐层追溯装配', 'unreviewed': '待复核',
+         'missing': '缺页', 'variants': '同页不同来源', 'uncertain': '图号或页次待核对', **GROUPS}
 
 
 def scope(user, slug):
-    kb = get_object_or_404(KnowledgeBase, slug=slug, purpose='drawings')
+    kb = get_object_or_404(drawing_libraries(KnowledgeBase.objects.all()), slug=slug)
     if not access.kb_accessible(user, kb):
         raise Http404
     libs = kb.children.filter(is_folder=False) if kb.is_folder else KnowledgeBase.objects.filter(pk=kb.pk)
@@ -39,15 +40,29 @@ def register(request, slug):
         return HttpResponseBadRequest()
     query = request.GET.get('q', '').strip()[:160]
     items = list(sheets)
-    matches = find(items, query, mode)
-    page = Paginator(matches, 50).get_page(request.GET.get('page'))
-    for sheet in page:
-        sheet.issues = len(checks(sheet.data))
+    drawings = drawing_sets.register(items)
+    versions = [v for drawing in drawings.values() for v in drawing.versions]
+    matches = {}
+    for sheet in find(items, query, mode):
+        key = drawing_sets.key_for(sheet)
+        if key in matches:
+            continue
+        drawing = drawings[key]
+        v = drawing.versions[0] if mode == 'all' and not query else drawing.version_for(sheet)
+        if ((mode == 'missing' and not v.missing) or (mode == 'variants' and not v.variants)
+                or (mode == 'uncertain' and not (v.unidentified or (not v.complete and not v.missing)))):
+            continue
+        target = sheet if query or mode == 'unreviewed' else v.primary
+        matches[key] = {'drawing': drawing, 'version': v, 'target': target, 'match': sheet.match}
+    page = Paginator(list(matches.values()), 50).get_page(request.GET.get('page'))
     return render(request, 'kb/drawings.html', {
         'kb': kb, 'can_manage': access.can_manage_kb(request.user, kb), 'modes': MODES.items(),
-        'query': query, 'mode': mode, 'page': page, 'count': len(items),
-        'pending': sum(not s.reviewed_at for s in items),
-        'bom_count': sum(len(s.data['bom']) for s in items),
+        'query': query, 'mode': mode, 'page': page, 'count': len(drawings),
+        'multiple_versions': len(versions) > len(drawings),
+        'page_count': sum(v.count for v in versions), 'source_count': len(items),
+        'pending': sum(any(not v.reviewed for v in d.versions) for d in drawings.values()),
+        'incomplete': sum(any(v.missing for v in d.versions) for d in drawings.values()),
+        'bom_count': sum(v.bom_count for v in versions),
     })
 
 
@@ -98,15 +113,29 @@ def sections(sheet):
 @require_GET
 def detail(request, slug, pk):
     kb, sheets = scope(request.user, slug)
-    sheet = get_object_or_404(sheets.select_related('reviewed_by'), pk=pk)
-    ids = drawing_ids(sheet)
-    versions = [s for s in sheets.exclude(pk=pk) if ids & drawing_ids(s)]
+    ids = drawing_sets.related_ids(sheets, sheet_id=pk)
+    items = list(sheets.filter(pk__in=ids).select_related('reviewed_by'))
+    sheet = next((s for s in items if s.pk == pk), None)
+    if not sheet:
+        raise Http404
+    drawing = drawing_sets.register(items)[drawing_sets.key_for(sheet)]
+    version = drawing.version_for(sheet)
+    slot = version.slot_for(sheet)
+    versions = [s for v in drawing.versions for s in v.sources if s != sheet and
+                (s in slot.sources or v != version and s.printed_number == sheet.printed_number)]
+    other = request.GET.get('compare_revision')
+    baseline = next((v for v in drawing.versions if str(v.primary.pk) == other and v != version), None)
+    if other and not baseline:
+        raise Http404
+    summary = [(group, GROUPS[group], rows) for group, rows in version.groups.items() if rows]
     base = request.GET.get('compare')
     previous = next((s for s in versions if str(s.pk) == base), None)
     if base and not previous:
         raise Http404
     differences = compare(previous, sheet) if previous else []
     return render(request, 'kb/drawing_detail.html', {
+        'drawing': drawing, 'version': version, 'slot': slot, 'summary': summary, 'baseline': baseline,
+        'revision_changes': list(drawing_sets.compare_versions(baseline, version)) if baseline else [],
         'kb': kb, 'sheet': sheet, 'title': sheet.data['title'], 'groups': sections(sheet),
         'missing': [(group + '.' + k, k, field_label(k)) for group in ('title', 'specs')
                     for k in COLUMNS[group] if not sheet.data[group].get(k)
@@ -188,6 +217,9 @@ def review(request, slug, pk):
         sheet.reviewed_at = sheet.reviewed_by = None
         sheet.save()
         doc = sheet.document
+        if doc.kb.purpose != 'drawings':
+            # Corrections to a derived drawing must never replace a manual's source text.
+            return redirect('kb:drawing_detail', slug=slug, pk=pk)
         if doc.kb.documents.exclude(pk=doc.pk).filter(original_name=doc.original_name).exists():
             raise Http404
         Document.objects.filter(pk=doc.pk).update(

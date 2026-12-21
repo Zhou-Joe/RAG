@@ -1,0 +1,229 @@
+"""Project membership and review for mixed reference libraries."""
+from collections import Counter
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.db.models import Q
+from django.http import Http404, HttpResponseBadRequest
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
+
+from . import access, archive
+from .archive_reader import parse_pages
+from .models import ArchivePolicy, ArchiveProject, ArchiveRecord, KnowledgeBase
+from .pdf_pages import PdfError, PdfPages
+
+STATES = {"unread": "未分析", "waiting": "已暂停", "pending": "排队中", "running": "分析中",
+          "ready": "已分析", "failed": "分析失败"}
+FILTERS = {"all": "全部资料", "unfiled": "待归档", "review": "待确认建议", "errors": "需核对",
+           "active": "处理中", "unread": "未分析"}
+
+
+def _settings(post, kb):
+    instructions = post.get("instructions", "").strip()
+    if len(instructions) > 800:
+        raise ValueError("归档说明最多 800 字。")
+    suggest = "suggest" in post
+    enabled = "enabled" in post
+    ArchivePolicy.objects.update_or_create(kb=kb, defaults={
+        "enabled": enabled, "suggest": suggest, "pre_read": "pre_read" in post,
+        "auto_file": suggest and "auto_file" in post, "instructions": instructions,
+    })
+    if not enabled:
+        scope = archive.documents(kb, KnowledgeBase.objects.all())
+        ArchiveRecord.objects.filter(document__in=scope, status__in=["pending", "running"]).update(status="waiting")
+
+
+def _selected(post, docs):
+    selected = set(post.getlist("document"))
+    if not 1 <= len(selected) <= 50:
+        raise ValueError("请选择本页需要处理的文件。")
+    from uuid import UUID
+    try:
+        keys = [UUID(s) for s in selected]
+    except ValueError:
+        raise Http404
+    subset = docs.filter(pk__in=keys)
+    if subset.count() != len(selected):
+        raise Http404
+    return subset
+
+
+@transaction.atomic
+def _change(request, kb, docs):
+    post = request.POST
+    action = post.get("action")
+    policy = ArchivePolicy.objects.select_for_update().filter(kb=kb).first()
+    if action == "settings":
+        _settings(post, kb)
+        return "设置已保存。"
+    if not policy:
+        raise Http404
+    if action in ("history", "retry", "correct") and not policy.enabled:
+        raise ValueError("请先开启自动分类。")
+    if action in ("history", "retry", "correct"):
+        from .ingestion import start
+        transaction.on_commit(start, robust=True)
+    if action == "history":
+        if post.get("scope") == "unread":
+            docs = docs.filter(Q(archive_record__isnull=True) | Q(archive_record__status__in=["waiting", "failed"]))
+        elif post.get("scope") != "all":
+            raise ValueError("请选择分析范围。")
+        count = archive.queue(docs)
+        return f"已加入分析队列 · {count}"
+    hints = archive.project_hints(kb, docs_for_user(kb, request.user)) if action == "accept" else {}
+    docs = _selected(post, docs)
+    if action == "retry":
+        return f"已加入分析队列 · {archive.queue(docs)}"
+    if action == "correct":
+        if docs.count() != 1:
+            raise Http404
+        doc = docs.get()
+        kind = post.get("kind", "")
+        ranges = post.get("drawing_pages", "").strip()
+        if (doc.is_spreadsheet or kind and (kind not in archive.KINDS or kind in ("mixed", "spreadsheet"))
+                or kind == "drawing" and doc.file_type not in ("pdf", "image", "ppt", "pptx")):
+            raise ValueError("请核对文件格式和文档类型。")
+        if ranges:
+            if doc.file_type != "pdf" or len(ranges) > 300:
+                raise ValueError("请核对图纸页码。")
+            with PdfPages(doc.file.path) as pdf:
+                parse_pages(ranges, len(pdf))
+        ArchiveRecord.objects.update_or_create(document=doc, defaults={"override": kind, "drawing_pages": ranges})
+        archive.queue(docs)
+        return "已保存人工分类并安排重新分析。"
+    if action not in ("move", "link", "clear", "accept", "release"):
+        raise Http404
+    if action in ("move", "link"):
+        name = post.get("name", "").strip()
+        if name:
+            project = archive.project_for(kb, name)
+        else:
+            target = post.get("project", "")
+            if not target.isdecimal() or len(target) > 18:
+                raise ValueError("请选择已有项目或填写新项目名称。")
+            project = get_object_or_404(ArchiveProject.objects.distinct(), kb=kb, pk=target,
+                                        records__document__in=docs_for_user(kb, request.user))
+    for doc in docs.order_by("pk"):
+        item, _ = ArchiveRecord.objects.select_for_update().get_or_create(document=doc, defaults={"status": "waiting"})
+        if action == "accept":
+            candidate = hints.get(item.pk) or item.result.get("suggestion", {})
+            if (item.status != "ready" or not candidate.get("name") or item.project_locked
+                    or request.POST.get(str(doc.pk)) != item.updated_at.isoformat()):
+                raise ValueError("只可采纳当前待确认的建议，请刷新后重试。")
+            if candidate.get("target"):
+                if post.get("target_" + str(doc.pk)) != str(candidate["target"]):
+                    raise ValueError("匹配的项目已改变，请刷新后重试。")
+                project = get_object_or_404(ArchiveProject, kb=kb, pk=candidate["target"])
+            else:
+                project = archive.project_for(kb, candidate["name"], candidate.get("code", ""))
+        if action == "link":
+            item.projects.add(project)
+        elif action in ("clear", "release"):
+            item.projects.clear()
+        else:
+            item.projects.set([project])
+        item.project_locked = action != "release"
+        item.save(update_fields=["project_locked", "updated_at"])
+    return "项目关联已更新。"
+
+
+def docs_for_user(kb, user, *, writable=False):
+    permission = access.managed_q(user) if writable else access.kb_q(user)
+    return archive.documents(kb, KnowledgeBase.objects.filter(permission))
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def home(request, slug):
+    kb = get_object_or_404(KnowledgeBase, slug=slug, parent=None)
+    if not archive.supported(kb) or not access.kb_accessible(request.user, kb):
+        raise Http404
+    manager = access.can_manage_kb(request.user, kb)
+    if request.method == "POST":
+        if not manager:
+            raise Http404
+        try:
+            message = _change(request, kb, docs_for_user(kb, request.user, writable=True))
+        except (ValueError, PdfError, OSError) as exc:
+            if not isinstance(exc, ValueError):
+                return HttpResponseBadRequest("无法读取原 PDF。")
+            return HttpResponseBadRequest(str(exc), content_type="text/plain; charset=utf-8")
+        messages.success(request, message)
+        return redirect("kb:archive", slug=slug)
+    policy = ArchivePolicy.objects.filter(kb=kb).first()
+    if not manager and not policy:
+        raise Http404
+    docs = docs_for_user(kb, request.user)
+    project = request.GET.get("project", "")
+    kind = request.GET.get("kind", "")
+    state = request.GET.get("state", "all")
+    query = request.GET.get("q", "").strip()[:160]
+    if (project and (not project.isdecimal() or len(project) > 18)
+            or kind and kind not in archive.KINDS or state not in FILTERS):
+        return HttpResponseBadRequest()
+    projects = list(ArchiveProject.objects.filter(kb=kb, records__document__in=docs).distinct())
+    hints = archive.project_hints(kb, docs) if policy and policy.suggest else {}
+    counts = Counter()
+    project_counts = Counter()
+    by_kind = Counter()
+    matches = []
+    items = docs.select_related("kb__parent", "archive_record").defer("md_content", "html_content").prefetch_related(
+        "archive_record__projects", "archive_record__sheets")
+    for doc in items:
+        item = getattr(doc, "archive_record", None)
+        status = item.status if item else "unread"
+        ready = status == "ready"
+        result = item.result if ready else {}
+        if ready and item.pk in hints:
+            result = {**result, "suggestion": hints[item.pk]}
+        linked = [p for p in item.projects.all() if p.kb_id == kb.pk] if item else []
+        flags = {"all"}
+        if not linked:
+            flags.add("unfiled")
+        if not linked and result.get("suggestion", {}).get("name") and not item.project_locked:
+            flags.add("review")
+        if status in ("pending", "running"):
+            flags.add("active")
+        if status in ("unread", "waiting"):
+            flags.add("unread")
+        if result.get("warnings") or status == "failed":
+            flags.add("errors")
+        counts.update(flags)
+        project_counts.update(p.pk for p in linked)
+        if state not in flags or project and not any(str(p.pk) == project for p in linked):
+            continue
+        if ready:
+            present = {item.kind, *(s["kind"] for s in result.get("sections", []))}
+            present.update(s["kind"] for s in result.get("parts", []))
+            if result.get("drawing_pages"):
+                present.add("drawing")
+            by_kind.update(present)
+        if kind and (not ready or kind not in present):
+            continue
+        if query and query.casefold() not in " ".join([doc.original_name, *(p.name for p in linked), str(result)]).casefold():
+            continue
+        sections = [(archive.KINDS[s["kind"]], s) for s in result.get("sections", [])]
+        matches.append({"doc": doc, "item": item, "linked": linked, "sections": sections,
+                        "status": STATES[status], "label": archive.KINDS.get(item.kind) if ready else "",
+                        "parts": [(archive.KINDS[s["kind"]], s) for s in result.get("parts", [])],
+                        "result": result, "review": "review" in flags, "ready": ready,
+                        "editable": manager and access.can_manage_kb(request.user, doc.kb)})
+    for p in projects:
+        p.count = project_counts[p.pk]
+    page = Paginator(matches, 40).get_page(request.GET.get("page"))
+    params = request.GET.copy()
+    params.pop("page", None)
+    return render(request, "kb/archive.html", {
+        "kb": kb, "can_manage": manager, "policy": policy or ArchivePolicy(kb=kb), "configured": bool(policy),
+        "projects": projects, "filters": [(k, label, counts[k]) for k, label in FILTERS.items()],
+        "page": page, "project": project, "state": state, "kind": kind, "query": query,
+        "overview": [(label, by_kind[k]) for k, label in archive.KINDS.items() if by_kind[k]],
+        "selected": next((p for p in projects if str(p.pk) == project), None),
+        "kinds": archive.KINDS.items(), "params": params.urlencode(), "active": counts["active"],
+        "count": counts["all"], "unfiled": counts["unfiled"], "errors": counts["errors"],
+    })

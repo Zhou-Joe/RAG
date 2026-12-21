@@ -1403,6 +1403,8 @@ def _publish_document(doc, *fields):
         publish(doc)
         from .tracker_sheet_ingestion import document_ready
         document_ready(doc)
+        from .archive import document_ready as archive_document_ready
+        archive_document_ready(doc)
         enqueue_import(doc)
         return True
 

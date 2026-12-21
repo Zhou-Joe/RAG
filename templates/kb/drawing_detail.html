@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ title.drawing }} · {{ kb.name }}{% endblock %}
-{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/drawings.css' %}?v=1">{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/drawings.css' %}?v=3">{% endblock %}
 {% block content %}
 {% url 'kb:drawings' kb.slug as catalog %}
 {% url 'kb:drawing_review' kb.slug sheet.pk as review %}
@@ -18,9 +18,10 @@
 </header>
 {% include "kb/_library_nav.html" with current_tab="drawings" %}
 <section class="dwg" data-drawing>
+  {% include "kb/_drawing_set.html" %}
   <div class="dwg-bar">
     <div>
-      {% if sheet.reviewed_at %}<strong class="dwg-reviewed">已复核</strong> · {{ sheet.reviewed_by|default:"—" }} · {{ sheet.reviewed_at|date:"Y-m-d H:i" }}{% else %}<strong class="dwg-pending">待复核</strong>{% endif %}
+      <span>当前图页</span> · {% if sheet.reviewed_at %}<strong class="dwg-reviewed">已复核</strong> · {{ sheet.reviewed_by|default:"—" }} · {{ sheet.reviewed_at|date:"Y-m-d H:i" }}{% else %}<strong class="dwg-pending">待复核</strong>{% endif %}
       <p class="dwg-help">识别结果仅供查找。设计、制造和检验须由工程师核对受控图纸。</p>
     </div>
     {% if can_review %}

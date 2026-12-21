@@ -38,4 +38,9 @@ def library_navigation(context, kb, current_tab):
           or getattr(getattr(kb, "tracker", None), "enabled", False)):
         tracker_url = reverse("kb:tracker", args=[kb.slug])
 
-    return {"documents": documents_url, "tracker": tracker_url, "can_manage": can_manage}
+    from kb.archive import supported
+    archive = supported(kb)
+    configured = archive and hasattr(kb, "archive_policy")
+    return {"archive": archive and (can_manage or configured),
+            "drawings": kb.purpose == "drawings" or configured,
+            "documents": documents_url, "tracker": tracker_url, "can_manage": can_manage}

@@ -4,10 +4,11 @@ import re
 
 from django.urls import reverse
 
-from .drawing_catalog import _ids, available, drawing_ids, indexed_parts, title_ids
+from .drawing_catalog import _ids, assembly_refs, available, drawing_ids, drawing_libraries, indexed_parts
+from .drawing_sets import Revision, canonical, compare_versions, register, related_ids
 from .drawing_reader import COLUMNS, identifier
 
-SHEET_LIMIT = 4
+SHEET_LIMIT = 12
 ROW_LIMIT = 30
 
 
@@ -15,20 +16,11 @@ def _fields(group, values):
     return {k: values[k] for k in COLUMNS[group] if values.get(k)}
 
 
-def _bom_rows(sheet, item, part_no):
-    for row in sheet.data['bom']:
-        if item and row.get('item', '').strip().upper() != item.upper():
-            continue
-        if part_no and identifier(part_no) not in _ids(row, ('part_no', 'drawing', 'vendor_no', 'wdc')):
-            continue
-        yield _fields('bom', row)
-
-
 def _sheet_info(sheet):
     doc = sheet.document
     lib = doc.kb.parent if doc.kb.parent_id else doc.kb
     return {
-        'sheet_id': sheet.pk, 'source': doc.original_name, 'page': sheet.page,
+        'sheet_id': sheet.pk, 'sheet_number': sheet.printed_number, 'source': doc.original_name, 'page': sheet.page,
         'source_url': reverse('kb:drawing_detail', args=[lib.slug, sheet.pk]),
         'kb_slug': lib.slug, 'kind': sheet.data['kind'],
         'reviewed': bool(sheet.reviewed_at), 'title': _fields('title', sheet.data['title']),
@@ -49,9 +41,10 @@ def _evidence(selection, chunks, query):
         ids = [row['candidate_id'] for row in directory.get('candidates', [])]
         if len(ids) != len(chunks):
             return {'error': directory.get('error') or '未能核对所有图纸来源，请缩小查询范围。'}
-        read = json.loads(selection.read(ids, include_images=False))
-        if read.get('error') or read.get('not_loaded'):
-            return {'error': read.get('error') or '图纸来源未完整载入，请缩小查询范围。'}
+        for start in range(0, len(ids), 4):
+            read = json.loads(selection.read(ids[start:start+4], include_images=False))
+            if read.get('error') or read.get('not_loaded'):
+                return {'error': read.get('error') or '图纸来源未完整载入，请缩小查询范围。'}
         combined = list(dict.fromkeys([*previous, *ids]))
         if pending or len(combined) > 16:
             return {'candidate_ids': ids, 'needs_selection': True}
@@ -62,79 +55,212 @@ def _evidence(selection, chunks, query):
                 'evidence_status': '原文已读取且引用已选定。可直接回答，无需重复调用 kb_select_evidence。'}
 
 
+def _coverage(version):
+    sheet = version.primary
+    kb = sheet.document.kb
+    return {'kb_slug': (kb.parent or kb).slug, 'drawing_no': sheet.data['title'].get('drawing', ''),
+            'revision': version.revision, 'unidentified': version.unidentified, 'reviewed': version.reviewed,
+            'sheet_count': version.count, 'expected_sheets': version.total, 'complete': version.complete,
+            'missing_sheets': version.missing, 'inconsistent_totals': version.inconsistent,
+            'variants': version.variants, 'conflicts': version.conflicts}
+
+
+def _basic(version):
+    """Only promote unambiguous common values. Keep assemblies multi-valued."""
+    result = {'title': {}, 'specs': {}, 'conflicting_fields': [], 'next_assembly': [], 'final_assembly': []}
+    for group in ('title', 'specs'):
+        for row in version.groups[group]:
+            key, value = next(iter(row['fields'].items()))
+            if key in ('next_assembly', 'final_assembly'):
+                if canonical(value):
+                    result[key].append(value)
+            elif row['conflict']:
+                result['conflicting_fields'].append(row)
+            else:
+                result[group][key] = value
+    for key in ('next_assembly', 'final_assembly'):
+        result[key + '_ids'] = list(dict.fromkeys(ref for value in result[key] for ref in assembly_refs(value)))
+    return result
+
+
+def _batch_rows(version, group, selected_ids):
+    # Assign repeated readings to their first source, even across a pagination boundary.
+    for row in version.groups[group]:
+        if row['sources'][0]['sheet_id'] in selected_ids:
+            yield {**row, 'sources': [s for s in row['sources'] if s['sheet_id'] in selected_ids]}
+
+
+def _bom(version, selected_ids, item, part_no, offset, limit):
+    rows = []
+    for row in _batch_rows(version, 'bom', selected_ids):
+        fields = row['fields']
+        if item and fields.get('item', '').strip().upper() != item.upper():
+            continue
+        if part_no and identifier(part_no) not in _ids(fields, ('part_no', 'drawing', 'vendor_no', 'wdc')):
+            continue
+        rows.append({**fields, 'conflict': row['conflict'], 'sources': row['sources']})
+    return {'bom': rows[offset:offset+limit], 'matching_rows': len(rows), 'bom_items': version.bom_count,
+            'next_offset': offset+limit if offset+limit < len(rows) else None}
+
+
+def _parts(sheet, documents, mode, rows, changes):
+    parts = indexed_parts(sheet, documents)
+    groups = ['TITLE |']
+    if mode == 'compare':
+        groups.extend(change['group'].upper() + ' |' for change in changes
+                      if 'group' in change and sheet.pk in (change.get('before_id'), change.get('after_id')))
+    if mode == 'info':
+        groups.append('SPECS |')
+    if mode == 'revisions':
+        groups.append('REVISIONS |')
+    wanted = {r.get('item') for r in rows}
+    evidence = []
+    for chunk in parts:
+        text = chunk['text']
+        if chunk is parts[0] or any(label in text for label in groups):
+            evidence.append(chunk)
+        elif wanted and 'BOM |' in text:
+            if None in wanted or wanted.intersection(re.findall(r'BOM \| item = ([^·\n]+?)(?= ·|\n|$)', text)):
+                evidence.append(chunk)
+    return evidence
+
+
 def direct_tools(libraries, children, allowed, selection, default_slug=''):
-    def fetch(number, slug, revision, sheet_id, sheet_offset, *, bom=False, item='', part_no='',
-              offset=0, limit=ROW_LIMIT):
+    def fetch(mode, number, slug, revision='', sheet_id=0, sheet_offset=0, *, item='', part_no='',
+              offset=0, limit=ROW_LIMIT, before='', after='', sheet_number=0):
         number, slug, revision = number.strip(), slug.strip() or default_slug, revision.strip()
         key = identifier(number)
-        if (not key or len(number) > 160 or len(revision) > 80 or len(item) > 80 or len(part_no) > 160
-                or min(sheet_offset, sheet_id, offset) < 0 or not 1 <= limit <= ROW_LIMIT):
+        if (not key or len(number) > 160 or (revision and not canonical(revision)) or len(revision) > 80 or len(item) > 80 or len(part_no) > 160
+                or min(sheet_offset, sheet_id, sheet_number, offset) < 0 or not 1 <= limit <= ROW_LIMIT):
             return {'error': '请提供完整图号或编号，使用非负偏移量，明细数量为 1–30。'}
-        scope = libraries.filter(purpose='drawings')
+        scope = drawing_libraries(libraries)
         if slug:
             lib = scope.filter(slug=slug).first()
             if not lib or not allowed(lib):
                 return {'error': '请选择可读的工程图纸库。'}
             scope = scope.filter(slug__in=children(lib) if lib.is_folder else [lib.slug])
         sheets = available(scope.filter(is_folder=False))
-        if sheet_id:
-            sheets = sheets.filter(pk=sheet_id)
-        # Read only title blocks for the identifier pass. Avoid loading BOMs,
-        # page annotations and document text for every other drawing.
-        matches = [pk for pk, title in sheets.values_list('pk', 'data__title')
-                   if key in title_ids(title) and
-                   (not revision or title.get('revision', '').casefold() == revision.casefold())]
-        ids = matches[sheet_offset:sheet_offset + SHEET_LIMIT]
-        response = {'matching_sheets': len(matches), 'sheets': [],
-                    'next_sheet_offset': sheet_offset + len(ids) if sheet_offset + len(ids) < len(matches) else None,
-                    'notice': '按图页、版本分别返回。未复核的转录需核对原图。无明细只代表本页未提取到明细。'}
-        if not ids:
-            return response
-        documents, chunks = {}, []
-        for sheet in sheets.filter(pk__in=ids).select_related('document__kb__parent'):
-            if not allowed(sheet.document.kb) or key not in drawing_ids(sheet):
-                return {'error': '图纸权限或内容已变化，请重新查询。'}
-            entry = _sheet_info(sheet)
-            parts = indexed_parts(sheet, documents)
-            if not parts:
-                return {'error': '无法核对图纸的索引来源，请稍后重试。'}
-            if bom:
-                rows = list(_bom_rows(sheet, item.strip(), part_no.strip()))
-                page = rows[offset:offset+limit]
-                entry.update(bom=page, matching_rows=len(rows),
-                             next_offset=offset+len(page) if offset+len(page) < len(rows) else None)
-                wanted = {r.get('item') for r in page}
-                evidence = [parts[0]]
-                for chunk in parts:
-                    text = chunk['text']
-                    if chunk is parts[0] or 'BOM |' not in text:
-                        continue
-                    if None in wanted or wanted.intersection(re.findall(r'BOM \| item = ([^·\n]+?)(?= ·|\n|$)', text)):
-                        evidence.append(chunk)
-            else:
-                entry['specs'] = _fields('specs', sheet.data['specs'])
-                evidence = [c for c in parts if 'TITLE |' in c['text'] or 'SPECS |' in c['text']] or parts[:1]
-            chunks.extend(evidence)
-            response['sheets'].append(entry)
-        if len(response['sheets']) != len(ids):
+        ids = related_ids(sheets, number=number, revision=revision)
+        items = list(sheets.filter(pk__in=ids).select_related('document__kb__parent'))
+        if len(items) != len(ids) or any(not allowed(s.document.kb) for s in items):
+            return {'error': '图纸权限或内容已变化，请重新查询。'}
+        drawings = register(items)
+        versions = [v for d in drawings.values() for v in d.versions]
+        if any(not any(key in drawing_ids(s) for v in d.versions for s in v.sources) for d in drawings.values()):
             return {'error': '图纸内容已变化，请重新查询。'}
-        if len(json.dumps(response, ensure_ascii=False)) > 20000:
-            return {'error': '结果过长，请指定 sheet_id 或缩小明细范围。'}
-        sources = _evidence(selection, chunks, number)
-        return sources if 'error' in sources else {**response, **sources}
+        response = {'versions': [], 'sheets': [],
+                    'notice': '按 versions 分版汇总。缺页只表示当前可见范围未收录。冲突和未复核值需核对原图。'
+                              '同项号的重复行及冲突值均不得相加。收录顺序不代表放行顺序。'}
+        if mode == 'compare':
+            pair = (canonical(before), canonical(after))
+            if not all(pair) or pair[0] == pair[1] or max(len(before), len(after)) > 80:
+                return {'error': '请指定两个不同且明确的修订号。'}
+            if len(drawings) != 1:
+                return {'error': '请指定同一图纸库、同一图号及两个已收录版本。'}
+            by_rev = {canonical(v.revision): v for v in versions if not v.unidentified}
+            if not all(rev in by_rev for rev in pair):
+                return {'error': '未找到同一图号的两个指定版本。'}
+            versions = [by_rev[rev] for rev in pair]
+            changes = [row for row in compare_versions(*versions) if not sheet_number or row['number'] == sheet_number]
+            response.update(changes=changes[offset:offset+limit], matching_changes=len(changes),
+                            next_offset=offset+limit if offset+limit < len(changes) else None,
+                            comparison='仅对齐已收录的相同页次。缺页、页次不明和多个不同副本均不推断为设计变更。几何变化须核对原图。')
+        sources = [s for v in versions for s in v.sources
+                   if (not sheet_id or s.pk == sheet_id) and (not sheet_number or s.printed_number == sheet_number)]
+        if mode == 'compare' and (not sources or len(sources) > SHEET_LIMIT):
+            return {'error': '请用 sheet_number 指定两版中至少一版已收录的图页。'}
+        batch = sources[sheet_offset:sheet_offset+SHEET_LIMIT]
+        documents = {}
+
+        def collect(batch):
+            end = sheet_offset + len(batch)
+            response.update(matching_sheets=len(sources), sheets=[], versions=[],
+                            next_sheet_offset=end if end < len(sources) else None)
+            chunks = []
+            for version in versions:
+                selected = [s for s in version.sources if s in batch]
+                if not selected and mode != 'compare':
+                    continue
+                partial = len(selected) != len(version.sources)
+                summary = dict(_coverage(version), sheet_ids=[s.pk for s in selected], partial_read=partial)
+                response['versions'].append(summary)
+                if not selected:
+                    continue
+                selected_ids = set(summary['sheet_ids'])
+                if partial and (sheet_id or mode == 'info'):
+                    # An explicit source request includes its own repeated readings.
+                    version = Revision(selected)
+                if mode == 'info':
+                    summary.update(_basic(version))
+                elif mode == 'bom':
+                    summary.update(_bom(version, selected_ids, item.strip(), part_no.strip(), offset, limit))
+                elif mode == 'revisions':
+                    summary['revision_history'] = list(_batch_rows(version, 'revisions', selected_ids))
+                elif mode == 'sheets':
+                    summary['pages'] = [dict(number=slot.number, sheet_ids=[s.pk for s in slot.sources if s in selected],
+                                             variants=slot.variants) for slot in version.slots
+                                        if any(s in selected for s in slot.sources)]
+                for sheet in selected:
+                    entry = _sheet_info(sheet)
+                    rows = []
+                    if mode == 'bom':
+                        # Keep the legacy per-sheet view for direct single-sheet reads.
+                        rows = [_fields('bom', row) for row in summary['bom']
+                                if any(ref['sheet_id'] == sheet.pk for ref in row['sources'])]
+                        if len(selected) == 1:
+                            entry.update(bom=rows, matching_rows=summary['matching_rows'], next_offset=summary['next_offset'])
+                    elif mode == 'info':
+                        entry['specs'] = _fields('specs', sheet.data['specs'])
+                    parts = _parts(sheet, documents, mode, rows, response.get('changes', []))
+                    if not parts:
+                        return None
+                    chunks.extend(parts)
+                    response['sheets'].append(entry)
+            return chunks
+
+        # Keep whole-source boundaries as we fit a batch to the citation and response limits.
+        while True:
+            chunks = collect(batch)
+            if chunks is None:
+                return {'error': '无法核对图纸的索引来源，请稍后重试。'}
+            if not batch:
+                return response
+            if len(chunks) <= 16 and len(json.dumps(response, ensure_ascii=False)) <= 20000:
+                break
+            if mode == 'compare':
+                return {'error': '请用 sheet_number 指定页次，或调小 limit 分批读取差异。'}
+            if len(batch) == 1:
+                return {'error': '单页结果过长，请缩小明细范围或用 drawing_lookup 分段查询。'}
+            batch = batch[:len(batch)//2]
+        evidence = _evidence(selection, chunks, number)
+        return evidence if 'error' in evidence else {**response, **evidence}
 
     def drawing_info(drawing_no: str, kb_slug: str = '', revision: str = '', sheet_id: int = 0,
                      sheet_offset: int = 0) -> str:
-        """直接读取图号、供应商编号、WDC 或物料编号对应的图框、材料、表面处理、装配关系和复核状态。
-        使用完整编号。多版多页分别返回，按 next_sheet_offset 翻页。可指定 revision 或 sheet_id。"""
-        return json.dumps(fetch(drawing_no, kb_slug, revision, sheet_id, sheet_offset), ensure_ascii=False)
+        """按完整图号、供应商编号、WDC 或物料编号分版汇总图框、材料、表面处理和装配关系。
+        可指定 revision 或 sheet_id。partial_read 仅指本次选中图页，按 next_sheet_offset 翻页。"""
+        return json.dumps(fetch('info', drawing_no, kb_slug, revision, sheet_id, sheet_offset), ensure_ascii=False)
 
     def drawing_bom(drawing_no: str, kb_slug: str = '', revision: str = '', sheet_id: int = 0,
                     item: str = '', part_no: str = '', offset: int = 0, limit: int = ROW_LIMIT,
                     sheet_offset: int = 0) -> str:
-        """直接读取指定完整图号的物料清单 BOM。可按 item 项号、part_no 零件号或 WDC 精确筛选，保留前导零。
-        按图页列出数量、描述、编号和已读取的规格。按 next_sheet_offset 翻图页，按 sheet_id 和 next_offset 翻明细。"""
-        return json.dumps(fetch(drawing_no, kb_slug, revision, sheet_id, sheet_offset, bom=True,
+        """按完整图号查跨页 BOM。使用 versions[].bom，可按 item 项号、part_no 零件号或 WDC 筛选，保留前导零。
+        按每版 next_offset 翻明细，再按 next_sheet_offset 翻图页。partial_read 仅覆盖选中图页。"""
+        return json.dumps(fetch('bom', drawing_no, kb_slug, revision, sheet_id, sheet_offset,
                                 item=item, part_no=part_no, offset=offset, limit=limit), ensure_ascii=False)
 
-    return [drawing_info, drawing_bom]
+    def drawing_sheets(drawing_no: str, kb_slug: str = '', revision: str = '', sheet_offset: int = 0) -> str:
+        """查完整图号的图页、来源、总页数、缺页和不同副本。按 next_sheet_offset 翻页。"""
+        return json.dumps(fetch('sheets', drawing_no, kb_slug, revision, sheet_offset=sheet_offset), ensure_ascii=False)
+
+    def drawing_revisions(drawing_no: str, kb_slug: str = '', revision: str = '', sheet_offset: int = 0) -> str:
+        """按完整图号查已收录版本与跨页去重的修订表。修订表出现的版本未必已收录。按 next_sheet_offset 翻页。"""
+        return json.dumps(fetch('revisions', drawing_no, kb_slug, revision, sheet_offset=sheet_offset), ensure_ascii=False)
+
+    def drawing_compare(drawing_no: str, from_revision: str, to_revision: str, kb_slug: str = '',
+                        sheet_number: int = 0, offset: int = 0, limit: int = ROW_LIMIT) -> str:
+        """同一完整图号的两版按页次比较提取字段。可用 sheet_number 指定图框页次，按 next_offset 翻差异。"""
+        return json.dumps(fetch('compare', drawing_no, kb_slug, before=from_revision, after=to_revision,
+                                sheet_number=sheet_number, offset=offset, limit=limit), ensure_ascii=False)
+
+    return [drawing_info, drawing_bom, drawing_sheets, drawing_revisions, drawing_compare]

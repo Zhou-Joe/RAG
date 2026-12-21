@@ -175,6 +175,13 @@ def validate_sources(evidence, user_id):
         doc = completed_document(ev['doc_id'], cache)
         if doc is None or not kb_accessible(user, doc.kb) or doc.citation_digest != ev.get('document_digest'):
             return False
+        if ev.get('archive_source'):
+            from .archive_tools import current
+            if (ev.get('source') != doc.original_name or ev.get('kb_slug') != doc.kb.slug
+                    or not ev.get('text') or digest(ev['text']) != ev.get('chunk_digest')
+                    or not current(doc, ev['archive_source'], ev['text'])):
+                return False
+            continue
         if ev.get('outline_source'):
             from .document_outline import passage_current
             if (not _outline_visible(doc, user, ev) or ev.get('source') != doc.original_name
@@ -261,6 +268,10 @@ def visible_citations(citations, user, cache=None):
         if citation.get('document_digest') and doc.citation_digest != citation['document_digest']:
             return False
         outline = None
+        if citation.get('archive_sources'):
+            from .archive_tools import current
+            if any(not current(doc, ref) for ref in citation['archive_sources']):
+                return False
         if citation.get('page_sources'):
             from .document_outline import document_index, passage_current
             if not _outline_visible(doc, user, citation):

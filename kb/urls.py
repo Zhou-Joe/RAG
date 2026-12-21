@@ -9,7 +9,7 @@ from . import sharepoint_views, report_views, tracker_delivery_views, analysis_e
 from . import catalog_groups, desktop_reports, original_table_views
 from . import chat_automation, digest_design_views, digest_library_views
 from . import tracker_layout, tracker_sheet_views, tracker_reference_views
-from . import teams_owner_views, drawing_views
+from . import teams_owner_views, drawing_views, archive_views
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -20,6 +20,7 @@ register_converter(LibrarySlugConverter, "kbslug")
 app_name = "kb"
 
 urlpatterns = [
+    path("manage/<kbslug:slug>/archive/", archive_views.home, name="archive"),
     path("tracker/subtable/suggest/", tracker_sheet_views.suggest_subtable, name="subtable_suggest"),
     path("sharepoint/preview/", sharepoint_views.preview, name="sharepoint_preview"),
     path("manage/<kbslug:slug>/sharepoint/", sharepoint_views.settings, name="sharepoint_settings"),

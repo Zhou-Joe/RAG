@@ -4,24 +4,35 @@ Choose **Engineering Drawings** when creating a knowledge base. Set access befor
 
 ## Upload and find a sheet
 
-Upload a PDF, PNG, JPEG, WebP or a PPTX containing drawing images. Use the highest resolution original, including the border and title block. A PDF produces a record for each recognized drawing page. A presentation uses the embedded pictures on each slide. Export slides to PDF first when geometry, labels or markup are separate objects. Keep full-page visual indexing enabled on PDF uploads for image search.
+Upload a PDF, PNG, JPEG, WebP or a PPTX containing drawing images. Use the highest resolution original, including the border and title block. Each recognized page keeps its own evidence, source page number and review status. A presentation uses the embedded pictures on each slide. Export slides to PDF first when geometry, labels or markup are separate objects. Keep full-page visual indexing enabled on PDF uploads for image search.
 
-Open **Drawing register** after processing. Copies, revisions and sheets remain separate. Search for drawing, WDC, vendor or article numbers. **Material and finish** includes matching BOM rows, so check whether the match applies to a component or to the whole drawing. The register also searches revisions, notes, views, dimensions, tolerances and inspection requirements.
+Open **Drawing register** after processing. Each drawing number has one entry per library, including pages from separate uploads. A PDF containing several drawing numbers produces several entries. Vendor, WDC and article numbers are search aliases only. A missing drawing number or revision leaves a separate entry for review.
+
+Select a revision and a printed sheet number. Multiple revisions appear in order of receipt, most recent first. **Missing sheets** uses the printed total and the sheets you can access. Unreadable page labels and conflicting totals require verification. The PDF page number still identifies the original. Identical copies share a sheet position and retain their source links. Differing copies appear as variants.
+
+**Revision summary** links back to each original reading. The first available sheet supplies the display title. Repeated BOM items, notes and revision entries share their sources. Differing readings stay visible for review. Never total alternative quantities. Views, dimension locations and review actions belong to the individual source sheet.
+
+The register is computed from completed, readable sheets whenever you open it. Existing libraries need no reimport. New uploads, corrections, disabled files and access changes affect the next view. **Manage documents** keeps each uploaded file available for maintenance.
+
+Search for drawing, WDC, vendor or article numbers. **Material and finish** includes matching BOM rows, so check whether the match applies to a component or to the whole drawing. The register also searches revisions, notes, views, dimensions, tolerances and inspection requirements.
 
 - **Where used** looks for exact identifiers in BOMs and next-assembly references. Punctuation and case are ignored. Keep leading zeros.
 - **Trace assemblies** follows those references through the available drawings. A numbered result indicates the shortest path found. A final assembly named on a title block can appear without a known level.
-- **Compare fields** compares two sheets sharing an identifier. Check revision and sheet numbers before interpreting a difference. The comparison uses extracted values and does not detect geometry changes.
+- **Compare fields** compares two sources for a sheet. **Compare all sheets** pairs revisions by printed sheet number and calls out unmatched or ambiguous pages. The comparison uses extracted values and does not detect geometry changes.
 
 Missing references, partial sets, unreadable text and alternate configurations can all affect results. Search results by themselves cannot establish applicability or which revision is released.
 
 ## Quick answers in EnGenie
 
-Ask for a full drawing number, article number, WDC number or vendor number. The agent can use two direct tools on completed sheets. Both read stored values and select source passages without a new OCR, vision or embedding request.
+Ask for a full drawing number, article number, WDC number or vendor number. The agent can use five direct tools on completed sheets. They read stored values and select source passages without a new OCR, vision or embedding request.
 
 - `drawing_info` returns the title block, material, finish, assembly references, review status and source sheet. Try “What are the material and next assembly for drawing A-104?”
 - `drawing_bom` returns the bill of materials including item numbers, quantities and recorded identifiers. Try “How many of part 0012 are used in drawing A-104?” Item and part number filters retain leading zeros.
+- `drawing_sheets` lists printed sheet numbers, missing pages, conflicts and source links.
+- `drawing_revisions` separates available revisions from entries in the revision table.
+- `drawing_compare` compares extracted fields for two revisions of one drawing. Use `sheet_number` to narrow the comparison.
 
-Use the revision or sheet ID to distinguish copies. The tools return up to four sheets at a time and up to 30 BOM rows per sheet. Follow `next_sheet_offset` for more sheets and `next_offset` for more rows on the specified sheet. A sheet with no recognized rows does not rule out a BOM elsewhere in the set.
+Use the revision or sheet ID to distinguish copies. The tools return up to 12 sources at a time and up to 30 BOM rows per revision and batch. Follow `next_offset` for more rows and `next_sheet_offset` for more sources. When `partial_read` is true, the readings cover only the selected sources. A sheet with no recognized rows does not rule out a BOM elsewhere in the set.
 
 ## Review the evidence
 

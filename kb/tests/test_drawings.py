@@ -352,3 +352,170 @@ class DrawingTests(TestCase):
         stranger = get_user_model().objects.create_user('no-drawings', is_staff=True)
         self.assertNotIn('drawing_info', self.drawing_tools(stranger))
         self.assertNotIn('drawing_bom', self.drawing_tools(self.user, allowed_kb_slugs=[]))
+
+    def drawing_pdf(self, name, *pages):
+        """Create indexed test sheets in PDF order, independent of printed sheet order."""
+        raw = build_pdf([{'text': [(12, 24, f'{name} {i}', 12)]} for i in range(len(pages))])
+        doc = self.upload(name, raw)
+        sheets = []
+        for page, source in enumerate(pages, 1):
+            fields = dict(source)
+            title = {'drawing': 'M-100', 'revision': 'A', 'sheet': fields.pop('sheet'),
+                     **fields.pop('title', {})}
+            data = reader.normalise(dict(kind='assembly', title=title, **fields))
+            sheets.append(DrawingSheet.objects.create(document=doc, page=page, data=data))
+        doc.md_content, _ = reader.document_text(sheets)
+        doc.status = Document.Status.COMPLETED
+        doc.save()
+        chunks, _ = pipeline._document_text_chunks(doc, doc.md_content, doc.original_name)
+        if not hasattr(self, 'drawing_index'):
+            self.drawing_index = {}
+            self.enterContext(patch('kb.keyword_index.get_chunks',
+                                    side_effect=lambda lib, name: self.drawing_index[(lib, name)]))
+        self.drawing_index[(doc.kb.slug, name)] = [
+            dict(text=c.page_content, section=c.metadata['section'], chunk_id=str(i))
+            for i, c in enumerate(chunks)]
+        return sheets
+
+    def test_mixed_pdf_and_register_navigation(self):
+        two, other, one = self.drawing_pdf('package.pdf',
+            {'sheet': 'SHEET 02 OF 03', 'title': {'title': 'Detail'}, 'notes': [{'text': 'Tag x012'}]},
+            {'sheet': '1/1', 'title': {'drawing': 'M-101', 'vendor_no': 'M-100'}},
+            {'sheet': '1/3', 'title': {'title': 'Overall'}})
+        page = self.client.get(self.list_url)
+        self.assertEqual((page.context['count'], page.context['page_count'], page.context['incomplete']), (2, 3, 1))
+        self.assertEqual(page.context['page'].paginator.count, 2)
+        self.assertEqual(self.client.get(self.list_url, {'mode': 'missing'}).context['page'].paginator.count, 1)
+        result = self.client.get(self.list_url, {'q': 'x012'})
+        self.assertContains(result, 'Overall')
+        self.assertContains(result, self.url('detail', two))
+        detail = self.client.get(self.url('detail', two))
+        self.assertEqual(detail.context['version'].primary, one)
+        self.assertEqual(detail.context['version'].missing, [3])
+        self.assertContains(detail, self.url('detail', one))
+        self.assertNotContains(detail, self.url('detail', other))
+        self.assertEqual(self.client.get(self.url('detail', two), {'compare': other.pk}).status_code, 404)
+        third, = self.drawing_pdf('extra.pdf', {'sheet': '第3张 共3张'})
+        self.assertTrue(self.client.get(self.url('detail', two)).context['version'].complete)
+        Document.objects.filter(pk=third.document_id).update(status=Document.Status.DISABLED)
+        self.assertEqual(self.client.get(self.url('detail', one)).context['version'].missing, [3])
+
+    def test_grouped_answers_with_alias_conflicts_and_links(self):
+        row = {'item': '01', 'qty': '2', 'part_no': '001'}
+        note = {'number': '1', 'text': 'See stamp'}
+        rev = {'rev': 'A', 'change': 'Drawing issued'}
+        one, two = self.drawing_pdf('assembly.pdf',
+            {'sheet': '1 of 2', 'title': {'vendor_no': 'V-42', 'title': 'Full', 'next_assembly': 'P-1'},
+             'bom': [row, {'item': '02', 'qty': '1'}], 'revisions': [rev], 'notes': [note]},
+            {'sheet': '2 of 2', 'title': {'title': 'Detail', 'next_assembly': 'P-2'},
+             'specs': {'finish': 'Note 1'}, 'notes': [note], 'revisions': [rev],
+             'bom': [dict(row, box=[0, 0, 300, 300]), {'item': '02', 'qty': '3'}, {'item': '03', 'qty': '9'}]})
+        tools = self.drawing_tools(self.user, search_scope={'kb': self.kb.slug})
+        info = json.loads(tools['drawing_info']('V-42'))
+        self.assertEqual(info['matching_sheets'], 2)
+        v = info['versions'][0]
+        self.assertEqual(v['title']['title'], 'Full')
+        self.assertEqual(v['next_assembly'], ['P-1', 'P-2'])
+        self.assertEqual(v['specs']['finish'], 'Note 1')
+        self.assertFalse(v['reviewed'])
+        bom = json.loads(tools['drawing_bom']('M100'))['versions'][0]
+        self.assertEqual(bom['bom_items'], 3)
+        self.assertEqual([r['qty'] for r in bom['bom']], ['2', '1', '3', '9'])
+        self.assertEqual([r['conflict'] for r in bom['bom']], [False, True, True, False])
+        self.assertEqual([ref['sheet_id'] for ref in bom['bom'][0]['sources']], [one.pk, two.pk])
+        page = json.loads(tools['drawing_bom']('M100', offset=3, limit=1))['versions'][0]
+        self.assertEqual(page['bom'][0]['item'], '03')
+        by_page = json.loads(tools['drawing_bom']('M100', sheet_id=two.pk))
+        self.assertTrue(by_page['versions'][0]['partial_read'])
+        self.assertEqual(by_page['sheets'][0]['bom'][1]['qty'], '3')
+        history = json.loads(tools['drawing_revisions']('M-100'))['versions'][0]['revision_history']
+        self.assertEqual(len(history), 1)
+        self.assertEqual(len(history[0]['sources']), 2)
+        detail = self.client.get(self.url('detail', one))
+        self.assertEqual(len(detail.context['version'].groups['notes']), 1)
+        self.assertContains(detail, self.url('detail', two) + '#bom.2')
+
+    def test_revision_comparison_pairs_printed_sheets(self):
+        a1, a2 = self.drawing_pdf('a.pdf', {'sheet': '1/2'}, {'sheet': '2/2', 'bom': [{'item': '1', 'qty': '2'}]})
+        b2, = self.drawing_pdf('b.pdf', {'sheet': '2/2', 'title': {'revision': 'B'},
+                                         'bom': [{'item': '1', 'qty': '5'}]})
+        self.assertEqual(self.client.get(self.list_url).context['count'], 1)
+        changes = self.client.get(self.url('detail', b2), {'compare_revision': a1.pk}).context['revision_changes']
+        self.assertEqual(changes[0]['status'], 'only_before')
+        self.assertEqual((changes[0]['before_id'], changes[0]['after_id']), (a1.pk, None))
+        qty = next(c for c in changes if c.get('field') == 'qty')
+        self.assertEqual((qty['before_id'], qty['after_id'], qty['before'], qty['after']), (a2.pk, b2.pk, '2', '5'))
+        tools = self.drawing_tools(self.user, search_scope={'kb': self.kb.slug})
+        compare = tools['drawing_compare']
+        result = json.loads(compare('M-100', 'A', 'B'))
+        self.assertEqual(result['changes'], changes)
+        self.assertFalse(result['needs_selection'])
+        self.assertEqual(len(result['selected_candidate_ids']), 3)
+        self.assertEqual(json.loads(compare('M-100', 'A', 'B', sheet_number=2))['matching_changes'], 2)
+        self.assertIn('error', json.loads(compare('M-100', 'A', 'X')))
+        self.assertIn('error', json.loads(compare('M-100', 'A', 'B', kb_slug='missing')))
+        self.assertEqual(json.loads(tools['drawing_sheets']('M-100', revision='B'))['versions'][0]['missing_sheets'], [1])
+
+    def test_ambiguous_keys_totals_and_variants(self):
+        from kb.drawing_sets import register
+        a, b, c, d, e, f, g, h = self.drawing_pdf('ambiguous.pdf',
+            {'sheet': '1/2'}, {'sheet': '2/3'}, {'sheet': '?', 'title': {'revision': '0.1'}},
+            {'sheet': '2', 'title': {'revision': '0-1'}}, {'sheet': '1/1', 'title': {'revision': ''}},
+            {'sheet': '1/1', 'title': {'revision': '?'}}, {'sheet': '1/1', 'title': {'drawing': 'N/A'}},
+            {'sheet': '1/1', 'title': {'drawing': 'N/A'}})
+        groups = register([a, b, c, d, e, f, g, h])
+        self.assertEqual(len(groups), 5)
+        record = next(iter(groups.values()))
+        self.assertEqual(len(record.versions), 3)
+        self.assertTrue(record.version_for(a).inconsistent)
+        self.assertFalse(any(v.complete for v in record.versions))
+        same, = self.drawing_pdf('first.pdf', {'sheet': '1/1', 'title': {'drawing': 'X-9'}})
+        duplicate = self.sheet('X-9')
+        duplicate.document.file = same.document.file
+        duplicate.document.save()
+        duplicate.data['title']['sheet'] = '1/1'
+        duplicate.save()
+        v = self.client.get(self.url('detail', same)).context['version']
+        self.assertEqual((len(v.sources), v.count, v.variants), (2, 1, False))
+        marked, = self.drawing_pdf('marked.pdf', {'sheet': '1/1', 'title': {'drawing': 'X-9'}})
+        detail = self.client.get(self.url('detail', same), {'compare': marked.pk})
+        self.assertTrue(detail.context['version'].variants)
+        self.assertContains(detail, self.url('detail', duplicate))
+        self.assertEqual(self.client.get(self.list_url, {'mode': 'variants'}).context['page'].paginator.count, 1)
+
+    def test_large_set_and_read_scope_preserve_item_identity(self):
+        repeated = {'item': '01', 'part_no': 'A-123', 'qty': '1'}
+        pages = [{'sheet': f'{n}/13', 'bom': [repeated]} for n in range(1, 14)]
+        pages[-1]['bom'].append({'item': '02', 'part_no': 'B-765', 'qty': '2'})
+        sheets = self.drawing_pdf('large.pdf', *pages)
+        tools = self.drawing_tools(self.user, search_scope={'kb': self.kb.slug})
+        bom = tools['drawing_bom']
+        first = json.loads(bom('M100'))
+        self.assertEqual(first['matching_sheets'], 13)
+        self.assertEqual(first['next_sheet_offset'], 12)
+        self.assertTrue(first['versions'][0]['partial_read'])
+        self.assertEqual(first['versions'][0]['bom_items'], 2)
+        tail = json.loads(bom('M100', sheet_offset=first['next_sheet_offset']))
+        self.assertIsNone(tail['next_sheet_offset'])
+        self.assertEqual([r['item'] for r in tail['versions'][0]['bom']], ['02'])
+        self.assertEqual(len(json.loads(bom('M100', sheet_id=sheets[-1].pk))['sheets'][0]['bom']), 2)
+        self.assertIn('error', json.loads(bom('M100', revision='?')))
+
+    def test_same_number_in_independent_libraries_cannot_form_one_set(self):
+        from kb.drawing_sets import register
+        one, = self.drawing_pdf('one.pdf', {'sheet': '1/2'})
+        two, = self.drawing_pdf('two.pdf', {'sheet': '2/2'})
+        other = KnowledgeBase.objects.create(slug='second-library', name='Second', purpose='drawings',
+                                             created_by=self.user, visibility='individual', is_folder=True)
+        two.document.kb.parent = other
+        two.document.kb.save()
+        self.assertEqual(len(register([one, two])), 2)
+        detail = self.client.get(self.url('detail', one))
+        self.assertEqual(detail.context['version'].missing, [2])
+        self.assertNotContains(detail, self.url('detail', two))
+        self.assertEqual(self.client.get(self.url('detail', two)).status_code, 404)
+        tools = self.drawing_tools(self.user, search_scope={'kb': self.kb.slug})
+        result = json.loads(tools['drawing_sheets']('M100'))
+        self.assertEqual(len(result['versions']), 1)
+        self.assertEqual(result['versions'][0]['missing_sheets'], [2])
+        self.assertNotIn('two.pdf', str(result))

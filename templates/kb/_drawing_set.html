@@ -1,0 +1,70 @@
+<section class="dwg-set" aria-label="图纸与版本">
+  <div class="dwg-bar">
+    <nav class="dwg-tabs" aria-label="选择版本">
+      <strong>修订</strong>
+      {% for rev in drawing.versions %}
+        <a href="{% url 'kb:drawing_detail' kb.slug rev.primary.pk %}"{% if rev == version %} aria-current="true"{% endif %} translate="no">{{ rev.revision|default:"—" }}</a>
+      {% endfor %}
+      {% if version.unidentified %}<span class="dwg-pending">图号或版本待核对</span>{% endif %}
+    </nav>
+    {% include "kb/_drawing_coverage.html" with v=version %}
+  </div>
+  <nav class="dwg-tabs" aria-label="选择图页">
+    <strong>图页</strong>
+    {% for page in version.slots %}
+      <a href="{% url 'kb:drawing_detail' kb.slug page.primary.pk %}"{% if page == slot %} aria-current="page"{% endif %} title="{{ page.primary.data.title.title|default:page.primary.document.original_name }}">
+        {% if page.number %}{{ page.number }}{% else %}? · {{ page.primary.pk }}{% endif %}{% if page.variants %} *{% endif %}
+      </a>
+    {% endfor %}
+  </nav>
+  {% if slot.sources|length > 1 %}
+    <nav class="dwg-tabs dwg-sources" aria-label="选择来源">
+      <strong>来源</strong>{% for copy in slot.sources %}
+        <a href="{% url 'kb:drawing_detail' kb.slug copy.pk %}"{% if sheet == copy %} aria-current="page"{% endif %} translate="no">{{ copy.document.original_name }} · {{ copy.page }} · #{{ copy.pk }}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+  {% if drawing.versions|length > 1 %}
+  <form class="dwg-search" method="get">
+    <select name="compare_revision" aria-label="选择对比版本" required>
+      <option value="">选择对比版本</option>
+      {% for rev in drawing.versions %}{% if rev != version %}
+        <option value="{{ rev.primary.pk }}"{% if rev == baseline %} selected{% endif %}>Rev {{ rev.revision }}</option>
+      {% endif %}{% endfor %}
+    </select>
+    <button class="btn outline">对比整套图纸</button>
+    {% if baseline %}<a href="{% url 'kb:drawing_detail' kb.slug sheet.pk %}">重置</a>{% endif %}
+  </form>
+  {% endif %}
+</section>
+{% if baseline %}
+<details class="dwg-panel" open><summary><span>版本差异</span> · {{ revision_changes|length }}</summary>
+  <p class="dwg-help">按图框页次对齐。缺失仅指本库未收录，几何变化须核对原图。</p>
+  <div class="dwg-scroll" tabindex="0" role="region" aria-label="版本差异"><table>
+    <thead><tr><th scope="col">页次</th><th scope="col">字段</th><th scope="col">Rev {{ baseline.revision }}</th><th scope="col">Rev {{ version.revision }}</th></tr></thead>
+    <tbody>{% for diff in revision_changes %}
+      <tr><th scope="row">{{ diff.number|default:"?" }}</th>
+        <td>{% if diff.status == 'changed' %}{{ diff.group }} · {{ diff.label }} · {{ diff.field }}
+          {% elif diff.status == 'variants' %}同页不同来源{% elif diff.status == 'conflicting_readings' %}字段有差异{% elif diff.status == 'unmatched' %}页次待核对{% else %}仅一版收录此页{% endif %}</td>
+        <td>{% if diff.before_id %}<a href="{% url 'kb:drawing_detail' kb.slug diff.before_id %}" translate="no">{{ diff.before|default:"↗" }}</a>{% else %}—{% endif %}</td>
+        <td>{% if diff.after_id %}<a href="{% url 'kb:drawing_detail' kb.slug diff.after_id %}#{{ diff.path }}" translate="no">{{ diff.after|default:"↗" }}</a>{% else %}—{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+</details>
+{% endif %}
+<details class="dwg-panel dwg-summary">
+  <summary><span>本版汇总</span> · <span>物料明细</span> {{ version.bom_count }} · <span>图纸注释</span> {{ version.groups.notes|length }} · <span>修订记录</span> {{ version.groups.revisions|length }}
+    {% if version.conflicts %} · <span class="dwg-pending">字段有差异</span>{% endif %}</summary>
+  <p class="dwg-help">仅汇总本版已收录的图页。相同项号不累加，点击来源可核对原图。</p>
+  {% for key,label,rows in summary %}
+    <h3 id="summary-{{ key }}">{{ label }}</h3>
+    {% for row in rows %}
+      <div class="dwg-reading">
+        <div>{% for k,value in row.fields.items %}<span><small>{{ k }}</small> <b translate="no">{{ value }}</b></span>{% endfor %}</div>
+        <div>{% if row.conflict %}<span class="dwg-pending">需核对</span>{% endif %}
+          {% for ref in row.sources %}<a href="{% url 'kb:drawing_detail' kb.slug ref.sheet_id %}#{{ ref.path }}"><span>图页</span> {{ ref.number|default:"?" }} · #{{ ref.sheet_id }}</a>{% endfor %}
+        </div>
+      </div>
+    {% endfor %}
+  {% endfor %}
+</details>

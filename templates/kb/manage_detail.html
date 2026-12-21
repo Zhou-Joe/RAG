@@ -680,6 +680,7 @@ async function sendUpload(f, pageEmbed){
   if (splitReportFiles.has(f)) fd.append('split_pdf_reports', '1');
   fd.append('csrfmiddlewaretoken', getCSRFToken());
   fd.append('file', f, f.name);
+  if (relativePath(f)) fd.append('relative_path', relativePath(f));
   if (/\.zip$/i.test(f.name)) {
     const key = uploadForm.elements.tracker_upload_key;
     if (!key) throw new Error('请先启用文档追踪表。');

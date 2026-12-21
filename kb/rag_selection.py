@@ -23,6 +23,8 @@ def encode(value):
 
 
 def _association_key(row):
+    if row.get('archive_source'):
+        return 'archive:' + digest(encode(row['archive_source']))
     if row.get('outline_source'):
         source = row['outline_source']
         return 'outline:' + str(source['unit']) + ':' + source['revision']
@@ -115,6 +117,8 @@ class RagSelection:
                         'source':doc.original_name,'page':row.get('page_label',''),'text':text,
                         'chunk_id':row.get('chunk_id',''),'doc_id':str(doc.pk),'kb_slug':doc.kb.slug,
                         'document_digest':checksums[doc.pk],'chunk_digest':digest(text),'rag_selected':True}
+                    if row.get('archive_source'):
+                        snapshot['archive_source'] = row['archive_source']
                     if row.get('outline_source'):
                         snapshot['outline_source'] = row['outline_source']
                     if row.get('record_excerpt'):
@@ -184,6 +188,10 @@ class RagSelection:
                 or digest(doc.md_content)!=snapshot['document_digest']):
             raise ValueError('文档权限或内容已变化，请重新检索后选择。')
         row = self.candidates[cid]['row']
+        if snapshot.get('archive_source'):
+            from .archive_tools import current
+            if not current(doc, snapshot['archive_source'], snapshot['text']):
+                raise ValueError('归档内容已更新，请重新读取。')
         if snapshot.get('outline_source'):
             from .document_outline import passage_current
             if not passage_current(doc, snapshot['outline_source'], snapshot['text']):
@@ -446,6 +454,8 @@ class RagSelection:
                         'kb_slug':snap['kb_slug'],'document_digest':snap['document_digest'],
                         'highlights':[],'chunks':[],'images':[],'candidate_ids':[],
                         'selected_chunk_ids':[],'rag_selected':True})
+                    if snap.get('archive_source'):
+                        entry.setdefault('archive_sources', []).append(snap['archive_source'])
                     if snap.get('outline_source'):
                         entry.setdefault('page_sources', []).append(snap['outline_source'])
                     if snap.get('record_excerpt'):

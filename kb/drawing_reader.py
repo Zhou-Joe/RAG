@@ -24,6 +24,8 @@ to EACH object, 0..1000 in FULL sheet coordinates, origin top left, even when re
 Use only clearly legible printed information. Retain signs, symbols, units, leading zeros and grade.
 Transcribe the Disney DWG NO from the title block or separate stamp as drawing. Keep vendor document
 number, WDC and article separate. Do not use child/BOM, next or final assembly numbers as drawing.
+Read revision and sheet from this page's title block, preserving punctuation, leading zeros and
+both numbers in "X OF Y". Never infer the sheet number or total from the PDF or adjacent sheets.
 Read NEXT ASSY (下一构件) and FINAL ASSY (最后构件) independently. In the APPLICATION grid
 their values are ABOVE the labels and there can be several per column. On a separate vendor
 approval stamp they may be BELOW the labels. Do not copy values from another sheet.

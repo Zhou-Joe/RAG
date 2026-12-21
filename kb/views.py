@@ -1310,6 +1310,9 @@ def manage_detail(request, slug):
                 page_embed=request.POST["page_embed"] == "on" if "page_embed" in request.POST else None,
                 spreadsheet_mode=request.POST.get("spreadsheet_mode", ""),
                 split_pdf_reports=request.POST.get("split_pdf_reports") == "1")
+            if request.POST.get("relative_path"):
+                from .archive import remember_path
+                remember_path(kb, doc, request.POST["relative_path"])
             from .pipeline import process_document_async
             process_document_async(doc.id)
             msg = f"已上传「{doc.original_name}」，正在后台处理…"

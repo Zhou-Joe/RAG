@@ -3,13 +3,21 @@ from collections import defaultdict, deque
 import json
 import re
 
+from django.db.models import Q
+
 from .drawing_reader import COLUMNS, entries, identifier
 from .models import Document, DrawingSheet
 
 
+def drawing_libraries(libraries):
+    return libraries.filter(Q(purpose='drawings') | Q(archive_policy__isnull=False)
+                            | Q(parent__archive_policy__isnull=False))
+
+
 def available(libraries):
-    return (DrawingSheet.objects.filter(document__kb__in=libraries, document__kb__purpose='drawings',
-                                        document__status=Document.Status.COMPLETED)
+    mixed = DrawingSheet.objects.filter(archive_members__status='ready').values('pk')
+    return (DrawingSheet.objects.filter(Q(document__kb__purpose='drawings') | Q(pk__in=mixed),
+                                        document__kb__in=libraries, document__status=Document.Status.COMPLETED)
             .exclude(data__kind='not_drawing').select_related('document__kb')
             .defer('document__md_content', 'document__html_content')
             .order_by('document__original_name', 'page', 'pk'))
@@ -170,6 +178,9 @@ def indexed_parts(sheet, documents):
     from .drawing_reader import sheet_text
     from .pipeline import _clean_section_name, _md_for_embedding, _SECTION_HEADING
     doc = sheet.document
+    if doc.kb.purpose != 'drawings':
+        from .archive_tools import drawing_parts
+        return drawing_parts(sheet)
     if doc.pk not in documents:
         ids = list(doc.drawing_sheets.exclude(data__kind='not_drawing').order_by('page', 'pk')
                    .values_list('pk', flat=True))
@@ -192,7 +203,7 @@ def lookup_tool(libraries, children, allowed, selection):
         """工程图纸库检索。mode 选 all、title、specs、bom、notes、inspection、views、dimensions、revisions。
         parents 按完整零件号或图号反查直接装配，impact 逐层查关联装配。其他模式按关键词筛选。
         返回候选，使用 kb_read_chunks、kb_select_evidence 核对与引用，按 next_offset 翻页。"""
-        lib = libraries.filter(slug=kb_slug, purpose='drawings').first()
+        lib = drawing_libraries(libraries).filter(slug=kb_slug).first()
         if not lib or not allowed(lib) or offset < 0:
             return '请选择可读的工程图纸库和有效的起始位置。'
         scope = children(lib) if lib.is_folder else [lib.slug]
@@ -213,7 +224,9 @@ def lookup_tool(libraries, children, allowed, selection):
                 return (sum(t in clean for t in terms), int(section_label + ' |' in text))
             rows.extend(sorted(parts, key=score, reverse=True)[:2])
         result = json.loads(selection.discover(rows, scope, query=query, limit=20))
-        result.update(matching_sheets=len(matches), next_offset=offset+10 if offset+10 < len(matches) else None,
+        from .drawing_sets import key_for
+        result.update(matching_drawings=len({key_for(s) for s in matches}),
+                      matching_sheets=len(matches), next_offset=offset+10 if offset+10 < len(matches) else None,
                       limit_reached=offset+10 < len(matches),
                       caution='AI 图纸转录待核对。关联装配为候选，不能据此确认适用性、批准状态或检验结论。')
         return json.dumps(result, ensure_ascii=False)

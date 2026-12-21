@@ -1539,3 +1539,39 @@ class PersonalMCPConnection(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "name"], name="unique_personal_mcp_name")]
+
+class ArchivePolicy(models.Model):
+    """Opt-in enrichment for a top-level reference library."""
+    kb = models.OneToOneField(KnowledgeBase, on_delete=models.CASCADE, related_name="archive_policy")
+    enabled = models.BooleanField(default=False)
+    suggest = models.BooleanField(default=True)
+    pre_read = models.BooleanField(default=True)
+    auto_file = models.BooleanField(default=False)
+    instructions = models.CharField(max_length=800, blank=True, default="")
+
+
+class ArchiveProject(models.Model):
+    kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="archive_projects")
+    key = models.CharField(max_length=180)
+    name = models.CharField(max_length=180)
+
+    class Meta:
+        ordering = ["name", "pk"]
+        constraints = [models.UniqueConstraint(fields=("kb", "key"), name="archive_project_key")]
+
+
+class ArchiveRecord(models.Model):
+    """Durable sidecar. A source can be referenced by several projects without copying files."""
+    document = models.OneToOneField(Document, on_delete=models.CASCADE, related_name="archive_record")
+    sheets = models.ManyToManyField(DrawingSheet, related_name="archive_members", blank=True)
+    projects = models.ManyToManyField(ArchiveProject, related_name="records", blank=True)
+    source_path = models.CharField(max_length=600, blank=True, default="")
+    project_locked = models.BooleanField(default=False)
+    override = models.CharField(max_length=24, blank=True, default="")
+    drawing_pages = models.CharField(max_length=300, blank=True, default="")
+    kind = models.CharField(max_length=24, blank=True, default="")
+    result = models.JSONField(default=dict, blank=True)
+    source_digest = models.CharField(max_length=64, blank=True, default="")
+    status = models.CharField(max_length=16, default="pending", db_index=True)
+    attempt = models.UUIDField(default=uuid.uuid4)
+    updated_at = models.DateTimeField(auto_now=True)

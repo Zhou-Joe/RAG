@@ -322,6 +322,8 @@ def import_spreadsheet_document(document):
         publish(current)
         from .tracker_sheet_ingestion import document_ready
         document_ready(current)
+        from .archive import document_ready as archive_document_ready
+        archive_document_ready(current)
         enqueue_import(current)
         if current.tracker_item_id:
             from .tracker import run_extraction_async
