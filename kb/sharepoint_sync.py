@@ -18,7 +18,7 @@ from . import access
 from .db_retry import retry_on_db_lock
 from .models import DescriptionState
 from .models import Document, KnowledgeBase, SharePointFile, SharePointRun, SharePointSource, KbTracker, TrackerRow
-from .sharepoint_client import FolderClient, FolderError, WorkflowUnavailable, selected, selection
+from .sharepoint_client import SHARE, FolderClient, FolderError, WorkflowUnavailable, selected, selection
 from .sharepoint_entra import runtime_config
 from .tracker_evidence import compact_field_sources
 
@@ -363,10 +363,10 @@ def _remove_missing(run, seen, counts):
             counts["removed"] += 1
 
 
-def _process_batch(run, client, files, counts, checkpoint):
+def _process_batch(run, client, files, counts, checkpoint, missing=""):
     source = run.source
     mailbox = source.provider == "outlook"
-    error = ""
+    error = missing  # An incomplete listing never counts as files removed remotely.
     only = selection(client.config)
     cap = client.config.get("cap")
     cap = cap if type(cap) is int and cap > 0 else 0
@@ -482,6 +482,15 @@ def execute(source_id):
                     error = batch_error
                     break
                 del files
+        elif source.provider == SHARE:
+            from .share_client import ShareClient
+            client = ShareClient(config)
+            try:
+                files = client.listing(source.provider, source.folder, checkpoint)
+                # A subfolder nobody could read may still hold its files, so nothing is removed this round.
+                error = _process_batch(run, client, files, counts, checkpoint, missing=client.notice())
+            finally:
+                client.close()
         else:
             client = FolderClient(config, source.auth_mode)
             files = client.listing(source.provider, source.folder, checkpoint)

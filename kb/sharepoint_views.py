@@ -11,7 +11,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 
 from . import access, sharepoint_sync
 from .models import Document, PersonalEntraConnection, SharePointSource
-from .sharepoint_client import FolderClient, FolderError, check_config, folder_head, pack, unpack, selected, selection
+from .sharepoint_client import SHARE, FolderClient, FolderError, check_config, folder_head, pack, unpack, selected, selection
 from .sharepoint_entra import connection_from_form, runtime_config
 
 # What a round in progress is closed with when the owner pauses the library.
@@ -50,7 +50,7 @@ def configure(kb, post, user, source=None):
 @login_required
 @require_POST
 @never_cache
-@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
+@sensitive_post_parameters("sp_secret", "sp_token", "sp_share_password", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
 def preview(request, slug=None):
     if not access.can_use_kbs(request.user):
         raise Http404
@@ -60,34 +60,47 @@ def preview(request, slug=None):
         if fields["provider"] == "outlook":
             from .outlook_client import OutlookClient
             return JsonResponse(OutlookClient(config, fields["auth_mode"]).preview(timezone.now()))
-        client = FolderClient(config, fields["auth_mode"])
-        files = client.listing(fields["provider"], fields["folder"])
-        only = selection(config)
-        present = {file.name.casefold() for file in files.values()} | {file.path.casefold() for file in files.values()}
-        missing = [name for name in config.get("only") or [] if name.casefold() not in present]
-        files = {key: file for key, file in files.items() if selected(file, only)}
-        note = ""
-        if missing:
-            note = f"清单里找不到 {len(missing)} 个指定的文件：" + "、".join(missing[:3]) + ("…" if len(missing) > 3 else "")
-        sample = next((file for file in files.values() if file.supported), None)
-        result = {"listed": len(files), "sample": sample.name if sample else "", "missing": len(missing)}
-        # Which files come first and where they sit. Nobody can pick file names or a path from a
-        # listing they never see; the first names are in listing order, the order a limited run reads.
-        wanted = [file for file in files.values() if file.supported]
-        result["first"] = [file.path or file.name for file in wanted[:6]]
-        heads = {}
-        for file in wanted:
-            head = folder_head(file)
-            heads[head] = heads.get(head, 0) + 1
-        result["folders"] = sorted(heads.items(), key=lambda item: -item[1])[:8]
-        if sample:
+        if fields["provider"] == SHARE:
+            from .share_client import ShareClient
+            client = ShareClient(config)
             try:
-                client.content(sample)
-            except FolderError as exc:
-                return JsonResponse({**result, "ok": False, "message": str(exc) + note}, status=400)
-        return JsonResponse({**result, "ok": True, "message": ("已验证文件内容。" if sample else "目录可读，暂无可供验证的支持格式文件。") + note})
+                result = _folder_preview(client, fields)
+            finally:
+                client.close()
+        else:
+            result = _folder_preview(FolderClient(config, fields["auth_mode"]), fields)
+        return JsonResponse(result, status=200 if result["ok"] else 400)
     except ValueError as exc:
         return JsonResponse({"ok": False, "message": str(exc)}, status=400)
+
+
+def _folder_preview(client, fields):
+    """Read the listing and one file: counts and the first names, never the connection details."""
+    files = client.listing(fields["provider"], fields["folder"])
+    only = selection(client.config)
+    present = {file.name.casefold() for file in files.values()} | {file.path.casefold() for file in files.values()}
+    missing = [name for name in client.config.get("only") or [] if name.casefold() not in present]
+    files = {key: file for key, file in files.items() if selected(file, only)}
+    note = client.notice()
+    if missing:
+        note = f"清单里找不到 {len(missing)} 个指定的文件：" + "、".join(missing[:3]) + ("…" if len(missing) > 3 else "") + note
+    sample = next((file for file in files.values() if file.supported), None)
+    result = {"listed": len(files), "sample": sample.name if sample else "", "missing": len(missing)}
+    # Which files come first and where they sit. Nobody can pick file names or a path from a
+    # listing they never see; the first names are in listing order, the order a limited run reads.
+    wanted = [file for file in files.values() if file.supported]
+    result["first"] = [file.path or file.name for file in wanted[:6]]
+    heads = {}
+    for file in wanted:
+        head = folder_head(file)
+        heads[head] = heads.get(head, 0) + 1
+    result["folders"] = sorted(heads.items(), key=lambda item: -item[1])[:8]
+    if sample:
+        try:
+            client.content(sample)
+        except FolderError as exc:
+            return {**result, "ok": False, "message": str(exc) + note}
+    return {**result, "ok": True, "message": ("已验证文件内容。" if sample else "目录可读，暂无可供验证的支持格式文件。") + note}
 
 
 def _failed_mail(source):
@@ -139,7 +152,7 @@ def activity(request, slug):
 @login_required
 @require_http_methods(["GET", "POST"])
 @never_cache
-@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
+@sensitive_post_parameters("sp_secret", "sp_token", "sp_share_password", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
 def settings(request, slug):
     source = _source(request.user, slug)
     if request.method == "POST":
@@ -216,7 +229,9 @@ def settings(request, slug):
         context.update(outlook=config.get("outlook", {}), layout=config.get("layout", "single"), tenant=config.get("tenant_id", ""),
                        app_id=config.get("client_id", ""), has_list=bool(config.get("list_url")),
                        has_content=bool(config.get("content_url")), has_secret=bool(config.get("secret")),
-                       only="\n".join(config.get("only") or []), cap=config.get("cap") or "")
+                       only="\n".join(config.get("only") or []), cap=config.get("cap") or "",
+                       share_path=config.get("path", ""), share_user=config.get("username", ""),
+                       has_share_secret=bool(config.get("secret")))
     except FolderError as exc:
         messages.error(request, str(exc))
     return render(request, "kb/sharepoint_settings.html", context)

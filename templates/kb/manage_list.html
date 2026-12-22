@@ -2,7 +2,7 @@
 {% block title %}知识库中心 · EnGenie{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/sharepoint.css' %}?v=mail1">
-<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=mail1">
+<link rel="stylesheet" href="{% static 'css/kb_library_rows.css' %}?v=share1">
 <link rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">
 {% endblock %}
 {% block content %}
@@ -25,7 +25,7 @@
       <option value="documents">文档</option><option value="records">记录追踪</option>
       <option value="spreadsheets">电子表格</option><option value="gallery">照片图库</option><option value="drawings">工程图纸</option></select>
     <select aria-label="数据来源" data-by="origin"><option value="">全部来源</option>
-      <option value="upload">手动上传</option><option value="onedrive">OneDrive</option><option value="sharepoint">SharePoint</option><option value="outlook">Outlook</option>
+      <option value="upload">手动上传</option><option value="onedrive">OneDrive</option><option value="sharepoint">SharePoint</option><option value="share">共享文件夹</option><option value="outlook">Outlook</option>
       <option value="feed">自动采集</option><option value="digest">跨库分析</option></select>
     <select aria-label="我的权限" data-by="permission"><option value="">全部权限</option><option value="upload"{% if request.GET.upload == '1' %} selected{% endif %}>可上传</option><option value="manage">可管理</option><option value="contribute">贡献者</option><option value="read">只读</option></select>
     <button type="button" class="btn ghost sm" hidden>清除筛选</button>
@@ -175,7 +175,7 @@ document.addEventListener('click', async (event) => {
   }
 });
 </script>
-<script defer src="{% static 'js/sharepoint.js' %}?v=mail2"></script>
+<script defer src="{% static 'js/sharepoint.js' %}?v=share1"></script>
 <script src="{% static 'js/tracker_subtables.js' %}?v=2" defer></script>
 <script src="{% static 'js/kb_create.js' %}?v=mail1" defer></script>
 {% endblock %}

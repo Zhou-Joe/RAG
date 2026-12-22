@@ -22,9 +22,18 @@
         fields.querySelector('[data-ol-thread]').hidden = grouping !== 'thread';
         fields.querySelector('[data-ol-grouped]').hidden = grouping === 'separate';
       }
+      // A shared folder has no workflow and no Entra identity: its own fields replace the cloud ones.
+      const share = control('sp_provider')?.value === 'share';
       const choices = [control('sp_auth').value, control('sp_layout').value];
       for (const group of fields.querySelectorAll('[data-sp-when]')) {
-        group.hidden = group.disabled = !choices.includes(group.dataset.spWhen);
+        group.hidden = group.disabled = share || !choices.includes(group.dataset.spWhen);
+      }
+      for (const cloud of fields.querySelectorAll('[data-sp-cloud]')) {
+        cloud.hidden = share;
+        if (cloud.tagName === 'FIELDSET') cloud.disabled = share;
+      }
+      for (const shared of fields.querySelectorAll('[data-sp-share]')) {
+        shared.hidden = shared.disabled = !share;
       }
       const personal = control('sp_entra_scope')?.value !== 'library';
       const saved = fields.dataset.hasEntra === 'true';

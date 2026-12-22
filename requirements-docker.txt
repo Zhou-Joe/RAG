@@ -21,12 +21,14 @@ olefile==0.47  # Offline Outlook MSG source-file parsing
 Pillow==13.0.0  # 照片直传处理 + 视觉模式附图缩边
 pypdfium2==5.15.2  # 证据面板：渲染原 PDF 页（chunk 级定位红圈）；PDFium，替代 AGPL 的 PyMuPDF
 nh3==0.3.7  # md2html 原始 HTML 块白名单消毒（XSS）
+smbprotocol==1.17.0  # 知识库直接读取 Windows 共享文件夹（SMB）
 
 # 传递依赖钉到 Open Sourcerer 已批准的版本（不钉则镜像构建时取最新，回到未审批版本）
 cffi==2.0.0  # ← cryptography / autobahn
 numpy==2.3.5  # ← chromadb / onnxruntime
 jsonpointer==3.12  # ← jsonpatch
 regex==2025.7.31  # ← tiktoken
+pyspnego==0.13.0  # ← smbprotocol
 
 # 运维数据工作台的中英文工单与作业计划 PDF
 reportlab>=4.2.5,<6

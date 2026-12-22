@@ -508,9 +508,9 @@ def queue_health(request):
         from .sharepoint_client import FolderError, folder_head
         from .sharepoint_entra import runtime_config
         source = sharepoint_sources.filter(kb__slug=slug).first()
-        if source is not None and source.provider == "outlook":
+        if source is not None and source.provider in ("outlook", "share"):
             # Never expose mailbox contents or message metadata in general diagnostics.
-            body["sharepoint_test"] = {"ok": False, "error": "请由知识库所有者在 Outlook 同步设置中测试连接。"}
+            body["sharepoint_test"] = {"ok": False, "error": "请由知识库所有者在同步设置中测试连接。"}
         elif source is None:
             body["sharepoint_test"] = {"ok": False, "error": "没有该 SharePoint 知识库"}
         else:
@@ -1024,6 +1024,8 @@ def _catalog_kind(kb):
         return "outlook", "Outlook 邮箱"
     if kb.folder_provider == "onedrive":
         return "onedrive", "OneDrive 文件夹"
+    if kb.folder_provider == "share":
+        return "network", "共享文件夹"
     if kb.folder_provider == "sharepoint" or kb.purpose == KnowledgeBase.Purpose.SHAREPOINT:
         return "sharepoint", "SharePoint 文件夹"
     if kb.category == "business":

@@ -20,6 +20,9 @@ from .tracker_archives import MANUAL_FILE_TYPES
 MAX_FILE = 50 * 1024 * 1024
 MAX_ITEMS = 20_000
 INTERVALS = (15, 30, 60, 360, 1440)
+# A Windows shared folder read over SMB, with its own account. It shares the folder source lifecycle.
+SHARE = "share"
+SHARE_AUTH = "password"
 FLOW_HOSTS = (".environment.api.powerplatform.com", ".logic.azure.com",
               ".environment.api.powerplatform.cn", ".logic.azure.cn")
 
@@ -148,21 +151,66 @@ def credential_value(value):
     return value
 
 
+def share_path(value):
+    """A full UNC path. A mapped drive letter belongs to one person's Windows profile, not to the server."""
+    value = (value or "").strip().replace("/", "\\").rstrip("\\")
+    parts = value.split("\\")
+    valid = (value.startswith("\\\\") and 4 <= len(value) <= 2000 and len(parts) > 3
+             and 0 < len(parts[2]) <= 253 and not any(c.isspace() for c in parts[2])
+             and 0 < len(parts[3]) <= 80 and all(
+                 0 < len(part) <= 255 and part not in (".", "..") and not any(c in '<>:"|?*' or ord(c) < 32 for c in part)
+                 for part in parts[2:]))
+    if not valid:
+        raise FolderError("请填写完整的共享文件夹路径（\\\\服务器\\共享名\\文件夹），不要使用映射的盘符。")
+    return value
+
+
+def share_user(value):
+    value = (value or "").strip()
+    if not 0 < len(value) <= 256 or any(ord(c) < 32 for c in value):
+        raise FolderError("请填写有权限读取该共享文件夹的账号。")
+    return value
+
+
+def share_config(post, old, minutes):
+    """A shared folder keeps its own path and account. The stored password follows both, never a new one."""
+    path, user = share_path(post.get("sp_share_path", "")), share_user(post.get("sp_share_user", ""))
+    supplied = credential_value(post.get("sp_share_password", ""))
+    same = (old.get("path", "").casefold() == path.casefold()
+            and old.get("username", "").casefold() == user.casefold())
+    if old.get("secret") and not supplied and not same:
+        raise FolderError("更改共享文件夹路径或账号后，请重新填写密码。")
+    config = {"path": path, "username": user, "secret": supplied or (old.get("secret", "") if same else "")}
+    if chosen := only_files(post.get("sp_only"), old.get("only", [])):
+        config["only"] = chosen
+    if cap := run_cap(post.get("sp_cap"), old.get("cap")):
+        config["cap"] = cap
+    fields = dict(provider=SHARE, auth_mode=SHARE_AUTH, folder=folder_path(post.get("sp_folder", "")),
+                  interval_minutes=minutes, mirror_deletes=post.get("sp_mirror") == "on")
+    return fields, config
+
+
 def form_config(post, source=None, *, personal_entra=False):
     old = unpack(source)
     creating_mail = post.get("purpose") == "outlook"
     provider = post.get("sp_provider", source.provider if source else "outlook" if creating_mail else "sharepoint")
     if (source and (source.provider == "outlook") != (provider == "outlook")) or (creating_mail and provider != "outlook"):
         raise FolderError("不能在文件夹和邮箱之间切换来源，请新建知识库。")
+    if source and (source.provider == SHARE) != (provider == SHARE):
+        raise FolderError("不能在共享文件夹和云文件夹之间切换来源，请新建知识库。")
+    try:
+        minutes = int(post.get("sp_interval", "60"))
+    except (TypeError, ValueError):
+        minutes = 0
+    if provider == SHARE:
+        if minutes not in INTERVALS:
+            raise FolderError("请选择有效的同步频率。")
+        return share_config(post, old, minutes)
     mode = post.get("sp_auth", source.auth_mode if source else "application")
     layout = post.get("sp_layout", old.get("layout", "single"))
     if (provider not in ("sharepoint", "onedrive", "outlook") or mode not in ("application", "bearer", "signed")
             or layout not in ("single", "separate")):
         raise FolderError("请选择有效的工作流和认证方式。")
-    try:
-        minutes = int(post.get("sp_interval", "60"))
-    except (TypeError, ValueError):
-        minutes = 0
     if provider == "outlook":
         from .outlook_client import outlook_config
         return outlook_config(post, old, mode, layout, minutes, personal_entra)
@@ -201,6 +249,10 @@ def form_config(post, source=None, *, personal_entra=False):
 
 
 def check_config(config, mode, *, listing_only=False):
+    if mode == SHARE_AUTH:
+        if not all(config.get(key) for key in ("path", "username", "secret")):
+            raise FolderError("请填写共享文件夹路径、账号和密码。")
+        return
     urls = [config.get("list_url")]
     if config.get("layout") == "separate" and not listing_only:
         urls.append(config.get("content_url"))
@@ -415,6 +467,10 @@ class FolderClient:
             if not isinstance(cursor, str) or len(cursor) > 8000 or cursor in cursors or len(cursors) >= 500:
                 raise FolderError("目录工作流返回了无效或重复的分页标记。")
             cursors.add(cursor)
+
+    def notice(self):
+        """A listing here is complete or raises; a shared folder reports what it could not read."""
+        return ""
 
     def content(self, file):
         check_config(self.config, self.mode)

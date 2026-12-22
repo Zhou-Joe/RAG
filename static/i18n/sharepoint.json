@@ -233,7 +233,33 @@
     "已暂停定时同步，本轮已停止。": "Scheduled sync paused. The run in progress was stopped.",
     "本轮同步已停止。": "This sync run was stopped.",
     "同步已排队。": "Sync queued.",
-    "已恢复定时同步。": "Scheduled sync resumed."
+    "已恢复定时同步。": "Scheduled sync resumed.",
+    "Windows 共享文件夹": "Windows shared folder",
+    "共享文件夹": "Shared folder",
+    "共享文件夹路径": "Shared folder path",
+    "\\\\服务器\\共享名\\文件夹": "\\\\Server\\Share\\Folder",
+    "填写完整的 UNC 路径，同步该文件夹及其子文件夹里支持格式的文件。服务器上没有你电脑上的映射盘符（如 Y:），不能填盘符。": "Enter the full UNC path. Supported file formats in this folder and its subfolders are synced. Mapped drive letters on your computer (such as Y:) do not exist on the server and cannot be used.",
+    "域\\账号 或 账号@域": "DOMAIN\\user or user@domain",
+    "账号": "Account",
+    "密码": "Password",
+    "密码加密保存在服务器上，页面不会回显。更改路径或账号后需要重新填写密码。": "The password is stored encrypted on the server and never shown again. Enter it again after changing the path or the account.",
+    "默认同步整个共享文件夹。需要缩小时，填写它的子文件夹路径，用 / 分隔，例如 项目A/图纸。": "The whole shared folder is synced by default. To narrow the scope, enter a subfolder path with / as the separator, for example Project A/Drawings.",
+    "请填写完整的共享文件夹路径（\\\\服务器\\共享名\\文件夹），不要使用映射的盘符。": "Enter the full shared folder path (\\\\Server\\Share\\Folder). Mapped drive letters are not accepted.",
+    "请填写有权限读取该共享文件夹的账号。": "Enter an account that can read this shared folder.",
+    "更改共享文件夹路径或账号后，请重新填写密码。": "Enter the password again after changing the shared folder path or the account.",
+    "请填写共享文件夹路径、账号和密码。": "Enter the shared folder path, the account and the password.",
+    "不能在共享文件夹和云文件夹之间切换来源，请新建知识库。": "A library cannot switch between a shared folder and a cloud folder. Create a new library.",
+    "共享文件夹内的文件超过两万个，请填写子文件夹路径缩小范围。": "The shared folder holds more than 20,000 files. Enter a subfolder path to narrow the scope.",
+    "共享盘拒绝了账号或密码，请检查密码、账号是否带域名，以及该账号是否允许从网络登录。": "The file server rejected the account or password. Check the password, include the domain in the account name, and make sure the account may sign in over the network.",
+    "账号没有权限读取这个共享文件夹，请检查共享权限和文件夹权限。": "The account cannot read this shared folder. Check the share permissions and the folder permissions.",
+    "找不到共享文件夹，请检查路径里的服务器名、共享名和文件夹。": "The shared folder was not found. Check the server name, share name and folder in the path.",
+  "文件在读取前已被移走或改名，下一轮会重新扫描。": "The file was moved or renamed before it could be read. It will be picked up by the next scan.",
+    "文件正被其他人打开，下一轮会重试。": "The file is open in another program. It will be retried in the next run.",
+    "连不上共享盘服务器或等待超时，请检查服务器到文件服务器的网络（端口 445）。": "The file server could not be reached or did not answer in time. Check the network from the server to the file server (port 445).",
+    "读取共享文件夹失败，请稍后重试或检查账号权限。": "Reading the shared folder failed. Try again later or check the account's permissions.",
+    "文件为空或在读取时发生了变化，下一轮会重试。": "The file is empty or changed while it was being read. It will be retried in the next run.",
+    "请由知识库所有者在同步设置中测试连接。": "Ask the library owner to test the connection in the sync settings.",
+    "定时同步 Windows 共享文件夹，或通过 Power Automate 同步 SharePoint、企业 OneDrive 文件夹。": "Sync a Windows shared folder on a schedule, or a SharePoint or OneDrive for Business folder through Power Automate."
   },
   "patterns": [
     {"source": "Outlook 邮箱同步 · {name}", "target": "Outlook mail sync · {name}"},
@@ -241,6 +267,7 @@
     {"source": "Microsoft Entra 拒绝签发令牌（HTTP {code}）。请检查应用凭据和租户访问策略。", "target": "Microsoft Entra denied the token request (HTTP {code}). Check the application credentials and tenant access policy."},
     {"source": "工作流拒绝访问（HTTP {code}）。请检查令牌、触发器允许的身份及租户策略。", "target": "Flow access denied (HTTP {code}). Check the token, the allowed callers and the tenant access policy."},
     {"source": "工作流返回 HTTP {code}。请检查「响应」动作和运行历史。", "target": "The flow returned HTTP {code}. Check the Response action and flow run history."},
-    {"source": "工作流暂时不可用（HTTP {code}），请稍后重试。", "target": "The flow is temporarily unavailable (HTTP {code}). Try again later."}
+    {"source": "工作流暂时不可用（HTTP {code}），请稍后重试。", "target": "The flow is temporarily unavailable (HTTP {code}). Try again later."},
+    {"source": "有 {count} 个子文件夹无法读取（例如 {folder}），请检查账号权限。", "target": "{count} subfolders could not be read (for example {folder}). Check the account's permissions."}
   ]
 }

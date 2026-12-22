@@ -1,11 +1,20 @@
 <div class="sp-fields" data-sp-fields data-has-entra="{{ personal_entra|yesno:'true,false' }}" data-entra-status-url="{% url 'accounts:entra_connection' %}" data-preview-url="{% if source %}{% url 'kb:sharepoint_test' kb.slug %}{% else %}{% url 'kb:sharepoint_preview' %}{% endif %}">
   <div class="sp-field-row">
-    <label>文件来源<select name="sp_provider"><option value="sharepoint">SharePoint 文档库</option><option value="onedrive"{% if provider == 'onedrive' %} selected{% endif %}>OneDrive for Business</option></select></label>
-    <label>工作流数量<select name="sp_layout"><option value="single">一个工作流处理目录和内容</option><option value="separate"{% if layout == 'separate' %} selected{% endif %}>目录和内容分别使用工作流</option></select></label>
+    <label>文件来源<select name="sp_provider"><option value="sharepoint">SharePoint 文档库</option><option value="onedrive"{% if provider == 'onedrive' %} selected{% endif %}>OneDrive for Business</option><option value="share"{% if provider == 'share' %} selected{% endif %}>Windows 共享文件夹</option></select></label>
+    <label data-sp-cloud{% if provider == 'share' %} hidden{% endif %}>工作流数量<select name="sp_layout"><option value="single">一个工作流处理目录和内容</option><option value="separate"{% if layout == 'separate' %} selected{% endif %}>目录和内容分别使用工作流</option></select></label>
   </div>
-  <label>目录工作流 URL<input type="url" name="sp_list_url" autocomplete="off" spellcheck="false" {% if has_list %}placeholder="已保存，留空保留"{% endif %}></label>
-  <fieldset data-sp-when="separate"{% if layout != 'separate' %} hidden disabled{% endif %}><label>文件内容工作流 URL<input type="url" name="sp_content_url" autocomplete="off" spellcheck="false" {% if has_content %}placeholder="已保存，留空保留"{% endif %}></label></fieldset>
-  <details data-sp-identity><summary>切换连接身份</summary>
+  <fieldset data-sp-share{% if provider != 'share' %} hidden disabled{% endif %}>
+    <label>共享文件夹路径<input name="sp_share_path" value="{{ share_path }}" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="\\服务器\共享名\文件夹"></label>
+    <small>填写完整的 UNC 路径，同步该文件夹及其子文件夹里支持格式的文件。服务器上没有你电脑上的映射盘符（如 Y:），不能填盘符。</small>
+    <div class="sp-field-row">
+      <label>账号<input name="sp_share_user" value="{{ share_user }}" maxlength="256" autocomplete="off" spellcheck="false" placeholder="域\账号 或 账号@域"></label>
+      <label>密码<input type="password" name="sp_share_password" autocomplete="new-password" {% if has_share_secret %}placeholder="已保存，留空保留"{% endif %}></label>
+    </div>
+    <small>密码加密保存在服务器上，页面不会回显。更改路径或账号后需要重新填写密码。</small>
+  </fieldset>
+  <label data-sp-cloud{% if provider == 'share' %} hidden{% endif %}>目录工作流 URL<input type="url" name="sp_list_url" autocomplete="off" spellcheck="false" {% if has_list %}placeholder="已保存，留空保留"{% endif %}></label>
+  <fieldset data-sp-when="separate"{% if layout != 'separate' or provider == 'share' %} hidden disabled{% endif %}><label>文件内容工作流 URL<input type="url" name="sp_content_url" autocomplete="off" spellcheck="false" {% if has_content %}placeholder="已保存，留空保留"{% endif %}></label></fieldset>
+  <details data-sp-identity data-sp-cloud{% if provider == 'share' %} hidden{% endif %}><summary>切换连接身份</summary>
     <label>连接身份<select name="sp_auth">
       <option value="application"{% if not source or source.auth_mode == 'application' %} selected{% endif %}>Entra 应用（自动获取令牌）</option>
       <option value="bearer"{% if source.auth_mode == 'bearer' %} selected{% endif %}>公司工作账号</option>
@@ -22,11 +31,11 @@
     <input type="hidden" name="sp_entra_scope" value="personal">
     {% endif %}
   </details>
-  <fieldset data-sp-when="bearer"{% if source.auth_mode != 'bearer' %} hidden disabled{% endif %}>
+  <fieldset data-sp-when="bearer"{% if source.auth_mode != 'bearer' or provider == 'share' %} hidden disabled{% endif %}>
     <label>公司工作账号访问令牌<input type="password" name="sp_token" autocomplete="new-password" {% if has_secret and source.auth_mode == 'bearer' %}placeholder="已保存，留空保留"{% endif %}></label>
     <small>填写用于调用 Power Automate 的令牌，到期后需更换。</small>
   </fieldset>
-  <fieldset data-sp-when="application"{% if source and source.auth_mode != 'application' %} hidden disabled{% endif %}>
+  <fieldset data-sp-when="application"{% if source and source.auth_mode != 'application' or provider == 'share' %} hidden disabled{% endif %}>
     <small data-sp-personal{% if source.uses_library_entra %} hidden{% endif %}>
       <span data-sp-saved{% if not personal_entra %} hidden{% endif %}>已使用个人 Entra 连接。</span>
       <a data-sp-profile href="{% url 'accounts:profile' %}#entra-connection" target="_blank" rel="noopener"{% if personal_entra %} hidden{% endif %}>在个人信息中设置 Entra 连接</a>
@@ -42,7 +51,7 @@
     </fieldset>
     {% endif %}
   </fieldset>
-  {% if source.auth_mode == 'signed' %}<fieldset data-sp-when="signed"><legend>已签发的工作流 URL</legend></fieldset>{% endif %}
+  {% if source.auth_mode == 'signed' %}<fieldset data-sp-when="signed"{% if provider == 'share' %} hidden disabled{% endif %}><legend>已签发的工作流 URL</legend></fieldset>{% endif %}
   <div class="sp-test"><button class="btn outline" type="button" data-sp-test>测试目录和文件读取</button><output data-sp-result aria-live="polite"></output></div>
   <label>同步频率<select name="sp_interval">
     <option value="15"{% if source.interval_minutes == 15 %} selected{% endif %}>每 15 分钟</option>
@@ -53,7 +62,8 @@
   </select></label>
   <details><summary>文件夹范围与移除规则</summary>
     <label>只同步此路径下的文件（可选）<input name="sp_folder" maxlength="500" value="{{ source.folder }}" autocomplete="off"></label>
-    <small>默认同步工作流选中的整个文件夹。需要缩小范围时，填写清单中显示的完整目录路径。</small>
+    <small data-sp-cloud{% if provider == 'share' %} hidden{% endif %}>默认同步工作流选中的整个文件夹。需要缩小范围时，填写清单中显示的完整目录路径。</small>
+    <small data-sp-share{% if provider != 'share' %} hidden{% endif %}>默认同步整个共享文件夹。需要缩小时，填写它的子文件夹路径，用 / 分隔，例如 项目A/图纸。</small>
     <label>每轮最多同步的文件数（可选）<input name="sp_cap" inputmode="numeric" maxlength="3" value="{{ cap }}" autocomplete="off"></label>
     <small>文件很多时限制每一轮下载的数量，按清单顺序取前几个，其余下一轮继续；留空不限制。</small>
     <label>只同步这些文件（可选，每行一个文件名或完整路径）<textarea name="sp_only" rows="4" autocomplete="off">{{ only }}</textarea></label>

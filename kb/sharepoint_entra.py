@@ -77,6 +77,11 @@ def runtime_config(source):
 @sensitive_variables("effective")
 def connection_from_form(post, user, source=None, *, saving=False):
     """Return source fields, storable workflow settings, and the effective client configuration."""
+    if post.get("sp_provider", source.provider if source else "") == "share":
+        # A shared folder signs in with its own account, so the owner needs no Entra profile.
+        fields, stored = form_config(post, source)
+        fields["entra_owner_id"] = None
+        return fields, stored, stored
     mode = post.get("sp_auth", source.auth_mode if source else "application")
     personal = False
     if mode == "application":
