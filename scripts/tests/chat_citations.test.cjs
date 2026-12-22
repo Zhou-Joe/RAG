@@ -364,3 +364,21 @@ test('outline citations open each physical page and keep one document reference'
   assert.equal(new URL(links[1].href, 'http://localhost').searchParams.get('h'), 'A & B');
   assert.ok(links[1].href.includes('block=13'));
 });
+
+test('the same drawing chunk can open two different field locations from inline references', () => {
+  const h = environment(), m = h.message('Material [2]. Assembly [3].');
+  const field = (number, id, label) => doc(number, {chunks: [{chunk_id: 'a', page: '1'}],
+    source_focus: {id, label, page: 1, version: 'v'}});
+  const citations = [field(2, 'd.7.specs.material', 'Material'), field(3, 'd.7.title.next_assembly', 'Next assembly')];
+  assert.equal(h.api.render(m.ai, citations), 2);
+  const links = m.answer.querySelectorAll('.chat-inline-citation');
+  links[1].emit('click');
+  const [target, opts] = h.evidence[0];
+  assert.equal(opts.chat, true);
+  assert.equal(opts.citations.length, 2);
+  assert.equal(opts.citations.find(c => c.chunk_id === target).source_focus.id, 'd.7.title.next_assembly');
+  links[0].emit('click');
+  assert.notEqual(h.evidence[1][0], target);
+  h.api.render(m.ai, citations, {language:'zh-hans'});
+  assert.match(m.bubble.querySelector('.chat-source-chip').textContent, /材料/);
+});

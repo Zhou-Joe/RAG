@@ -66,6 +66,7 @@ def lookup_tool(libraries, allowed, selection):
         """在手册库按已归档项目名、文件名、设备号或字段关键词查预读取结果。kind 可选 manual、inspection、
         certificate、drawing、photo、spreadsheet、other。按 next_offset 翻页。仅作线索，需核实原件。"""
         from .drawing_tools import _evidence
+        from .source_focus import archive_regions, drawing_page
         lib = libraries.filter(slug=kb_slug, archive_policy__isnull=False).first()
         if not lib or not allowed(lib) or offset < 0 or len(query) > 160 or kind and kind not in KINDS:
             return json.dumps({"error": "请选择可读的手册库及有效类型。"}, ensure_ascii=False)
@@ -92,6 +93,15 @@ def lookup_tool(libraries, allowed, selection):
                 if len(rows) >= 6 or (rows and sum(len(r["text"]) for r in rows)+len(row["text"]) > 16000):
                     break
                 item["url"] = reverse("kb:document_html", args=[doc.pk]) + "?page=" + (row["page_label"] or "1")
+                reading = item['reading']
+                if reading.get('sheet_id'):
+                    sheet = next((s for s in record.sheets.all() if s.pk == reading['sheet_id']), None)
+                    if sheet:
+                        row['source_page'] = drawing_page(sheet)
+                else:
+                    refs = archive_regions(row['archive_source'], reading)
+                    if refs:
+                        row['source_regions'] = refs
                 rows.append(row)
                 output.append(item)
             if seen > offset + len(rows):

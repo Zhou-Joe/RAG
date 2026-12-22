@@ -136,3 +136,43 @@ test('closing the viewer while another citation loads cancels that navigation wi
   finish(preview('Second.pdf')); await pending;
   assert.equal(h.dialog(), null); assert.equal(h.calls[1].signal.aborted, true);
 });
+
+test('chat field navigation uses the original sheet, validates boxes, and marks estimates and page-only evidence', async () => {
+  const data = {image_url: '/kb/manage/designs/drawings/7/source/?v=abc', original_url: '/kb/manage/designs/drawings/7/',
+    has_pdf: false, reviewed: false};
+  const h = fixture({'first': preview('Sheet.png', {...data, location_precision: 'estimated',
+      blocks: [{page: 42, bbox: [100, 200, 400, 300]}, {page: 42, bbox: [0, 10, 1250, 230]}]}),
+    'second': preview('Other.png', {...data, location_precision: 'page'})});
+  const citations = ['first', 'second'].map((key, index) => ({chunk_id: 'field:' + key, doc_id: key,
+    source_focus: {id:'d.7.bom.' + index, version:'abc'}, citation_number:index+1}));
+  await h.window.fosEvidencePanel('field:first', {citations, chat:true});
+  const dialog = h.dialog();
+  assert.equal(dialog.querySelector('.ev-img').src, data.image_url);
+  assert.equal(dialog.querySelectorAll('.ev-box').length, 1);
+  assert.equal(dialog.querySelector('.ev-box').style.left, '10%');
+  assert.match(dialog.querySelector('.ev-precision').textContent, /AI-estimated/);
+  dialog.querySelector('.ev-next-citation').emit('click'); await tick();
+  assert.match(h.dialog().querySelector('.ev-precision').textContent, /Page only/);
+  assert.equal(h.dialog().querySelectorAll('.ev-box').length, 0);
+});
+
+test('embedded chat keeps field identities and previous/next navigation inside the answer frame', () => {
+  const messages = [], calls = [];
+  const parent = {postMessage(data) { messages.push(data); }};
+  const local = (...args) => calls.push(args);
+  local.closeChat = () => calls.push('closed');
+  const window = {parent, fosEvidencePanel:local, addEventListener() {}};
+  const stop = {hidden:true, setAttribute(){}, classList:{contains(){return false;}}};
+  const document = {getElementById(){return stop;}, addEventListener(){}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../../static/js/assistant_embedded.js'), 'utf8'), {
+    window, parent, document, location:{origin:'https://localhost'}, matchMedia:()=>({matches:false}),
+    MutationObserver:class {observe() {}},
+  });
+  const opts = {chat:true, citations:[{source_focus:{id:'d.7.bom.3'}}]};
+  window.fosEvidencePanel('first', opts);
+  window.fosEvidencePanel.closeChat();
+  assert.deepEqual(calls, [['first', opts], 'closed']);
+  assert.equal(messages.some(m => m.type === 'rag-chat:evidence'), false);
+  window.fosEvidencePanel('legacy');
+  assert.equal(messages.at(-1).type, 'rag-chat:evidence');
+});

@@ -155,6 +155,10 @@ def source(request, slug, pk):
     _, sheets = scope(request.user, slug)
     sheet = get_object_or_404(sheets, pk=pk)
     doc = sheet.document
+    if 'v' in request.GET:
+        from .source_focus import _drawing_version
+        if request.GET['v'] != _drawing_version(sheet):
+            raise Http404
     try:
         if doc.file_type == 'pdf':
             with PdfPages(doc.file.path) as pdf:

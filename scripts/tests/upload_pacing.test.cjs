@@ -8,12 +8,13 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../../templates/kb/manage_detail.html'), 'utf8').replace(/\r\n/g, '\n');
 const start = html.indexOf('const UPLOAD_RETRY_GAP_MS');
 const end = html.indexOf('\n}\n', html.indexOf('schedulePoll(1200);', start));
-const source = html.slice(start, end).replace(/\{%[^%]*%\}/g, '');
+const pathHelpers = html.slice(html.indexOf('const droppedPaths ='), html.indexOf('function fileIdentity('));
+const source = pathHelpers + html.slice(start, end).replace(/\{%[^%]*%\}/g, '');
 
-async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNames = []) {
+async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNames = [], paths = []) {
   let handler;
-  const files = names.map(name => ({name}));
-  const uploaded = [], waits = [], messages = [], submittedModes = [], reportFlags = [];
+  const files = names.map((name, i) => ({name, webkitRelativePath: paths[i]}));
+  const uploaded = [], waits = [], messages = [], submittedModes = [], reportFlags = [], submittedPaths = [];
   const form = {elements:{}, closest: () => ({toggleAttribute() {}}), addEventListener: (_, fn) => { handler = fn; }};
   const context = {
     uploadQueue: {querySelectorAll: () => []}, spreadsheetModes: new WeakMap(files.map((file, i) => [file, modes[i] || ''])),
@@ -28,6 +29,7 @@ async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNam
     fetch: async (url, {body}) => {
       const result = replies.shift();
       uploaded.push(body.get('file').name);
+      submittedPaths.push(body.get('relative_path'));
       submittedModes.push(body.get('spreadsheet_mode'));
       reportFlags.push(body.get('split_pdf_reports'));
       assert.equal(body.get('csrfmiddlewaretoken'), 'token');
@@ -38,7 +40,7 @@ async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNam
   };
   vm.runInNewContext(source, context);
   await handler({preventDefault() {}});
-  return {uploaded, waits, messages, submittedModes, reportFlags, pending: Array.from(context.pendingFiles, file => file.name)};
+  return {uploaded, waits, messages, submittedModes, reportFlags, submittedPaths, pending: Array.from(context.pendingFiles, file => file.name)};
 }
 
 test('acknowledged files are submitted in order without sleeping', async () => {
@@ -70,4 +72,10 @@ test('retry preserves the report option only on the selected PDF', async () => {
   const {reportFlags} = await submit([{ok:false,retryable:true,status:503}, {ok:true}, {ok:true}],
                                      ['pack.pdf','single.pdf'], [], ['pack.pdf']);
   assert.deepEqual(reportFlags, ['1','1',undefined]);
+});
+
+test('a retried folder upload keeps the correct original path for identical filenames', async () => {
+  const {submittedPaths} = await submit([{status:503, retryable:true}, {ok:true}, {ok:true}],
+    ['sheet.pdf', 'sheet.pdf'], [], [], ['A/sheet.pdf', 'B/sheet.pdf']);
+  assert.deepEqual(submittedPaths, ['A/sheet.pdf', 'A/sheet.pdf', 'B/sheet.pdf']);
 });

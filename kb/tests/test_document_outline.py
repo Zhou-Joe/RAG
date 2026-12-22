@@ -54,6 +54,17 @@ class DocumentOutlineTests(TestCase):
         persist_content_list(self.doc.pk, self.blocks)
         self.client.force_login(self.owner)
 
+    def test_chat_preview_rechecks_selected_passage_and_revision(self):
+        idx = document_index(self.doc)
+        url = reverse('kb:source_focus', args=[self.doc.pk])
+        params = {'target': 'p.3', 'v': idx['revision'], 'h': 'Limit 42 mm'}
+        data = self.client.get(url, params).json()
+        self.assertEqual(data['source_pages'], [3])
+        self.assertEqual(data['blocks'][0]['bbox'], [50, 60, 550, 90])
+        self.assertIn('passage=3', data['original_url'])
+        self.assertEqual(self.client.get(url, dict(params, h='Unrelated text')).status_code, 404)
+        self.assertEqual(self.client.get(url, dict(params, v='stale')).status_code, 404)
+
     def test_cached_ocr_failure_notice_does_not_change_source_symbols(self):
         from kb.md2html import md_to_html
         old = ("> ⚠️ **本页 OCR 未完成，内容未能识别**（timeout）。请查看原文第 3 页。\n"

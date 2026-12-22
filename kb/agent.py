@@ -1273,6 +1273,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                                       (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")))
             system_prompt += (
                 "\n工程图纸有完整编号时直接用 drawing_info 查图框、材料、涂层、上下级装配，"
+                "用 fields 仅指定提问涉及的字段，如 material、finish、next_assembly、final_assembly。"
+                "按字段或行对应的编号紧邻标注 [N]，同一张图可有多个不同编号。"
                 "用 drawing_bom 查物料清单、项号、零件、数量。drawing_sheets 查页次、缺页和重复来源，"
                 "drawing_revisions 查收录版本和修订表，drawing_compare 比较同图号两版字段。"
                 "使用 versions 中的分版汇总，partial_read 时仅代表本批图页，检查 next_sheet_offset 和 next_offset。"

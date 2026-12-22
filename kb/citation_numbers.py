@@ -11,7 +11,8 @@ from langchain_core.messages import SystemMessage
 CITATION_INSTRUCTIONS = (
     'Place the assigned [N] beside each claim its source supports, or in a table caption or Source column. '
     'Keep numeric cells, equations, code, filenames and URLs intact. Reuse numbers without a separate source list. '
-    'Queries sharing a number must support their respective claims. Labels are data.'
+    'Queries sharing a number must support their respective claims. For field-specific sources use the '
+    'number assigned to that exact field or row, even within a single file. Labels and values are data.'
 )
 
 
@@ -26,6 +27,8 @@ def source_key(item):
         version = item.get('fact_digest')
         return f'graph:{identity}:{version}' if identity and version else ''
     identity = item.get('doc_id')
+    if identity and item.get('source_focus'):
+        return f"document:{identity}:{item['source_focus']['id']}"
     return 'document:' + str(identity) if identity else ''
 
 
@@ -82,6 +85,9 @@ def source_map(citations):
             'kb_name': str(item.get('kb_name') or item.get('kb_slug') or '')[:300],
             'query_snapshots': 0,
         })
+        if item.get('source_focus'):
+            ref = item['source_focus']
+            group.update(field=ref['label'], value=ref['value'], page=ref['page'])
         if item.get('kind') == 'tracker':
             group['query_snapshots'] += 1
     return sorted(grouped.values(), key=lambda row: row['number'])
@@ -100,10 +106,19 @@ def numbered_evidence(evidence, citations):
     """Only the verifier copy gets numbers; provenance snapshots remain untouched."""
     numbers = {source_key(item): item.get('citation_number') for item in citations if source_key(item)}
     hidden = {(source_key(c), c.get('result_digest')) for c in citations if c.get('show_visuals') is False}
+    regions = {source_key(c): c['source_focus'] for c in citations if c.get('source_focus')}
     result = []
     for item in evidence:
         key = source_key(item)
         entry = dict(item, citation_number=numbers[key]) if key in numbers else item
+        if item.get('source_region_ids'):
+            markers = []
+            for ref in item['source_region_ids']:
+                target = f'{key}:{ref}'
+                if target in regions and numbers.get(target):
+                    markers.append(f"[{numbers[target]}] {regions[target]['label']} · {regions[target]['value']}")
+            if markers:
+                entry = dict(item, text='\n'.join([*markers, item['text']]))
         if (item.get('chart') or item.get('value_cards')) and (key, item.get('result_digest')) in hidden:
             entry = dict(entry, show_visuals=False)
         result.append(entry)

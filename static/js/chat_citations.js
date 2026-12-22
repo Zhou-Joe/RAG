@@ -23,7 +23,7 @@
     if (citation.kind === 'tracker') return citation.kb_slug ? 'tracker:' + string(citation.kb_slug) : '';
     if (citation.kind === 'graph') return citation.relation_id && citation.fact_digest
       ? 'graph:' + string(citation.relation_id) + ':' + string(citation.fact_digest) : '';
-    if (citation.doc_id) return 'document:' + string(citation.doc_id);
+    if (citation.doc_id) return 'document:' + string(citation.doc_id) + (citation.source_focus?.id ? ':' + citation.source_focus.id : '');
     return '';
   }
   function grouped(citations) {
@@ -156,9 +156,18 @@
       if (!links.has(key)) links.set(key, {
         url: (globalThis.APP_BASE || '') + '/kb/doc/' + encodeURIComponent(string(first.doc_id)) + '/html/?' + key,
         label: ref.page ? 'P' + ref.page : '§' + (ref.unit + 1),
+        key: group.key + ':passage:' + key, ref,
       });
     }
     return Array.from(links.values());
+  }
+  function fieldName(ref, language) {
+    if (language !== 'zh-hans') return string(ref.label);
+    const labels = {'Next assembly': '下一构件', 'Final assembly': '最后构件', 'Material': '材料', 'Finish': '表面处理',
+      'Drawing number': '图号', 'Title': '图名', 'Sheet': '图页', 'Revision': '版本', 'Scale': '比例', 'Units': '单位',
+      'Revision ': '修订 ', 'Note ': '注释 ', 'View ': '视图 ', 'Dimension ': '尺寸 ', 'Inspection ': '检验要求 '};
+    const name = string(ref.label);
+    return Object.hasOwn(labels, name) ? labels[name] : name.replace(/^(Revision|Note|View|Dimension|Inspection) /, m => labels[m]);
   }
   function sourceChip(document, group, id, language, citations) {
     const labels = words(language), first = group.items[0], chunks = uniqueValues(group.items, 'chunks').filter(item => item && item.chunk_id);
@@ -174,12 +183,17 @@
       chip.href = (globalThis.APP_BASE||'')+'/kb/graph/fact/' + encodeURIComponent(string(first.relation_id)) + '/?v=' + encodeURIComponent(string(first.fact_digest));
     } else {
       name = string(first.source || labels.document);
-      if (chunks.length) {
+      if (first.source_focus) name = fieldName(first.source_focus, language) + ' · ' + name;
+      if (first.source_focus || chunks.length) {
         chip = element(document, 'button', 'cite-chip chat-source-chip has-ev'); chip.type = 'button';
-        chip.addEventListener('click', () => { if (typeof root.fosEvidencePanel === 'function') root.fosEvidencePanel(chunks[0].chunk_id, {chunks, citations}); });
+        const target = first.source_focus ? group.key : chunks[0].chunk_id;
+        chip.openEvidence = () => root.fosEvidencePanel?.(target, {chunks, citations, chat: true});
+        chip.addEventListener('click', chip.openEvidence);
       } else if (outlineLinks(group).length) {
         chip = element(document, 'a', 'cite-chip chat-source-chip');
-        chip.href = outlineLinks(group)[0].url;
+        const link = outlineLinks(group)[0];
+        chip.href = link.url;
+        if (link.ref.page) chip.openEvidence = () => root.fosEvidencePanel?.(link.key, {citations, chat: true});
       } else {
         chip = element(document, 'a', 'cite-chip chat-source-chip');
         const highlights = uniqueValues(group.items, 'highlights').filter(value => typeof value === 'string' && value.length >= 3).slice(0, 12);
@@ -190,7 +204,7 @@
     }
     if (chip.tagName.toLowerCase() === 'a') { chip.target = '_blank'; chip.rel = 'noopener'; }
     chip.id = id; chip.setAttribute('data-chat-source-number', String(group.number));
-    chip.setAttribute('aria-label', '[' + group.number + '] ' + name + ' — ' + labels[kind] + ', ' + (chunks.length ? labels.evidence : labels.open));
+    chip.setAttribute('aria-label', '[' + group.number + '] ' + name + ' — ' + labels[kind] + ', ' + (chip.openEvidence ? labels.evidence : labels.open));
     chip.title = name;
     chip.appendChild(element(document, 'span', 'chat-source-number', '[' + group.number + ']'));
     chip.appendChild(element(document, 'span', 'chat-source-name', name));
@@ -199,7 +213,7 @@
       const count = new Set(group.items.map(item => item.result_digest || item.tracker_snapshot?.result_digest).filter(Boolean)).size;
       if (count > 1) { const detail = element(document, 'span', 'chat-source-count', String(count)); detail.title = count + ' ' + labels.queries; chip.appendChild(detail); }
     }
-    const pages = [...new Set(chunks.map(item => string(item.page).replace(/[第\s页]/g, '')).filter(Boolean))].slice(0, 4);
+    const pages = first.source_focus ? [first.source_focus.page] : [...new Set(chunks.map(item => string(item.page).replace(/[第\s页]/g, '')).filter(Boolean))].slice(0, 4);
     if (pages.length) {
       const badge = element(document, 'span', 'cite-page', pages.map(value => 'P' + value).join(' · '));
       badge.title = labels.pages; chip.appendChild(badge);
@@ -225,7 +239,8 @@
           link.title = chip.title;
           link.addEventListener('click', event => {
             event.preventDefault();
-            focusSource(state, chip);
+            if (chip.openEvidence && typeof root.fosEvidencePanel === 'function') chip.openEvidence();
+            else focusSource(state, chip);
           });
           fragment.appendChild(link); cursor = regex.lastIndex; replaced = true;
         }
@@ -243,7 +258,7 @@
       if (state) cleanup(state);
       for (const stale of bubble.querySelectorAll('.cite-row, .cite-imgs')) stale.remove();
       const document = bubble.ownerDocument, groups = grouped(citations);
-      state = {aiMsg, citations, language, options, expanded, references: new Map(), row: null, images: null};
+      state = {aiMsg, citations, language, options, expanded, references: new Map(), fields: new Map(), row: null, images: null};
       states.set(aiMsg, state);
       if (!groups.length) { const answer=aiMsg.querySelector('.answer'); clearInline(answer); if(answer)answer.hidden=false; return 0; }
       let messageId = messageIds.get(aiMsg); if (!messageId) { messageId = 'engenie-message-' + (++serial); messageIds.set(aiMsg, messageId); }
@@ -255,6 +270,19 @@
       const evidence = [], evidenceIds = new Set();
       for (const group of groups) {
         if (!group.items[0].doc_id || ['tracker', 'graph'].includes(group.items[0].kind)) continue;
+        const first = group.items[0];
+        if (first.source_focus) {
+          const ref = first.source_focus;
+          evidence.push({chunk_id: group.key, doc_id: first.doc_id, source_focus: ref, page: ref.page,
+            source: fieldName(ref, language) + ' · ' + string(first.source), citation_number: group.number});
+          continue;
+        }
+        for (const link of outlineLinks(group)) {
+          if (!link.ref.page) continue;
+          evidence.push({chunk_id: link.key, doc_id: first.doc_id, page: link.ref.page, source: string(first.source),
+            source_focus: {id: 'p.' + link.ref.unit, version: link.ref.revision, quote: link.ref.quote},
+            citation_number: group.number});
+        }
         for (const chunk of uniqueValues(group.items, 'chunks')) {
           if (!chunk?.chunk_id || evidenceIds.has(chunk.chunk_id)) continue;
           evidenceIds.add(chunk.chunk_id);
@@ -265,6 +293,7 @@
       const counts = new Map(); for (const group of groups) counts.set(group.number, (counts.get(group.number) || 0) + 1);
       for (const group of groups) {
         const chip = sourceChip(document, group, messageId + '-source-' + group.number + '-' + row.children.length, language, evidence);
+        if (group.items[0].source_focus) state.fields.set(group.number, chip);
         const locations = outlineLinks(group);
         if (locations.length) {
           const groupLinks = element(document, 'span', 'chat-outline-links');
@@ -287,21 +316,44 @@
           images.appendChild(imageCard(document, state, group, item, url, chip, messageId + '-image-' + imageUrls.size));
         }
       }
+      state.count = groups.length;
+      if (state.fields.size > 4) {
+        const more = element(document, 'button', 'chat-source-more btn outline sm');
+        more.type = 'button';
+        more.addEventListener('click', () => { state.showAll = !state.showAll; state.updateFields(); });
+        state.updateFields = () => {
+          const markers = aiMsg.querySelector('.answer')?.querySelectorAll('[data-chat-cite-marker]') || [];
+          const used = new Set(Array.from(markers, node => Number(node.getAttribute('data-chat-cite-marker')))
+            .filter(number => state.fields.has(number)));
+          let skipped = 0, index = 0;
+          for (const [number, chip] of state.fields) {
+            const extra = used.size ? !used.has(number) : index++ >= 4;
+            if (extra) skipped++;
+            chip.hidden = extra && !state.showAll;
+          }
+          more.hidden = !skipped;
+          more.setAttribute('aria-expanded', String(!!state.showAll));
+          more.textContent = state.showAll ? words(language).collapse : '+' + skipped + ' ' + words(language).sources;
+        };
+        row.appendChild(more);
+      }
       if (images.children.length) (root.EnGenieChatVisualizations?.rowFor?.(bubble) || bubble).appendChild(images);
       bubble.appendChild(row);
       state.row = row; state.images = images; active.add(state);
     }
     const answer=aiMsg.querySelector('.answer');
     enhance(answer, state);
+    state.updateFields?.();
     if(answer){
       const content=answer.textContent.trim();
       const numbers=[...content.matchAll(/\[([1-9][0-9]*)\]/g)].map(match=>Number(match[1]));
       answer.hidden=!!bubble.querySelector('.chat-chart-metric') && /^(?:\s*\[[1-9][0-9]*\])+\s*$/.test(content)
         && numbers.every(number=>state.references.has(number));
     }
-    return state.row?.children.length ? state.row.children.length - 1 : 0;
+    return state.count || 0;
   }
   function destroy(container) {
+    root.fosEvidencePanel?.closeChat?.();
     for (const state of [...active]) if (state.aiMsg === container || container?.contains?.(state.aiMsg)) {
       cleanup(state); states.delete(state.aiMsg);
     }

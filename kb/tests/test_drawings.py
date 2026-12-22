@@ -519,3 +519,110 @@ class DrawingTests(TestCase):
         self.assertEqual(len(result['versions']), 1)
         self.assertEqual(result['versions'][0]['missing_sheets'], [2])
         self.assertNotIn('two.pdf', str(result))
+
+    def test_field_citations_on_one_sheet_and_filtered_bom_on_another(self):
+        from kb.citation_numbers import annotate_citations, numbered_evidence, source_map
+        from kb.publication import citation_key, visible_citations
+        first, second = self.drawing_pdf('focus.pdf',
+            {'sheet': '2/2', 'title': {'next_assembly': 'N-123', 'final_assembly': 'F-456'},
+             'specs': {'material': 'UHMW', 'finish': 'Note 3', 'box': [1, 2, 180, 80]}},
+            {'sheet': '1/2', 'bom': [{'item': '02', 'qty': '9'},
+                                     {'item': '03', 'qty': '6', 'box': [30, 390, 900, 415]}]})
+        first.data['positions'] = {'specs.material': [10, 20, 140, 60], 'title.next_assembly': [100, 800, 220, 900]}
+        first.save()
+        citations, evidence = [], []
+        tools = self.drawing_tools(self.user, citations=citations, evidence=evidence, search_scope={'kb': self.kb.slug})
+        tools['drawing_info']('M-100', sheet_id=first.pk, fields=['material', 'next_assembly', 'final_assembly'])
+        registry = {}
+        annotate_citations(citations, registry=registry)
+        self.assertEqual(len(citations), 3)
+        self.assertEqual(len({citation_key(c) for c in citations}), 3)
+        self.assertEqual({r['field'] for r in source_map(citations)}, {'Material', 'Next assembly', 'Final assembly'})
+        numbered = numbered_evidence(evidence, citations)
+        self.assertIn('[3] Material · UHMW', '\n'.join(e['text'] for e in numbered))
+        tools['drawing_bom']('M-100', sheet_id=second.pk, item='03')
+        annotate_citations(citations, registry=registry)
+        self.assertTrue(visible_citations(citations, self.user))
+        self.assertEqual([c['citation_number'] for c in citations], [1, 2, 3, 4])
+        refs = {c['source_focus']['label']: c['source_focus'] for c in citations}
+        self.assertNotIn('BOM 02', refs)
+        url = reverse('kb:source_focus', args=[first.document_id])
+
+        def params(name):
+            return {'target': refs[name]['id'], 'v': refs[name]['version']}
+
+        a = self.client.get(url, params('Material')).json()
+        b = self.client.get(url, params('Next assembly')).json()
+        self.assertEqual(a['image_url'], b['image_url'])
+        self.assertEqual(a['blocks'][0]['bbox'], [10, 20, 140, 60])
+        self.assertEqual(b['blocks'][0]['bbox'], [100, 800, 220, 900])
+        self.assertEqual(a['source_pages'], [0])
+        self.assertFalse(a['reviewed'])
+        self.assertEqual(self.client.get(a['image_url'])['Content-Type'], 'image/png')
+        self.assertEqual(self.client.get(url, params('Final assembly')).json()['blocks'], [])
+        row = self.client.get(url, params('BOM 03')).json()
+        self.assertEqual(row['source_pages'], [1])
+        self.assertEqual(row['location_precision'], 'estimated')
+        self.assertEqual(row['blocks'][0]['bbox'], [30, 390, 900, 415])
+        self.assertNotEqual(row['image_url'], a['image_url'])
+        other = self.upload('unrelated.pdf')
+        other.status = 'completed'
+        other.save()
+        self.assertEqual(self.client.get(reverse('kb:source_focus', args=[other.pk]), params('Material')).status_code, 404)
+        self.client.force_login(get_user_model().objects.create_user('no-focus'))
+        self.assertEqual(self.client.get(url, params('Material')).status_code, 404)
+        self.client.force_login(self.user)
+        first.data['specs']['material'] = 'Steel'
+        first.save()
+        self.assertEqual(self.client.get(url, params('Material')).status_code, 404)
+        self.assertEqual(self.client.get(a['image_url']).status_code, 404)
+
+    def test_bom_anchor_expands_only_along_the_matching_row(self):
+        from kb.source_focus import drawing_box, ruled_row
+        from PIL import ImageDraw
+        doc = self.upload('parts.pdf', build_pdf([{'text': [(40, 100, '7', 10), (90, 100, '12', 10),
+             (180, 100, 'Steel bolt', 10), (400, 100, 'T-12345', 10), (40, 125, '6', 10)]}]))
+        fields = {'item': '7', 'qty': '12', 'description': 'Steel bolt', 'part_no': 'T-12345'}
+        data = reader.normalise({'kind': 'assembly', 'title': {'drawing': 'X-1'}, 'bom': [fields]})
+        sheet = DrawingSheet.objects.create(document=doc, page=1, data=data)
+        bbox, precision = drawing_box(sheet, 'bom.0', fields, None)
+        self.assertEqual(precision, 'row')
+        self.assertLess(bbox[0], 70)
+        self.assertGreater(bbox[2], 700)
+        self.assertLess(bbox[3], 142)
+        image = Image.new('RGB', (1000, 1000), 'white')
+        self.assertIsNone(ruled_row(image, [500, 102, 580, 118]))
+        draw = ImageDraw.Draw(image)
+        for y in (100, 120, 140):
+            draw.line((300, y, 870, y), fill='black')
+        self.assertEqual(ruled_row(image, [500, 102, 580, 118]), [300, 100, 870, 120])
+
+    def test_drawing_lookup_limits_locations_to_selected_matching_notes(self):
+        sheet, = self.drawing_pdf('notes.pdf', {'sheet': '1/1', 'notes': [
+            {'text': 'Clean surface'}, {'number': '3', 'text': 'Apply lubricant', 'box': [1, 2, 150, 36]}]})
+        sel = RagSelection(lambda k: True, [], [])
+        lookup = catalog.lookup_tool(KnowledgeBase.objects.all(), lambda k: [sheet.document.kb.slug], lambda k: True, sel)
+        matches = json.loads(lookup(self.kb.slug, query='lubricant', mode='notes'))
+        ids = [c['candidate_id'] for c in matches['candidates']]
+        sel.read(ids)
+        sel.select(ids)
+        self.assertEqual([c['source_focus']['label'] for c in sel.citations], ['Note 3'])
+
+    def test_regular_search_retains_the_selected_sheet_and_ignores_invalid_coordinates(self):
+        first, second = self.drawing_pdf('views.pdf', {'sheet': '1/2'},
+            {'sheet': '2/2', 'dimensions': [{'callout': '42 mm'}]})
+        second.data['positions'] = {'dimensions.0': [20, 0, 1001, 200]}
+        second.save()
+        sel = RagSelection(lambda k: True, [], [])
+        doc = second.document
+        chunk = next(c for c in self.drawing_index[doc.kb.slug, doc.original_name] if '42 mm' in c['text'])
+        row = dict(chunk, doc_id=str(doc.pk), source=doc.original_name)
+        ids = [r['candidate_id'] for r in json.loads(sel.discover([row], [doc.kb.slug]))['candidates']]
+        sel.read(ids)
+        sel.select(ids)
+        ref = next(c['source_focus'] for c in sel.citations if '42 mm' in c['source_focus']['label'])
+        self.assertEqual(ref['id'], f'd.{second.pk}.dimensions.0')
+        data = self.client.get(reverse('kb:source_focus', args=[doc.pk]),
+                               {'target': ref['id'], 'v': ref['version']}).json()
+        self.assertEqual(data['source_pages'], [1])
+        self.assertEqual(data['blocks'], [])

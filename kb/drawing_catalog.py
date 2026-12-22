@@ -143,25 +143,28 @@ def find(sheets, query='', mode='all'):
     return found
 
 
+def _flatten(sheet):
+    """Pair rows by label, preserving occurrence numbers for repeated labels."""
+    rows = {}
+    for group, key, fields, _ in entries(sheet.data):
+        if group in ('title', 'specs'):
+            label = key
+        else:
+            columns = {'bom': ('item',), 'revisions': ('rev',), 'notes': ('number',),
+                       'views': ('view',), 'dimensions': ('view', 'feature')}.get(group, ())
+            label = ' · '.join(fields.get(col, '') for col in columns if fields.get(col)) or str(int(key)+1)
+        suffix = 1
+        slot = (group, label)
+        while slot in rows:
+            suffix += 1
+            slot = group, f'{label} ({suffix})'
+        rows[slot] = (fields, group + '.' + key)
+    return rows
+
+
 def compare(before, after):
     """Pair table rows by printed item/revision/feature, ignoring OCR row order and coordinates."""
-    def flatten(sheet):
-        rows = {}
-        for group, key, fields, _ in entries(sheet.data):
-            if group in ('title', 'specs'):
-                label = key
-            else:
-                columns = {'bom': ('item',), 'revisions': ('rev',), 'notes': ('number',),
-                           'views': ('view',), 'dimensions': ('view', 'feature')}.get(group, ())
-                label = ' · '.join(fields.get(col, '') for col in columns if fields.get(col)) or str(int(key)+1)
-            suffix = 1
-            slot = (group, label)
-            while slot in rows:
-                suffix += 1
-                slot = group, f'{label} ({suffix})'
-            rows[slot] = (fields, group + '.' + key)
-        return rows
-    a, b = flatten(before), flatten(after)
+    a, b = _flatten(before), _flatten(after)
     changes = []
     for group, label in sorted(a.keys() | b.keys()):
         old, _ = a.get((group, label), ({}, ''))
@@ -208,6 +211,7 @@ def lookup_tool(libraries, children, allowed, selection):
             return '请选择可读的工程图纸库和有效的起始位置。'
         scope = children(lib) if lib.is_folder else [lib.slug]
         sheets = available(libraries.filter(slug__in=scope))
+        from .source_focus import bind_drawing
         matches = find(sheets, query[:160], mode)
         rows = []
         documents = {}
@@ -222,7 +226,9 @@ def lookup_tool(libraries, children, allowed, selection):
                 section_label = 'BOM' if mode in ('parents', 'impact') else mode.upper()
                 clean = identifier(text)
                 return (sum(t in clean for t in terms), int(section_label + ' |' in text))
-            rows.extend(sorted(parts, key=score, reverse=True)[:2])
+            candidates = sorted(parts, key=score, reverse=True)[:2]
+            group = 'title' if mode == 'number' else 'all' if mode in ('unreviewed', 'uncertain') else mode
+            rows.extend(bind_drawing(sheet, candidates, group, terms=terms))
         result = json.loads(selection.discover(rows, scope, query=query, limit=20))
         from .drawing_sets import key_for
         result.update(matching_drawings=len({key_for(s) for s in matches}),

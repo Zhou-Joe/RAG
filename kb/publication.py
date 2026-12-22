@@ -48,6 +48,8 @@ def citation_key(citation):
         return ('graph', str(citation.get('relation_id')), citation.get('fact_digest'))
     if citation.get('kind') == 'tracker':
         return ('tracker', citation.get('result_digest'))
+    if citation.get('source_focus'):
+        return ('document', citation.get('doc_id'), citation['source_focus']['id'])
     return ('document', citation.get('doc_id'))
 
 
@@ -270,8 +272,12 @@ def visible_citations(citations, user, cache=None):
         outline = None
         if citation.get('archive_sources'):
             from .archive_tools import current
-            if any(not current(doc, ref) for ref in citation['archive_sources']):
-                return False
+            for ref in citation['archive_sources']:
+                key = ('archive', doc.pk, repr(ref))
+                if key not in cache:
+                    cache[key] = current(doc, ref)
+                if not cache[key]:
+                    return False
         if citation.get('page_sources'):
             from .document_outline import document_index, passage_current
             if not _outline_visible(doc, user, citation):
@@ -307,7 +313,10 @@ def visible_citations(citations, user, cache=None):
         if not isinstance(image_snapshots,list) or any(not isinstance(ev,dict) or ev.get('doc_id')!=str(doc.pk)
                 or not image_snapshot_current(ev,user,cache) for ev in image_snapshots):return False
         if citation.get('chunks') or citation.get('selected_chunk_ids'):
-            live_ids = {row['chunk_id'] for row in get_chunks(doc.kb.slug, doc.original_name)}
+            key = ('chunk_ids', doc.pk)
+            if key not in cache:
+                cache[key] = {row['chunk_id'] for row in get_chunks(doc.kb.slug, doc.original_name)}
+            live_ids = cache[key].copy()
             live_ids.update(ev['chunk_id'] for ev in image_snapshots if ev.get('chunk_id'))
             if (any(chunk.get('chunk_id') not in live_ids for chunk in citation.get('chunks',[]))
                     or any(cid not in live_ids for cid in citation.get('selected_chunk_ids',[]))):

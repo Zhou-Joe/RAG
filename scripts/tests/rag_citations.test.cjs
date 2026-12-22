@@ -44,3 +44,10 @@ test('citation fallback link passes only the explicitly selected chunk IDs', () 
   const link = bubble.children[0].children.find(node=>node.tag==='a');
   assert.deepEqual(new URL(link.href,'https://example.test').searchParams.getAll('chunk'), ['chosen-1','chosen-2']);
 });
+
+test('stream updates retain distinct locations on the same original', () => {
+  const first = {doc_id:'a', citation_id:'document:a:d.3.specs.material', citation_number:1};
+  const second = {doc_id:'a', citation_id:'document:a:d.3.title.next_assembly', citation_number:2};
+  assert.deepEqual(receive([], {replace:true, citations:[first,second]}), [first,second]);
+  assert.deepEqual(receive([first,second], {replace:true, citations:[second]}), [second]);
+});

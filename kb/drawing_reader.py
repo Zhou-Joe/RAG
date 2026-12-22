@@ -210,12 +210,18 @@ def locate(data, regions, *, pdf=None, number=0):
     data['positions'] = positions
 
 
+def literal(value):
+    import html
+    return html.escape(value, quote=False).replace('[', '［').replace(']', '］').replace(chr(96), '｀')
+
+
+def entry_text(group, fields):
+    text = ' · '.join(f'{k} = {v}' for k, v in fields.items())
+    return literal(f"{group.upper()} | {text}")
+
+
 def sheet_text(sheet):
     """Project structured data into searchable text. Only measured boxes go into RAG."""
-    import html
-    def literal(value):
-        return html.escape(value, quote=False).replace('[', '［').replace(']', '］').replace(chr(96), '｀')
-
     data = sheet.data
     title = data['title']
     number = title.get('drawing') or title.get('vendor_no', '')
@@ -225,8 +231,7 @@ def sheet_text(sheet):
     if sheet.image:
         yield literal(heading) + ' ![](images/' + sheet.image + ')', None
     for group, key, fields, _ in entries(data):
-        text = ' · '.join(f'{k} = {v}' for k, v in fields.items())
-        yield literal(f"{group.upper()} | {text}"), data.get('positions', {}).get(f'{group}.{key}')
+        yield entry_text(group, fields), data.get('positions', {}).get(f'{group}.{key}')
     for warning in checks(data):
         yield 'Review | ' + literal(warning), None
 

@@ -126,8 +126,10 @@ def _parts(sheet, documents, mode, rows, changes):
 
 
 def direct_tools(libraries, children, allowed, selection, default_slug=''):
+    from .source_focus import bind_drawing
+
     def fetch(mode, number, slug, revision='', sheet_id=0, sheet_offset=0, *, item='', part_no='',
-              offset=0, limit=ROW_LIMIT, before='', after='', sheet_number=0):
+              offset=0, limit=ROW_LIMIT, before='', after='', sheet_number=0, fields=None):
         number, slug, revision = number.strip(), slug.strip() or default_slug, revision.strip()
         key = identifier(number)
         if (not key or len(number) > 160 or (revision and not canonical(revision)) or len(revision) > 80 or len(item) > 80 or len(part_no) > 160
@@ -214,7 +216,24 @@ def direct_tools(libraries, children, allowed, selection, default_slug=''):
                     parts = _parts(sheet, documents, mode, rows, response.get('changes', []))
                     if not parts:
                         return None
-                    chunks.extend(parts)
+                    paths = []
+                    if mode == 'info' and fields:
+                        paths = [f'{g}.{k}' for g in ('title', 'specs') for k in COLUMNS[g]
+                                 if k in fields or f'{g}.{k}' in fields]
+                    elif mode in ('bom', 'revisions'):
+                        table = summary['bom' if mode == 'bom' else 'revision_history']
+                        paths = [ref['path'] for row in table for ref in row['sources'] if ref['sheet_id'] == sheet.pk]
+                    elif mode == 'sheets':
+                        paths = ['title.sheet']
+                    elif mode == 'compare':
+                        from .drawing_catalog import _flatten
+                        old = _flatten(sheet)
+                        for change in response['changes']:
+                            if change.get('after_id') == sheet.pk and change.get('path'):
+                                paths.append(change['path'])
+                            if change.get('before_id') == sheet.pk and change.get('before'):
+                                paths.append(old[change['group'], change['label']][1])
+                    chunks.extend(bind_drawing(sheet, parts, mode if mode == 'info' else '', paths=paths))
                     response['sheets'].append(entry)
             return chunks
 
@@ -236,10 +255,11 @@ def direct_tools(libraries, children, allowed, selection, default_slug=''):
         return evidence if 'error' in evidence else {**response, **evidence}
 
     def drawing_info(drawing_no: str, kb_slug: str = '', revision: str = '', sheet_id: int = 0,
-                     sheet_offset: int = 0) -> str:
+                     sheet_offset: int = 0, fields: list[str] | None = None) -> str:
         """按完整图号、供应商编号、WDC 或物料编号分版汇总图框、材料、表面处理和装配关系。
+        用 fields 指定需要原图定位的字段，如 ["material","finish","next_assembly","final_assembly"]。
         可指定 revision 或 sheet_id。partial_read 仅指本次选中图页，按 next_sheet_offset 翻页。"""
-        return json.dumps(fetch('info', drawing_no, kb_slug, revision, sheet_id, sheet_offset), ensure_ascii=False)
+        return json.dumps(fetch('info', drawing_no, kb_slug, revision, sheet_id, sheet_offset, fields=fields), ensure_ascii=False)
 
     def drawing_bom(drawing_no: str, kb_slug: str = '', revision: str = '', sheet_id: int = 0,
                     item: str = '', part_no: str = '', offset: int = 0, limit: int = ROW_LIMIT,

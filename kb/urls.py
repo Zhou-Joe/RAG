@@ -9,7 +9,7 @@ from . import sharepoint_views, report_views, tracker_delivery_views, analysis_e
 from . import catalog_groups, desktop_reports, original_table_views
 from . import chat_automation, digest_design_views, digest_library_views
 from . import tracker_layout, tracker_sheet_views, tracker_reference_views
-from . import teams_owner_views, drawing_views, archive_views
+from . import teams_owner_views, drawing_views, archive_views, source_focus
 
 class LibrarySlugConverter(SlugConverter):
     """兼容已有库按模型约束保存的中文标识。"""
@@ -121,6 +121,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/status/", views.doc_status_api, name="doc_status"),
 
     # 文档查看（所有登录用户）
+    path("doc/<uuid:doc_id>/focus/", source_focus.preview, name="source_focus"),
     path("doc/<uuid:doc_id>/html/", views.document_html, name="document_html"),
     # 文档查看页右侧的原文页（0 基页码）
     path("doc/<uuid:doc_id>/page/<int:number>.jpg", views.document_page, name="document_page"),

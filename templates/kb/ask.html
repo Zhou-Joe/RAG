@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="{% static 'css/chat_attachments.css' %}?v=1">
 <link rel="stylesheet" href="{% static 'css/chat_visualizations.css' %}?v=20261115-presentation">
 <link rel="stylesheet" href="{% static 'css/chat_table_cards.css' %}?v=2-dark-mode">
-<link rel="stylesheet" href="{% static 'css/chat_citations.css' %}?v=4-dark-mode">
+<link rel="stylesheet" href="{% static 'css/chat_citations.css' %}?v=20261221-focus">
 <link rel="stylesheet" href="{% static 'css/extended_visualizations.css' %}?v=1">
 <link rel="stylesheet" href="{% static 'css/interactive_table.css' %}?v=1">
 <link rel="stylesheet" href="{% static 'css/conversation_list.css' %}?v=1">
@@ -104,14 +104,14 @@
 {% block scripts %}
 <script src="{% static 'js/vendor/marked.min.js' %}"></script>
 <script src="{% static 'js/vendor/purify.min.js' %}"></script>
-<script src="{% static 'js/evidence_panel.js' %}?v=20261124-pdfium"></script>
+<script src="{% static 'js/evidence_panel.js' %}?v=20261221-focus"></script>
 <script src="{% static 'js/chat_input.js' %}"></script>
 <script src="{% static 'js/interactive_table.js' %}?v=1"></script>
 <script src="{% static 'js/extended_visualizations.js' %}?v=1"></script>
 <script src="{% static 'js/report_chart_runtime.js' %}?v=20261117-values"></script>
 <script src="{% static 'js/chat_visualizations.js' %}?v=20261117-label"></script>
 <script src="{% static 'js/chat_table_cards.js' %}?v=2-expanded-tables"></script>
-<script src="{% static 'js/chat_citations.js' %}?v=20261129-page-sources"></script>
+<script src="{% static 'js/chat_citations.js' %}?v=20261221-focus"></script>
 <script src="{% static 'js/chat_attachments.js' %}?v=4"></script>
 <script src="{% static 'js/chat_drafts.js' %}?v=20261207-2"></script>
 <script src="{% static 'js/chat_stream.js' %}?v=20261202-ack"></script>
@@ -1306,7 +1306,7 @@ except ImportError:
       } else if (etype === 'citations') {
         // 累积本轮来源出处（流结束后渲染可点击链接）
         turnCitations = Array.from(new Map((payload.replace ? [] : turnCitations).concat(payload.citations || []).map(c => [
-          c.kind === 'graph' ? 'graph:' + c.relation_id + ':' + c.fact_digest : c.kind === 'tracker' ? 'tracker:' + c.result_digest : 'document:' + c.doc_id, c
+          c.kind === 'graph' ? 'graph:' + c.relation_id + ':' + c.fact_digest : c.kind === 'tracker' ? 'tracker:' + c.result_digest : c.citation_id || 'document:' + c.doc_id, c
         ])).values());
         renderCitations(am, turnCitations);
       } else if (etype === 'step') {
@@ -1432,5 +1432,5 @@ except ImportError:
   });
 })();
 </script>
-{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261212-1" data-user="{{ user.pk }}" defer></script>{% endif %}
+{% if chat_embedded %}<script src="{% static 'js/assistant_embedded.js' %}?v=20261221-focus" data-user="{{ user.pk }}" defer></script>{% endif %}
 {% endblock %}

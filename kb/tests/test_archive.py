@@ -295,3 +295,46 @@ class ArchiveTests(TestCase):
         doc.kb.visibility = "individual"
         doc.kb.save()
         self.assertNotContains(self.client.get(self.url), doc.original_name)
+
+    def test_field_focus_in_manual_inspection_and_certificate_sections(self):
+        self.enable()
+        raw = build_pdf([{'text': [(35, 55, 'Repeated', 14)]},
+                         {'text': [(35, 55, 'Repeated', 14), (42, 100, 'LOT-7242', 12)]}])
+        self.ai.return_value = {'pages': [{'page': p, 'kind': 'manual'} for p in (1, 2)]}
+        doc = self.upload('manual.pdf', raw=raw)
+        with patch('kb.archive_reader._read_fields', return_value={}):
+            archive.run_next()
+        record = ArchiveRecord.objects.get(document=doc)
+        record.result = {'sections': [
+            {'kind': 'manual', 'page': 1, 'end': 2, 'fields': {'手册名称': 'Repeated'}},
+            {'kind': 'inspection', 'page': 1, 'end': 2, 'fields': {'报告编号': 'Unknown-A'}},
+            {'kind': 'certificate', 'page': 1, 'end': 2, 'fields': {'炉批号': 'LOT-7242'}}]}
+        record.save()
+        selection = RagSelection(lambda k: True, [], [])
+        lookup = lookup_tool(KnowledgeBase.objects.all(), lambda k: True, selection)
+        url = reverse('kb:source_focus', args=[doc.pk])
+        with patch('kb.ocr_client.page_regions', side_effect=AssertionError('No additional OCR')):
+            lookup('ref')
+            self.assertTrue(visible_citations(selection.citations, self.owner))
+            refs = {c['source_focus']['label']: c['source_focus'] for c in selection.citations}
+            self.assertEqual(len(refs), 3)
+
+            def fetch(name):
+                return self.client.get(url, {'target': refs[name]['id'], 'v': refs[name]['version']})
+
+            for key in ('手册名称', '报告编号'):
+                result = fetch(key).json()
+                self.assertEqual(result['source_pages'], [0, 1])
+                self.assertEqual(result['blocks'], [])
+                self.assertEqual(result['location_precision'], 'page')
+            hit = fetch('炉批号').json()
+            self.assertEqual(hit['quote'], 'LOT-7242')
+            self.assertEqual(hit['initial_page'], 1)
+            self.assertEqual(hit['blocks'][0]['page'], 1)
+            self.assertEqual(hit['location_precision'], 'region')
+            self.client.force_login(self.other)
+            self.assertEqual(fetch('炉批号').status_code, 404)
+            self.client.force_login(self.owner)
+            record.result['sections'][2]['fields']['炉批号'] = 'Updated'
+            record.save()
+            self.assertEqual(fetch('炉批号').status_code, 404)

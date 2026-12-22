@@ -23,6 +23,8 @@ def encode(value):
 
 
 def _association_key(row):
+    if row.get('source_page') or row.get('source_regions'):
+        return 'region:' + digest(encode([row.get('source_page'), row.get('source_regions'), row.get('archive_source')]))
     if row.get('archive_source'):
         return 'archive:' + digest(encode(row['archive_source']))
     if row.get('outline_source'):
@@ -442,7 +444,7 @@ class RagSelection:
                 for cid, ref in refs.items():
                     self.candidates[cid]['snapshot']['outline_source'] = ref
                 self._clear()
-                by_doc = {}
+                by_source, regions, sheets = {}, {}, {}
                 for cid in ids:
                     item = self.candidates[cid]; snap = item['snapshot']; row = item['row']
                     snap = dict(snap)
@@ -450,7 +452,19 @@ class RagSelection:
                     if self.value_cards.get(cid):
                         snap['value_cards'] = self.value_cards[cid]
                     self.evidence.append(snap)
-                    entry = by_doc.setdefault(snap['doc_id'],{'doc_id':snap['doc_id'],'source':snap['source'],
+                    if (docs[cid].kb.purpose == 'drawings' and snap['kind'] == 'text' and snap['chunk_id']
+                            and not row.get('source_page') and not snap.get('outline_source') and not snap.get('value_cards')):
+                        from .source_focus import selected_drawing_chunk
+                        row = selected_drawing_chunk(docs[cid], row, sheets)
+                    page = row.get('source_page')
+                    targets = row.get('source_regions') or []
+                    # Retain the index and permission checks for the entire sheet, including header chunks.
+                    scope = (page['id'] if page else targets[0]['id'].rsplit('.', 1)[0] if targets else '')
+                    key = (snap['doc_id'], scope)
+                    if scope:
+                        snap['source_region_ids'] = [ref['id'] for ref in targets] or [scope]
+                        regions.setdefault(key, {}).update((ref['id'], ref) for ref in targets)
+                    entry = by_source.setdefault(key,{'doc_id':snap['doc_id'],'source':snap['source'],
                         'kb_slug':snap['kb_slug'],'document_digest':snap['document_digest'],
                         'highlights':[],'chunks':[],'images':[],'candidate_ids':[],
                         'selected_chunk_ids':[],'rag_selected':True})
@@ -475,9 +489,17 @@ class RagSelection:
                         url = (f"/kb/evidence/{snap['chunk_id']}/page.png" if str(row['image']).startswith('page') and snap['chunk_id']
                                else f"/kb/doc/{snap['doc_id']}/img/{row['image']}")
                         entry['images'].append(url)
-                self.citations.extend(by_doc.values())
+                for key, entry in by_source.items():
+                    targets = list(regions.get(key, {}).values())
+                    if not targets and key[1]:
+                        targets = [self.candidates[entry['candidate_ids'][0]]['row']['source_page']]
+                    if targets:
+                        # A broad lookup may cover many dimensions. Keep the model's source map bounded.
+                        self.citations.extend(dict(entry, source_focus=ref) for ref in targets[:40])
+                    else:
+                        self.citations.append(entry)
                 self.state.update(pending=False,finalized=True,selected_ids=ids)
-                return encode({'selected_candidate_ids':ids,'selected_chunks':len(ids),'documents':len(by_doc),
+                return encode({'selected_candidate_ids':ids,'selected_chunks':len(ids),'documents':len({d.pk for d in docs.values()}),
                                'notice':'引用和核实依据已替换为本次选择。未选候选和已读但未采用的片段不会进入引用。'})
             except ValueError as exc:
                 return encode({'error':str(exc)})
