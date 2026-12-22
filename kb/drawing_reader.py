@@ -67,9 +67,10 @@ def read_sheet(image, text=''):
         raise ValueError('请启用支持图片输入的回答模型以识别工程图纸。')
 
     def extract(groups, extra=''):
+        # A thinking model spends part of the budget before the JSON: the same budget and wait as a tracker extraction.
         return invoke(PROMPT + extra, {'columns': {k: COLUMNS[k] for k in groups},
                       'source_text': text[:16000]}, images=images, streamed=True,
-                      label='工程图纸', timeout=420, max_tokens=12288)
+                      label='工程图纸', timeout=600, max_tokens=32768)
     try:
         return extract(COLUMNS)
     except ValueError:
