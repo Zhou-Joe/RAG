@@ -3736,6 +3736,7 @@ _CONFIG_FIELDS = [
     ("ocr_api_base", "ocr_api_base", "text", "OVISOCR_API_BASE"),
     ("ocr_api_key", "ocr_api_key", "password", "OVISOCR_API_KEY"),
     ("ocr_model", "ocr_model", "text", "OVISOCR_MODEL"),
+    ("ocr_concurrency", "ocr_concurrency", "int", ""),
     ("rerank_enabled", "rerank_enabled", "bool", ""),
     ("rerank_base_url", "rerank_base_url", "text", "RERANK_BASE_URL"),
     ("rerank_api_key", "rerank_api_key", "password", "RERANK_API_KEY"),
@@ -3802,6 +3803,8 @@ def site_settings(request):
     from .config import get_config
     from . import ops_connection, wechat_connection
     from .models import ConfigPreset, PRESET_CATEGORIES, REASONING_EFFORTS
+    from .ocr_models import is_paddle, provider_name
+    from .ocr_parallel import DEFAULT_CONCURRENCY, MAX_CONCURRENCY
     from django.conf import settings as dj_settings
 
     cfg = get_config()
@@ -3896,21 +3899,42 @@ def site_settings(request):
             (messages.success if ok else messages.error)(request, msg)
             return redirect("kb:settings")
 
+        if action == "ocr_preset_test":
+            from .ocr_client import probe_paddle_draft
+            try:
+                result = probe_paddle_draft(request.user, cfg, request.POST.get("ocr_api_base", ""),
+                                            request.POST.get("ocr_api_key", ""))
+            except ValueError as exc:
+                return _json_response(False, str(exc))
+            return _json_response(result["ok"], result["detail"])
+
         # ---- 保存为预设（按分类）：只存该分类的字段 ----
-        if action == "preset_save":
+        if action in {"preset_save", "ocr_preset_create"}:
+            save_only = action == "ocr_preset_create"
             name = (request.POST.get("preset_name") or "").strip()
             category = request.POST.get("category", "")
             if not name:
                 msg = "请填写配置名称。"
                 if is_ajax: return _json_response(False, msg)
                 messages.error(request, msg); return redirect("kb:settings")
-            if category not in PRESET_CATEGORIES:
+            if category not in PRESET_CATEGORIES or (save_only and category != "ocr"):
                 msg = "分类无效。"
                 if is_ajax: return _json_response(False, msg)
                 messages.error(request, msg); return redirect("kb:settings")
             fields = PRESET_CATEGORIES[category]
             try:
                 _apply_form_to_cfg(cfg, request.POST, category)
+                if category == "ocr":
+                    existing = ConfigPreset.objects.filter(category=category, name=name).first()
+                    if existing and (save_only or is_paddle(existing.data.get("ocr_model")) != is_paddle(cfg.ocr_model)):
+                        raise ValueError("该 OCR 配置名称已存在，请使用新名称。")
+                    if save_only:
+                        preset = ConfigPreset.objects.create(name=name, category=category, data=cfg.snapshot(fields))
+                        msg = "已保存 OCR 配置，当前服务保持不变。"
+                        if is_ajax:
+                            return _json_response(True, msg, extra={"preset_id": preset.id})
+                        messages.success(request, msg)
+                        return redirect("kb:settings")
             except (ValueError, TypeError) as exc:
                 if is_ajax:
                     return _json_response(False, str(exc))
@@ -3924,7 +3948,8 @@ def site_settings(request):
             # 当前生效配置即该预设 → 标记为激活
             setattr(cfg, f"active_preset_{category}", name)
             cfg.save(update_fields=[f"active_preset_{category}"])
-            msg = f"{dict(ConfigPreset.Category.choices)[category]} 配置「{name}」已{'保存' if created else '更新'}并启用。"
+            label = "OCR" if category == "ocr" else dict(ConfigPreset.Category.choices)[category]
+            msg = f"{label} 配置「{name}」已{'保存' if created else '更新'}并启用。"
             if is_ajax:
                 return _json_response(True, msg, eff=_current_eff(),
                                       extra={"preset_id": preset.id, "preset_name": name,
@@ -3940,6 +3965,9 @@ def site_settings(request):
                 if is_ajax: return _json_response(False, msg)
                 messages.error(request, msg); return redirect("kb:settings")
             fields = PRESET_CATEGORIES.get(preset.category, [])
+            if preset.category == "ocr":
+                # A legacy preset may omit the model or key. Never inherit the previous service.
+                cfg.ocr_model = cfg.ocr_api_key = cfg.ocr_api_base = ""
             cfg.apply(preset.data, fields)
             if preset.category == "llm" and "llm_concurrency" not in preset.data:
                 cfg.llm_concurrency = None  # Older endpoint presets use the deployment default.
@@ -4019,6 +4047,9 @@ def site_settings(request):
         # 模板用 |json_script 渲染（XSS 安全，勿改回 |safe + json.dumps）
         "eff_payload": {
             "eff": eff,
+            "ocr_provider": provider_name(eff["ocr"]["model"]),
+            "ocr_default_concurrency": DEFAULT_CONCURRENCY,
+            "ocr_limits": list(range(1, MAX_CONCURRENCY + 1)),
             "reasoning_efforts": REASONING_EFFORTS,
             "configured_effort": cfg.llm_reasoning_effort,
             "active": {
@@ -4051,13 +4082,18 @@ def _apply_form_to_cfg(cfg, post, category: str = ""):
     """
     from .config import normalize_openai_base_url, validate_reasoning_effort
     from .models import PRESET_CATEGORIES
+    from .ocr_models import is_paddle
+
+    if category == "ocr" and is_paddle(post.get("ocr_model")):
+        from .personal_services import normalize_base
+        normalize_base(post.get("ocr_api_base", "").strip(), "ocr")
 
     allowed = set(PRESET_CATEGORIES[category]) if category in PRESET_CATEGORIES else None
 
     for form_name, model_field, ftype, _env in _CONFIG_FIELDS:
         if allowed is not None and model_field not in allowed:
             continue
-        if model_field in ("llm_concurrency", "llm_reasoning_effort") and form_name not in post:
+        if model_field in ("llm_concurrency", "llm_reasoning_effort", "ocr_concurrency") and form_name not in post:
             continue  # Clients predating the field. An explicit empty value still resets it.
         if ftype == "bool":  # checkbox：勾选=任意真值，未勾选=缺省
             setattr(cfg, model_field, bool((post.get(form_name) or "").strip()))
@@ -4066,7 +4102,12 @@ def _apply_form_to_cfg(cfg, post, category: str = ""):
         if raw == "":
             setattr(cfg, model_field, "" if ftype in ("text", "password") else None)
             continue
-        if ftype == "float":
+        if model_field == "ocr_concurrency":
+            from .ocr_parallel import MAX_CONCURRENCY
+            if raw not in {str(i) for i in range(1, MAX_CONCURRENCY + 1)}:
+                raise ValueError("请选择有效的 OCR 并发请求数。")
+            cfg.ocr_concurrency = int(raw)
+        elif ftype == "float":
             setattr(cfg, model_field, float(raw))
         elif ftype == "int":
             setattr(cfg, model_field, int(raw))

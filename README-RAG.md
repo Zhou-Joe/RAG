@@ -32,7 +32,7 @@ python manage.py check
 python manage.py runserver 127.0.0.1:8000 --noreload
 ```
 
-打开 [本机首页](http://127.0.0.1:8000/)，用刚创建的账号进入「站点配置」。为回答模型和向量服务填写 Base URL、模型 ID、密钥及向量维度，分别保存并测试。处理 PDF 前，按 [OvisOCR3 API 配置说明](docs/ovisocr3.md) 启动独立的 OvisOCR3 API 服务，再在设置中填写 OpenAI 兼容 API 地址、API Key 和模型名称。本机可先运行 `python3 download_ovisocr.py` 从魔搭下载模型，再运行 `python3 start_ovisocr.py --install` 安装推理依赖并启动；后续双击 `start_ovisocr.command` 即可。
+打开 [本机首页](http://127.0.0.1:8000/)，用刚创建的账号进入「站点配置」。为回答模型和向量服务填写 Base URL、模型 ID、密钥及向量维度，分别保存并测试。处理 PDF 可在站点配置中选择 [托管的 PaddleOCR-VL-1.8 批量接口](docs/paddleocr-batch.md)，支持先测试、仅保存和稍后切换。使用 OvisOCR3 时，按 [OvisOCR3 API 配置说明](docs/ovisocr3.md) 启动独立的 OvisOCR3 API 服务，再在设置中填写 OpenAI 兼容 API 地址、API Key 和模型名称。本机可先运行 `python3 download_ovisocr.py` 从魔搭下载模型，再运行 `python3 start_ovisocr.py --install` 安装推理依赖并启动；后续双击 `start_ovisocr.command` 即可。
 
 Windows 可在准备好 Python 3.13 和本机配置后运行 [start_all.bat](start_all.bat)。脚本准备虚拟环境、迁移数据库、收集静态文件、检查已配置的 OvisOCR3 API 服务并启动网站。模型服务由用户自行部署；首次建管理员账号可运行 `.venv\Scripts\python.exe manage.py createsuperuser`。升级后先更新依赖并运行迁移；旧的解析地址、密钥和命名预设会保留，请将地址更新为 OvisOCR3 API 服务。
 
@@ -136,7 +136,7 @@ Excel、CSV 和 TSV 可以按原始行导入追踪表，也可以建立向量索
 | 文本向量（`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`、`EMBEDDING_DIMENSIONS`、`EMBEDDING_API_KEY`） | OpenAI 兼容的 `POST {base}/embeddings`，传入 `model`、`input` 和配置的 `dimensions`，读取 `data[].embedding`。配置维度应与服务实际输出一致。 | 上传时把片段转成向量，提问时把查询转到同一向量空间。两个阶段需使用匹配的配置。 |
 | 图文向量（可选，复用向量配置） | 本地 WeMM 与 EmbeddingGemma 2 均调用 `POST {base}/embed`（`inputs`、`dimension`），模型名含 `wemm` 或 `embeddinggemma` 且 Base URL 不以 `/v1` 结尾时分别选用对应客户端。WeMM 保留原有列表式 `content`；Gemma 使用带媒体占位符的字典式 `content`，文本查询/语料分别使用 `SearchQuery` / `Document` 前缀。Gemma 维度支持 128、256、512、768。此前用旧适配器建立的 Gemma 索引须重建，避免混用未加前缀的旧向量；WeMM 索引无需因此重建。 | 按描述找照片、手册插图及整页图纸需要图文索引。普通 `/embeddings` 配置用于文本。回答模型的视觉开关另行控制是否让模型看图复核。 |
 | 重排序（可选，`RERANK_BASE_URL`、`RERANK_MODEL`、`RERANK_API_KEY`） | `POST {base}/rerank`，传入 `query`、候选 `documents`、模型 ID 和可选 `top_n`，读取 `results` 中的 `index` 和 `relevance_score`。 | 在初次检索之后给候选原文排序。在设置页启用。关闭或请求失败时使用已有的融合排名。 |
-| PDF 解析（`OVISOCR_API_BASE`、`OVISOCR_API_KEY`、`OVISOCR_MODEL`） | 用户自行部署的 OpenAI 兼容 OvisOCR3 API（如 vLLM）。应用按页发送图片到 `/chat/completions`，保留文本、表格、插图、页码与定位框。「测试」检查 `/models` 中的模型 ID。 | 仅 PDF 走此流程；页图发送到所配置的解析服务。[配置说明](docs/ovisocr3.md) |
+| PDF 解析（`OVISOCR_API_BASE`、`OVISOCR_API_KEY`、`OVISOCR_MODEL`） | 支持 [PaddleOCR-VL-1.8 批量接口](docs/paddleocr-batch.md) 和 OvisOCR3。使用 OpenAI 兼容的 OvisOCR3 时，按页发送图片到 `/chat/completions`，保留文本、表格、插图、页码与定位框。「测试」检查 `/models` 中的模型 ID。 | 仅 PDF 走此流程；页图发送到所配置的解析服务。[配置说明](docs/ovisocr3.md) |
 
 **如何填地址。** 例如回答服务的完整端点是 `http://127.0.0.1:1234/v1/chat/completions`，那么 Base URL 填 `http://127.0.0.1:1234/v1`，接口路径由应用追加。OvisOCR3 的 API Base 默认值为 `http://localhost:8888/v1`，模型名需与服务端公布的 ID 一致。需要认证时按对应服务填写密钥。
 

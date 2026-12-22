@@ -48,7 +48,10 @@ def completion(content=None, finish_reason="stop"):
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
-        self.config = {"api_base": "http://ocr.test/v1", "api_key": "api-test-key", "model": "company-ovisocr3"}
+        # These protocol fixtures assert sequential adaptive batch sizes and call order.
+        # Parallel requests and out-of-order replies are exercised in test_ocr_parallel.
+        self.config = {"api_base": "http://ocr.test/v1", "api_key": "api-test-key",
+                       "model": "company-ovisocr3", "concurrency": 1}
         self.settings_patch = patch.object(ocr_client, "_settings", return_value=self.config)
         self.settings_patch.start()
         self.addCleanup(self.settings_patch.stop)
@@ -352,6 +355,7 @@ class ClientTests(unittest.TestCase):
             paths = []
             def handler(request):
                 paths.append(request.url.path)
+                self.assertEqual(request.extensions["timeout"]["read"], 30)
                 if request.url.path == "/tasks":
                     return httpx.Response(404)
                 self.assertEqual(request.url.path, "/v1/ocr/prompts")

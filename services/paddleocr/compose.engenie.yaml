@@ -1,0 +1,26 @@
+# Use as the second file after PaddleOCR's HPS compose.yaml.
+services:
+  paddleocr-vl-api:
+    ports: !override []
+  engenie-paddle:
+    build:
+      context: ${ENGENIE_GATEWAY_DIR:?Set ENGENIE_GATEWAY_DIR in the HPS .env}
+    user: "${ENGENIE_GATEWAY_UID:?Set ENGENIE_GATEWAY_UID in the HPS .env}"
+    environment:
+      HPS_URL: http://paddleocr-vl-api:8080
+      MAX_BATCH_PAGES: "${ENGENIE_BATCH_PAGES:-2}"
+      PAGE_LIMIT: "${ENGENIE_PAGE_LIMIT:-8}"
+    secrets:
+      - ocr_key
+    ports:
+      - "127.0.0.1:18081:8081"
+    depends_on:
+      paddleocr-vl-api:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+secrets:
+  ocr_key:
+    file: ${ENGENIE_KEY_FILE:?Set ENGENIE_KEY_FILE in the HPS .env}

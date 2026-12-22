@@ -815,6 +815,7 @@ class SiteConfig(models.Model):
     ocr_api_base = models.CharField("OvisOCR3 API Base", max_length=255, blank=True, default="")
     ocr_api_key = models.CharField("OvisOCR3 API Key", max_length=255, blank=True, default="")
     ocr_model = models.CharField("OvisOCR3 模型", max_length=200, blank=True, default="")
+    ocr_concurrency = models.PositiveSmallIntegerField("OCR 并发请求数", blank=True, null=True)
 
     # ---- 重排序（混合召回后的精排，OpenAI/Jina 兼容 /v1/rerank 端点）----
     rerank_enabled = models.BooleanField("启用重排序", default=False)
@@ -857,6 +858,8 @@ class SiteConfig(models.Model):
     def apply(self, data: dict, fields: list[str] | None = None) -> None:
         """从 dict 批量写入指定字段（默认全部）（用于从预设加载）。"""
         fl = fields or [f for f, _t in _SITECONFIG_FIELDS]
+        if "ocr_concurrency" in fl and "ocr_concurrency" not in data:
+            self.ocr_concurrency = None
         if "llm_remote_enabled" in fl and "llm_remote_enabled" not in data:
             self.llm_remote_enabled = False
         if "llm_reasoning_effort" in fl and "llm_reasoning_effort" not in data:
@@ -872,7 +875,7 @@ _SITECONFIG_FIELDS = [
     ("llm_base_url", "text"), ("llm_api_key", "text"), ("llm_model", "text"), ("llm_reasoning_effort", "text"), ("llm_temperature", "float"), ("llm_concurrency", "int"),
     ("embedding_base_url", "text"), ("embedding_api_key", "text"), ("embedding_model", "text"), ("embedding_dimensions", "int"),
     ("kb_chunk_size", "int"), ("kb_chunk_overlap", "int"), ("kb_top_k", "int"),
-    ("ocr_api_base", "text"), ("ocr_api_key", "text"), ("ocr_model", "text"),
+    ("ocr_api_base", "text"), ("ocr_api_key", "text"), ("ocr_model", "text"), ("ocr_concurrency", "int"),
 ]
 
 # 分类 → 该分类包含的 SiteConfig 字段名。预设按分类独立保存/加载。
@@ -880,7 +883,7 @@ PRESET_CATEGORIES = {
     "llm": ["llm_remote_enabled", "llm_base_url", "llm_api_key", "llm_model", "llm_reasoning_effort", "llm_temperature", "llm_concurrency", "llm_vision", "qa_enhance"],
     "embedding": ["embedding_base_url", "embedding_api_key", "embedding_model", "embedding_dimensions"],
     "retrieval": ["kb_chunk_size", "kb_chunk_overlap", "kb_top_k"],
-    "ocr": ["ocr_api_base", "ocr_api_key", "ocr_model"],
+    "ocr": ["ocr_api_base", "ocr_api_key", "ocr_model", "ocr_concurrency"],
     "rerank": ["rerank_enabled", "rerank_base_url", "rerank_api_key", "rerank_model"],
 }
 

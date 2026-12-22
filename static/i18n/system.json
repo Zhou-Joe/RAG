@@ -34,7 +34,9 @@
     "你可以为每项服务指定自己的地址。未设置或请求失败时，EnGenie 会自动使用管理员配置的系统服务。": "Set your own endpoint for each service. EnGenie uses the administrator’s default when an endpoint is blank or a request fails.",
     "个人服务优先": "Personal service first",
     "系统默认": "System default",
-    "用于文档识别。可连接 OvisOCR3 任务 API 或兼容的推理服务。": "Read uploaded documents using an OvisOCR3 task API or a compatible inference endpoint.",
+    "用于文档识别。支持 OvisOCR3。使用托管的 PaddleOCR 时，填写 /v1 地址，模型名称填 PaddleOCR-VL-1.8。": "Use OvisOCR3 or a hosted PaddleOCR service. For PaddleOCR, enter the /v1 address and set the model name to PaddleOCR-VL-1.8.",
+    "PaddleOCR-VL-1.8 批量接口已识别测试页。PDF 按版面任务识别（document_structured）。": "The PaddleOCR-VL-1.8 batch API recognized the test page with layout coordinates (document_structured).",
+    "PaddleOCR-VL-1.8 批量接口已识别测试页。PDF 按 Markdown 任务识别（document_markdown，不含版面信息）。": "The PaddleOCR-VL-1.8 batch API recognized the test page as Markdown (document_markdown) without layout coordinates.",
     "用于入库和检索。请部署与系统相同的向量模型、维度和接口格式。": "Index and search documents. Use the same embedding model, dimensions, and API format as the system.",
     "用于对话和字段提取。请填写兼容 OpenAI 的聊天服务地址。": "Answer questions and extract record fields with an OpenAI-compatible chat endpoint.",
     "服务地址": "Service URL",
@@ -1452,6 +1454,38 @@
     {
       "source": "OvisOCR3 服务中未找到模型 {model}，请检查模型名称。",
       "target": "Model {model} was not found on the OvisOCR3 service. Check the model name."
+    },
+    {
+      "source": "OvisOCR3：并行解析 {total} 页，最多 {limit} 个请求…",
+      "target": "OvisOCR3: processing {total} pages with up to {limit} concurrent requests…"
+    },
+    {
+      "source": "PaddleOCR-VL-1.8：并行解析 {total} 页，最多 {limit} 个请求…",
+      "target": "PaddleOCR-VL-1.8: processing {total} pages with up to {limit} concurrent requests…"
+    },
+    {
+      "source": "PaddleOCR-VL-1.8 连接失败（HTTP {status}）",
+      "target": "PaddleOCR-VL-1.8 connection failed (HTTP {status})"
+    },
+    {
+      "source": "无法连接 PaddleOCR-VL-1.8：{error}",
+      "target": "Could not connect to PaddleOCR-VL-1.8: {error}"
+    },
+    {
+      "source": "PaddleOCR-VL-1.8：正在解析第 {current}/{total} 页…",
+      "target": "PaddleOCR-VL-1.8: parsing page {current}/{total}…"
+    },
+    {
+      "source": "PaddleOCR-VL-1.8：批量解析第 {pages}/{total} 页…",
+      "target": "PaddleOCR-VL-1.8: parsing pages {pages}/{total}…"
+    },
+    {
+      "source": "PaddleOCR-VL-1.8：已解析 {done}/{total} 页",
+      "target": "PaddleOCR-VL-1.8: parsed {done}/{total} pages"
+    },
+    {
+      "source": "PaddleOCR-VL-1.8：第 {page} 页未完成，单独重试…",
+      "target": "PaddleOCR-VL-1.8: retrying page {page} individually…"
     },
     {
       "source": "OvisOCR3 连接失败（HTTP {status}）",

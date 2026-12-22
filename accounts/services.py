@@ -50,6 +50,8 @@ def _test(route):
         backend = OvisBackend(route.base, route.model, api_key=route.key, timeout=20,
                               transport=PersonalTransport(route))
         try:
+            if backend.uses_items_api():
+                return backend.test_batch()
             if backend.page_batch_size() > 1:
                 png = io.BytesIO()
                 image.save(png, "PNG")

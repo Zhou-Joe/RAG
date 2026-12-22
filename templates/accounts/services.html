@@ -14,7 +14,7 @@
   {% csrf_token %}<input type="hidden" name="kind" value="{{ s.kind }}">
   <div class="service-heading"><h2 class="card-title">{{ s.title }}</h2>
     <span>{% if s.saved and not s.issue %}个人服务优先{% else %}系统默认{% endif %}</span></div>
-  <p class="profile-hint">{% if s.kind == 'ocr' %}用于文档识别。可连接 OvisOCR3 任务 API 或兼容的推理服务。{% elif s.kind == 'embedding' %}用于入库和检索。请部署与系统相同的向量模型、维度和接口格式。{% else %}用于对话和字段提取。请填写兼容 OpenAI 的聊天服务地址。{% endif %}</p>
+  <p class="profile-hint">{% if s.kind == 'ocr' %}用于文档识别。支持 OvisOCR3。使用托管的 PaddleOCR 时，填写 /v1 地址，模型名称填 PaddleOCR-VL-1.8。{% elif s.kind == 'embedding' %}用于入库和检索。请部署与系统相同的向量模型、维度和接口格式。{% else %}用于对话和字段提取。请填写兼容 OpenAI 的聊天服务地址。{% endif %}</p>
   {% if s.issue %}<p class="service-result">{{ s.issue }}</p>{% endif %}
   <div class="field"><label for="{{ s.kind }}-url">服务地址</label>
     <input id="{{ s.kind }}-url" name="base_url" value="{{ s.base }}" required maxlength="512" type="text" inputmode="url" autocomplete="off"></div>

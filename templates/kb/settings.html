@@ -17,7 +17,7 @@
   <input type="hidden" name="enabled" value="{% if eff.llm.all_remote_enabled %}0{% else %}1{% endif %}">
   <div class="setting-switch-text">
     <div class="card-title">允许全部远程／局域网 API <span class="state-pill {% if eff.llm.all_remote_enabled %}on{% endif %}">{% if eff.llm.all_remote_enabled %}已开启{% else %}已关闭{% endif %}</span></div>
-    <p>点击即保存，支持 HTTP / HTTPS。开启后，LLM、向量、重排和 OvisOCR3 可调用各自配置的远程地址，问题、资料片段或原文件会发送给对应服务。关闭后恢复 LLM 独立开关，其他服务恢复本机限制。</p>
+    <p>点击即保存，支持 HTTP / HTTPS。开启后，LLM、向量、重排和 OCR 可调用各自配置的远程地址，问题、资料片段或原文件会发送给对应服务。关闭后恢复 LLM 独立开关，其他服务恢复本机限制。</p>
     <p>个人 AI 服务也遵循这些开关。将内网地址保存为对应服务的预设，即可供用户连接自己的账号。</p>
   </div>
   <button type="submit" class="btn {% if eff.llm.all_remote_enabled %}outline{% else %}primary{% endif %}" aria-pressed="{{ eff.llm.all_remote_enabled|yesno:'true,false' }}">{% if eff.llm.all_remote_enabled %}关闭{% else %}开启{% endif %}</button>
@@ -111,7 +111,7 @@
 
     <div class="cfg-row">
       <div class="cfg-left">
-        <div class="cfg-cat">OvisOCR3</div>
+        <div class="cfg-cat" id="cfgOcrProvider" translate="no">{{ eff_payload.ocr_provider }}</div>
         <div class="cfg-model">{{ eff.ocr.model }}
           <span class="cfg-sub">{{ eff.ocr.api_base|default:"（无地址）" }}</span></div>
       </div>
@@ -119,8 +119,7 @@
         <span class="cfg-preset-badge">{% if active.ocr %}配置：{{ active.ocr }}{% else %}自定义{% endif %}</span>
         <button class="btn sm outline" type="button" data-test="ocr">测试</button>
         <button class="btn sm primary" type="button" data-edit="ocr">编辑</button>
-        {% if presets_by_cat.ocr %}
-        <select class="cfg-switch" data-cat="ocr" title="切换到已保存的配置" data-current="{{ active_pid.ocr }}">
+        <select class="cfg-switch" data-cat="ocr" aria-label="切换 OCR 配置" title="切换到已保存的配置" data-current="{{ active_pid.ocr }}">
           <option value="">自定义</option>
           {% for p in presets_by_cat.ocr %}
           <option value="{{ p.id }}" {% if active.ocr == p.name %}selected{% endif %}>{{ p.name }}</option>
@@ -128,7 +127,6 @@
           <option value="__new__">＋ 创建新配置…</option>
         </select>
         {% if active_pid.ocr %}<button type="button" class="pc-del del-cur" data-pid="{{ active_pid.ocr }}" data-name="{{ active.ocr }}" title="删除当前配置">×</button>{% endif %}
-        {% endif %}
       </div>
     </div>
 
@@ -227,14 +225,34 @@
   <form id="cfgDialogForm">
     {% csrf_token %}
     <input type="hidden" name="action" value="preset_save" id="cfgDialogAction">
+    <div id="cfgOcrField" class="field" hidden>
+      <label for="cfgOcrService">OCR 服务</label>
+      <select id="cfgOcrService" aria-describedby="cfgOcrHint">
+        <option value="OvisOCR3">OvisOCR3</option>
+        <option value="PaddleOCR-VL-1.8">PaddleOCR-VL-1.8</option>
+      </select>
+      <p id="cfgOcrHint" class="cfg-sub"></p>
+    </div>
     <div id="cfgDialogFields"></div>
+    <div class="field" id="cfgOcrLimit" hidden>
+      <label for="cfgOcrConcurrency">OCR 并发请求数</label>
+      <select id="cfgOcrConcurrency" name="ocr_concurrency" aria-describedby="cfgOcrLimitHint">
+        {% for value in eff_payload.ocr_limits %}<option value="{{ value }}">{{ value }}</option>{% endfor %}
+      </select>
+      <p class="cfg-sub" id="cfgOcrLimitHint">每次请求可包含多页。设为 1 可逐次请求，服务限流时请调低。</p>
+    </div>
     <div class="field">
-      <label>配置名称</label>
+      <label for="cfgPresetName">配置名称</label>
       <input type="text" name="preset_name" id="cfgPresetName" required>
     </div>
-    <div class="dialog-err" id="cfgDialogErr" hidden></div>
+    <div id="cfgOcrTest" hidden>
+      <button type="button" class="btn sm outline" id="cfgTestDraft">测试此地址</button>
+      <span class="cfg-sub" id="cfgTestInfo" role="status"></span>
+    </div>
+    <div class="dialog-err" id="cfgDialogErr" role="alert" hidden></div>
     <div class="dialog-actions">
       <button type="button" class="btn outline" id="cfgCancel">取消</button>
+      <button type="button" class="btn outline" id="cfgSaveOnly" hidden>仅保存</button>
       <button type="button" class="btn primary" id="cfgSave">保存</button>
     </div>
   </form>
@@ -303,20 +321,56 @@ const CAT_FIELDS = {
     ],
   },
   ocr: {
-    title: '编辑 OvisOCR3 配置',
+    title: '编辑 OCR 配置',
     fields: [
-      {name:'ocr_api_base', label:'API Base', type:'text', key:['ocr','api_base'],
-        hint:'填写 OvisOCR3 任务 API 根地址，或以 /v1 结尾的 OpenAI 兼容地址'},
+      {name:'ocr_api_base', label:'API Base', type:'text', key:['ocr','api_base']},
       {name:'ocr_api_key', label:'API Key', type:'password', key:['ocr','api_key'],
         hint:'服务未开鉴权时留空'},
-      {name:'ocr_model', label:'模型', type:'text', key:['ocr','model'],
-        hint:'填写服务端的模型 ID，如 ATH-MaaS/OvisOCR3'},
+      {name:'ocr_model', label:'模型', type:'text', key:['ocr','model']},
     ],
   },
 };
-const CAT_LABEL = {llm:'LLM', embedding:'向量模型', retrieval:'检索参数', ocr:'OvisOCR3', rerank:'重排序'};
+const CAT_LABEL = {llm:'LLM', embedding:'向量模型', retrieval:'检索参数', get ocr(){return document.getElementById('cfgOcrProvider').textContent.trim();}, rerank:'重排序'};
 
 const dlg = () => document.getElementById('cfgDialog');
+
+function configureOcrDialog(data, blank){
+  const form = document.getElementById('cfgDialogForm');
+  const provider = document.getElementById('cfgOcrService');
+  provider.value = data.ocr_provider;
+  const test = document.getElementById('cfgOcrTest');
+  function clearTest(){
+    document.getElementById('cfgTestInfo').textContent = '只发送生成的测试页，当前服务保持不变。';
+    document.getElementById('cfgDialogErr').hidden = true;
+  }
+  let inheritedKey = false;
+  form.ocr_api_key.oninput = () => { inheritedKey = false; clearTest(); };
+  form.ocr_api_base.oninput = () => {
+    if (inheritedKey) form.ocr_api_key.value = '';
+    inheritedKey = false;
+    clearTest();
+  };
+  function showService(){
+    clearTest();
+    const paddle = provider.value === 'PaddleOCR-VL-1.8';
+    test.hidden = !paddle;
+    const current = !blank && data.ocr_provider === provider.value;
+    form.ocr_api_base.value = current ? data.eff.ocr.api_base : '';
+    form.ocr_api_base.required = paddle;
+    form.ocr_api_base.placeholder = paddle ? 'https://example.com/v1' : '';
+    inheritedKey = current && !!data.eff.ocr.api_key;
+    form.ocr_api_key.value = inheritedKey ? data.eff.ocr.api_key : '';
+    form.ocr_model.value = current ? data.eff.ocr.model : paddle ? provider.value : 'ATH-MaaS/OvisOCR3';
+    form.ocr_model.readOnly = paddle;
+    form.ocr_concurrency.value = current ? data.eff.ocr.concurrency : data.ocr_default_concurrency;
+    form.preset_name.value = current ? data.active.ocr : '';
+    document.getElementById('cfgOcrHint').textContent = paddle
+      ? '填写已部署 PaddleOCR 的 /v1 地址。批量接口由服务端选择模型，仅修改模型名无法切换。'
+      : '填写 OvisOCR3 任务 API 根地址，或以 /v1 结尾的 OpenAI 兼容地址';
+  }
+  provider.onchange = showService;
+  showService();
+}
 
 function openEdit(cat, opts = {}){
   const def = CAT_FIELDS[cat];
@@ -326,7 +380,7 @@ function openEdit(cat, opts = {}){
   document.getElementById('cfgDialogTitle').textContent = opts.blankName ? '创建新配置' : def.title;
   document.getElementById('cfgDialogFields').dataset.cat = cat;
   document.getElementById('cfgDialogFields').innerHTML = def.fields.map(f => {
-    const v = f.key ? (eff[f.key[0]] || {})[f.key[1]] : '';
+    const v = f.key && cat !== 'ocr' ? (eff[f.key[0]] || {})[f.key[1]] : '';
     const hint = f.hint ? ` title="${f.hint}"` : '';
     if (f.type === 'select'){
       const options = data.reasoning_efforts.map(value =>
@@ -339,11 +393,19 @@ function openEdit(cat, opts = {}){
       return `<div class="field"><label class="sw fos-switch"><input name="${f.name}" type="checkbox" ${v ? 'checked' : ''}>
        <span class="fos-switch-track" aria-hidden="true"></span><span class="sw-txt"${hint}>${f.label}</span></label></div>`;
     }
-    return `<div class="field"><label>${f.label}</label>
-     <input name="${f.name}" type="${f.type}" ${f.step?`step="${f.step}"`:''}${hint} value="${String(v ?? '').replace(/"/g,'&quot;')}"></div>`;
+    return `<div class="field"><label for="cfg-${f.name}">${f.label}</label>
+     <input id="cfg-${f.name}" name="${f.name}" type="${f.type}" ${f.step?`step="${f.step}"`:''}${hint} value="${String(v ?? '').replace(/"/g,'&quot;')}"></div>`;
   }).join('');
   // 默认预填当前配置名（原地更新）；创建新配置时留空待命名
   document.getElementById('cfgPresetName').value = opts.blankName ? '' : ((data.active || {})[cat] || '');
+  const ocr = cat === 'ocr';
+  document.getElementById('cfgOcrField').hidden = !ocr;
+  document.getElementById('cfgOcrLimit').hidden = !ocr;
+  document.getElementById('cfgOcrConcurrency').disabled = !ocr;
+  document.getElementById('cfgSaveOnly').hidden = !ocr;
+  document.getElementById('cfgSave').textContent = ocr ? '保存并启用' : '保存';
+  document.getElementById('cfgOcrTest').hidden = true;
+  if (ocr) configureOcrDialog(data, opts.blankName);
   const err = document.getElementById('cfgDialogErr'); err.hidden = true;
   dlg().showModal();
 }
@@ -359,10 +421,10 @@ async function fetchJSON(url, opts){
   return r.json();
 }
 
-async function postConfig(fd, errEl){
+async function postConfig(fd, errEl, signal){
   fd.set('csrfmiddlewaretoken', CSRF);
   fd.set('category', document.getElementById('cfgDialogFields').dataset.cat);
-  const data = await fetchJSON(location.href, {method:'POST', body:fd, headers:{'X-Requested-With':'XMLHttpRequest'}});
+  const data = await fetchJSON(location.href, {method:'POST', body:fd, signal, headers:{'X-Requested-With':'XMLHttpRequest'}});
   if (!data.ok){
     errEl.textContent = data.message || '操作失败';
     errEl.hidden = false;
@@ -386,17 +448,46 @@ document.addEventListener('click', async (e) => {
   if (editBtn){ openEdit(editBtn.dataset.edit); return; }
   if (e.target.closest('#cfgCancel')){ dlg().close(); return; }
 
-  const saveBtn = e.target.closest('#cfgSave');
+  if (e.target.closest('#cfgTestDraft')){
+    const form = document.getElementById('cfgDialogForm');
+    if (!form.ocr_api_base.reportValidity()) return;
+    const info = document.getElementById('cfgTestInfo');
+    const err = document.getElementById('cfgDialogErr');
+    const fd = new FormData(form);
+    fd.set('action', 'ocr_preset_test');
+    const controller = new AbortController();
+    const dialog = dlg();
+    const cancel = () => controller.abort();
+    dialog.addEventListener('close', cancel, {once:true});
+    const fields = form.querySelectorAll('button:not(#cfgCancel), input, select');
+    fields.forEach(el => el.disabled = true);
+    info.textContent = '测试中…';
+    err.hidden = true;
+    try {
+      const data = await postConfig(fd, err, controller.signal);
+      info.textContent = data ? data.message : '';
+    } catch (ex){
+      if (!controller.signal.aborted) info.textContent = '请求失败：' + ex;
+    } finally {
+      dialog.removeEventListener('close', cancel);
+      fields.forEach(el => el.disabled = false);
+    }
+    return;
+  }
+  const saveBtn = e.target.closest('#cfgSave, #cfgSaveOnly');
   if (saveBtn){
     const form = document.getElementById('cfgDialogForm');
     const err = document.getElementById('cfgDialogErr');
-    // 单一保存：配置名称必填。同名 → 更新该预设；新名 → 另存新预设；
-    // 两种情况都立即写入生效配置并设为激活（服务端 preset_save 语义）
+    const saveOnly = saveBtn.id === 'cfgSaveOnly';
     const name = document.getElementById('cfgPresetName').value.trim();
     if (!name){ err.textContent = '请填写配置名称。'; err.hidden = false; return; }
+    if (form.ocr_api_base && !form.ocr_api_base.reportValidity()) return;
     const fd = new FormData(form);
-    fd.set('action', 'preset_save');
-    saveBtn.disabled = true; saveBtn.textContent = '保存中…';
+    fd.set('action', saveOnly ? 'ocr_preset_create' : 'preset_save');
+    const original = saveBtn.textContent;
+    const buttons = form.querySelectorAll('#cfgSave,#cfgSaveOnly,#cfgTestDraft');
+    buttons.forEach(b => b.disabled = true);
+    saveBtn.textContent = '保存中…';
     try {
       const data = await postConfig(fd, err);
       if (data){
@@ -406,7 +497,7 @@ document.addEventListener('click', async (e) => {
       }
     } catch(ex){
       toast('请求失败：' + ex, false);
-    } finally { saveBtn.disabled = false; saveBtn.textContent = '保存'; }
+    } finally { buttons.forEach(b => b.disabled = false); saveBtn.textContent = original; }
     return;
   }
 
@@ -501,6 +592,9 @@ document.addEventListener('change', async (e) => {
 .setting-switch>.btn{flex-shrink:0;min-width:72px}
 .state-pill{font:500 11px/1.6 var(--fb);padding:0 8px;border-radius:999px;color:var(--mute);background:var(--paper);border:1px solid var(--rule-soft)}
 .state-pill.on{color:var(--ok);background:var(--ok-soft);border-color:transparent}
+#cfgDialog .dialog-actions{flex-wrap:wrap}
+#cfgOcrHint,#cfgOcrLimitHint{margin:6px 0 0;line-height:1.5}
+#cfgOcrTest .btn{margin-right:6px}
 .cfg-list{display:flex;flex-direction:column;padding-top:4px!important;padding-bottom:4px!important}
 .cfg-row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 0;flex-wrap:wrap}
 .cfg-row + .cfg-row{border-top:1px solid var(--rule-soft)}

@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!gateway.py
+!verify.py
+!requirements.txt

@@ -1,6 +1,6 @@
 """站点配置的「有效值」读取层。
 
-所有 LLM / Embedding / 检索 / OvisOCR3 配置都通过这里读取：
+所有 LLM / Embedding / 检索 / OCR 配置都通过这里读取：
 - 优先取数据库 SiteConfig 中的非空字段
 - 否则回退到 settings（.env）默认值
 
@@ -15,6 +15,8 @@ from urllib.parse import urlsplit, urlunsplit
 from django.conf import settings
 
 from .models import REASONING_EFFORTS, SiteConfig
+from .ocr_models import is_paddle
+from .ocr_parallel import DEFAULT_CONCURRENCY, MAX_CONCURRENCY
 
 
 def _eff(db_value, settings_default):
@@ -165,10 +167,18 @@ def retrieval_settings() -> dict:
 
 def ocr_settings() -> dict:
     c = get_config()
+    default_base = normalize_openai_base_url(settings.OVISOCR_API_BASE)
+    base = normalize_openai_base_url(c.ocr_api_base) or default_base
+    model = _eff(c.ocr_model, settings.OVISOCR_MODEL)
+    # Keep legacy Ovis deployment defaults, but never carry a deployment secret
+    # across providers or to a different Paddle gateway.
+    paddle = is_paddle(model)
+    use_default_key = paddle == is_paddle(settings.OVISOCR_MODEL) and (not paddle or base == default_base)
     return {
-        "api_base": normalize_openai_base_url(_eff(c.ocr_api_base, settings.OVISOCR_API_BASE)),
-        "api_key": _eff(c.ocr_api_key, settings.OVISOCR_API_KEY),
-        "model": _eff(c.ocr_model, settings.OVISOCR_MODEL),
+        "api_base": base,
+        "api_key": c.ocr_api_key or (settings.OVISOCR_API_KEY if use_default_key else ""),
+        "model": model,
+        "concurrency": min(c.ocr_concurrency or DEFAULT_CONCURRENCY, MAX_CONCURRENCY),
     }
 
 

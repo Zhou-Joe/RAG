@@ -38,6 +38,7 @@ def main():
         from django.urls import reverse
         from langchain_core.embeddings import Embeddings
         from kb.models import ChunkProvenance, Document, KnowledgeBase
+        from kb.ocr_models import is_paddle, provider_name
 
         class TestEmbeddings(Embeddings):
             def embed_documents(self, texts):
@@ -52,7 +53,7 @@ def main():
         result = client.post(reverse('kb:settings'), {
             'action': 'preset_save', 'category': 'ocr', 'preset_name': 'Live OCR verification',
             'ocr_api_base': args.api_base, 'ocr_model': args.model,
-            'ocr_api_key': os.environ.get('OVISOCR_API_KEY', ''),
+            'ocr_api_key': os.environ.get('PADDLEOCR_API_KEY' if is_paddle(args.model) else 'OVISOCR_API_KEY', ''),
         }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
         assert result.status_code == 200 and result.json()['ok'], result.content
         readiness = client.post(reverse('kb:settings_test'), {'target': 'ocr'}).json()['results']['ocr']
@@ -94,7 +95,7 @@ def main():
         from kb.keyword_index import search
         keyword_results = search(document.kb.slug, ' '.join(document.md_content.split()[:15]))
         assert keyword_results, 'Missing keyword index'
-        report = {'passed': True, 'ocr': 'real configured OvisOCR3 API',
+        report = {'passed': True, 'ocr': f'real configured {provider_name(args.model)} API',
                   'embeddings': 'deterministic test fixture, isolated data only',
                   'checks': ['settings save', 'connection test', 'PDF upload', 'queue processing',
                              'real OCR', 'Chroma', 'keyword index', 'HTML page anchors',

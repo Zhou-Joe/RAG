@@ -154,6 +154,31 @@ class OvisIngestionTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page['Content-Type'], 'image/png')
 
+    def test_paddle_batch_preserves_tables_figure_crops_and_evidence(self):
+        from kb.provenance import load_content_list
+        config = SiteConfig.get()
+        config.ocr_model = 'PaddleOCR-VL-1.8'
+        config.save()
+
+        def handler(request):
+            if request.url.path == '/v1/ocr/prompts':
+                return httpx.Response(200, json={'prompts': ['document_structured']})
+            self.assertEqual(request.url.path, '/v1/ocr/batch')
+            self.assertEqual(json.loads(request.content)['prompt_name'], 'document_structured')
+            return httpx.Response(200, json={'results': [{'status': 'ok', 'markdown': json.dumps(regions())}]})
+
+        self.process(handler)
+        self.assertEqual(self.doc.status, Document.Status.COMPLETED, self.doc.error_msg)
+        self.assertIn('<table>', self.doc.html_content)
+        self.assertIn('25 Nm', self.doc.html_content)
+        self.assertGreater(self.doc.chunk_count, 0)
+        self.assertTrue(list((self.root / 'data' / 'doc_images').rglob('*.jpg')))
+        self.assertEqual(load_content_list(self.doc.id)[2]['bbox'], [100, 500, 800, 800])
+        chunk = ChunkProvenance.objects.filter(document=self.doc).first()
+        preview = self.client.get(reverse('kb:evidence_preview', args=[chunk.chunk_id])).json()
+        self.assertEqual(preview['source_pages'], [0])
+        self.assertTrue(any(b['bbox'] for b in preview['blocks']))
+
     def test_hosted_service_batches_index_with_original_page_evidence(self):
         """平台托管的 OvisOCR3（MinerU-compatible）：地址带 /v1、应答 /v1/models，但没有 chat/completions。
         连接测试只看模型列表时显示通过，入库却每份 PDF 第 1 页就 404——生产上真实发生过。"""

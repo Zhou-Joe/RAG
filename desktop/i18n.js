@@ -146,9 +146,10 @@
   const progressPatterns = [
     [/^仅支持文件，已跳过：([\s\S]+)$/, 'Only files are supported. Skipped: $1'],
     [/^服务请求失败（(\d+)）。$/, 'Server request failed (HTTP $1).'],
-    [/^OvisOCR3：批量解析第 ([\d–-]+)\/(\d+) 页…$/, 'OvisOCR3: processing pages $1/$2…'],
-    [/^OvisOCR3：正在解析第 (\d+)\/(\d+) 页…$/, 'OvisOCR3: processing page $1/$2…'],
-    [/^OvisOCR3：已解析 (\d+)\/(\d+) 页$/, 'OvisOCR3: processed $1/$2 pages'],
+    [/^(OvisOCR3|PaddleOCR-VL-1\.8)：并行解析 (\d+) 页，最多 (\d+) 个请求…$/, '$1: processing $2 pages with up to $3 concurrent requests…'],
+    [/^(OvisOCR3|PaddleOCR-VL-1\.8)：批量解析第 ([\d–-]+)\/(\d+) 页…$/, '$1: processing pages $2/$3…'],
+    [/^(OvisOCR3|PaddleOCR-VL-1\.8)：正在解析第 (\d+)\/(\d+) 页…$/, '$1: processing page $2/$3…'],
+    [/^(OvisOCR3|PaddleOCR-VL-1\.8)：已解析 (\d+)\/(\d+) 页$/, '$1: processed $2/$3 pages'],
     [/^正在向量化 (\d+)\/(\d+) 个片段；已完成片段可续传$/, 'Embedding passages $1/$2. Progress is saved.'],
     [/^已导入 (\d+) 行表格数据$/, 'Imported rows: $1'],
     [/^已完成 · (\d+) 个片段$/, 'Indexed passages: $1'],

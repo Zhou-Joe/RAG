@@ -1,5 +1,32 @@
 # Configure an OvisOCR3 API
 
+EnGenie also supports [hosted PaddleOCR-VL-1.8 batches](paddleocr-batch.md).
+Keep OvisOCR3 active while testing and saving a separate Paddle preset.
+The OvisOCR3 task API, hosted batches and OpenAI-compatible API remain available.
+
+## Parallel PDF processing
+
+After upgrading, run `.venv/bin/python manage.py migrate` to add the per-preset
+setting. In Site settings, edit the OCR preset and choose **Concurrent OCR
+requests** (1–8). New and legacy presets default to 4. Use 1 for a strictly
+sequential gateway. Compare the same representative PDF at 2, 4 and 8 and
+check page references as well as elapsed time. A higher setting helps when
+the gateway can process requests in parallel.
+
+The setting limits simultaneous inference requests to one endpoint in a
+process. The process also caps total inference requests at 8. One ingestion
+worker owns the document queue. Each PDF holds up to 16 pages in active
+requests. Rendering, reading form data and assembling citations stay local.
+Replies can arrive in any order. Text and evidence are saved in PDF order.
+
+OvisOCR3 sends one page per structured request. Concurrent requests can
+overlap. Native Markdown batches keep their existing eight-page size.
+For hosted services the client measures individual pages, then adjusts
+eligible batches to fit the server limit and time budget. When a parallel
+request gets HTTP 429 without a retry delay and others succeed, the client
+drains the accepted work and retries rejected requests once in sequence.
+Persistent overload and outages use the existing document retry queue.
+
 ## 国内下载模型
 
 在项目根目录运行 `.venv/bin/python download_ovisocr.py`，macOS 也可双击
@@ -98,8 +125,7 @@ can process each page through `/ocr` if the batch route is unavailable (404/405)
 
 平台托管的 OvisOCR3（MinerU-compatible，`/v1/models` 里显示为 `OvisOCR3`）直接填它的
 `/v1` 地址。应用先读 `GET {API Base}/ocr/prompts` 认出这类服务，再把页面按它公布的
-`max_batch_pages`（目前 5 页一批）发到 `POST {API Base}/ocr/batch`。批次里的页面是
-串行识别的，密集页面一页要跑一分多钟：第一批发一页量速度，之后按 240 秒的预算定量，
+`max_batch_pages`（目前 5 页一批）发到 `POST {API Base}/ocr/batch`。结构化识别每次请求一页，可并发发送。托管服务只提供 Markdown 时，先用单页请求测速，再按 240 秒的预算估算每批页数，
 免得整批顶到 600 秒的读取超时。它没有
 `chat/completions`，只凭模型列表判断会把它当成 OpenAI 兼容服务，上传后每份 PDF 都在
 第 1 页报 HTTP 404；连接测试现在会写明识别到的接口，遇到只应答模型列表的服务报

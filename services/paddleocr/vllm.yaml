@@ -1,0 +1,3 @@
+# Starting values for the 48 GB RTX PRO 5000. Tune after a warm-up.
+gpu-memory-utilization: 0.55
+max-num-seqs: 32

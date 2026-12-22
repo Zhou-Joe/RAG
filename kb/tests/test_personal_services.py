@@ -38,6 +38,9 @@ def inference_server(name, *, keep_alive=False, tool_reply=None):
             self.wfile.write(encoded)
 
         def do_GET(self):
+            if self.path.endswith('/v1/ocr/prompts'):
+                self.reply({'prompts': ['document_markdown']})
+                return
             self.reply({'tasks': ['document_markdown']})
 
         def do_POST(self):
@@ -51,6 +54,8 @@ def inference_server(name, *, keep_alive=False, tool_reply=None):
                 vector = [1.0] if self.server.failure == 'dimension' else [0.5, 0.8]
                 self.reply({'model':'common-embed', 'data':[{'embedding':vector, 'index':i,
                             'object':'embedding'} for i in range(len(data['input']))]})
+            elif self.path.endswith('/v1/ocr/batch'):
+                self.reply({'results': [{'status': 'ok', 'markdown': name + ' page'} for _ in data['items']]})
             elif self.path.endswith('/ocr_batch'):
                 self.reply({'texts':[name + ' page'] * len(data['pages'])})
             elif data.get('stream'):
@@ -109,6 +114,23 @@ class PersonalServiceTests(TransactionTestCase):
         data={'kind':kind, 'action':action, 'base_url':self.own.base + ('' if kind=='ocr' else '/v1'),
               'model':'my-model', 'api_key':'my-key', **extra}
         return self.client.post(reverse('accounts:services'), data, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+
+    def test_personal_and_draft_tests_use_paddle_batch_without_overwriting_site(self):
+        from kb.config import ocr_settings
+        before = ocr_settings()
+        self.assertTrue(self.save('ocr', 'test', model='PaddleOCR-VL-1.8').json()['ok'])
+        self.user.is_staff = True
+        self.user.save()
+        result = self.client.post(reverse('kb:settings'), {
+            'action': 'ocr_preset_test', 'ocr_api_base': self.own.base + '/v1', 'ocr_api_key': 'draft-key',
+        }, HTTP_X_REQUESTED_WITH='XMLHttpRequest').json()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual([(path, key, data['prompt_name']) for path, key, data in self.own.calls], [
+            ('/v1/ocr/batch', 'Bearer my-key', 'document_markdown'),
+            ('/v1/ocr/batch', 'Bearer draft-key', 'document_markdown')])
+        self.assertFalse(self.site.calls)
+        self.assertFalse(PersonalService.objects.exists())
+        self.assertEqual(ocr_settings(), before)
 
     def test_settings_keys_are_private_and_bound_to_the_saved_url(self):
         self.assertTrue(self.save('llm',user_id=self.other.pk).json()['ok'])

@@ -11,11 +11,16 @@ The state belongs to the queue worker, the one process holding the ingestion loc
 import threading
 import time
 
+from .ocr_models import OVIS, PADDLE
+
 WAITING = "OCR 服务暂时连不上，文件已保留；服务恢复后自动重试"
-UNREACHABLE = "Cannot connect to the configured OvisOCR3 API"
-SERVER_ERROR = "OvisOCR3 inference failed (HTTP {status})"
-# What a document failed with when the service, not the file, was the reason.
-OUTAGE_MARKERS = (UNREACHABLE, "OvisOCR3 inference failed (HTTP 5", "OvisOCR3 inference failed (HTTP 429)")
+UNREACHABLE = "Cannot connect to the configured {provider} API"
+SERVER_ERROR = "{provider} inference failed (HTTP {status})"
+# Include the exact historical Ovis messages for documents already waiting in the queue.
+OUTAGE_MARKERS = tuple(marker for name in (OVIS, PADDLE) for marker in (
+    UNREACHABLE.format(provider=name), f"{name} inference failed (HTTP 5",
+    SERVER_ERROR.format(provider=name, status=429),
+))
 DOC_PROBLEM = "其他 PDF 能正常识别"
 FIRST_WAIT_S = 15
 MAX_WAIT_S = 180
