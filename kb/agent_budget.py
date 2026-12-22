@@ -20,9 +20,10 @@ def _tool_name(tool):
 
 class RetrievalBudget(AgentMiddleware):
     """Reserve presentation and selection within the current turn's tool allowance."""
-    def __init__(self, max_rounds=DEFAULT_MAX_ROUNDS, selection=None):
+    def __init__(self, max_rounds=DEFAULT_MAX_ROUNDS, selection=None, *, first_tracker=""):
         self.max_rounds = max_rounds
         self.selection = selection
+        self.first_tracker = first_tracker
         self.repairs = 0
 
     def prepare(self, request):
@@ -51,6 +52,17 @@ class RetrievalBudget(AgentMiddleware):
         retrieval_finished = remaining <= reserve or bool(repeated_names - PRESENTATION_TOOLS)
         presentation_finished = bool(repeated_names & PRESENTATION_TOOLS)
         original = request.system_message.content if request.system_message else ''
+        if self.first_tracker and not rounds and not retrieval_finished and not needs_selection:
+            # Only the first tool choice is narrowed. An empty table, missing field or mixed
+            # question can still lead to a document read within this same user turn.
+            tracker_tools = [tool for tool in request.tools if _tool_name(tool) in {
+                "tracker_lookup", "tracker_analyze", "tracker_preview", "tracker_visualize"}]
+            if tracker_tools:
+                target = json.dumps({"kb_slug": self.first_tracker}, ensure_ascii=False)
+                return request.override(tools=tracker_tools, tool_choice="required",
+                    system_message=SystemMessage(content=str(original) +
+                        "\n本轮问题与可见追踪表匹配。先按真实字段查询该表，字段不足才预览。"
+                        "没有足够依据时继续核对其他授权来源。目标库（JSON）\n" + target))
         if remaining > 0 and needs_selection and retrieval_finished:
             tools = [tool for tool in request.tools if _tool_name(tool)=='kb_select_evidence']
             if tools:

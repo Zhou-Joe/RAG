@@ -566,7 +566,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                  overview: bool = False, retrieval_state: dict | None = None,
                  relationship_conversation_id=None, relationship_user_id=None,
                  conversation_context: dict | None = None, memory_tools=(), search_scope=None,
-                 personal_context: str = "", catalog_question: str = ""):
+                 personal_context: str = "", catalog_question: str = "", has_attachments: bool = False):
     """构建无默认检索来源的会话代理；kb_slug 仅用于显式手册概览。
 
     llm_cfg / top_k / department 由调用方在同步上下文中解析后传入，避免在 async
@@ -1239,6 +1239,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
     system_prompt = chat_instructions(search_scope, enhanced=llm_cfg.get("qa_enhance", False), text_only=text_only,
                                       memory=llm_cfg.get("teams_memory"), wechat=llm_cfg.get("wechat_chat", False))
     catalog = ""
+    first_tracker = ""
     if record_scope:
         from .chat_scope import record_tools
         tools = record_tools(search_scope, actor, tracker_query, rag_selection, _document_allowed)
@@ -1291,6 +1292,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         selected_slug = (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")
         catalog = knowledge_prompt(library_scope, _structured_target, catalog_question,
                                    row_scopes=spreadsheet_scopes()[0], selected_slug=selected_slug, headers=headers)
+        if not overview and not has_attachments:
+            first_tracker = headers.first_tracker
     from .outline_tools import outline_tools
     if not (record_scope and search_scope.get("report_number")):
         tools.extend(outline_tools(_document_allowed, rag_selection, allowed_document=allowed_document,
@@ -1318,7 +1321,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
     if actor is not None:
         system_prompt += personal_context
     return create_agent(
-        middleware=[citation_guide, RetrievalBudget(selection=rag_selection)],
+        middleware=[citation_guide, RetrievalBudget(selection=rag_selection, first_tracker=first_tracker)],
         model=_get_llm(llm_cfg),
         tools=tools,
         system_prompt=system_prompt,
@@ -1442,6 +1445,7 @@ async def run_agent_stream(
                              relationship_user_id=(config or {}).get('user_id'),
                              conversation_context=context, memory_tools=memory_tools, search_scope=(config or {}).get("search_scope"),
                              catalog_question=(config or {}).get("question") or message,
+                             has_attachments=bool((config or {}).get("attachment_ids")),
                              personal_context=(memory_prompt(personal, memory_complete, memory_total, previous_teaching_ids)
                                                if user_id and (config or {}).get('use_personal_memory') else ""))
         if retrieval_state.get('input_context'):

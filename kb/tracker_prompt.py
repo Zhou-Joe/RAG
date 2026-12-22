@@ -108,6 +108,7 @@ class SelectedTrackerHeaders:
 
     def __init__(self, scope):
         self.scope = scope
+        self.first_tracker = ""
         self.seen = set()
         self.remaining = TURN_HEADER_CHARS
         self.lock = Lock()
