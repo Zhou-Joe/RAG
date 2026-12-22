@@ -1,5 +1,6 @@
 """Read one Windows shared folder over SMB, signed in with the account its owner stored."""
 import logging
+import os
 from datetime import datetime, timezone
 
 from .sharepoint_client import MAX_ITEMS, SHARE, SHARE_AUTH, FolderError, RemoteFile, _hash, _usable, check_config
@@ -22,7 +23,10 @@ IN_USE = (0xC0000043, 0xC0000217)
 def _library():
     global smb
     if smb is None:
-        import smbclient
+        try:
+            import smbclient
+        except ImportError as exc:
+            raise FolderError("服务器缺少读取共享文件夹的组件，请更新部署后重试。") from exc
         smb = smbclient
     return smb
 
@@ -40,7 +44,7 @@ def _mtime_ns(value):
 
 def _failure(exc, *, reading=False):
     """What a person can act on, without the account's details; safe to keep in run history."""
-    from smbprotocol.exceptions import SMBAuthenticationError
+    from smbprotocol.exceptions import SMBAuthenticationError, SMBConnectionClosed, SMBOSError
     logger.warning("Shared folder request failed", exc_info=True)
     status = getattr(exc, "ntstatus", None) or getattr(exc, "status", None)
     if status in SIGN_IN_FAILED or isinstance(exc, SMBAuthenticationError):
@@ -53,9 +57,14 @@ def _failure(exc, *, reading=False):
         return FolderError("找不到共享文件夹，请检查路径里的服务器名、共享名和文件夹。")
     if status in IN_USE:
         return FolderError("文件正被其他人打开，下一轮会重试。")
-    if isinstance(exc, (OSError, ValueError)):
+    if isinstance(exc, SMBOSError):
+        reason = f"状态 {status:#x}"  # A server answer that has no message of its own yet.
+    elif isinstance(exc, (OSError, ValueError, SMBConnectionClosed)):
         return FolderError("连不上共享盘服务器或等待超时，请检查服务器到文件服务器的网络（端口 445）。")
-    return FolderError("读取共享文件夹失败，请稍后重试或检查账号权限。")
+    else:
+        # The class and status tell an administrator what happened without the server log.
+        reason = type(exc).__name__ + (f"，状态 {status:#x}" if status else "")
+    return FolderError(f"读取共享文件夹失败（{reason}），请稍后重试或检查账号权限。")
 
 
 class ShareClient:
@@ -68,6 +77,9 @@ class ShareClient:
         self.unreadable = []
         # This client's own connections. Nothing pooled belongs to another library or an earlier password.
         self.pool = {}
+        # The library gives up on a silent server after two receive timeouts, ten minutes each by default.
+        # That would hold the one folder scheduler thread for a fifth of an hour per request.
+        os.environ.setdefault("SMB_EXPERIMENTAL_TRANSPORT_RECEIVE_TIMEOUT", "120")
 
     def close(self):
         if smb is not None and self.pool:
@@ -77,9 +89,9 @@ class ShareClient:
                 pass
             self.pool = {}
 
-    def _options(self, timeout):
-        return {"username": self.config["username"], "password": self.config["secret"],
-                "connection_cache": self.pool, "timeout": timeout}
+    def _options(self):
+        """Only what smbclient's get_smb_tree takes; it has no timeout for a single request."""
+        return {"username": self.config["username"], "password": self.config["secret"], "connection_cache": self.pool}
 
     def listing(self, provider, folder, checkpoint=lambda: None):
         """Every file under the folder: the root's files first, then each subfolder's in name order."""
@@ -93,7 +105,7 @@ class ShareClient:
                 continue  # Beside the chosen subfolder, so nothing below it is in scope.
             checkpoint()
             try:
-                with _library().scandir(directory, **self._options(60)) as entries:
+                with _library().scandir(directory, **self._options()) as entries:
                     children = sorted(entries, key=lambda entry: entry.name.casefold())
             except Exception as exc:
                 if directory == self.root:
@@ -133,7 +145,7 @@ class ShareClient:
     def content(self, file):
         file.check_size(file.size)
         try:
-            with _library().open_file(file.identifier, mode="rb", **self._options(300)) as stream:
+            with _library().open_file(file.identifier, mode="rb", **self._options()) as stream:
                 raw = stream.read(file.max_bytes + 1)
         except Exception as exc:
             raise _failure(exc, reading=True) from None

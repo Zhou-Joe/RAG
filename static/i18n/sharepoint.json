@@ -256,7 +256,7 @@
   "文件在读取前已被移走或改名，下一轮会重新扫描。": "The file was moved or renamed before it could be read. It will be picked up by the next scan.",
     "文件正被其他人打开，下一轮会重试。": "The file is open in another program. It will be retried in the next run.",
     "连不上共享盘服务器或等待超时，请检查服务器到文件服务器的网络（端口 445）。": "The file server could not be reached or did not answer in time. Check the network from the server to the file server (port 445).",
-    "读取共享文件夹失败，请稍后重试或检查账号权限。": "Reading the shared folder failed. Try again later or check the account's permissions.",
+    "服务器缺少读取共享文件夹的组件，请更新部署后重试。": "The server lacks the component that reads shared folders. Update the deployment and try again.",
     "文件为空或在读取时发生了变化，下一轮会重试。": "The file is empty or changed while it was being read. It will be retried in the next run.",
     "请由知识库所有者在同步设置中测试连接。": "Ask the library owner to test the connection in the sync settings.",
     "定时同步 Windows 共享文件夹，或通过 Power Automate 同步 SharePoint、企业 OneDrive 文件夹。": "Sync a Windows shared folder on a schedule, or a SharePoint or OneDrive for Business folder through Power Automate."
@@ -268,6 +268,7 @@
     {"source": "工作流拒绝访问（HTTP {code}）。请检查令牌、触发器允许的身份及租户策略。", "target": "Flow access denied (HTTP {code}). Check the token, the allowed callers and the tenant access policy."},
     {"source": "工作流返回 HTTP {code}。请检查「响应」动作和运行历史。", "target": "The flow returned HTTP {code}. Check the Response action and flow run history."},
     {"source": "工作流暂时不可用（HTTP {code}），请稍后重试。", "target": "The flow is temporarily unavailable (HTTP {code}). Try again later."},
-    {"source": "有 {count} 个子文件夹无法读取（例如 {folder}），请检查账号权限。", "target": "{count} subfolders could not be read (for example {folder}). Check the account's permissions."}
+    {"source": "有 {count} 个子文件夹无法读取（例如 {folder}），请检查账号权限。", "target": "{count} subfolders could not be read (for example {folder}). Check the account's permissions."},
+    {"source": "读取共享文件夹失败（{reason}），请稍后重试或检查账号权限。", "target": "Reading the shared folder failed ({reason}). Try again later or check the account's permissions."}
   ]
 }

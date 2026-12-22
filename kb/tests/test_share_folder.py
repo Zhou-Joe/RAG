@@ -1,4 +1,5 @@
 """Windows shared folder libraries: the path and account, the listing and reading, and the sync lifecycle."""
+import inspect
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone as dt_timezone
@@ -14,9 +15,10 @@ from django.utils import timezone
 from kb import share_client
 from kb import sharepoint_sync as sync
 from kb.models import Document, KnowledgeBase, SharePointSource
-from kb.sharepoint_client import SHARE, FolderError, check_config, form_config, pack, share_path, share_user, unpack
+from kb.sharepoint_client import SHARE, FolderError, RemoteFile, check_config, form_config, pack, share_path, share_user, unpack
 from kb.sharepoint_entra import connection_from_form
-from smbprotocol.exceptions import SMBAuthenticationError, SMBOSError
+from smbclient._pool import get_smb_tree
+from smbprotocol.exceptions import SMBAuthenticationError, SMBConnectionClosed, SMBOSError
 
 ROOT = r"\\fileserver\drawings\EDMS"
 ACCOUNT = {"path": ROOT, "username": r"CORP\reader", "secret": "test-only"}
@@ -65,6 +67,8 @@ def tree():
 
 BODIES = {sub("a.txt"): b"alpha", sub("b.txt"): b"bravo", sub("Alpha/two.docx"): b"PK\x03\x04doc",
           sub("Alpha/Deep/three.xlsx"): b"PK\x03\x04sheet", sub("Zeta/one.pdf"): b"%PDF-x"}
+# What the real library's connection function takes; the fake below refuses anything else, as it does.
+ACCEPTED = frozenset(inspect.signature(get_smb_tree).parameters) - {"path"}
 LISTED = ["a.txt", "b.txt", "two.docx", "three.xlsx", "one.pdf"]
 PATHS = ["a.txt", "b.txt", "Alpha/two.docx", "Alpha/Deep/three.xlsx", "Zeta/one.pdf"]
 WALKED = ["(root)", "Alpha", "Alpha\\Deep", "Alpha\\Denied", "Zeta"]
@@ -83,10 +87,17 @@ class FakeSMB:
             node = node.children[part]
         return node
 
+    @staticmethod
+    def checked(options):
+        # As with the real library: an option get_smb_tree does not take is a programming error, not a server failure.
+        if set(options) - ACCEPTED:
+            raise TypeError("unexpected keyword argument: " + ", ".join(sorted(set(options) - ACCEPTED)))
+        options["connection_cache"].setdefault("fileserver:445", object())  # as register_session does
+        return options
+
     @contextmanager
     def scandir(self, path, **options):
-        self.calls.append(("list", path, options))
-        options["connection_cache"].setdefault("fileserver:445", object())  # as register_session does
+        self.calls.append(("list", path, self.checked(options)))
         if path == ROOT and self.root_error is not None:
             raise self.root_error
         if path in self.denied:
@@ -95,8 +106,7 @@ class FakeSMB:
 
     @contextmanager
     def open_file(self, path, mode="rb", **options):
-        self.calls.append(("read", path, options))
-        options["connection_cache"].setdefault("fileserver:445", object())
+        self.calls.append(("read", path, self.checked(options)))
         if path in self.busy:
             raise SMBOSError(SHARING_VIOLATION, path)
         if path not in self.files:
@@ -183,8 +193,7 @@ class ShareClientTests(SimpleTestCase):
         self.assertEqual(smb.listed(), WALKED)
         deep = next(file for file in files.values() if file.name == "three.xlsx")
         self.assertEqual((deep.path, deep.identifier, deep.size, deep.supported), ("Alpha/Deep/three.xlsx", sub("Alpha/Deep/three.xlsx"), 9, True))
-        self.assertEqual(smb.calls[0][2], {"username": r"CORP\reader", "password": "test-only",
-                                           "connection_cache": client.pool, "timeout": 60})
+        self.assertEqual(smb.calls[0][2], {"username": r"CORP\reader", "password": "test-only", "connection_cache": client.pool})
         self.assertEqual(client.notice(), "")
         # A file's identity is where it sits; its version is what the server last wrote there.
         self.assertTrue(all(file.version for file in files.values()))
@@ -210,12 +219,39 @@ class ShareClientTests(SimpleTestCase):
                                (SMBOSError(ACCESS_DENIED, ROOT), "没有权限读取"),
                                (SMBOSError(0xC000003A, ROOT), "找不到共享文件夹"),
                                (ValueError("Failed to connect to 'fileserver:445'"), "连不上共享盘服务器"),
-                               (RuntimeError("odd"), "读取共享文件夹失败")]:
+                               (SMBConnectionClosed("Connection timed out. Server did not respond within timeout."), "连不上共享盘服务器"),
+                               (RuntimeError("odd"), "读取共享文件夹失败（RuntimeError）"),
+                               (SMBOSError(0xC0000078, ROOT), "读取共享文件夹失败（状态 0xc0000078）")]:
             with self.subTest(error=type(error).__name__):
                 smb.root_error = error
                 with self.assertRaisesRegex(FolderError, message) as caught:
                     client.listing("share", "")
                 self.assertNotIn("test-only", str(caught.exception))
+
+    def test_the_fake_refuses_what_the_real_library_refuses_and_the_client_passes_less(self):
+        # The first live check failed here: the fake took an option the real library rejects.
+        self.assertEqual(FakeSMB.checked({"username": "u", "password": "p", "connection_cache": {}})["username"], "u")
+        with self.assertRaisesRegex(TypeError, "timeout"):
+            FakeSMB.checked({"timeout": 60})
+        with patch.object(share_client, "smb", None):
+            self.assertLessEqual(set(share_client.ShareClient(ACCOUNT)._options()), ACCEPTED)
+
+    def test_a_missing_library_is_named_as_a_deployment_problem(self):
+        with patch.object(share_client, "smb", None), patch.dict("sys.modules", {"smbclient": None}), \
+                self.assertRaisesRegex(FolderError, "服务器缺少读取共享文件夹的组件"):
+            share_client._library()
+
+    def test_with_the_real_library_the_options_reach_the_sign_in_step(self):
+        # No network: the sign-in itself is replaced, so this only proves the real library accepts every option.
+        client = share_client.ShareClient(ACCOUNT)
+        file = RemoteFile("key", sub("a.txt"), "a.txt", "a.txt", "v1", 5, None)
+        with patch.object(share_client, "smb", None), \
+                patch("smbclient._pool.register_session", side_effect=RuntimeError("stop before any connection")) as sign_in:
+            for call in (lambda: client.listing("share", ""), lambda: client.content(file)):
+                with self.assertRaisesRegex(FolderError, "读取共享文件夹失败（RuntimeError）"):
+                    call()
+        self.assertEqual([called.kwargs["password"] for called in sign_in.call_args_list], ["test-only", "test-only"])
+        self.assertEqual(sign_in.call_args.kwargs["connection_cache"], client.pool)
 
     def test_more_files_than_one_listing_may_hold_is_an_error(self):
         client, _ = self.share()
@@ -226,8 +262,7 @@ class ShareClientTests(SimpleTestCase):
         client, smb = self.share()
         files = client.listing("share", "")
         self.assertEqual(client.content(next(iter(files.values()))), b"alpha")
-        self.assertEqual(smb.calls[-1][2], {"username": r"CORP\reader", "password": "test-only",
-                                            "connection_cache": client.pool, "timeout": 300})
+        self.assertEqual(smb.calls[-1][2], {"username": r"CORP\reader", "password": "test-only", "connection_cache": client.pool})
         self.assertEqual(smb.read(), [sub("a.txt")])
         two = next(file for file in files.values() if file.name == "two.docx")
         smb.files[sub("Alpha/two.docx")] = b"PK\x03\x04new-longer"
