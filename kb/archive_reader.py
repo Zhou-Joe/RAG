@@ -74,12 +74,13 @@ def parse_pages(raw, total):
     return result
 
 
-def _suggest(pages, decisions, record, register=False):
+def _suggest(pages, decisions, record, register=False, own=None):
     """Model confidence never authorizes filing. Require agreement on a labeled source ID. With the
     register, the comparison with its rows settles the names the page batches gave: a project named
-    differently from one batch to the next is not ambiguous, as several printed IDs are."""
+    differently from one batch to the next is not ambiguous, as several printed IDs are. "own" is the
+    IDs the document prints as its own; without it every labelled ID of every page is taken."""
     source = "\n".join(pages.values())
-    codes = {c.upper() for c in CODE.findall(source) if re.search(r"\d", c)}
+    codes = set(own) if own is not None else {c.upper() for c in CODE.findall(source) if re.search(r"\d", c)}
     reported = {_text(r.get("code"), 60).upper() for r in decisions} - {""}
     names = list(dict.fromkeys(name for r in decisions if (name := _text(r.get("project"), 150))))
     equipment = next((_text(r.get("equipment")) for r in decisions if r.get("equipment")), "")
@@ -358,20 +359,20 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             pages = page_texts(doc, index)
         reading = record.result if result is None else result
         suggestion = reading.get("suggestion") or {}
-        codes = sorted({c.upper() for body in pages.values() for c in CODE.findall(body) if re.search(r"\d", c)})
+        codes = archive_pages.identity_codes(pages, CODE, archive_pages.starts(index, max(pages, default=1)))
         if len(codes) > 1:
             # One file can serve several projects. Do not mix their facts.
             if record.project_locked:
                 return {"pending_evidence": True, "conflict": True}
             return {"link_codes": codes}
         mentions = reading.get("project_mentions") or archive_pages.mentions(pages)
+        several = []
         if len(mentions) > 1 and not codes:
-            # Names without a common printed ID must each resolve. Linking is all-or-nothing:
-            # don't let a confident first-page answer merge unrelated projects or their facts.
-            names = [entry["name"] for entry in mentions]
-            if record.project_locked or len(names) >= archive_pages.MAX_NAMES:
+            # Names without a common printed ID may each be a project of this file, or what its cover
+            # prints next to the project's own. The model says which; only the first must resolve every name.
+            several = [entry["name"] for entry in mentions]
+            if record.project_locked or len(several) >= archive_pages.MAX_NAMES:
                 return {"pending_evidence": True, "conflict": True}
-            return {"link_names": names}
         if suggestion.get("ambiguous") and len(codes) < 2:
             # A linked document lists its IDs together below. Otherwise several printed IDs did not hold
             # the document back, so the page batches named one project differently: what is left to rely
@@ -440,6 +441,9 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             if isinstance(reply, dict) and reply.get("need_pages"):
                 return {"pending_evidence": True, "calls": calls}
         if isinstance(reply, dict) and reply.get("multiple_projects") is True:
+            # Linking several projects is all-or-nothing: nothing of this file merges into one of them.
+            if several:
+                return {"link_names": several, "calls": calls}
             return {"pending_evidence": True, "conflict": True, "calls": calls}
         ids = {row["id"] for row in rows}
         # Missing decisions and unknown targets must not become "start a new
@@ -518,7 +522,8 @@ def analyze(record, doc, policy):
                                                                  doc.file_type == "image")
     mentions = archive_pages.mentions(pages)
     evidence = [{"project": mentions[0]["name"]}] if len(mentions) == 1 else []
-    hint = _suggest(pages, evidence, record, True)
+    hint = _suggest(pages, evidence, record, True,
+                    own=archive_pages.identity_codes(pages, CODE, archive_pages.starts(index, len(pages))))
     if not hint.get("name") and not hint.get("ambiguous"):
         hint.pop("reason", None)
     result = {"warnings": [], "kind": record.override or default, "sections": [], "quick": True,
@@ -556,7 +561,8 @@ def _read(record, doc, policy, texts):
         if policy.suggest:
             pages = {1: doc.md_content if not doc.uses_spreadsheet_rows else ""}
             decisions = _classify(doc, record, policy, pages, None, warnings)[1] if pages[1] else []
-            result["suggestion"] = _suggest(pages, decisions, record, policy.registry)
+            result["suggestion"] = _suggest(pages, decisions, record, policy.registry,
+                                            own=archive_pages.identity_codes(pages, CODE) if policy.registry else None)
             result["signals"] = _signals(record, pages, result["suggestion"])
         return result, drawings
 
@@ -567,7 +573,8 @@ def _read(record, doc, policy, texts):
         if policy.suggest:
             if names := archive_pages.mentions(texts, decisions):
                 result["project_mentions"] = names
-            result["suggestion"] = _suggest(pages, decisions, record, policy.registry)
+            result["suggestion"] = _suggest(pages, decisions, record, policy.registry,
+                                            own=archive_pages.identity_codes(pages, CODE) if policy.registry else None)
             result["signals"] = _signals(record, pages, result["suggestion"])
         result["drawing_pages"] = [p for p, k in kinds.items() if k == "drawing"]
         if pdf and result["kind"] == "mixed":

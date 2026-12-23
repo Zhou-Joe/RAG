@@ -515,6 +515,10 @@ class RegisterSafetyTests(a.RegisterCase):
         pages[11] = "Project: South Wing\nMaintenance"
         doc = self.upload("combined.pdf", text="\n".join(pages.values()), raw=build_pdf([
             {"text": [(10, 20, f"Page {p}", 15)]} for p in pages]))
+        # Several names and no printed ID: the model is asked once whether the file serves several projects,
+        # and again when a matching row appears.
+        reply = {**self.reply("North Wing"), "multiple_projects": True}
+        self.compared(reply, reply)
         with patch.object(archive_reader, "page_texts", return_value=pages):
             self.assertTrue(archive.run_next())
         record = ArchiveRecord.objects.get(document=doc, status="ready")
@@ -527,4 +531,16 @@ class RegisterSafetyTests(a.RegisterCase):
         archive.retry_related(second)
         self.assertTrue(archive.run_next())
         self.assertEqual(set(record.projects.all()), {first, second})
-        self.ai.assert_not_called()
+        self.assertEqual(self.ai.call_count, 2)
+
+    def test_two_printed_ids_apart_from_their_marks_are_one(self):
+        from kb.archive_matching import same_code
+        self.assertTrue(same_code("IFP 2030", "IFP-2030"))
+        self.assertTrue(same_code("IFP-19FAM-03", "IFP19FAM03"))
+        self.assertTrue(same_code("IFP-2030", "IFP-2030610"), "OCR glued the building code behind it")
+        self.assertFalse(same_code("IFP-2030", "IFP-2030A"), "a letter behind it belongs to another ID")
+        self.assertFalse(same_code("GP-33", "GP-330"), "a short ID is taken as printed")
+        self.assertFalse(same_code("SDL-610-00-00", "610"))
+        self.assertFalse(same_code("", "610"))
+        row = archive.project_for(self.kb, "Renovation", "IFP 2030")
+        self.assertEqual(archive.project_for(self.kb, "Renovation again", "IFP-2030610").pk, row.pk)

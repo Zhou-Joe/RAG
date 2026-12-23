@@ -119,7 +119,8 @@ def project_for(kb, name, code=""):
         raise ValueError("项目名称过长。")
     rows = ArchiveProject.objects.filter(kb=kb)
     if code:
-        matches = list(rows.filter(code__iexact=code)[:2])
+        from .archive_matching import same_code
+        matches = [row for row in rows if same_code(row.code, code)][:2]
         if len(matches) > 1:
             raise ValueError("项目编号重复，请先核对项目信息表。")
         if matches:
@@ -131,7 +132,7 @@ def project_for(kb, name, code=""):
             return legacy
         key = "code:" + key
     row, _ = rows.get_or_create(kb=kb, key=key, defaults={"name": name, "code": code})
-    if code and row.code.casefold() != code.casefold():
+    if code and not same_code(row.code, code):
         raise ValueError("项目编号已更改，请核对项目信息表。")
     return row
 
@@ -267,7 +268,7 @@ def queue_incremental(docs, policy):
 
 def retry_related(project, *, exclude=None, signals=()):
     """Wake only waiting comparisons with a matching identity. No periodic AI retry loop."""
-    from .archive_matching import names, normalized
+    from .archive_matching import names, normalized, same_code
     keys = names(project) | {normalized(project.code)}
     keys.discard("")
     waiting = ArchiveRecord.objects.filter(status="ready", project_locked=False,
@@ -279,7 +280,8 @@ def retry_related(project, *, exclude=None, signals=()):
         facts = decision.get("facts", {})
         watch = [*decision.get("link_codes", []), *decision.get("link_names", []), facts.get("name"), facts.get("code"),
                  record.result.get("suggestion", {}).get("code")]
-        if (decision.get("candidate") == project.pk or any(normalized(key) in keys for key in watch)
+        if (decision.get("candidate") == project.pk or any(
+                normalized(key) in keys or key and same_code(key, project.code) for key in watch)
                 or set(signals).intersection(record.result.get("signals", []))):
             ids.append(record.pk)
     if ids:
@@ -492,6 +494,7 @@ def _file_in_register(policy, item, result):
     printed = code.casefold()
     additions = decision.get("row") if isinstance(decision.get("row"), dict) else {}
     corrections = decision.get("correct") if isinstance(decision.get("correct"), dict) else {}
+    from .archive_matching import same_code
     # Only lock rows that can participate in this decision. The search over
     # the register ran outside the write transaction.
     linked_ids = list(item.projects.values_list("pk", flat=True)) if item.project_locked else []
@@ -499,14 +502,18 @@ def _file_in_register(policy, item, result):
     if printed:
         lookup |= Q(code__iexact=code) | Q(code="", key=printed)
     rows = {p.pk: p for p in ArchiveProject.objects.filter(lookup, kb=policy.kb).select_for_update()}
+    if printed:
+        # An ID is matched apart from its marks, which the database cannot do: every coded row is read here.
+        rows.update({p.pk: p for p in ArchiveProject.objects.filter(kb=policy.kb).exclude(code="").select_for_update()
+                     if p.pk not in rows and same_code(p.code, code)})
 
     def conflict(candidate=None):
         result["warnings"].append(CONFLICT)
         decision.update(match=None, candidate=candidate.pk if candidate else None, project=None, pending_evidence=True)
 
-    if facts["code"] and facts["code"].casefold() != printed:
+    if facts["code"] and not same_code(facts["code"], code):
         return conflict()
-    matches = [row for row in rows.values() if printed and (row.code.casefold() == printed
+    matches = [row for row in rows.values() if printed and (same_code(row.code, code)
                or not row.code and row.key == printed)]
     if len(matches) > 1:
         return conflict()
@@ -523,7 +530,7 @@ def _file_in_register(policy, item, result):
         # Never guess which of several manually linked rows should receive a fact.
         chosen = linked[0] if len(linked) == 1 else None
         if chosen is not None:
-            if ((printed and chosen.code and chosen.code.casefold() != printed)
+            if ((printed and chosen.code and not same_code(chosen.code, code))
                     or not comparison_projects(item.document).filter(pk=chosen.pk).exists()):
                 return conflict()
             if decision.get("match") == chosen.pk:
@@ -538,7 +545,7 @@ def _file_in_register(policy, item, result):
         return None
     if pick is not None and target is None:
         return conflict()
-    if target and printed and ((target.code and target.code.casefold() != printed)
+    if target and printed and ((target.code and not same_code(target.code, code))
                                or (by_code and by_code != target)):
         return conflict(target)
     if target is None and by_code:
@@ -569,13 +576,14 @@ def _file_in_register(policy, item, result):
 
 def _link_printed(item, result):
     """Resolve every identity under the current permissions without copying facts across projects."""
-    from .archive_matching import names, normalized
+    from .archive_matching import names, normalized, same_code
     decision = result["registry"]
     by_name = "link_names" in decision
-    wanted = {normalized(text) for text in decision["link_names" if by_name else "link_codes"]}
+    wanted = set(decision["link_names" if by_name else "link_codes"])
     found = defaultdict(list)
     for project in comparison_projects(item.document).select_for_update():
-        for identity in wanted & (names(project) if by_name else {normalized(project.code)}):
+        identities = wanted & names(project) if by_name else {text for text in wanted if same_code(project.code, text)}
+        for identity in identities:
             found[identity].append(project)
     if any(len(found[identity]) != 1 for identity in wanted):
         decision["pending_evidence"] = True

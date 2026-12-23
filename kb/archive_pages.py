@@ -38,6 +38,35 @@ DATED = re.compile(
 TITLE = re.compile(
     r"(?im)(?:^|[|｜\t])\s*(?:project(?:[ \t]+name)?|项目(?:名称|名)?|工程名称)[ \t]*[:：=|｜][ \t]*"
     r"([^|\n\r｜\t]{2,150})")
+TITLE_BLOCK = re.compile(r"(?i)图签|图框|图号|dwg\.?\s*(?:no|number)|drawing\s*(?:no|number)|title\s*block|\bscale\s*[:：]")
+# A page of a laboratory or a manufacturer. The project it prints is a product test, an approval or an honour.
+MANUFACTURER = re.compile(
+    r"(?i)检测报告|检验报告|试验报告|合格证|认证证书|荣誉证书|证书编号|test\s+report|approval\s+report|fm\s+approvals")
+REPEAT = 3
+
+
+def starts(index, total):
+    """The first page of every section of a document's outline."""
+    return {section["page"] for section in sections((index or {}).get("nodes", []), total)}
+
+
+def identity_codes(pages, pattern, starts=()):
+    """The project IDs a document prints as its own, uppercased and in order. An ID counts where it is the
+    document's: on a cover page, on the first page of a section (a second document bound behind the first),
+    on a sheet with a title block, or repeated like a header on REPEAT pages or more. What a test report, an
+    approval or a certificate prints for the project of a laboratory or a manufacturer never counts."""
+    where = {}
+    for page, body in pages.items():
+        own = page <= FRONT or page in starts or TITLE_BLOCK.search(body)
+        if not own and MANUFACTURER.search(body):
+            continue
+        for match in pattern.finditer(body):
+            code = match[1].upper()
+            if re.search(r"\d", code):
+                where.setdefault(code, set()).add(page)
+    return sorted(code for code, seen in where.items()
+                  if len(seen) >= REPEAT
+                  or any(page <= FRONT or page in starts or TITLE_BLOCK.search(pages[page]) for page in seen))
 
 
 def invoke(prompt, data, *, label, images=(), timeout=300):

@@ -26,6 +26,24 @@ def normalized(text):
     return " ".join(unicodedata.normalize("NFKC", text or "").casefold().split())
 
 
+MARKS = re.compile(r"[\s\-_–—./]+")
+
+
+def code_key(code):
+    """A printed project ID apart from how it is written: its case, its spaces and the marks that part its groups."""
+    return MARKS.sub("", unicodedata.normalize("NFKC", code or "")).casefold()
+
+
+def same_code(value, other):
+    """Whether two printed project IDs are one: the same, or one with what OCR glued behind it, which is
+    only digits, such as the building code that follows on the line. A short ID gets no such licence."""
+    value, other = code_key(value), code_key(other)
+    if not value or not other:
+        return False
+    brief, long = (value, other) if len(value) <= len(other) else (other, value)
+    return brief == long or len(brief) >= 6 and long.startswith(brief) and long[len(brief):].isdigit()
+
+
 def words(text):
     result = set()
     for part in TOKEN.findall(normalized(text)):
@@ -80,10 +98,9 @@ def shortlist(projects, source, codes):
     """Score every visible identity, including aliases beyond the first six. Never truncate by upload order."""
     text = normalized(source)
     tokens = words(text)
-    ids = {normalized(code) for code in codes}
 
     def rank(project):
-        exact = bool(project.code and normalized(project.code) in ids)
+        exact = bool(project.code and any(same_code(project.code, code) for code in codes))
         labels = names(project)
         name_hit = max((len(n) for n in labels if len(n) >= 2 and n in text), default=0)
         features = words(" ".join(labels)) | words(project.code)
@@ -119,16 +136,17 @@ def row_data(project, examples, source):
 def resolve(decision, projects, payload, suggestion, verify):
     """Second pass only when the first pass cannot safely identify a row."""
     facts = decision["facts"]
-    code = normalized(suggestion.get("code"))
+    printed = suggestion.get("code") or ""
+    code = normalized(printed)
     rows = {p.pk: p for p in projects}
     selected = rows.get(decision["match"])
     same = [p for p in projects if normalized(facts["name"]) in names(p)]
     compatible = [p for p in same if not different_scope(p, facts)]
-    exact = [p for p in projects if code and normalized(p.code) == code]
+    exact = [p for p in projects if code and same_code(p.code, printed)]
     scope_conflict = bool((selected and different_scope(selected, facts))
                           or any(different_scope(p, facts) for p in exact))
-    conflict = bool(code and ((selected and selected.code and normalized(selected.code) != code)
-                              or (facts["code"] and normalized(facts["code"]) != code)))
+    conflict = bool(code and ((selected and selected.code and not same_code(selected.code, printed))
+                              or (facts["code"] and not same_code(facts["code"], printed))))
     if len(exact) == 1 and (conflict or decision["candidate"]) and not different_scope(exact[0], facts):
         # The printed identity wins, but a proposal about another row cannot
         # supply changes, aliases or notes for this one.
@@ -169,7 +187,7 @@ def resolve(decision, projects, payload, suggestion, verify):
         return
     target = rows.get(checked["id"]) if type(checked.get("id")) is int else None
     if checked.get("action") == "existing" and target and not different_scope(target, facts):
-        if code and target.code and normalized(target.code) != code:
+        if code and target.code and not same_code(target.code, printed):
             return
         if not any(len(n) >= 3 and n in normalized(quote) for n in names(target) | {normalized(target.code)}):
             return

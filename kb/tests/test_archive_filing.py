@@ -173,11 +173,36 @@ class QuickFilingTests(a.RegisterCase):
         self.assertEqual(item.projects.get().code, "GP-33")
 
     def test_late_project_in_generic_section_is_not_dropped(self):
-        doc = self.package(extra={89: "text " * 2000 + "\nProject No. GP-77\n" + "tail " * 2000})
+        # A second document bound behind the first opens with its own heading and prints its own ID.
+        doc = self.package(extra={89: "text " * 2000 + "\n# Second submittal\nProject No. GP-77\n" + "tail " * 2000})
         a1 = archive.project_for(self.kb, "First", "GP-33")
         a2 = archive.project_for(self.kb, "Second", "GP-77")
         item = self.run_file(doc, 0)
         self.assertEqual(set(item.projects.all()), {a1, a2})
+
+    def test_an_id_on_every_sheet_counts_far_inside_a_file(self):
+        doc = self.package(extra={p: "DWG NO. X-1\nSCALE: 1:100\nProject No. GP-77\n" for p in (60, 61, 62)})
+        a1 = archive.project_for(self.kb, "First", "GP-33")
+        a2 = archive.project_for(self.kb, "Second", "GP-77")
+        item = self.run_file(doc, 0)
+        self.assertEqual(set(item.projects.all()), {a1, a2})
+
+    def test_what_a_manufacturers_report_prints_for_its_own_project_is_not_the_documents(self):
+        # A laboratory numbers a product test like a project. That is not the project of the file.
+        doc = self.package(extra={80: "Test report number 11-L\nProject number OTHER-9\nPrepared for: Acme Inc.\n"
+                                     + "rows " * 300})
+        self.compared(self.reply("North Wing", fields={"供应商": "Acme"}))
+        item = self.run_file(doc, 1)
+        self.assertEqual([row.code for row in item.projects.all()], ["GP-33"])
+
+    def test_names_on_a_cover_do_not_hold_a_file_that_serves_one_project(self):
+        # A submittal cover names the programme next to the project of the file. Neither is a printed ID.
+        doc = self.package(extra={1: "# Submittal\nProject: SDR - OC1 - BOH / Infrastructure / Parking\n"
+                                     "项目名称：North Wing\n" + "cover " * 40})
+        first = archive.project_for(self.kb, "North Wing")
+        self.compared(self.reply("North Wing", match=first.pk))
+        item = self.run_file(doc, 1)
+        self.assertEqual(list(item.projects.all()), [first])
 
     def test_a_date_in_a_generic_section_reaches_the_model(self):
         # A period of the project is often printed far from any project label: on a revision record.
