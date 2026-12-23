@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 
 from kb import archive, archive_reader, drawing_catalog, drawing_reader, pipeline
@@ -364,10 +364,14 @@ class RegisterTests(ArchiveCase):
         self.ai.side_effect = answer
         return queue
 
-    def reply(self, name, match=None, candidate=None, facts=None, row=None):
-        facts = {"name": name, "suppliers": [], **(facts or {})}
-        return {"facts": facts, "row": row or facts, "match": match, "candidate": candidate,
-                "page": 1, "quote": "Project No. GP-33", "reason": "Printed on the cover"}
+    def reply(self, name, match=None, candidate=None, fields=None, row=None, correct=None, remember=None, forget=None):
+        """One comparison: what the document says in `fields`, what the row should gain in `row`, what it should
+        have corrected in `correct`, and what the model learned about recognising projects."""
+        policy = ArchivePolicy.objects.filter(kb=self.kb).first()
+        return {"facts": {"name": name, "fields": fields or {}}, "match": match, "candidate": candidate,
+                "page": 1, "quote": "Project No. GP-33", "reason": "Printed on the cover",
+                "row": {"fields": row or {}, "correct": correct or {}}, "remember": remember or [], "forget": forget or [],
+                "notes_digest": archive.notes_digest(policy.notes if policy else [])}
 
     def project(self, record):
         return record.projects.get()
@@ -379,7 +383,7 @@ class RegisterTests(ArchiveCase):
         self.assertNotIn("registry", first.archive_record.result)
         self.assertEqual(self.ai.call_count, 1)
         ArchivePolicy.objects.update(registry=True)
-        queue = self.compared(self.reply("Phase one", facts={"location": "BOH", "period": "2012"}),
+        queue = self.compared(self.reply("Phase one", fields={"施工地点": "BOH", "工期": "2012"}),
                               self.reply("Phase two"))
         second = self.upload("two.txt", "Project No. GP-33\nPhase one again")
         archive.run_next()
@@ -387,35 +391,38 @@ class RegisterTests(ArchiveCase):
         archive.run_next()
         self.assertEqual(queue, [])
         row = self.project(second.archive_record)
-        self.assertEqual((row.name, row.code, row.location, row.period), ("Phase one", "GP-33", "BOH", "2012"))
+        self.assertEqual((row.name, row.code, row.fields), ("Phase one", "GP-33", {"施工地点": "BOH", "工期": "2012"}))
         other = self.project(third.archive_record)
         self.assertEqual((other.name, other.code), ("Phase two", "GP-77"))
         self.assertEqual(ArchiveProject.objects.count(), 2)
 
-    def test_a_match_completes_the_row_and_keeps_what_it_had(self):
+    def test_a_match_completes_the_row_adds_to_lists_and_applies_corrections(self):
         self.enable(registry="on")
-        self.compared(self.reply("Phase one", facts={"suppliers": ["Acme"]}))
+        self.compared(self.reply("Phase one", fields={"施工方": ["Acme"]}))
         first = self.upload("one.txt", "Project No. GP-33\nPhase one")
         archive.run_next()
         row = self.project(first.archive_record)
-        self.compared(self.reply("First phase", match=row.pk, facts={"suppliers": ["Bid"]},
-                                 row={"name": "Phase one", "suppliers": ["Bid", "Crow"], "period": "2012–2013"}),
+        self.compared(self.reply("First phase", match=row.pk, fields={"施工方": ["Bid"]},
+                                 row={"工期": "2012–2013", "合同": "C-1"}, correct={"工期": "2012–2014"}),
                       self.reply("Phase two"))
         second = self.upload("two.txt", "Project No. GP-33\nPhase one again")
         archive.run_next()
-        # The comparison sees which files a row already holds, so a document of the same series can find it.
-        self.assertEqual(self.calls[-1][1]["register"][0]["examples"], ["one.txt"])
+        # The comparison sees which files a row already holds and what the row says, so a document of the same
+        # series finds it and keeps to its field names.
+        register = self.calls[-1][1]["register"]
+        self.assertEqual((register[0]["examples"], register[0]["fields"]), (["one.txt"], {"施工方": ["Acme"]}))
         self.assertEqual(self.project(second.archive_record).pk, row.pk)
         row.refresh_from_db()
-        self.assertEqual((row.name, row.period, row.suppliers, row.aliases),
-                         ("Phase one", "2012–2013", ["Acme", "Bid", "Crow"], ["First phase"]))
+        self.assertEqual((row.name, row.fields, row.aliases),
+                         ("Phase one", {"施工方": ["Acme", "Bid"], "工期": "2012–2014", "合同": "C-1"}, ["First phase"]))
         third = self.upload("three.txt", "Project No. GP-55\nPhase two")
         archive.run_next()
         other = self.project(third.archive_record)
-        self.assertEqual((other.pk, other.name, other.code), (ArchiveProject.objects.exclude(pk=row.pk).get().pk, "Phase two", "GP-55"))
+        self.assertEqual((other.pk, other.name, other.code),
+                         (ArchiveProject.objects.exclude(pk=row.pk).get().pk, "Phase two", "GP-55"))
         page = self.client.get(self.url, {"project": row.pk})
         self.assertContains(page, "项目信息表")
-        self.assertContains(page, "Acme、Bid、Crow")
+        self.assertContains(page, "Acme；Bid")
 
     def test_a_candidate_waits_and_a_printed_id_outweighs_the_comparison(self):
         self.enable(registry="on", auto_file="on")
@@ -444,35 +451,37 @@ class RegisterTests(ArchiveCase):
 
     def test_manager_edits_hold_until_unlocked(self):
         self.enable(registry="on")
-        self.compared(self.reply("Phase one"))
+        self.compared(self.reply("Phase one", fields={"地点": "Site Z"}))
         first = self.upload("one.txt", "Project No. GP-33\nPhase one")
         archive.run_next()
         row = self.project(first.archive_record)
-        response = self.client.post(self.url, {"action": "project", "project": row.pk, "name": "Renamed",
-                                               "location": "Site A", "suppliers": "Acme\n\nacme\nBid"})
-        self.assertEqual(response.status_code, 302)
+        typed = {"action": "project", "project": row.pk, "name": "Renamed", "fields": "地点 = Site A\n施工方 = Acme ； acme；Bid"}
+        # A line without a name is refused as a whole: nothing is saved half way.
+        self.assertEqual(self.client.post(self.url, {**typed, "fields": typed["fields"] + "\n没有等号的一行"}).status_code, 400)
+        self.assertEqual(self.client.post(self.url, typed).status_code, 302)
         row.refresh_from_db()
-        self.assertEqual((row.name, row.location, row.suppliers, row.locked),
-                         ("Renamed", "Site A", ["Acme", "Bid"], ["location", "name", "suppliers"]))
-        self.compared(self.reply("Renamed", match=row.pk, row={"name": "Renamed", "location": "Site B", "period": "2012",
-                                                                "suppliers": ["Crow"], "summary": "Offices"}))
+        self.assertEqual((row.name, row.fields, row.locked),
+                         ("Renamed", {"地点": "Site A", "施工方": ["Acme", "Bid"]}, ["name", "地点", "施工方"]))
+        self.compared(self.reply("Renamed", match=row.pk, row={"地点": "Site B", "工期": "2012", "阶段": "Offices"},
+                                 correct={"地点": "Elsewhere"}))
         second = self.upload("two.txt", "Project No. GP-33\nMore")
         archive.run_next()
         row.refresh_from_db()
         self.assertEqual(self.project(second.archive_record).pk, row.pk)
-        self.assertEqual((row.name, row.location, row.suppliers, row.period, row.summary),
-                         ("Renamed", "Site A", ["Acme", "Bid"], "2012", "Offices"))
+        self.assertEqual(row.fields, {"地点": "Site A", "施工方": ["Acme", "Bid"], "工期": "2012", "阶段": "Offices"})
         self.assertEqual(self.client.post(self.url, {"action": "unlock", "project": row.pk}).status_code, 302)
-        self.compared(self.reply("Renamed", match=row.pk, row={"name": "Renamed", "location": "Site C"}))
+        self.compared(self.reply("Renamed", match=row.pk, correct={"地点": "Site C"}))
         third = self.upload("three.txt", "Project No. GP-33\nMore")
         archive.run_next()
         row.refresh_from_db()
-        self.assertEqual((row.location, row.locked), ("Site C", []))
+        self.assertEqual((row.fields["地点"], row.locked), ("Site C", []))
         self.assertEqual(self.client.post(self.url, {"action": "project", "project": row.pk, "name": ""}).status_code, 400)
         self.assertEqual(self.client.post(self.url, {"action": "unlock", "project": "x"}).status_code, 400)
         page = self.client.get(self.url)
         self.assertContains(page, "项目信息表")
         self.assertContains(page, "Renamed")
+        self.assertContains(page, "Site C")
+        self.assertContains(page, "识别要点")
 
     def test_a_hand_made_choice_keeps_its_project_and_gains_facts(self):
         self.enable(registry="on")
@@ -482,15 +491,14 @@ class RegisterTests(ArchiveCase):
         row = self.project(first.archive_record)
         self.client.post(self.url, {"action": "move", "document": first.pk, "name": "Chosen"})
         chosen = self.project(first.archive_record)
-        self.compared(self.reply("Phase one", match=row.pk, facts={"location": "BOH"},
-                                 row={"name": "Phase one", "location": "ELSEWHERE"}))
+        self.compared(self.reply("Phase one", match=row.pk, fields={"地点": "BOH"}, row={"其它": "x"}, correct={"地点": "ELSEWHERE"}))
         self.client.post(self.url, {"action": "history", "scope": "all"})
         archive.run_next()
         record = ArchiveRecord.objects.get(document=first)
-        self.assertEqual((self.project(record), record.result["registry"]["facts"]["location"]), (chosen, "BOH"))
+        self.assertEqual((self.project(record), record.result["registry"]["facts"]["fields"]["地点"]), (chosen, "BOH"))
         chosen.refresh_from_db()
         row.refresh_from_db()
-        self.assertEqual((chosen.location, row.location), ("BOH", ""))
+        self.assertEqual((chosen.fields, row.fields), ({"地点": "BOH"}, {}))
 
     def test_register_only_scope_compares_without_reading_again_and_seeds_from_the_tracker(self):
         self.enable(registry="on")
@@ -503,8 +511,8 @@ class RegisterTests(ArchiveCase):
         item = TrackerItem.objects.create(tracker=KbTracker.objects.create(kb=self.kb), name="PAB 精装")
         Document.objects.filter(pk=first.pk).update(tracker_item=item)
         self.ai.reset_mock()
-        queue = self.compared(self.reply("PAB 精装", facts={"suppliers": ["Acme"]}),
-                              self.reply("Phase two", facts={"location": "TD 3F"}))
+        queue = self.compared(self.reply("PAB 精装", fields={"施工方": ["Acme"]}),
+                              self.reply("Phase two", fields={"地点": "TD 3F"}))
         response = self.client.post(self.url, {"action": "history", "scope": "projects", "seed": "on"})
         self.assertEqual(response.status_code, 302)
         seeded = ArchiveProject.objects.get(name="PAB 精装")
@@ -518,56 +526,10 @@ class RegisterTests(ArchiveCase):
         self.assertEqual(queue, [])
         self.assertEqual(ArchiveRecord.objects.filter(status="ready").count(), 2)
         seeded.refresh_from_db()
-        self.assertEqual(seeded.suppliers, ["Acme"])
+        self.assertEqual(seeded.fields, {"施工方": ["Acme"]})
         opened = self.project(second.archive_record)
-        self.assertEqual((opened.name, opened.location), ("Phase two", "TD 3F"))
+        self.assertEqual((opened.name, opened.fields), ("Phase two", {"地点": "TD 3F"}))
         self.assertEqual((second.archive_record.kind, self.ai.call_count), ("manual", 2))
-
-    def test_the_comparison_never_renames_a_project_or_rewrites_its_scope(self):
-        self.enable(registry="on")
-        self.compared(self.reply("Phase one; a long explanation of this document that is not a name"))
-        first = self.upload()
-        archive.run_next()
-        row = self.project(first.archive_record)
-        self.assertEqual((row.name, row.summary), ("Phase one", ""))
-        self.compared(self.reply("Better name", match=row.pk,
-                                 row={"name": "Better name", "summary": "Scope from document two", "location": "Site B"}))
-        second = self.upload("two.txt", "Project No. GP-33\nMore")
-        archive.run_next()
-        row.refresh_from_db()
-        self.assertEqual((row.name, row.summary, row.location, row.aliases), ("Phase one", "Scope from document two", "Site B", ["Better name"]))
-        self.compared(self.reply("Best name", match=row.pk, row={"name": "Best name", "summary": "Scope from document three"}))
-        third = self.upload("three.txt", "Project No. GP-33\nMore")
-        archive.run_next()
-        row.refresh_from_db()
-        self.assertEqual((row.name, row.summary), ("Phase one", "Scope from document two"))
-
-    def test_contractors_and_material_suppliers_are_kept_apart(self):
-        self.enable(registry="on")
-        self.compared(self.reply("Phase one", facts={"contractors": ["Builder A"], "suppliers": ["Acme"]}))
-        doc = self.upload()
-        archive.run_next()
-        row = self.project(doc.archive_record)
-        self.assertEqual((row.contractors, row.suppliers), (["Builder A"], ["Acme"]))
-        selected = RagSelection(lambda k: True, [], [])
-        result = json.loads(lookup_tool(KnowledgeBase.objects.all(), lambda k: True, selected)("ref"))
-        self.assertEqual(result["records"][0]["project_info"]["contractors"], ["Builder A"])
-        response = self.client.post(self.url, {"action": "project", "project": row.pk, "name": row.name,
-                                               "contractors": "Builder A\nBuilder B", "suppliers": "Acme"})
-        self.assertEqual(response.status_code, 302)
-        row.refresh_from_db()
-        self.assertEqual((row.contractors, row.suppliers, row.locked),
-                         (["Builder A", "Builder B"], ["Acme"], ["contractors", "name", "suppliers"]))
-
-    def test_recover_sends_each_interrupted_record_back_to_its_own_queue(self):
-        self.enable(registry="on")
-        first = self.upload("one.txt")
-        second = self.upload("two.txt")
-        ArchiveRecord.objects.filter(document=first).update(status="checking")
-        ArchiveRecord.objects.filter(document=second).update(status="running")
-        archive.recover()
-        self.assertEqual(ArchiveRecord.objects.get(document=first).status, "matching")
-        self.assertEqual(ArchiveRecord.objects.get(document=second).status, "pending")
 
     def test_turning_the_register_off_releases_queued_comparisons(self):
         self.enable(registry="on")
@@ -607,13 +569,96 @@ class RegisterTests(ArchiveCase):
 
     def test_lookup_reads_the_project_details(self):
         self.enable(registry="on")
-        self.compared(self.reply("Phase one", facts={"location": "BOH", "period": "2012", "suppliers": ["Acme"]}))
+        self.compared(self.reply("Phase one", fields={"地点": "BOH", "工期": "2012", "施工方": ["Acme"]}))
         doc = self.upload()
         archive.run_next()
         selected = RagSelection(lambda k: True, [], [])
         result = json.loads(lookup_tool(KnowledgeBase.objects.all(), lambda k: True, selected)("ref"))
-        self.assertEqual(result["records"][0]["project_info"], {"code": "GP-33", "location": "BOH", "period": "2012", "suppliers": ["Acme"]})
+        self.assertEqual(result["records"][0]["project_info"], {"code": "GP-33", "地点": "BOH", "工期": "2012", "施工方": "Acme"})
         self.assertTrue(validate_sources(selected.evidence, self.owner.pk))
+
+    def test_the_comparison_never_renames_a_project_and_keeps_the_text_it_has(self):
+        self.enable(registry="on")
+        self.compared(self.reply("Phase one; a long explanation of this document that is not a name", fields={"阶段": "First scope"}))
+        first = self.upload()
+        archive.run_next()
+        row = self.project(first.archive_record)
+        self.assertEqual((row.name, row.fields), ("Phase one", {"阶段": "First scope"}))
+        self.compared(self.reply("Better name", match=row.pk, row={"地点": "Site B"}, correct={"阶段": "Wider scope"}))
+        second = self.upload("two.txt", "Project No. GP-33\nMore")
+        archive.run_next()
+        row.refresh_from_db()
+        self.assertEqual((row.name, row.fields, row.aliases),
+                         ("Phase one", {"阶段": "Wider scope", "地点": "Site B"}, ["Better name"]))
+        self.compared(self.reply("Best name", match=row.pk, row={"阶段": "Another scope"}))
+        third = self.upload("three.txt", "Project No. GP-33\nMore")
+        archive.run_next()
+        row.refresh_from_db()
+        # A text that is already there stays: replacing it is a correction and has to say so.
+        self.assertEqual((row.name, row.fields["阶段"]), ("Phase one", "Wider scope"))
+
+    def test_what_a_comparison_learns_is_kept_for_the_next_ones(self):
+        self.enable(registry="on")
+        cue = "首页写着 Project No. GP-33 的文件属于项目「Phase one」。"
+        self.compared(self.reply("Phase one", remember=[cue]))
+        first = self.upload("one.txt", "Project No. GP-33\nPhase one")
+        archive.run_next()
+        self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, [cue])
+        row = self.project(first.archive_record)
+        self.compared(self.reply("Phase one", match=row.pk, remember=[cue.upper(), "GP-55 开头的文件是另一个项目。"], forget=[0, 7]),
+                      self.reply("Phase one?", candidate=row.pk, remember=["拿不准时学到的东西不算数。"]))
+        second = self.upload("two.txt", "Project No. GP-33\nMore")
+        archive.run_next()
+        self.assertEqual(self.calls[-1][1]["notes"], [cue])
+        self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, ["GP-55 开头的文件是另一个项目。"])
+        self.upload("unsure.txt", "No code here")
+        archive.run_next()
+        self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, ["GP-55 开头的文件是另一个项目。"])
+        # A manager may replace what was gathered by typing the notes.
+        self.client.post(self.url, {"action": "settings", "enabled": "on", "suggest": "on", "pre_read": "on",
+                                    "auto_file": "on", "registry": "on", "notes": "我写的一条\n\n第二条；也删了"})
+        self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, ["我写的一条", "第二条；也删了"])
+        # Switching the register off and on again keeps them.
+        for extra in ({}, {"registry": "on"}):
+            self.client.post(self.url, {"action": "settings", "enabled": "on", "suggest": "on", "pre_read": "on", **extra})
+            self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, ["我写的一条", "第二条；也删了"])
+
+    def test_the_page_shows_the_fields_in_use_the_facts_and_the_notes(self):
+        self.enable(registry="on")
+        cue = "首页写着 Project No. GP-33 的文件属于项目「Phase one」。"
+        self.compared(self.reply("Phase one", fields={"施工地点": "BOH", "工期": "2012"}, remember=[cue]))
+        doc = self.upload("one.txt", "Project No. GP-33\nPhase one")
+        archive.run_next()
+        html = self.client.get(self.url).content.decode()
+        self.assertIn('<th>项目</th><th>编号</th><th translate="no">施工地点</th><th translate="no">工期</th><th>文件数</th>', html)
+        self.assertIn('<td translate="no">BOH</td><td translate="no">2012</td>', html)
+        self.assertIn("施工地点 = BOH\n工期 = 2012", html)
+        self.assertIn(cue, html)
+        self.assertIn('<small translate="no">施工地点：BOH</small>', html)
+        page = self.client.get(self.url, {"project": self.project(doc.archive_record).pk}).content.decode()
+        self.assertIn('<dt translate="no">施工地点</dt><dd translate="no">BOH</dd>', page)
+        # Without the register the notes are not offered.
+        self.client.post(self.url, {"action": "settings", "enabled": "on", "suggest": "on", "pre_read": "on"})
+        self.assertNotIn(cue, self.client.get(self.url).content.decode())
+
+    def test_notes_a_manager_moved_meanwhile_are_not_dropped_by_a_late_reply(self):
+        self.enable(registry="on")
+        ArchivePolicy.objects.filter(kb=self.kb).update(notes=["旧要点一", "旧要点二"])
+        cue = "首页写着 Project No. GP-33 的文件属于项目「Phase one」。"
+        self.compared(self.reply("Phase one", remember=[cue], forget=[1]))
+        answer, self.ai.side_effect = self.ai.side_effect, None
+        # The manager rewrites the notes while the comparison is still running.
+        self.ai.side_effect = lambda *a, **k: (ArchivePolicy.objects.filter(kb=self.kb).update(notes=["经理改写的要点"]),
+                                               answer(*a, **k))[1]
+        first = self.upload("one.txt", "Project No. GP-33\nPhase one")
+        archive.run_next()
+        self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, ["经理改写的要点", cue])
+        # Unchanged notes can still be corrected.
+        row = self.project(first.archive_record)
+        self.compared(self.reply("Phase one", match=row.pk, forget=[0]))
+        self.upload("two.txt", "Project No. GP-33\nMore")
+        archive.run_next()
+        self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, [cue])
 
     def test_only_a_manager_edits_the_register(self):
         self.enable(registry="on")
@@ -627,4 +672,38 @@ class RegisterTests(ArchiveCase):
         page = self.client.get(self.url)
         self.assertContains(page, "项目信息表")
         self.assertNotContains(page, 'value="project"')
+        self.assertNotContains(page, 'name="notes"')
         self.assertEqual(self.client.post(self.url, {"action": "project", "project": row.pk, "name": "X"}).status_code, 404)
+
+    def test_recover_sends_each_interrupted_record_back_to_its_own_queue(self):
+        self.enable(registry="on")
+        first = self.upload("one.txt")
+        second = self.upload("two.txt")
+        ArchiveRecord.objects.filter(document=first).update(status="checking")
+        ArchiveRecord.objects.filter(document=second).update(status="running")
+        archive.recover()
+        self.assertEqual(ArchiveRecord.objects.get(document=first).status, "matching")
+        self.assertEqual(ArchiveRecord.objects.get(document=second).status, "pending")
+
+
+class RegisterMigrationTests(TransactionTestCase):
+    """The first register kept fixed columns. They become labelled fields without losing a value."""
+
+    def test_fixed_columns_become_fields(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+        owner = get_user_model().objects.create_user("curator")
+        kb = KnowledgeBase.objects.create(name="Reference", slug="ref", purpose="documents", visibility="individual", created_by=owner)
+        executor = MigrationExecutor(connection)
+        executor.migrate([("kb", "0115_archiveproject_contractors")])
+        old = executor.loader.project_state([("kb", "0115_archiveproject_contractors")]).apps
+        old.get_model("kb", "ArchiveProject").objects.create(
+            kb=old.get_model("kb", "KnowledgeBase").objects.get(pk=kb.pk), key="pab", name="PAB", code="SDL-610-00-00",
+            location="BOH", period="2013", summary="Offices", suppliers=["Acme"], contractors=["Builder A"],
+            aliases=["行政楼"], locked=["name", "suppliers"])
+        MigrationExecutor(connection).migrate([("kb", "0116_archiveproject_fields")])
+        row = ArchiveProject.objects.get(kb=kb)
+        self.assertEqual(row.fields, {"施工地点": "BOH", "项目进行时间": "2013", "阶段与范围": "Offices",
+                                      "施工方": ["Builder A"], "材料供应商": ["Acme"]})
+        self.assertEqual((row.name, row.code, row.aliases, row.locked), ("PAB", "SDL-610-00-00", ["行政楼"], ["name", "材料供应商"]))
+        self.assertEqual(ArchivePolicy.objects.filter(kb=kb).count(), 0)

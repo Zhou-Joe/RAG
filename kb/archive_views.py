@@ -1,4 +1,5 @@
 """Project membership and review for mixed reference libraries."""
+import re
 from collections import Counter
 
 from django.contrib import messages
@@ -28,14 +29,32 @@ def _settings(post, kb):
         raise ValueError("归档说明最多 800 字。")
     suggest = "suggest" in post
     enabled = "enabled" in post
-    ArchivePolicy.objects.update_or_create(kb=kb, defaults={
+    defaults = {
         "enabled": enabled, "suggest": suggest, "pre_read": "pre_read" in post,
         "auto_file": suggest and "auto_file" in post, "instructions": instructions,
         "registry": suggest and "registry" in post,
-    })
+    }
+    # The notes are typed only while the register is on: switching it off keeps what was learned.
+    if "notes" in post:
+        defaults["notes"] = archive.distinct(post.get("notes", "").splitlines(), size=archive.NOTE, cap=archive.NOTES)
+    ArchivePolicy.objects.update_or_create(kb=kb, defaults=defaults)
     if not enabled:
         scope = archive.documents(kb, KnowledgeBase.objects.all())
         ArchiveRecord.objects.filter(document__in=scope, status__in=["pending", "running", "matching", "checking"]).update(status="waiting")
+
+
+def _typed_fields(text):
+    """Fields as a manager types them, one a line: 名称 = 值, several values parted by ; or ；."""
+    fields = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = re.split(r"\s*[=＝:：]\s*", line.strip(), maxsplit=1)
+        if len(parts) != 2 or not parts[0]:
+            raise ValueError("项目字段请每行写一个：名称 = 值。")
+        values = [value.strip() for value in re.split(r"\s*[;；]\s*", parts[1]) if value.strip()]
+        fields[parts[0]] = values[0] if len(values) == 1 else values
+    return archive.clean_fields(fields)
 
 
 def _selected(post, docs):
@@ -106,15 +125,14 @@ def _change(request, kb, docs):
             row.locked = []
             row.save(update_fields=["locked"])
             return "已解除锁定，归档分析可以继续补充这个项目。"
-        values = {key: " ".join(post.get(key, "").split())[:limit] for key, limit in archive.REGISTER_FIELDS.items()}
-        if not values["name"]:
+        name = " ".join(post.get("name", "").split())[:archive.NAME]
+        if not name:
             raise ValueError("请填写项目名称。")
-        values["suppliers"] = archive.distinct(post.get("suppliers", "").splitlines(), size=120, cap=40)
-        values["contractors"] = archive.distinct(post.get("contractors", "").splitlines(), size=120, cap=40)
-        for key, value in values.items():
-            setattr(row, key, value)
+        row.name, row.code = name, " ".join(post.get("code", "").split())[:archive.CODE]
+        row.fields = _typed_fields(post.get("fields", ""))
         # What a manager typed is final. A field left empty may still be filled later.
-        row.locked = sorted(key for key, value in values.items() if value)
+        row.locked = sorted([key for key, value in (("name", row.name), ("code", row.code)) if value]
+                            + [label for label, value in row.fields.items() if value])
         row.save()
         return "项目信息已保存。"
     hints = _hints(kb, docs_for_user(kb, request.user), policy, docs) if action == "accept" else {}
@@ -256,18 +274,28 @@ def home(request, slug):
                         "parts": [(archive.KINDS[s["kind"]], s) for s in result.get("parts", [])],
                         "result": result, "review": "review" in flags, "ready": ready,
                         "registry": result.get("registry") if ready else None,
+                        "facts": [(label, archive.shown(value)) for label, value in (
+                            ((result.get("registry") or {}).get("facts") or {}).get("fields") or {}).items()] if ready else [],
                         "editable": manager and access.can_manage_kb(request.user, doc.kb)})
     for p in projects:
         p.count = project_counts[p.pk]
-        p.locks = [archive.REGISTER_LABELS[key] for key in p.locked if key in archive.REGISTER_LABELS]
-        p.supplier_lines = "\n".join(p.suppliers)
-        p.contractor_lines = "\n".join(p.contractors)
+        p.locks = archive.lock_labels(p)
+        p.pairs = archive.shown_fields(p)
+        p.field_lines = "\n".join(f"{label} = {text}" for label, text in p.pairs)
+    # The table shows the fields the projects share, in the order they first appeared.
+    columns = list(dict.fromkeys(label for p in projects for label, _ in p.pairs))[:12]
+    for p in projects:
+        table = dict(p.pairs)
+        p.cells = [table.get(label, "") for label in columns]
+    configured = bool(policy)
+    policy = policy or ArchivePolicy(kb=kb)
+    policy.note_lines = "\n".join(note for note in (policy.notes if isinstance(policy.notes, list) else []) if isinstance(note, str))
     page = Paginator(matches, 40).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)
     return render(request, "kb/archive.html", {
-        "kb": kb, "can_manage": manager, "policy": policy or ArchivePolicy(kb=kb), "configured": bool(policy),
-        "projects": projects, "filters": [(k, label, counts[k]) for k, label in FILTERS.items()],
+        "kb": kb, "can_manage": manager, "policy": policy, "configured": configured,
+        "columns": columns, "projects": projects, "filters": [(k, label, counts[k]) for k, label in FILTERS.items()],
         "page": page, "project": project, "state": state, "kind": kind, "query": query,
         "overview": [(label, by_kind[k]) for k, label in archive.KINDS.items() if by_kind[k]],
         "selected": next((p for p in projects if str(p.pk) == project), None),

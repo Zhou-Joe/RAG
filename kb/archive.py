@@ -1,6 +1,8 @@
 """A durable optional lane for classifying already published reference documents."""
 from collections import defaultdict
+import hashlib
 from itertools import islice
+import json
 import logging
 import re
 import uuid
@@ -17,10 +19,12 @@ KINDS = {
     "certificate": "材料证书", "photo": "照片", "spreadsheet": "电子表格",
     "mixed": "混合文档", "other": "其他文档",
 }
-# What the filed documents say about a project. A manager may type any of it; the comparison fills the rest.
-REGISTER_FIELDS = {"name": 180, "code": 80, "location": 300, "period": 120, "summary": 600}
-REGISTER_LABELS = {"name": "项目名", "code": "编号", "location": "施工地点", "period": "项目进行时间",
-                   "contractors": "施工方", "suppliers": "材料供应商", "summary": "阶段与范围"}
+NAME, CODE = 180, 80  # a project name, and the ID printed with it
+LABEL, TEXT, LISTED, ENTRIES = 40, 300, 40, 30  # a field name, one value, values in a list, fields a project keeps
+NOTE, NOTES = 300, 60  # one note of what earlier documents taught, and how many the comparison reads
+# Only name and code are fixed. Everything else a project knows is a labelled field the manager asks for
+# (in the guidance) or the documents share; a manager may type any of it and the analysis fills the rest.
+OWN_LABELS = {"name": "项目名", "code": "编号"}
 CONFLICT = "文件上的项目编号与所匹配的项目不一致，需人工确认。"
 UNMATCHED = "项目信息表对照未完成，请稍后重试。"
 # A comparison in progress is told apart from a full analysis so a restart can send each back to its own queue.
@@ -54,7 +58,7 @@ def documents(kb, libraries):
 
 def project_for(kb, name, code=""):
     name = " ".join(name.split())
-    if not name or len(name) > 180:
+    if not name or len(name) > NAME:
         raise ValueError("请填写不超过 180 字的项目名称。")
     key = (code or name).casefold()
     if len(key) > 180:
@@ -123,7 +127,7 @@ def seed_register(kb, docs):
             if not name:
                 continue
             row, created = ArchiveProject.objects.get_or_create(
-                kb=kb, key=f"record:{item_id}", defaults={"name": name[:REGISTER_FIELDS["name"]]})
+                kb=kb, key=f"record:{item_id}", defaults={"name": name[:NAME]})
             ArchiveRecord.objects.bulk_create([ArchiveRecord(document_id=pk) for pk in ids], ignore_conflicts=True)
             # Membership chosen by hand: the comparison adds what a document says, but never moves it.
             for record in ArchiveRecord.objects.filter(document_id__in=ids):
@@ -147,25 +151,53 @@ def distinct(*groups, size, cap):
     return result[:cap]
 
 
+def clean_fields(value):
+    """Labelled values the model or a manager wrote: a short text, or a list of them. Anything else is dropped."""
+    fields = {}
+    for label, item in (value.items() if isinstance(value, dict) else []):
+        label = " ".join(str(label).split())[:LABEL]
+        if not label or len(fields) >= ENTRIES:
+            continue
+        if isinstance(item, list):
+            if listed := distinct(item, size=120, cap=LISTED):
+                fields[label] = listed
+        elif isinstance(item, (str, int, float)) and not isinstance(item, bool):
+            if text := " ".join(str(item).split())[:TEXT]:
+                fields[label] = text
+    return fields
+
+
 def clean_facts(value):
-    """Short strings only; whatever else the model wrote in their place is dropped."""
+    """Only short strings and labelled values the model may have written; whatever else is dropped."""
     value = value if isinstance(value, dict) else {}
-    facts = {key: " ".join(value[key].split())[:limit] if isinstance(value.get(key), str) else ""
-             for key, limit in REGISTER_FIELDS.items()}
+    facts = {"name": value.get("name") if isinstance(value.get("name"), str) else "",
+             "code": value.get("code") if isinstance(value.get("code"), str) else "",
+             "fields": clean_fields(value.get("fields"))}
     # A name is a few words: a reply that ran on into a description keeps its first clause.
     facts["name"] = re.split(r"[;；.。\n]", facts["name"])[0].strip()[:80]
-    # Who builds and who supplies are told apart once, by the comparison; here only the shape is checked.
-    for key in ("contractors", "suppliers"):
-        facts[key] = distinct(value.get(key), size=120, cap=40)
+    facts["code"] = " ".join(facts["code"].split())[:CODE]
     return facts
+
+
+def shown(value):
+    """One field as a page shows it: several values side by side."""
+    return "；".join(value) if isinstance(value, list) else (value or "")
+
+
+def shown_fields(project):
+    """The fields of a project as (label, text) pairs, in the order they were added."""
+    return [(label, shown(value)) for label, value in (project.fields if isinstance(project.fields, dict) else {}).items()]
+
+
+def lock_labels(project):
+    """What a manager typed into a project, in words: the analysis leaves each of these alone."""
+    return [OWN_LABELS.get(key, key) for key in (project.locked if isinstance(project.locked, list) else [])]
 
 
 def project_info(project):
     """What a lookup may read. A project that only has its name contributes nothing."""
-    info = {key: getattr(project, key) for key in REGISTER_FIELDS if key != "name" and getattr(project, key)}
-    for key in ("contractors", "suppliers"):
-        if getattr(project, key):
-            info[key] = getattr(project, key)[:20]
+    info = {"code": project.code} if project.code else {}
+    info.update({label: shown(value) for label, value in (project.fields if isinstance(project.fields, dict) else {}).items() if value})
     return info
 
 
@@ -190,23 +222,51 @@ def _schedule(doc):
             status="waiting", attempt=uuid.uuid4())
 
 
-def _merge(row, values, names=()):
-    """Fill what is missing and apply what the document corrects. A manager's edit is left alone, and a
-    project keeps the name and the scope it was first given: changing either is a manager's decision."""
+def _merge(row, additions, corrections, names=()):
+    """Add what the row lacks, apply the corrections the document states and keep every list entry. A manager's
+    edit is left alone, and a project keeps the name it was first given: changing that is a manager's decision."""
     locked = set(row.locked) if isinstance(row.locked, list) else set()
-    for key in REGISTER_FIELDS:
-        value = values[key]
-        current = getattr(row, key)
-        if not value or key in locked or value.casefold() == current.casefold():
+    fields = dict(row.fields) if isinstance(row.fields, dict) else {}
+    for label, value in corrections.items():
+        if label not in locked:
+            fields[label] = value
+    for label, value in additions.items():
+        if label in locked:
             continue
-        if key not in ("name", "summary") or not current:
-            setattr(row, key, value)
+        current = fields.get(label)
+        if current is None:
+            if len(fields) < ENTRIES:
+                fields[label] = value
+        elif isinstance(value, list) or isinstance(current, list):
+            # A text that is already there stays: replacing it is a correction and has to say so.
+            fields[label] = distinct(current if isinstance(current, list) else [current],
+                                     value if isinstance(value, list) else [value], size=120, cap=LISTED)
+    row.fields = fields
     # Every name a document used for this project helps the next comparison recognise it.
     row.aliases = [name for name in distinct(row.aliases, names, size=120, cap=30)
                    if name.casefold() != row.name.casefold()]
-    for key in ("contractors", "suppliers"):
-        if key not in locked:
-            setattr(row, key, distinct(getattr(row, key), values[key], size=120, cap=40))
+
+
+def notes_digest(notes):
+    """The notes a comparison read. A reply that names a position may only drop notes it was actually shown."""
+    return hashlib.sha1(json.dumps(notes, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _remember(policy, decision):
+    """Keep what the comparison learned about recognising projects; drop the notes this document proved wrong.
+    The notes are read again here: a manager may have rewritten them since the comparison read them."""
+    current = ArchivePolicy.objects.select_for_update().filter(pk=policy.pk).first()
+    if current is None:
+        return
+    notes = [note for note in (current.notes if isinstance(current.notes, list) else []) if isinstance(note, str)]
+    shown = decision.get("notes_digest") == notes_digest(notes)
+    wrong = {index for index in (decision.get("forget") if shown and isinstance(decision.get("forget"), list) else [])
+             if type(index) is int and 0 <= index < len(notes)}
+    known = {note.casefold() for note in notes}
+    learned = [note for note in distinct(decision.get("remember"), size=NOTE, cap=3) if note.casefold() not in known]
+    notes = [note for index, note in enumerate(notes) if index not in wrong]
+    current.notes = (notes + learned)[-NOTES:]
+    current.save(update_fields=["notes"])
 
 
 def _file_in_register(policy, item, result):
@@ -219,12 +279,14 @@ def _file_in_register(policy, item, result):
     printed = code.casefold()
     if code:
         facts["code"] = code  # the printed ID can be checked; what the model read cannot
+    additions = decision.get("row") if isinstance(decision.get("row"), dict) else {}
+    corrections = decision.get("correct") if isinstance(decision.get("correct"), dict) else {}
     rows = {row.pk: row for row in ArchiveProject.objects.select_for_update().filter(kb=policy.kb)}
     linked = set(item.projects.values_list("pk", flat=True))
     if item.project_locked:
         chosen = next((rows[pk] for pk in linked if pk in rows), None)
         if chosen is not None:
-            _merge(chosen, facts, names=[facts["name"]])
+            _merge(chosen, facts["fields"], {}, names=[facts["name"]])
             chosen.save()
         return None
     pick = decision.get("match") if type(decision.get("match")) is int else None
@@ -245,10 +307,19 @@ def _file_in_register(policy, item, result):
     if target is None:
         decision["project"] = None
         return None
-    values = clean_facts(decision.get("row")) or dict(facts)
-    values["code"] = values["code"] or facts["code"]
-    _merge(target, values, names=[facts["name"]])
+    locked = set(target.locked) if isinstance(target.locked, list) else set()
+    if not target.code and "code" not in locked:
+        target.code = facts["code"]
+    # What the document states about the project joins what it says the row should gain.
+    joined = dict(facts["fields"])
+    for label, value in additions.items():
+        current = joined.get(label)
+        joined[label] = (distinct([*(current if isinstance(current, list) else [current])],
+                                  [*(value if isinstance(value, list) else [value])], size=120, cap=LISTED)
+                         if current is not None and (isinstance(value, list) or isinstance(current, list)) else value)
+    _merge(target, joined, corrections, names=[facts["name"]])
     target.save()
+    _remember(policy, decision)
     decision["project"] = target.pk
     return target
 

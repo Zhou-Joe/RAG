@@ -65,7 +65,7 @@ def drawing_parts(sheet):
 
 def lookup_tool(libraries, allowed, selection):
     def archive_lookup(kb_slug: str, query: str = "", kind: str = "", offset: int = 0) -> str:
-        """在手册库按已归档项目名、项目的地点/时间/供应商、文件名、设备号或字段关键词查预读取结果。kind 可选 manual、inspection、
+        """在手册库按已归档项目名、项目信息表里该项目的各项信息（地点、工期、供应商等）、文件名、设备号或字段关键词查预读取结果。kind 可选 manual、inspection、
         certificate、drawing、photo、spreadsheet、other。按 next_offset 翻页。仅作线索，需核实原件。"""
         from .drawing_tools import _evidence
         from .source_focus import archive_regions, drawing_page
