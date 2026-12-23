@@ -15,6 +15,7 @@ from django.utils import timezone
 from .models import (ArchiveNoteSource, ArchivePolicy, ArchiveProject, ArchiveProjectChange,
                      ArchiveProjectSource, ArchiveRecord, Document, DrawingSheet, KnowledgeBase, TrackerItem)
 from .publication import digest
+from . import register_text
 from .register_text import LISTED, TEXT, distinct, stored_fields
 
 log = logging.getLogger(__name__)
@@ -385,10 +386,10 @@ def _merge(row, additions, corrections, names=()):
                 continue
             current = fields.get(label)
             if current is not None and (isinstance(value, list) or isinstance(current, list)):
-                existing = current if isinstance(current, list) else [current]
-                incoming = value if isinstance(value, list) else [value]
-                seen = {s.casefold() for s in existing}
-                fields[label] = [*existing, *(s for s in incoming if s.casefold() not in seen)]
+                # Another spelling of a value the list holds is not one more value.
+                fields[label] = register_text.joined(current if isinstance(current, list) else [current],
+                                                     value if isinstance(value, list) else [value],
+                                                     cap=max(LISTED, len(current)))
             elif current is None or correcting:
                 fields[label] = value
     row.fields = fields
@@ -513,9 +514,10 @@ def _file_in_register(policy, item, result):
     joined = dict(facts["fields"])
     for label, value in additions.items():
         current = joined.get(label)
-        joined[label] = (distinct(current if isinstance(current, list) else [current],
-                                  value if isinstance(value, list) else [value], size=TEXT, cap=LISTED)
+        joined_values = (register_text.joined(current if isinstance(current, list) else [current],
+                                               value if isinstance(value, list) else [value])
                          if current is not None and (isinstance(value, list) or isinstance(current, list)) else value)
+        joined[label] = joined_values
     if item.project_locked:
         linked = [rows[pk] for pk in linked_ids if pk in rows]
         # Never guess which of several manually linked rows should receive a fact.

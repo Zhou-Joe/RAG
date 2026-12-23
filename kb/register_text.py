@@ -1,5 +1,6 @@
 """Validate model facts separately from compact register display text."""
 import re
+import unicodedata
 
 CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 # Words of a language written in Latin letters that belong together: "Co., Ltd", "PAB & TD", and the number a
@@ -34,6 +35,69 @@ def distinct(*groups, size, cap):
                 seen.add(value.casefold())
                 result.append(value)
     return result[:cap]
+
+
+NOT_HAN = re.compile(r"[^\u3400-\u9fff\uf900-\ufaff]")
+NOT_DIGIT = re.compile(r"[^0-9]")
+NOT_LETTER = re.compile(r"[^a-z]")
+# What makes a company another company: its parent's name with one of these behind it.
+BRANCH = re.compile(r"(?:分公司|分厂|办事处|支行|分店|项目经理部|项目部)$")
+
+
+def spelled(value):
+    """What a value names apart from how it is written: its Chinese characters on their own, its digits on their
+    own, and the letters of its Latin words on their own. "项目行政楼", "PAB（项目行政楼）" and "610 - PROJECT
+    ADMINISTRATION BUILDING 项目行政楼，BACK OF HOUSE 后勤区" all name 项目行政楼."""
+    text = unicodedata.normalize("NFKC", str(value)).casefold()
+    return NOT_HAN.sub("", text), NOT_DIGIT.sub("", text), NOT_LETTER.sub("", text)
+
+
+def same(value, other):
+    """Whether two spellings name one thing: the same Chinese, or one that only says more around the other's, as
+    far as their digits agree; or, written in Latin letters alone, the same letters with one saying more around
+    the other's. A parent and its branch, what is written in different scripts, an abbreviation and what it
+    stands for, and two values with different digits are each left as two."""
+    han, digits, letters = spelled(value)
+    other_han, other_digits, other_letters = spelled(other)
+    if han or other_han:
+        longer, brief = (han, other_han) if len(han) >= len(other_han) else (other_han, han)
+        return (len(han) >= 2 and len(other_han) >= 2 and brief in longer
+                and not BRANCH.search(longer.replace(brief, "", 1))
+                and not (digits and other_digits and digits != other_digits))
+    return min(len(letters), len(other_letters)) >= 4 and (letters in other_letters or other_letters in letters)
+
+
+def shorter(value, other):
+    """Whether the first of two spellings of one thing says less around what it names."""
+    han, _, letters = spelled(value)
+    other_han, _, other_letters = spelled(other)
+    if han != other_han:
+        return len(han) < len(other_han) if han or other_han else len(letters) < len(other_letters)
+    return len(letters) < len(other_letters)
+
+
+def joined(existing, incoming, size=TEXT, cap=LISTED):
+    """A list after more values arrive, in order: what only spells a value already there another way adds nothing,
+    and the shorter spelling of a thing replaces the longer one. What is different stays."""
+    result = []
+    for value in distinct(existing, incoming, size=size, cap=len(existing) + len(incoming)):
+        index = next((i for i, kept in enumerate(result) if same(value, kept)), None)
+        if index is None:
+            result.append(value)
+        elif shorter(value, result[index]):
+            result[index] = value
+    return result[:cap]
+
+
+def one_language(values):
+    """A name a document prints in Chinese and in another language, and gives as two values: the Chinese alone."""
+    if len(values) == 2:
+        (han, _, letters), (other_han, _, other_letters) = spelled(values[0]), spelled(values[1])
+        if han and not letters and other_letters and not other_han:
+            return values[:1]
+        if other_han and not other_letters and letters and not han:
+            return values[1:]
+    return values
 
 
 def own_label(label):
@@ -89,7 +153,7 @@ def stored_fields(value):
         if isinstance(item, list):
             if len(item) > LISTED or any(type(v) not in (str, int, float) or len(str(v)) > TEXT for v in item):
                 continue
-            if listed := distinct(item, size=TEXT, cap=LISTED):
+            if listed := one_language(distinct(item, size=TEXT, cap=LISTED)):
                 fields[label] = listed
         elif isinstance(item, (str, int, float)) and not isinstance(item, bool):
             text = " ".join(str(item).split())

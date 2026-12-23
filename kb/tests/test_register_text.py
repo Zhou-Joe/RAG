@@ -1,6 +1,6 @@
 from django.test import SimpleTestCase
 
-from kb.register_text import clean_fields, tidy
+from kb.register_text import clean_fields, joined, same, stored_fields, tidy
 
 
 class RegisterTextTests(SimpleTestCase):
@@ -63,3 +63,28 @@ class RegisterTextTests(SimpleTestCase):
         parted = "后勤区安防平面图，含索引图（ID-000）、电气平面；另含呼叫中心装修图（A-001）"
         self.assertEqual(clean_fields({"阶段与范围": parted}),
                          {"阶段与范围": ["后勤区安防平面图，含索引图（ID-000）、电气平面", "另含呼叫中心装修图（A-001）"]})
+
+    def test_another_spelling_of_a_value_names_the_same_thing(self):
+        place = "610 - PROJECT ADMINISTRATION BUILDING 项目行政楼，BACK OF HOUSE 后勤区"
+        for spelling in ("PAB（项目行政楼 / 610 - PROJECT ADMINISTRATION BUILDING）", "项目行政楼",
+                         "610 - PROJECT ADMINISTRATION BUILDING 项目行政楼"):
+            self.assertTrue(same(place, spelling), spelling)
+        self.assertTrue(same("China Construction Eighth Engineering Division",
+                             "China Construction Eighth Engineering Division Co., Limited"))
+        self.assertFalse(same("项目行政楼", "PAB"), "an abbreviation and what it stands for")
+        self.assertFalse(same("项目行政楼", "后勤区"))
+        self.assertFalse(same("PAB 2F 新加办公室", "PAB 3F 新加办公室"), "different digits")
+        self.assertFalse(same("浙江金洲管道科技股份有限公司", "浙江金洲管道科技股份有限公司上海分公司"), "a parent and its branch")
+
+    def test_a_list_keeps_different_things_and_the_shortest_spelling_of_each(self):
+        values = ["610 - PROJECT ADMINISTRATION BUILDING 项目行政楼，BACK OF HOUSE 后勤区"]
+        for spelling in ("PAB（项目行政楼 / 610 - PROJECT ADMINISTRATION BUILDING）", "项目行政楼",
+                         "上海迪士尼度假区后勤区（BACK OF HOUSE）", "BACK OF HOUSE 后勤区", "PAB 2F 新加办公室"):
+            values = joined(values, [spelling])
+        self.assertEqual(values, ["项目行政楼", "BACK OF HOUSE 后勤区", "PAB 2F 新加办公室"])
+
+    def test_a_name_given_in_two_languages_as_two_values_keeps_the_chinese(self):
+        bilingual = ["中国建筑第八工程局有限公司", "China Construction Eighth Engineering Division Co., Limited"]
+        self.assertEqual(stored_fields({"总包": bilingual}), {"总包": ["中国建筑第八工程局有限公司"]})
+        listed = ["Siemens Building Technologies", "浙江金洲管道科技股份有限公司", "3M 中国有限公司"]
+        self.assertEqual(stored_fields({"供应商": listed}), {"供应商": listed})

@@ -250,14 +250,17 @@ them. "match" is the id of the row this document belongs to, else null. Use "can
 may belong to a row but the evidence is too weak to file it; prefer it over starting a project that may
 duplicate a row. With neither, the document starts a new project.
 "row" creates or updates the matched project directly. Use "fields" to add missing fields or append list
-values. On an existing match use "replace" for a new scalar or a complete replacement list, "remove"
-for individual list entries to drop (field name to values), and "delete" for entire field names to remove.
+values. A list holds different things, never two spellings of one: a value the row already has under
+another name, language or abbreviation adds nothing. On an existing match use "replace" for a new scalar or
+a complete replacement list, "remove" for individual list entries to drop (field name to values), and
+"delete" for entire field names to remove.
 You may make these changes by judgment without quotes or page references. Omitted fields stay as they are.
 Leave locked fields alone. Use "rename" only for a corrected canonical name, never just an alias.
 Keep to the row's field names, and add a field only for something the guidance asks for or
 that describes the project as a whole, never for what is true of this document alone. Keep every value
-concise and verbatim. Keep phases, packages, engineering standards, units, grades, drawing numbers
-and revisions including all Latin letters. Never a field for the name or the ID of the project: the register keeps
+concise and verbatim. Where a company, a person or a place is printed in Chinese and in another language,
+give the Chinese alone. Keep phases, packages, engineering standards, units, grades, drawing numbers and
+revisions including all Latin letters. Never a field for the name or the ID of the project: the register keeps
 them in their own columns.
 "remember" holds at most three short notes that help the NEXT document find its project. A note is a rule
 for this library, not a record of this document: where the project is printed (the cover sheet's submittal

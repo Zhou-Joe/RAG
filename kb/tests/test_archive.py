@@ -428,6 +428,23 @@ class RegisterTests(RegisterCase):
         self.assertContains(page, "项目信息表")
         self.assertContains(page, "Acme；Bid")
 
+    def test_another_spelling_of_a_place_does_not_grow_the_row(self):
+        self.enable(registry="on")
+        self.compared(self.reply("Phase one", fields={
+            "施工地点": "610 - PROJECT ADMINISTRATION BUILDING 项目行政楼，BACK OF HOUSE 后勤区",
+            "总包": ["中国建筑第八工程局有限公司", "China Construction Eighth Engineering Division Co., Limited"]}))
+        first = self.upload("one.txt", "Project No. GP-33\nPhase one")
+        archive.run_next()
+        row = self.project(first.archive_record)
+        self.assertEqual(row.fields["总包"], ["中国建筑第八工程局有限公司"])
+        # Every file spells the place its own way; the row keeps the place, once, in its shortest spelling.
+        for number, spelling in enumerate(("PAB（项目行政楼 / 610 - PROJECT ADMINISTRATION BUILDING）", "项目行政楼", "后勤区"), 2):
+            self.compared(self.reply("First phase", match=row.pk, fields={"施工地点": [spelling]}))
+            self.upload(f"doc{number}.txt", "Project No. GP-33\nPhase one again")
+            archive.run_next()
+        row.refresh_from_db()
+        self.assertEqual(row.fields["施工地点"], ["项目行政楼", "后勤区"])
+
     def test_a_candidate_waits_and_a_printed_id_outweighs_the_comparison(self):
         self.enable(registry="on", auto_file="on")
         self.compared(self.reply("Phase one"))
