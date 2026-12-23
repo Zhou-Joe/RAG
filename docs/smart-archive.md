@@ -12,6 +12,19 @@ The configured inference services receive sampled text and, when vision is enabl
 - Manual project choices survive reanalysis. **Unlink and resume suggestions** releases that choice. Document type overrides also persist. Change the type back to automatic detection and clear any drawing page list to release a type override. The list uses physical PDF pages, for example `3,5-8`.
 - The project view is independent of tracker rows. A file already in a multi-document tracker record stays there. Disabling or deleting a source removes it from the visible archive.
 
+## Project register
+
+Turn on **Keep a project register** in the archive settings to file by the project itself rather than by a printed ID alone. Each analysed document is compared once with the register of its library in one text request: the cover and the pages that mention a project, supplier, date or location, the manager's guidance and the title blocks of recognised drawings. The comparison returns what the document states about its project (name, ID, site, period, suppliers, phase or scope) and where the document belongs.
+
+- A match files the document under that project and completes or corrects the project row. Suppliers are only ever added and a former name is kept as an alias. A project the register does not hold starts a new row, keyed by the ID the document carries.
+- An unambiguous printed project ID outranks the comparison. When it differs from the ID of the matched row, the document is not filed and waits for confirmation.
+- A document the comparison cannot place with confidence waits under **Suggested project** with the closest row named.
+- Fields a manager types into the register are locked: the comparison fills what is missing and leaves them alone until **Unlock**. A project chosen for a document by hand is never changed by the comparison, though the document still adds what it states to that project.
+- The first rows can come from the tracker. **Analyze existing documents** with **File against the project register only** and **Start from the existing tracker records** turns each tracker record into a project named after the record and treats its files as filed by hand. That scope compares documents that were already analysed without classifying or pre-reading them again: one request per document, in upload order. Up to the first 100 projects of a library are compared.
+- A comparison that fails leaves the filing as it was and adds a warning to the document.
+
+EnGenie reads the site, period and suppliers of a filed project through `archive_lookup`.
+
 ## Pre-reading and evidence
 
 | Type | Processing |
@@ -29,4 +42,4 @@ EnGenie uses `archive_lookup` to search the filed project, document name and pre
 
 ## Deployment
 
-Apply migration `kb.0112_smart_archive`, deploy the static assets and restart the application. The existing ingestion worker also drains the archive queue. Interrupted work resumes on worker startup. No historical analysis is scheduled by the migration.
+Apply migrations `kb.0112_smart_archive` and `kb.0114_archive_registry`, deploy the static assets and restart the application. The existing ingestion worker also drains the archive queue. Interrupted work resumes on worker startup. No historical analysis is scheduled by the migrations.

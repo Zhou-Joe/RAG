@@ -4,7 +4,7 @@ import json
 from django.urls import reverse
 
 from .active_fields import shows_all_fields
-from .archive import KINDS, documents, root
+from .archive import KINDS, documents, project_info, root
 from .models import ArchiveRecord
 from .publication import digest
 
@@ -17,9 +17,11 @@ def _chunks(record, doc, sheet=None):
         parts, _ = _document_text_chunks(doc, document_text([sheet])[0], doc.original_name)
         values = [(sheet.page, part.page_content) for part in parts]
     else:
-        header = {"source": doc.original_name, "kind": record.kind,
-                  "projects": [p.name for p in record.projects.all() if p.kb_id == root(doc).pk],
+        owned = [p for p in record.projects.all() if p.kb_id == root(doc).pk]
+        header = {"source": doc.original_name, "kind": record.kind, "projects": [p.name for p in owned],
                   "warnings": record.result.get("warnings", [])}
+        if owned and project_info(owned[0]):
+            header["project_info"] = project_info(owned[0])
         sections = list(record.result.get("sections", []))
         if not sections and not record.sheets.all():
             sections = record.result.get("parts", [])
@@ -63,7 +65,7 @@ def drawing_parts(sheet):
 
 def lookup_tool(libraries, allowed, selection):
     def archive_lookup(kb_slug: str, query: str = "", kind: str = "", offset: int = 0) -> str:
-        """在手册库按已归档项目名、文件名、设备号或字段关键词查预读取结果。kind 可选 manual、inspection、
+        """在手册库按已归档项目名、项目的地点/时间/供应商、文件名、设备号或字段关键词查预读取结果。kind 可选 manual、inspection、
         certificate、drawing、photo、spreadsheet、other。按 next_offset 翻页。仅作线索，需核实原件。"""
         from .drawing_tools import _evidence
         from .source_focus import archive_regions, drawing_page

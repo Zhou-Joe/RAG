@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ kb.name }} · 智能归档{% endblock %}
-{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/kb_archive.css' %}?v=1">{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/kb_archive.css' %}?v=2">{% endblock %}
 {% block content %}
 <header class="page-head library-head">
   <div class="page-head-main">
@@ -33,6 +33,7 @@
           <label><input type="checkbox" name="pre_read" {% if policy.pre_read %}checked{% endif %}> <span>按类型预读取</span></label>
         </div>
         <label><input type="checkbox" name="auto_file" {% if policy.auto_file %}checked{% endif %}> <span>原文项目编号明确且与 AI 识别一致时自动归档</span></label>
+        <label><input type="checkbox" name="registry" {% if policy.registry %}checked{% endif %}> <span>维护项目信息表：记录项目名、施工地点、项目进行时间和参与供应商，新文件对照项目表自动归入</span></label>
         <p>其余建议由管理员确认。人工指定的项目和类型在重新分析时保留。</p>
       </fieldset>
       <label class="arc-stack"><span>分类与项目识别说明（可选）</span>
@@ -49,13 +50,54 @@
       <p>使用当前设置处理本库中已完成且可管理的文档。分析会调用推理服务，可先选择少量文件试用。</p>
       <div class="arc-actions">
         <label><span>分析范围</span>
-          <select name="scope"><option value="unread">仅未分析、已暂停或失败的文档</option><option value="all">重新分析全部历史文档</option></select>
+          <select name="scope"><option value="unread">仅未分析、已暂停或失败的文档</option><option value="all">重新分析全部历史文档</option>{% if policy.registry %}<option value="projects">仅对照项目信息表归档（不重新预读取）</option>{% endif %}</select>
         </label>
+        {% if policy.registry %}<label><input type="checkbox" name="seed"> <span>先把现有追踪记录作为初始项目（记录名即项目名，其中的文件视为已归入）</span></label>{% endif %}
         <button class="btn outline" name="action" value="history">加入分析队列</button>
       </div>
     </form>
   </details>
   {% endif %}
+  {% endif %}
+  {% if policy.registry %}
+  <section class="arc-box" aria-labelledby="arc-register">
+    <h3 id="arc-register">项目信息表</h3>
+    <p>每份文件抽到的项目信息对照此表归档：属于已有项目就归入并补充该项目，否则新建一行。人工保存过的字段不再被归档分析改写。</p>
+    {% if projects %}
+    <div class="arc-table-wrap"><table class="arc-table">
+      <thead><tr><th>项目</th><th>编号</th><th>施工地点</th><th>项目进行时间</th><th>参与供应商</th><th>文件数</th></tr></thead>
+      <tbody>
+      {% for p in projects %}
+        <tr>
+          <td translate="no"><a href="?project={{ p.pk }}">{{ p.name }}</a>{% if p.summary %}<small>{{ p.summary }}</small>{% endif %}</td>
+          <td translate="no">{{ p.code|default:"—" }}</td>
+          <td translate="no">{{ p.location|default:"—" }}</td>
+          <td translate="no">{{ p.period|default:"—" }}</td>
+          <td translate="no">{% if p.suppliers %}{{ p.suppliers|join:"、" }}{% else %}—{% endif %}</td>
+          <td>{{ p.count }}</td>
+        </tr>
+        {% if can_manage %}
+        <tr class="arc-form"><td colspan="6"><details>
+          <summary><span>编辑</span>{% if p.locks %}<small><span>已锁定</span> <span translate="no">{{ p.locks|join:"、" }}</span></small>{% endif %}</summary>
+          <form method="post" class="arc-actions">{% csrf_token %}
+            <input type="hidden" name="project" value="{{ p.pk }}">
+            <label><span>项目名</span><input name="name" maxlength="180" value="{{ p.name }}" required></label>
+            <label><span>编号</span><input name="code" maxlength="80" value="{{ p.code }}"></label>
+            <label><span>施工地点</span><input name="location" maxlength="300" value="{{ p.location }}"></label>
+            <label><span>项目进行时间</span><input name="period" maxlength="120" value="{{ p.period }}"></label>
+            <label class="arc-stack"><span>参与供应商（每行一个）</span><textarea name="suppliers" rows="3">{{ p.supplier_lines }}</textarea></label>
+            <label class="arc-stack"><span>阶段与范围</span><textarea name="summary" rows="2" maxlength="600">{{ p.summary }}</textarea></label>
+            <p>保存后，填写的字段不再被归档分析改写。</p>
+            <button class="btn primary" name="action" value="project">保存项目信息</button>
+            {% if p.locks %}<button class="btn outline" name="action" value="unlock">解除锁定</button>{% endif %}
+          </form>
+        </details></td></tr>
+        {% endif %}
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}<p>还没有项目。分析文件后会在这里建立项目。</p>{% endif %}
+  </section>
   {% endif %}
   <div class="arc-layout">
     <nav aria-label="项目列表" class="arc-projects">
@@ -70,6 +112,15 @@
       {% if selected %}
         <section class="arc-box">
           <h3 translate="no">{{ selected.name }}</h3>
+          {% if selected.code or selected.location or selected.period or selected.suppliers or selected.summary %}
+          <dl>
+            <dt>编号</dt><dd translate="no">{{ selected.code|default:"—" }}</dd>
+            <dt>施工地点</dt><dd translate="no">{{ selected.location|default:"—" }}</dd>
+            <dt>项目进行时间</dt><dd translate="no">{{ selected.period|default:"—" }}</dd>
+            <dt>参与供应商</dt><dd translate="no">{% if selected.suppliers %}{{ selected.suppliers|join:"、" }}{% else %}—{% endif %}</dd>
+            {% if selected.summary %}<dt>阶段与范围</dt><dd translate="no">{{ selected.summary }}</dd>{% endif %}
+          </dl>
+          {% endif %}
           <div class="arc-links">{% for type,n in overview %}<span><b>{{ n }}</b> <span>{{ type }}</span></span>{% endfor %}</div>
         </section>
       {% endif %}
@@ -133,6 +184,15 @@
             <span>{{ hint.reason }}</span></p>
         {% endif %}
         {% if row.ready %}
+          {% if row.registry.facts.name or row.registry.facts.location or row.registry.facts.period or row.registry.facts.suppliers %}
+          <div class="arc-links"><span>文件中的项目信息</span>
+            <span translate="no">{{ row.registry.facts.name }}</span>
+            {% if row.registry.facts.location %}<small translate="no">{{ row.registry.facts.location }}</small>{% endif %}
+            {% if row.registry.facts.period %}<small translate="no">{{ row.registry.facts.period }}</small>{% endif %}
+            {% if row.registry.facts.suppliers %}<small translate="no">{{ row.registry.facts.suppliers|join:"、" }}</small>{% endif %}
+            {% if row.registry.page %}<a href="{% url 'kb:document_html' doc.pk %}?page={{ row.registry.page }}">p.{{ row.registry.page }}</a>{% endif %}
+          </div>
+          {% endif %}
           {% if row.parts %}
           <div class="arc-links">{% for label, part in row.parts %}
             <a href="{% url 'kb:document_html' doc.pk %}?page={{ part.page }}"><span>{{ label }}</span> · p.{{ part.page }}{% if part.end != part.page %}–{{ part.end }}{% endif %}</a>

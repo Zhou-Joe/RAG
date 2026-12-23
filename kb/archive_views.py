@@ -17,7 +17,7 @@ from .models import ArchivePolicy, ArchiveProject, ArchiveRecord, KnowledgeBase
 from .pdf_pages import PdfError, PdfPages
 
 STATES = {"unread": "未分析", "waiting": "已暂停", "pending": "排队中", "running": "分析中",
-          "ready": "已分析", "failed": "分析失败"}
+          "matching": "待对照项目", "ready": "已分析", "failed": "分析失败"}
 FILTERS = {"all": "全部资料", "unfiled": "待归档", "review": "待确认建议", "errors": "需核对",
            "active": "处理中", "unread": "未分析"}
 
@@ -31,10 +31,11 @@ def _settings(post, kb):
     ArchivePolicy.objects.update_or_create(kb=kb, defaults={
         "enabled": enabled, "suggest": suggest, "pre_read": "pre_read" in post,
         "auto_file": suggest and "auto_file" in post, "instructions": instructions,
+        "registry": suggest and "registry" in post,
     })
     if not enabled:
         scope = archive.documents(kb, KnowledgeBase.objects.all())
-        ArchiveRecord.objects.filter(document__in=scope, status__in=["pending", "running"]).update(status="waiting")
+        ArchiveRecord.objects.filter(document__in=scope, status__in=["pending", "running", "matching"]).update(status="waiting")
 
 
 def _selected(post, docs):
@@ -50,6 +51,21 @@ def _selected(post, docs):
     if subset.count() != len(selected):
         raise Http404
     return subset
+
+
+def _hints(kb, docs, policy, candidates):
+    """Suggestions awaiting confirmation: from filed neighbours and from rows a comparison found close."""
+    hints = archive.project_hints(kb, docs) if policy and policy.suggest else {}
+    if policy and policy.registry:
+        rows = {p.pk: p for p in ArchiveProject.objects.filter(kb=kb)}
+        loose = ArchiveRecord.objects.filter(document__in=candidates, status="ready", project_locked=False, projects=None)
+        for item in loose.only("pk", "result"):
+            decision = (item.result or {}).get("registry") or {}
+            row = rows.get(decision.get("candidate")) if type(decision.get("candidate")) is int else None
+            if row is not None and item.pk not in hints:
+                hints[item.pk] = {"target": row.pk, "name": row.name, "quote": decision.get("quote", ""),
+                                  "reason": decision.get("reason") or "与项目信息表里的项目相近，需人工确认。"}
+    return hints
 
 
 @transaction.atomic
@@ -70,11 +86,37 @@ def _change(request, kb, docs):
     if action == "history":
         if post.get("scope") == "unread":
             docs = docs.filter(Q(archive_record__isnull=True) | Q(archive_record__status__in=["waiting", "failed"]))
+        elif post.get("scope") == "projects":
+            if not policy.registry:
+                raise ValueError("请先开启「维护项目信息表」。")
+            # Seeding comes first so every comparison is queued with the same stamp and runs in upload order.
+            filed = archive.seed_register(kb, docs)[1] if "seed" in post else 0
+            count = archive.queue_register(docs)
+            return f"已加入项目信息表对照 · {count}" + (f"（其中 {filed} 份已按追踪记录归入项目）" if "seed" in post else "")
         elif post.get("scope") != "all":
             raise ValueError("请选择分析范围。")
         count = archive.queue(docs)
         return f"已加入分析队列 · {count}"
-    hints = archive.project_hints(kb, docs_for_user(kb, request.user)) if action == "accept" else {}
+    if action in ("project", "unlock"):
+        target = post.get("project", "")
+        if not target.isdecimal() or len(target) > 18:
+            raise ValueError("请选择要编辑的项目。")
+        row = get_object_or_404(ArchiveProject, kb=kb, pk=target)
+        if action == "unlock":
+            row.locked = []
+            row.save(update_fields=["locked"])
+            return "已解除锁定，归档分析可以继续补充这个项目。"
+        values = {key: " ".join(post.get(key, "").split())[:limit] for key, limit in archive.REGISTER_FIELDS.items()}
+        if not values["name"]:
+            raise ValueError("请填写项目名称。")
+        values["suppliers"] = archive.distinct(post.get("suppliers", "").splitlines(), size=120, cap=40)
+        for key, value in values.items():
+            setattr(row, key, value)
+        # What a manager typed is final. A field left empty may still be filled later.
+        row.locked = sorted(key for key, value in values.items() if value)
+        row.save()
+        return "项目信息已保存。"
+    hints = _hints(kb, docs_for_user(kb, request.user), policy, docs) if action == "accept" else {}
     docs = _selected(post, docs)
     if action == "retry":
         return f"已加入分析队列 · {archive.queue(docs)}"
@@ -167,7 +209,7 @@ def home(request, slug):
             or kind and kind not in archive.KINDS or state not in FILTERS):
         return HttpResponseBadRequest()
     projects = list(ArchiveProject.objects.filter(kb=kb, records__document__in=docs).distinct())
-    hints = archive.project_hints(kb, docs) if policy and policy.suggest else {}
+    hints = _hints(kb, docs, policy, docs)
     counts = Counter()
     project_counts = Counter()
     by_kind = Counter()
@@ -187,7 +229,7 @@ def home(request, slug):
             flags.add("unfiled")
         if not linked and result.get("suggestion", {}).get("name") and not item.project_locked:
             flags.add("review")
-        if status in ("pending", "running"):
+        if status in ("pending", "running", "matching"):
             flags.add("active")
         if status in ("unread", "waiting"):
             flags.add("unread")
@@ -212,9 +254,12 @@ def home(request, slug):
                         "status": STATES[status], "label": archive.KINDS.get(item.kind) if ready else "",
                         "parts": [(archive.KINDS[s["kind"]], s) for s in result.get("parts", [])],
                         "result": result, "review": "review" in flags, "ready": ready,
+                        "registry": result.get("registry") if ready else None,
                         "editable": manager and access.can_manage_kb(request.user, doc.kb)})
     for p in projects:
         p.count = project_counts[p.pk]
+        p.locks = [archive.REGISTER_LABELS[key] for key in p.locked if key in archive.REGISTER_LABELS]
+        p.supplier_lines = "\n".join(p.suppliers)
     page = Paginator(matches, 40).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)

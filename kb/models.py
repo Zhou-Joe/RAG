@@ -1551,12 +1551,21 @@ class ArchivePolicy(models.Model):
     pre_read = models.BooleanField(default=True)
     auto_file = models.BooleanField(default=False)
     instructions = models.CharField(max_length=800, blank=True, default="")
+    registry = models.BooleanField(default=False)
 
 
 class ArchiveProject(models.Model):
     kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="archive_projects")
     key = models.CharField(max_length=180)
     name = models.CharField(max_length=180)
+    # What the filed documents say about the project; `locked` names the fields the analysis leaves alone.
+    code = models.CharField(max_length=80, blank=True, default="")
+    location = models.CharField(max_length=300, blank=True, default="")
+    period = models.CharField(max_length=120, blank=True, default="")
+    summary = models.CharField(max_length=600, blank=True, default="")
+    suppliers = models.JSONField(default=list, blank=True)
+    aliases = models.JSONField(default=list, blank=True)
+    locked = models.JSONField(default=list, blank=True)
 
     class Meta:
         ordering = ["name", "pk"]
