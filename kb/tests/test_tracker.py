@@ -53,6 +53,33 @@ class TrackerServiceTests(TestCase):
         with self.assertRaises(ValueError):
             parse_llm_json("完全没有 JSON")
 
+    def test_parse_llm_json_takes_the_last_valid_fenced_object(self):
+        answer = '{"complete": true, "starts": [{"line": 12}]}'
+        for text in ('示例：\n```json\n{"line": 1}\n```\n说明 {{"a": 1}}\n```json\n' + answer + '\n```',
+                     '说明\n```\n' + answer + '\n```\n以上。',
+                     '```python\n{"line": 1,}\n```\n```json\n' + answer + '\n```',
+                     '```json\n' + answer):
+            with self.subTest(text=text):
+                self.assertEqual(parse_llm_json(text), {"complete": True, "starts": [{"line": 12}]})
+
+    def test_parse_llm_json_skips_braces_that_only_sit_in_prose(self):
+        answer = '{"complete": true, "starts": [{"line": 12}]}'
+        for text in ('The form {{name}} repeats. ' + answer, '规则 {a, b}：' + answer, '模板 {{ }} 示例。' + answer):
+            with self.subTest(text=text):
+                self.assertEqual(parse_llm_json(text), {"complete": True, "starts": [{"line": 12}]})
+
+    def test_parse_llm_json_refuses_broken_json_instead_of_an_inner_object(self):
+        # 截断或损坏的外层对象：不能改取里面的 {"a": "1"} / {"line": 1} 当成完整结果。
+        for text in ('{"values": {"a": "1"}', '{"complete": true, "starts": [{"line": 1},]}',
+                     '{"complete": true, "starts": [{"line": 5}, {"line": '):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "^模型返回的 JSON 格式无效，请重试。$"):
+                parse_llm_json(text)
+
+    def test_parse_llm_json_without_an_object(self):
+        for text in ("完全没有 JSON", "", "   ", "[1, 2, 3]", "```json\n[1]\n```"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "^输出中没有 JSON 对象$"):
+                parse_llm_json(text)
+
     def test_run_extraction_happy_path(self):
         tr = KbTracker.objects.create(
             kb=self.kb, enabled=True,

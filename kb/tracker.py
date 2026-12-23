@@ -3,7 +3,7 @@
 设计要点：
 - 一库一表（KbTracker），字段由管理员自定义（label 即列名即 JSON 键）。
 - 抽取走现有 LLM 配置（llm_settings → ChatOpenAI 非流式 invoke），
-  提示词要求只输出 JSON；解析容错（剥 ```json 围栏 / 截取首尾大括号）。
+  提示词要求只输出 JSON；解析容错（围栏里的 JSON 块 / 截取首尾大括号 / 跳过说明文字里的花括号）。
 - 行状态机 pending → running → done/failed；用条件 UPDATE 原子认领，
   补录与自动钩子并发时同一文档不会被抽两次。
 - 失败只标记行（error 保留原因），不影响文档本身；页面可一键重试。
@@ -94,14 +94,50 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
     return tpl
 
 
+_FENCED = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+_INVALID_JSON = "模型返回的 JSON 格式无效，请重试。"
+
+
+def _object_among_braces(text: str, last: int, failure: ValueError) -> dict:
+    """第一个从大括号起能读成 JSON 的对象；说明文字里不成 JSON 的花括号跳过。"""
+    decoder = json.JSONDecoder()
+    for brace in re.finditer(r"\{", text[:last + 1]):
+        start = brace.start()
+        try:
+            data, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError as exc:
+            # {{变量}} 这类花括号在紧挨大括号处就读不下去。出错前已有键或值的，是被截断的对象：
+            # 改取它里面的子对象，等于把半截答案当成完整结果。
+            if text[start + 1:exc.pos].strip():
+                break
+            continue
+        # {{}} 里的空对象是模板，不是回答。
+        if data or text[end:end + 1] != "}":
+            return data
+    raise ValueError(_INVALID_JSON) from failure
+
+
 def parse_llm_json(text: str) -> dict:
-    """解析 LLM 输出的 JSON：剥代码围栏 → 截取首尾大括号 → json.loads。"""
+    """解析 LLM 输出的 JSON：代码围栏里的 JSON 块 → 截取首尾大括号 → 逐个大括号起点尝试。
+
+    围栏块取最后一个合法对象：模型常在围栏外另写说明，甚至先给示例再给答案。
+    """
     t = (text or "").strip()
+    for block in reversed(_FENCED.findall(t)):
+        try:
+            data = json.loads(block.strip())
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t, flags=re.IGNORECASE)
     i, j = t.find("{"), t.rfind("}")
     if i < 0 or j <= i:
         raise ValueError("输出中没有 JSON 对象")
-    data = json.loads(t[i:j + 1])
+    try:
+        data = json.loads(t[i:j + 1])
+    except json.JSONDecodeError as exc:
+        data = _object_among_braces(t, j, exc)
     if not isinstance(data, dict):
         raise ValueError("输出不是 JSON 对象")
     return data
