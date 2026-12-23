@@ -351,8 +351,10 @@ class RegisterTests(ArchiveCase):
         """The classifier keeps its reply; each comparison takes the next reply, or the exception, in turn."""
         classify = {"pages": [{"page": 1, "kind": "manual"}], "code": "GP-33", "reason": "Printed on cover"}
         queue = list(replies)
+        self.calls = []
 
         def answer(system, data, **options):
+            self.calls.append((system, data))
             if system is archive_reader.CLASSIFY:
                 return classify
             reply = queue.pop(0)
@@ -401,6 +403,8 @@ class RegisterTests(ArchiveCase):
                       self.reply("Phase two"))
         second = self.upload("two.txt", "Project No. GP-33\nPhase one again")
         archive.run_next()
+        # The comparison sees which files a row already holds, so a document of the same series can find it.
+        self.assertEqual(self.calls[-1][1]["register"][0]["examples"], ["one.txt"])
         self.assertEqual(self.project(second.archive_record).pk, row.pk)
         row.refresh_from_db()
         self.assertEqual((row.name, row.period, row.suppliers, row.aliases),
@@ -518,6 +522,35 @@ class RegisterTests(ArchiveCase):
         opened = self.project(second.archive_record)
         self.assertEqual((opened.name, opened.location), ("Phase two", "TD 3F"))
         self.assertEqual((second.archive_record.kind, self.ai.call_count), ("manual", 2))
+
+    def test_the_comparison_never_renames_a_project_or_rewrites_its_scope(self):
+        self.enable(registry="on")
+        self.compared(self.reply("Phase one; a long explanation of this document that is not a name"))
+        first = self.upload()
+        archive.run_next()
+        row = self.project(first.archive_record)
+        self.assertEqual((row.name, row.summary), ("Phase one", ""))
+        self.compared(self.reply("Better name", match=row.pk,
+                                 row={"name": "Better name", "summary": "Scope from document two", "location": "Site B"}))
+        second = self.upload("two.txt", "Project No. GP-33\nMore")
+        archive.run_next()
+        row.refresh_from_db()
+        self.assertEqual((row.name, row.summary, row.location, row.aliases), ("Phase one", "Scope from document two", "Site B", ["Better name"]))
+        self.compared(self.reply("Best name", match=row.pk, row={"name": "Best name", "summary": "Scope from document three"}))
+        third = self.upload("three.txt", "Project No. GP-33\nMore")
+        archive.run_next()
+        row.refresh_from_db()
+        self.assertEqual((row.name, row.summary), ("Phase one", "Scope from document two"))
+
+    def test_recover_sends_each_interrupted_record_back_to_its_own_queue(self):
+        self.enable(registry="on")
+        first = self.upload("one.txt")
+        second = self.upload("two.txt")
+        ArchiveRecord.objects.filter(document=first).update(status="checking")
+        ArchiveRecord.objects.filter(document=second).update(status="running")
+        archive.recover()
+        self.assertEqual(ArchiveRecord.objects.get(document=first).status, "matching")
+        self.assertEqual(ArchiveRecord.objects.get(document=second).status, "pending")
 
     def test_turning_the_register_off_releases_queued_comparisons(self):
         self.enable(registry="on")

@@ -17,7 +17,7 @@ from .models import ArchivePolicy, ArchiveProject, ArchiveRecord, KnowledgeBase
 from .pdf_pages import PdfError, PdfPages
 
 STATES = {"unread": "未分析", "waiting": "已暂停", "pending": "排队中", "running": "分析中",
-          "matching": "待对照项目", "ready": "已分析", "failed": "分析失败"}
+          "matching": "待对照项目", "checking": "待对照项目", "ready": "已分析", "failed": "分析失败"}
 FILTERS = {"all": "全部资料", "unfiled": "待归档", "review": "待确认建议", "errors": "需核对",
            "active": "处理中", "unread": "未分析"}
 
@@ -35,7 +35,7 @@ def _settings(post, kb):
     })
     if not enabled:
         scope = archive.documents(kb, KnowledgeBase.objects.all())
-        ArchiveRecord.objects.filter(document__in=scope, status__in=["pending", "running", "matching"]).update(status="waiting")
+        ArchiveRecord.objects.filter(document__in=scope, status__in=["pending", "running", "matching", "checking"]).update(status="waiting")
 
 
 def _selected(post, docs):
@@ -229,7 +229,7 @@ def home(request, slug):
             flags.add("unfiled")
         if not linked and result.get("suggestion", {}).get("name") and not item.project_locked:
             flags.add("review")
-        if status in ("pending", "running", "matching"):
+        if status in ("pending", "running", "matching", "checking"):
             flags.add("active")
         if status in ("unread", "waiting"):
             flags.add("unread")

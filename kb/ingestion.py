@@ -69,8 +69,8 @@ def _recover_logged():
         from .tracker_items import resume_ready_items
         from .descriptions import recover_descriptions
         recovered = recover_interrupted()
-        from .models import ArchiveRecord
-        ArchiveRecord.objects.filter(status="running").update(status="pending")
+        from .archive import recover as recover_archive
+        recover_archive()   # 分析中断的回到 pending；项目信息表对照中断的回到 matching
         recover_descriptions()
         from .tracker import recover_interrupted_rows
         recover_interrupted_rows()   # 抽取线程随上一次退出被杀：合并记录退回待抽取，下面 resume_ready_items 会重跑

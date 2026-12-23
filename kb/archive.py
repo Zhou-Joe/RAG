@@ -2,6 +2,7 @@
 from collections import defaultdict
 from itertools import islice
 import logging
+import re
 import uuid
 
 from django.db import close_old_connections, transaction
@@ -22,6 +23,8 @@ REGISTER_LABELS = {"name": "项目名", "code": "编号", "location": "施工地
                    "suppliers": "参与供应商", "summary": "阶段与范围"}
 CONFLICT = "文件上的项目编号与所匹配的项目不一致，需人工确认。"
 UNMATCHED = "项目信息表对照未完成，请稍后重试。"
+# A comparison in progress is told apart from a full analysis so a restart can send each back to its own queue.
+RUNNING = ("running", "checking")
 
 
 def supported(kb):
@@ -149,6 +152,8 @@ def clean_facts(value):
     value = value if isinstance(value, dict) else {}
     facts = {key: " ".join(value[key].split())[:limit] if isinstance(value.get(key), str) else ""
              for key, limit in REGISTER_FIELDS.items()}
+    # A name is a few words: a reply that ran on into a description keeps its first clause.
+    facts["name"] = re.split(r"[;；.。\n]", facts["name"])[0].strip()[:80]
     facts["suppliers"] = distinct(value.get("suppliers"), size=120, cap=40)
     return facts
 
@@ -182,20 +187,19 @@ def _schedule(doc):
             status="waiting", attempt=uuid.uuid4())
 
 
-def _merge(row, values, created=False, names=()):
-    """Fill what is missing and apply what the document corrects. A manager's edit is left alone."""
+def _merge(row, values, names=()):
+    """Fill what is missing and apply what the document corrects. A manager's edit is left alone, and a
+    project keeps the name and the scope it was first given: changing either is a manager's decision."""
     locked = set(row.locked) if isinstance(row.locked, list) else set()
-    aliases = distinct(row.aliases, size=120, cap=30)
     for key in REGISTER_FIELDS:
         value = values[key]
         current = getattr(row, key)
         if not value or key in locked or value.casefold() == current.casefold():
             continue
-        if not created and key == "name" and current:
-            aliases = distinct(aliases, [current], size=120, cap=30)
-        setattr(row, key, value)
+        if key not in ("name", "summary") or not current:
+            setattr(row, key, value)
     # Every name a document used for this project helps the next comparison recognise it.
-    row.aliases = [name for name in distinct(aliases, [] if created else names, size=120, cap=30)
+    row.aliases = [name for name in distinct(row.aliases, names, size=120, cap=30)
                    if name.casefold() != row.name.casefold()]
     if "suppliers" not in locked:
         row.suppliers = distinct(row.suppliers, values["suppliers"], size=120, cap=40)
@@ -220,7 +224,7 @@ def _file_in_register(policy, item, result):
             chosen.save()
         return None
     pick = decision.get("match") if type(decision.get("match")) is int else None
-    target, created = rows.get(pick), False
+    target = rows.get(pick)
     candidate = rows.get(decision.get("candidate")) if type(decision.get("candidate")) is int else None
     if printed:
         by_code = next((row for row in rows.values() if row.code.casefold() == printed
@@ -234,13 +238,12 @@ def _file_in_register(policy, item, result):
     if target is None and candidate is None and (facts["name"] or code):
         # What the document starts: named by what it says, keyed by the ID it carries.
         target = project_for(policy.kb, facts["name"] or code, facts["code"])
-        created = target.pk not in rows
     if target is None:
         decision["project"] = None
         return None
     values = clean_facts(decision.get("row")) or dict(facts)
     values["code"] = values["code"] or facts["code"]
-    _merge(target, values, created=created, names=[facts["name"]])
+    _merge(target, values, names=[facts["name"]])
     target.save()
     decision["project"] = target.pk
     return target
@@ -250,10 +253,10 @@ def _publish(record, doc, policy, result, drawings=None):
     with transaction.atomic():
         current = Document.objects.select_for_update().filter(pk=doc.pk, status="completed").first()
         if current is None:
-            ArchiveRecord.objects.filter(pk=record.pk, attempt=record.attempt, status="running").update(status="waiting")
+            ArchiveRecord.objects.filter(pk=record.pk, attempt=record.attempt, status__in=RUNNING).update(status="waiting")
             return
         item = ArchiveRecord.objects.select_for_update().filter(
-            pk=record.pk, attempt=record.attempt, status="running").first()
+            pk=record.pk, attempt=record.attempt, status__in=RUNNING).first()
         if not item:
             return
         if (current.md_content != doc.md_content or current.file.name != doc.file.name
@@ -291,15 +294,23 @@ def _publish(record, doc, policy, result, drawings=None):
         item.save()
 
 
+def recover():
+    """Called when the worker starts: nothing it stopped can still be running."""
+    ArchiveRecord.objects.filter(status="running").update(status="pending")
+    # An interrupted comparison goes back to the comparisons, not to a full analysis of the document.
+    ArchiveRecord.objects.filter(status="checking").update(status="matching")
+
+
 def run_next():
     pending = ArchiveRecord.objects.filter(status__in=("pending", "matching"), document__status="completed")
     record = pending.select_related("document__kb__parent").order_by("updated_at", "pk").first()
     if not record:
         return False
     active = ArchiveRecord.objects.filter(pk=record.pk, attempt=record.attempt)
-    if not active.filter(status__in=("pending", "matching")).update(status="running", updated_at=timezone.now()):
-        return True
     register_only = record.status == "matching"
+    if not active.filter(status__in=("pending", "matching")).update(
+            status="checking" if register_only else "running", updated_at=timezone.now()):
+        return True
     try:
         from .archive_reader import UNMATCHED, analyze, registry
         from .personal_services import document_routes, use_routes
@@ -319,7 +330,7 @@ def run_next():
         _publish(record, doc, policy, result, drawings)
     except Exception:
         log.exception("Reference archive analysis failed for document %s", record.document_id)
-        active.filter(status="running").update(status="ready" if register_only else "failed", updated_at=timezone.now())
+        active.filter(status__in=RUNNING).update(status="ready" if register_only else "failed", updated_at=timezone.now())
     return True
 
 
