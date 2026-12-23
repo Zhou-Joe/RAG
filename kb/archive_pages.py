@@ -31,6 +31,10 @@ PROTECTED = re.compile(
 IMPORTANT = re.compile(
     r"(?i)检测|检验|试验|合格证|证书|质保书|材质证明|质量证明|维护手册|操作手册|使用说明|维保|安全须知|"
     r"\b(?:inspection|certificate|test report|test result|maintenance|instructions|manual)\b")
+# When a document dates the project: a date label, or a year with its month, as a title block or a cover prints it.
+DATED = re.compile(
+    r"(?i)\b(?:date|dated|issued?|as-built)\b|日期|开工|竣工|交付|完工|出图|"
+    r"(?<!\d)(?:19|20)\d{2}\s*[-/.年]\s*\d{1,2}(?!\d)")
 TITLE = re.compile(
     r"(?im)(?:^|[|｜\t])\s*(?:project(?:[ \t]+name)?|项目(?:名称|名)?|工程名称)[ \t]*[:：=|｜][ \t]*"
     r"([^|\n\r｜\t]{2,150})")
@@ -79,7 +83,7 @@ def excerpt(text, limit, anchor=""):
     split = "\n…\n"
     start = text.casefold().find(anchor.casefold()) if anchor else -1
     if start < 0:
-        found = IDENTITY.search(text) or PROTECTED.search(text) or IMPORTANT.search(text)
+        found = IDENTITY.search(text) or DATED.search(text) or PROTECTED.search(text) or IMPORTANT.search(text)
         start = found.start() if found else -1
     tail = (limit - len(split)) // 3
     head = limit - len(split) - tail

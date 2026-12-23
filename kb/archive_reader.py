@@ -237,8 +237,11 @@ the projects of this library; weigh them, and say when this document proves one 
 few words, without the ID and never a description of this document), code (ONLY an ID the document
 labels as the project ID, after "Project No.", "项目编号" etc.; never a report, submittal, PO, WO or
 drawing number), and "fields": for each field the guidance asks for, the value this document gives it,
-as a list when several parties or values belong to it (every contractor, every supplier). Use verbatim
-values in their own language and leave out a field the document does not state. Look first at what the
+as a list when several parties or values belong to it (every contractor, every supplier). A period takes
+what the document dates: both ends when a range is printed, otherwise the one date it prints for the
+project, such as the issue or as-built date of a drawing or the date of a submittal; never an end you
+infer. Use verbatim values in their own language and leave out a field the document does not state.
+Look first at what the
 documents of this library share: a cover sheet, a title block, a transmittal or a filename often names
 the project outright. "page" is the physical page holding the strongest evidence and "quote" its text.
 "register" lists the projects already filed in this library, each with its fields, its aliases and a few
@@ -251,7 +254,8 @@ may belong to a row but the evidence is too weak to file it; prefer it over star
 duplicate a row. With neither, the document starts a new project.
 "row" creates or updates the matched project directly. Use "fields" to add missing fields or append list
 values. A list holds different things, never two spellings of one: a value the row already has under
-another name, language or abbreviation adds nothing. On an existing match use "replace" for a new scalar or
+another name, language or abbreviation adds nothing. When the row holds one date of a period and this
+document prints another, give the period from the earlier to the later. On an existing match use "replace" for a new scalar or
 a complete replacement list, "remove" for individual list entries to drop (field name to values), and
 "delete" for entire field names to remove.
 You may make these changes by judgment without quotes or page references. Omitted fields stay as they are.
@@ -381,9 +385,11 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
         sheets = _sheets(drawings)
         total = max(pages, default=1)
         outline = archive_pages.sections((index or {}).get("nodes", []), total)
-        # Search all pages for project evidence. Do not fill a prompt with generic appendices.
+        # Search all pages for project evidence, for what a document files, and for when it dates the project.
+        # Do not fill a prompt with generic appendices.
         relevant = {p: body for p, body in pages.items() if p <= archive_pages.FRONT
-                    or archive_pages.IDENTITY.search(body) or archive_pages.PROTECTED.search(body)}
+                    or archive_pages.IDENTITY.search(body) or archive_pages.PROTECTED.search(body)
+                    or archive_pages.DATED.search(body)}
         relevant.update({m["page"]: pages[m["page"]] for m in mentions if m["page"] in pages})
         sample = _evidence(relevant, budget=12000, share=1800, mentions=mentions)
         source = "\n".join([doc.original_name, record.source_path, str(sheets), *(p["text"] for p in sample)])

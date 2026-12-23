@@ -179,6 +179,16 @@ class QuickFilingTests(a.RegisterCase):
         item = self.run_file(doc, 0)
         self.assertEqual(set(item.projects.all()), {a1, a2})
 
+    def test_a_date_in_a_generic_section_reaches_the_model(self):
+        # A period of the project is often printed far from any project label: on a revision record.
+        doc = self.package(extra={80: "rows " * 300 + "\nDate: 2013-08\n" + "rows " * 300})
+        self.compared(self.reply("North Wing", fields={"项目工期": "2013-08"}))
+        with patch.object(archive_reader, "llm_settings", return_value={"vision": False}):
+            self.run_file(doc, 1)
+        pages = {page["page"]: page["text"] for page in self.calls[0][1]["pages"]}
+        self.assertIn(80, pages)
+        self.assertIn("Date: 2013-08", pages[80])
+
     def test_no_directory_uses_numbered_thumbnails_in_same_call(self):
         doc = self.package(count=24, extra={p: "Scan" for p in range(1, 25)})
         self.compared(self.reply("North Wing"))
