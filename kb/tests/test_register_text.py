@@ -11,11 +11,18 @@ class RegisterTextTests(SimpleTestCase):
                          "中国京冶工程技术有限公司")
         self.assertEqual(tidy("上海熊猫机械（集团）有限公司 Shanghai Panda Group Co.,LTD."), "上海熊猫机械（集团）有限公司")
         self.assertEqual(tidy("Shanghai Disney Resort 上海迪士尼度假区"), "上海迪士尼度假区")
-        self.assertEqual(tidy("TWT 瓦斯特斯阀门有限公司"), "瓦斯特斯阀门有限公司")
+        self.assertEqual(tidy("610-PROJECT ADMINISTRATE BUILDING 610-项目行政楼"), "610-项目行政楼")
 
     def test_what_is_printed_in_one_language_stays(self):
         for value in ("BOH", "14JUL2017", "A & FE", "A&FE", "14-三月-2013 至 10-四月-2013", "R01 带肋钢壁板",
                       "2012 年至 2014 年，分三期施工", "第 3 期"):
+            self.assertEqual(tidy(value), value)
+
+    def test_a_date_a_code_or_a_unit_in_letters_stays(self):
+        # A month is not the name of a company, and neither is a code or a unit: only a name goes.
+        for value in ("24 OCT 13 至 19 JAN 14", "13 DEC 12", "14 JUL 2017", "UPS间（房间158）预制七氟丙烷气体灭火系统",
+                      "BOH 610 PAB（上海迪士尼乐园项目行政楼）", "GB/T18033-2007 铜管", "图号E-006 安防平面图",
+                      "IFP-2030 项目二层装修", "TWT 瓦斯特斯阀门有限公司", "Lenel 上海诺恒实业有限公司"):
             self.assertEqual(tidy(value), value)
 
     def test_a_gloss_in_another_language_goes_and_a_chinese_bracket_stays(self):
@@ -44,3 +51,10 @@ class RegisterTextTests(SimpleTestCase):
         })
         self.assertEqual(fields, {"施工地点": ["Site A", "BOH"], "材料供应商": ["Acme", "上海熊猫机械（集团）有限公司"]})
         self.assertEqual(clean_fields("not a mapping"), {})
+
+    def test_a_part_cut_inside_a_bracket_was_not_naming_several_things(self):
+        whole = "后勤区安防平面图，含索引图（ID-000、电气平面；另含呼叫中心装修图）"
+        self.assertEqual(clean_fields({"阶段与范围": whole}), {"阶段与范围": "后勤区安防平面图，含索引图（ID-000、电气平面"})
+        parted = "后勤区安防平面图，含索引图（ID-000）、电气平面；另含呼叫中心装修图（A-001）"
+        self.assertEqual(clean_fields({"阶段与范围": parted}),
+                         {"阶段与范围": ["后勤区安防平面图，含索引图（ID-000）、电气平面", "另含呼叫中心装修图（A-001）"]})

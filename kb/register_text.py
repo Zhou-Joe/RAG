@@ -3,10 +3,10 @@ the ID of the project. Pure text rules with no models, so a migration can apply 
 import re
 
 CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
-# A word of a language written in Latin letters, with the words that belong to it: "Co., Ltd", "PAB & TD",
-# and the number a name starts with: "610-PROJECT".
-FOREIGN = re.compile(r"(?:\d+\s*[-–]\s*)?(?:[A-Za-z]&)*[A-Za-z]{2,}[A-Za-z0-9&.'’\-/]*"
-                     r"(?:[,\s]+[A-Za-z][A-Za-z0-9&.'’\-/]*)*")
+# Words of a language written in Latin letters that belong together: "Co., Ltd", "PAB & TD", and the number a
+# name starts with: "610-PROJECT". A word that stands alone is left for _name to judge.
+LATIN = re.compile(r"(?:\d+\s*[-–]\s*)?(?:[A-Za-z]&)*[A-Za-z]{2,}[A-Za-z0-9&.'’\-/]*"
+                   r"(?:[,\s]+(?:&\s+)?[A-Za-z][A-Za-z0-9&.'’\-/]*)*")
 BRACKET = re.compile(r"[（(]([^（）()]*)[）)]")
 EMPTY_BRACKET = re.compile(r"[（(]\s*[）)]")
 SLASH = re.compile(r"[\s,，]*([／/])[\s,，]*")
@@ -16,6 +16,7 @@ LIST = re.compile(r"[;；|｜]")
 # The end of a first clause: a sentence, or the place where a description goes on to what else the document holds.
 CLAUSE = re.compile(r"[。；;\n]|，?\s*(?:另含|另附|另包括|另涉及|还包括|以及另)")
 MARKS = re.compile(r"[\s_\-—–:：()（）]")
+MONTHS = {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 LABEL, TEXT, LISTED, ENTRIES = 40, 300, 40, 30  # a field name, one value, values in a list, fields a project keeps
 SHORT = 80  # characters of one value: a name, a number, a date or a place, never a description
 # A field that only repeats the name or the ID of the project, which the register keeps in their own columns.
@@ -40,15 +41,22 @@ def own_label(label):
     return MARKS.sub("", str(label)).casefold() in OWN
 
 
+def _name(run):
+    """Whether words in Latin letters name something in another language, rather than standing for a code, a
+    date or a unit: a name has several words, and a month is not one of them."""
+    words = [word for word in re.split(r"[\s,&+]+", run) if re.search(r"[A-Za-z]", word)]
+    return len([word for word in words if word.strip(".-'’").casefold() not in MONTHS]) >= 2
+
+
 def _chinese(text):
     """The Chinese of a value printed in two languages: a bracket that glosses in the other language goes
-    whole, then every other word of that language, then what they left behind."""
+    whole, then every name in that language, then what they left behind. Codes, dates and units stay."""
     while True:
-        reduced = BRACKET.sub(lambda m: "" if re.search(r"[A-Za-z]", m.group(1)) else m.group(0), text)
+        reduced = BRACKET.sub(lambda m: "" if any(_name(run) for run in LATIN.findall(m.group(1))) else m.group(0), text)
         if reduced == text:
             break
         text = reduced
-    text = FOREIGN.sub(" ", text)
+    text = LATIN.sub(lambda m: " " if _name(m.group(0)) else m.group(0), text)
     text = SLASH.sub(r"\1", text)
     text = EMPTY_BRACKET.sub("", text)
     text = SPACE.sub(" ", text)
@@ -81,8 +89,11 @@ def clean_fields(value):
             if listed := distinct([tidy(part) for part in item], size=TEXT, cap=LISTED):
                 fields[label] = listed
         elif isinstance(item, (str, int, float)) and not isinstance(item, bool):
-            # A text that names several things one after another is a list.
-            parts = [part for part in LIST.split(str(item))] if isinstance(item, str) else [item]
+            # A text that names several things one after another is a list, unless a part was cut inside a bracket.
+            text = str(item)
+            parts = LIST.split(text)
+            if any(part.count("（") != part.count("）") for part in parts):
+                parts = [text]
             values = distinct([tidy(part) for part in parts], size=TEXT, cap=LISTED)
             if len(values) > 1:
                 fields[label] = values
