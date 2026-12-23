@@ -1,14 +1,25 @@
 """Parse HTML table cells without assumptions about attribute order or quoting."""
+import re
 from html.parser import HTMLParser
+
+MAX_SPAN = 1000  # the widest merge a cell is read to have
+_TAG = re.compile(r"<table\b[^>]*>|</table\s*>", re.IGNORECASE)
+NESTED, SPAN, LOOSE, OPEN = "嵌套表格", "合并单元格跨度异常", "单元格不在行内", "表格未闭合"
 
 
 class TableParser(HTMLParser):
+    """The cells of one table in document order. OCR now and then writes a table wrong: a span no table can
+    have, a table inside a cell, a tag left open. Each is read by assuming the plainest structure that keeps
+    every word, and recorded in `issues`, rather than failing the whole document."""
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.rows = []
         self.row = None
         self.cell = None
         self.depth = 0
+        self.gap = ''  # the boundary last met inside the open cell, written only if something follows it
+        self.issues = set()
 
     # HTML allows omitting </td>, </th> and </tr>; the next cell, row or </table>
     # closes them implicitly. OCR output relies on this for final rows.
@@ -25,53 +36,114 @@ class TableParser(HTMLParser):
             self.rows.append(self.row)
             self.row = None
 
+    def _start_cell(self, header=False):
+        self.cell = {'parts': [], 'rowspan': 1, 'colspan': 1, 'header': header}
+        self.gap = ''
+
+    def _span(self, value):
+        try:
+            span = int(value)
+        except (ValueError, TypeError):
+            span = 0
+        if not 1 <= span <= MAX_SPAN:
+            self.issues.add(SPAN)
+            return 1
+        return span
+
+    def _boundary(self, separator):
+        """Inside a cell that holds a nested table: the end of its text, of one of its rows or of the table."""
+        self.gap = self.gap or separator
+
+    def _write(self, text):
+        if self.cell is not None:
+            if text.strip() and self.gap and any(part.strip() for part in self.cell['parts']):
+                self.cell['parts'].append(self.gap)
+            self.gap = ''
+            self.cell['parts'].append(text)
+
     def handle_starttag(self, tag, attrs):
         if tag == 'table':
             self.depth += 1
             if self.depth > 1:
-                raise ValueError('嵌套表格需人工检查，不能静默丢弃内容')
+                self.issues.add(NESTED)
+                self._boundary('；')
+                if self.cell is None:
+                    # The nested table sits where no cell holds it: one is opened so that its text is kept.
+                    self.row = self.row or []
+                    self._start_cell()
         elif tag == 'tr':
-            self._close_row()
-            self.row = []
+            if self.depth > 1:
+                self._boundary('；')
+            else:
+                self._close_row()
+                self.row = []
         elif tag in ('td', 'th'):
+            if self.depth > 1:
+                self._boundary(' | ')
+                return
             if self.row is None:
-                raise ValueError('表格单元格结构异常')
+                self.issues.add(LOOSE)
+                self.row = []
             self._close_cell()
+            self._start_cell(tag == 'th')
             attrs = dict(attrs)
-            spans = []
-            for name in ('rowspan', 'colspan'):
-                try:
-                    value = int(attrs.get(name, '1'))
-                except (ValueError, TypeError) as exc:
-                    raise ValueError('表格跨度不是整数') from exc
-                if not 1 <= value <= 1000:
-                    raise ValueError('表格跨度超出支持范围')
-                spans.append(value)
-            self.cell = {'parts': [], 'rowspan': spans[0], 'colspan': spans[1], 'header': tag == 'th'}
+            self.cell['rowspan'] = self._span(attrs.get('rowspan', '1'))
+            self.cell['colspan'] = self._span(attrs.get('colspan', '1'))
         elif tag in ('br', 'p', 'div') and self.cell is not None:
-            self.cell['parts'].append(' ')
+            self._write(' ')
 
     def handle_data(self, text):
-        if self.cell is not None:
-            self.cell['parts'].append(text)
+        self._write(text)
 
     def handle_endtag(self, tag):
-        if tag in ('td', 'th'):
+        # What closes a row or a cell of a nested table ends nothing in the table around it.
+        if self.depth > 1:
+            if tag == 'table':
+                self.depth -= 1
+                self._boundary('；')
+        elif tag in ('td', 'th'):
             self._close_cell()
         elif tag == 'tr':
             self._close_row()
         elif tag == 'table':
             self._close_row()
-            self.depth -= 1
+            self.depth = 0
 
 
-def parse_table(source):
+def read_table(source):
+    """The cells of one table in document order, and what had to be assumed to read it."""
     parser = TableParser()
     parser.feed(source)
     parser.close()
     if parser.cell is not None or parser.row is not None or parser.depth:
-        raise ValueError('表格 HTML 不完整')
-    return parser.rows
+        parser.issues.add(OPEN)
+    parser._close_row()
+    return parser.rows, sorted(parser.issues)
+
+
+def parse_table(source):
+    return read_table(source)[0]
+
+
+def table_spans(markup):
+    """Where each complete table of a document begins and ends, a nested table counted inside the table around
+    it. A table that is never closed is left as it is: what follows it may not belong to it."""
+    depth, start = 0, None
+    for tag in _TAG.finditer(markup):
+        if tag.group()[1] == '/':
+            if depth:
+                depth -= 1
+                if not depth:
+                    yield start, tag.end()
+        elif not depth:
+            start, depth = tag.start(), 1
+        else:
+            depth += 1
+
+
+def damaged_tables(markup):
+    """How many tables of a document could only be read by assuming what their markup wrote wrong or left open."""
+    return sum(1 for start, end in table_spans(markup or '') if read_table(markup[start:end])[1])
 
 
 def table_grid(source):

@@ -233,6 +233,32 @@ class OvisIngestionTests(TestCase):
         self.assertEqual((row['status'], row['error']), (Document.Status.COMPLETED, ''))
         self.assertIn('第 2 页 OCR 未完成', row['stage_detail'])
 
+    def test_damaged_table_markup_is_read_and_named_in_the_stage_detail(self):
+        """OCR 把表格写坏（跨度离谱、表格里套表格）：以前整份文档因此失败、搜不到。现在按最朴素的结构
+        读进来、一个字不丢，文档照常完成，阶段说明里点出有几处要核对原表。"""
+        from kb.pipeline import _md_for_embedding
+        markdown = ('# Submittal\n\n<table><tr><td colspan="100000">Required fact</td><td>B</td></tr></table>\n\n'
+                    'Notes between the tables.\n\n'
+                    '<table><tr><td>Outer<table><tr><td>x</td><td>y</td></tr></table></td><td>B</td></tr></table>\n')
+
+        def handler(request):
+            if request.url.path == '/v1/ocr/prompts':
+                return httpx.Response(200, json={'prompts': ['document_markdown'], 'max_batch_pages': 5})
+            return httpx.Response(200, json={'pages_total': 1, 'pages_ok': 1, 'results': [{
+                'index': 0, 'source': 'item0', 'status': 'ok', 'truncated': False, 'markdown': markdown}]})
+        self.process(handler)
+        self.assertEqual(self.doc.status, Document.Status.COMPLETED, self.doc.error_msg)
+        self.assertEqual(self.doc.error_msg, '')
+        self.assertIn('colspan="100000"', self.doc.md_content)  # what the OCR wrote stays as it was
+        self.assertIn('Required fact | B', _md_for_embedding(self.doc.md_content))
+        self.assertIn('Outer；x | y | B', _md_for_embedding(self.doc.md_content))
+        self.assertIn('2 处表格结构异常，请核对原表', self.doc.stage_detail)
+        self.assertTrue(self.doc.stage_detail.startswith('已完成 · '))
+        response = self.client.get(reverse('kb:doc_status', args=[self.folder.slug]))
+        row = next(row for row in response.json()['docs'] if row['id'] == str(self.doc.id))
+        self.assertEqual((row['status'], row['error']), (Document.Status.COMPLETED, ''))
+        self.assertIn('2 处表格结构异常，请核对原表', row['stage_detail'])
+
     def test_title_block_fields_are_named_after_the_printed_labels(self):
         """CAD 图框：字段名是属性名（Approval），图上印的是 REV——正文里是 REV：0，字段名留在括号里。"""
         from django.core.files.base import ContentFile

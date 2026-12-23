@@ -3065,7 +3065,8 @@
     },
     {"source": "增量归档 · 分析 {full} 份 · 仅匹配项目 {compare} 份", "target": "Incremental filing · {full} for analysis · {compare} for project matching only"},
     {"source": "已加入项目信息表对照 · {count}（已按追踪记录归入项目 · {filed}）", "target": "Queued for the project register · {count} (filed by tracker record · {filed})"},
-    {"source": "已加入项目信息表对照 · {count}", "target": "Queued for the project register · {count}"}
+    {"source": "已加入项目信息表对照 · {count}", "target": "Queued for the project register · {count}"},
+    {"source": "已完成 · {count} 个片段 · {number} 处表格结构异常，请核对原表", "target": "Completed · {count} passages · {number} tables with damaged structure, check the original"}
   ],
   "englishSource": {
     "My Favorite": "我的收藏"

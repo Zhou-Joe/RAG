@@ -221,7 +221,6 @@ def mount_doc_images(html: str) -> str:
 # 仅用于嵌入路径（run_indexing）；查看页（md_to_html）仍用原始 md_content。
 # ------------------------------------------------------------------
 # HTML cell parsing is delegated to table_structure; tag syntax may vary.
-_TABLE_RE = re.compile(r"<table\b[^>]*>.*?</table\s*>", re.DOTALL | re.IGNORECASE)
 _DETAILS_RE = re.compile(r"<details>\s*<summary>[^<]*</summary>(.*?)</details>", re.DOTALL)
 _IMG_TAG_RE = re.compile(r"<img\s[^>]*/?>", re.IGNORECASE)
 _MD_IMG_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
@@ -235,19 +234,29 @@ def _html_table_to_text(table_html: str) -> str:
     会向下方 2 行同一列「下沉」其值，使每行自描述（优于留空，便于嵌入/检索）。
     全宽分隔行（单格 colspan 跨所有列，如「主要受力结构部件」）只输出其文本，作表内小标题。
     OCR 表偶见越过表尾的 rowspan（如 2 行表标 rowspan=17），网格算法会拒绝；
-    此时退化为按单元格出现顺序平铺（文本一字不丢），标签/跨度本身损坏仍照常报错。
+    此时退化为按单元格出现顺序平铺（文本一字不丢）。
+    标记本身写坏时（跨度离谱、表格里套表格、标签没闭合）由 table_structure 按最朴素的结构读取，
+    一个字不丢，文件照常入库；有几处这样的表格会写进文档的阶段详情（见 damaged_tables）。
     """
     from .table_structure import parse_table, table_text
     try:
         return table_text(table_html)
     except ValueError:
-        rows = parse_table(table_html)  # 标签或跨度值损坏时这里仍抛出，不静默
+        rows = parse_table(table_html)
     return '\n'.join(' | '.join(c['text'] for c in cells if c['text']) for cells in rows)
 
 
 def render_ocr_tables(md: str) -> str:
-    """Render the visible cells in each OCR table as text, keeping row boundaries."""
-    return _TABLE_RE.sub(lambda match: _html_table_to_text(match.group(0)), md)
+    """Render the visible cells in each OCR table as text, keeping row boundaries.
+
+    A nested table belongs to the table around it, so that one is read whole."""
+    from .table_structure import table_spans
+    out, last = [], 0
+    for start, end in table_spans(md):
+        out += [md[last:start], _html_table_to_text(md[start:end])]
+        last = end
+    out.append(md[last:])
+    return ''.join(out)
 
 
 def _md_for_embedding(md: str) -> str:
@@ -1573,6 +1582,14 @@ def _finish_document(doc, md, content_list, started, parsed):
             doc.stage_detail += f" · 第 {pages_label(unfinished)} 页 OCR 未完成"
             logging.getLogger(__name__).warning(
                 "doc=%s 有 %d 页 OCR 未完成，已标注后入库：%s", doc_id, len(unfinished), unfinished[:50])
+        # OCR 把表格标记写坏的（跨度离谱、表格里套表格、标签没闭合）已按最朴素的结构读进来，一个字不丢；
+        # 这里点出有几处，核对原表时知道该看哪里。
+        from .table_structure import damaged_tables
+        damaged = damaged_tables(md)
+        if damaged:
+            doc.stage_detail += f" · {damaged} 处表格结构异常，请核对原表"
+            logging.getLogger(__name__).warning(
+                "doc=%s 有 %d 处表格结构异常，已按假设读取后入库", doc_id, damaged)
         if not _publish_document(doc, "status", "stage_detail", "chunk_count"):
             return
 

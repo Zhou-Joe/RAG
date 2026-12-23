@@ -15,10 +15,47 @@ class TableQualityTests(SimpleTestCase):
         result = _html_table_to_text(value)
         self.assertIn('A | C | D', result)
 
-    def test_invalid_span_is_not_silently_discarded(self):
-        for span in ('bad', '-1', '100000'):
-            with self.assertRaises(ValueError):
-                _html_table_to_text(f'<table><tr><td colspan="{span}">Required fact</td></tr></table>')
+    def test_a_span_no_table_can_have_reads_as_one_cell_and_is_reported(self):
+        # OCR writes the odd span (bad, 0, -1, 100000). The cell and its text stay; the file is not failed.
+        from kb.table_structure import read_table
+        for span in ('bad', '0', '-1', '100000'):
+            rows, issues = read_table(f'<table><tr><td colspan="{span}">Required fact</td></tr></table>')
+            self.assertEqual((rows[0][0]['text'], rows[0][0]['colspan']), ('Required fact', 1))
+            self.assertEqual(issues, ['合并单元格跨度异常'])
+        self.assertEqual(_html_table_to_text('<table><tr><td colspan="100000">Required fact</td></tr></table>'),
+                         'Required fact')
+        rows, issues = read_table('<table><tr><td>Sound</td></tr></table>')
+        self.assertEqual(issues, [])
+
+    def test_nested_and_truncated_tables_are_read_not_rejected(self):
+        from kb.table_structure import damaged_tables, read_table
+        rows, issues = read_table('<table><tr><td>Required fact</td>')
+        self.assertEqual((rows[0][0]['text'], issues), ('Required fact', ['表格未闭合']))
+        # The nested table joins the cell it sits in; the rest of the outer table is still read.
+        value = ('<table><tr><td>Outer<table><tr><td>x</td><td>y</td></tr><tr><td>z</td></tr></table>after</td>'
+                 '<td>B</td></tr><tr><td>C</td><td>D</td></tr></table>')
+        rows, issues = read_table(value)
+        self.assertEqual(rows[0][0]['text'], 'Outer；x | y；z；after')
+        self.assertEqual([cell['text'] for cell in rows[1]], ['C', 'D'])
+        self.assertEqual(issues, ['嵌套表格'])
+        self.assertEqual(_html_table_to_text(value), 'Outer；x | y；z；after | B\nC | D')
+        self.assertEqual(damaged_tables(f'<p>before</p>{value}<p>after</p>'), 1)
+        self.assertEqual(damaged_tables('<table><tr><td>fine</td></tr></table>'), 0)
+        self.assertEqual(damaged_tables(''), 0)
+        # A nested table where no cell holds it, and a cell outside any row, both keep their text.
+        rows, issues = read_table('<table><tr><td>a</td></tr><table><tr><td>i</td></tr></table><td>b</td></table>')
+        self.assertEqual([cell['text'] for cell in rows[1]], ['i', 'b'])
+        self.assertEqual(issues, ['嵌套表格'])
+        rows, issues = read_table('<table><td>loose</td></table>')
+        self.assertEqual((rows[0][0]['text'], issues), ('loose', ['单元格不在行内']))
+
+    def test_a_nested_table_is_rendered_whole_and_an_unclosed_one_left_alone(self):
+        self.assertEqual(_md_for_embedding('a<table><tr><td>o<table><tr><td>i</td></tr></table></td><td>p</td></tr></table>b'),
+                         'ao；i | pb')
+        self.assertEqual(_md_for_embedding('a<table><tr><td>o</td><td><table><tr><td>i</td></tr></table></td></tr></table>b'),
+                         'ao | ib')
+        # No closing tag at all: what follows may not belong to the table, so nothing is read into it.
+        self.assertEqual(_md_for_embedding('<table><tr><td>x</td></tr>'), '<table><tr><td>x</td></tr>')
 
     def test_overflowing_rowspan_degrades_to_flat_cells_not_document_failure(self):
         # MinerU 实测会把 rowspan 写过表尾（2 行表标 rowspan=17）；
@@ -34,13 +71,6 @@ class TableQualityTests(SimpleTestCase):
         self.assertEqual(last_row, '44 | B2\n45 | JB2')
         cells = _html_table_to_text('<table><tr><td>A<td>B<tr><td>C<td>D</table>')
         self.assertEqual(cells, 'A | B\nC | D')
-
-    def test_truncated_or_nested_table_is_still_rejected(self):
-        from kb.table_structure import parse_table
-        with self.assertRaisesMessage(ValueError, '表格 HTML 不完整'):
-            parse_table('<table><tr><td>Required fact</td>')
-        with self.assertRaises(ValueError):
-            _html_table_to_text('<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>')
 
     @override_settings(EMBEDDING_BATCH_SIZE=16)
     def test_local_endpoint_uses_explicit_safe_batch(self):
