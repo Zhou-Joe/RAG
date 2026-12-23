@@ -56,6 +56,11 @@ class TableQualityTests(SimpleTestCase):
                          'ao | ib')
         # No closing tag at all: what follows may not belong to the table, so nothing is read into it.
         self.assertEqual(_md_for_embedding('<table><tr><td>x</td></tr>'), '<table><tr><td>x</td></tr>')
+        # A start that nothing closes is not read as a table: it must not hide the tables after it.
+        from kb.table_structure import damaged_tables
+        phantom = '<table><td>a</td><table><tr><td>i</td></tr></table>tail<table><tr><td>x</td></tr></table>'
+        self.assertEqual(_md_for_embedding(phantom), '<table><td>a</td>itailx')
+        self.assertEqual(damaged_tables(phantom), 0)
 
     def test_overflowing_rowspan_degrades_to_flat_cells_not_document_failure(self):
         # MinerU 实测会把 rowspan 写过表尾（2 行表标 rowspan=17）；

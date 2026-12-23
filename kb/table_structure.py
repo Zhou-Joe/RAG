@@ -127,18 +127,28 @@ def parse_table(source):
 
 def table_spans(markup):
     """Where each complete table of a document begins and ends, a nested table counted inside the table around
-    it. A table that is never closed is left as it is: what follows it may not belong to it."""
-    depth, start = 0, None
-    for tag in _TAG.finditer(markup):
-        if tag.group()[1] == '/':
-            if depth:
-                depth -= 1
-                if not depth:
-                    yield start, tag.end()
-        elif not depth:
-            start, depth = tag.start(), 1
-        else:
-            depth += 1
+    it. A start that nothing closes is not read as a table: read as one it would only hide the tables after it.
+    What follows such a start stays as it is, since nothing says where that table would have ended."""
+    tags = [(match.start(), match.end(), match.group()[1] == '/') for match in _TAG.finditer(markup or '')]
+    ignored = set()
+    # Two passes are enough: leaving out a start that nothing closes changes no other pairing.
+    for _ in range(2):
+        opens, spans = [], []
+        for index, (start, end, closing) in enumerate(tags):
+            if index in ignored:
+                continue
+            if closing:
+                if opens:
+                    opened = opens.pop()[0]
+                    if not opens:
+                        spans.append((opened, end))
+            else:
+                opens.append((start, index))
+        if not opens:
+            break
+        # Nothing closes these: read as tables they would only hide the tables after them.
+        ignored.update(index for _, index in opens)
+    return spans
 
 
 def damaged_tables(markup):
