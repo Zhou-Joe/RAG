@@ -2181,7 +2181,8 @@
     "逐页深度预读": "Read every page in detail",
     "项目快速归档": "Quick project filing",
     "清空": "Empty",
-    "所有项目行和文件的项目归属都会删除，文件和已做的分析保留。想按新的说明重建项目表时用；清空后在「分析历史文档」里重新对照即可生成。": "Every project row and every filing of a document goes. The documents and what was read from them stay. Use it to build the register again from new guidance; after emptying it, compare again under Analyze existing documents."
+    "所有项目行和文件的项目归属都会删除，文件和已做的分析保留。想按新的说明重建项目表时用；清空后在「分析历史文档」里重新对照即可生成。": "Every project row and every filing of a document goes. The documents and what was read from them stay. Use it to build the register again from new guidance; after emptying it, compare again under Analyze existing documents.",
+    "归档后自动深度预读：新文件入库并归入项目后，自动逐页分类、读图纸、按类型抽取字段（较慢）": "Read every page in detail after filing: once a new file is indexed and filed, classify each page, read the drawings and extract fields by type (slower)"
   },
   "patterns": [
     {

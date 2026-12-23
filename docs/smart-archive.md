@@ -36,6 +36,8 @@ EnGenie uses `archive_lookup` to search the name, ID and fields of each accessib
 
 With the register enabled, automatic filing can return a short preview from the same request. Select files and choose **Read every page in detail** for the specialist workflows below. This can send entire sections and images to the configured services and make many requests. Detailed reading keeps the existing filing, and refiling unchanged content preserves detailed results. Without the register, automatic pre-reading continues to use the specialist workflows.
 
+A manager can also turn on **Read every page in detail after filing** in the archive settings of a library with the register. It is off by default. A new document is then filed first and read in detail afterwards in the same queue, behind the filings of other documents, so no new document waits for it. A document is read in detail once for its content. Filing it again keeps the reading, and a changed document is read again. Documents already in the library are not read until they are selected or analysed again. Migration `0121_archive_auto_deep` adds the switch.
+
 | Type | Processing |
 | --- | --- |
 | Manuals | Reads maintenance intervals, equipment, operating steps, lubrication, torque conditions and referenced identifiers. Long lists may be excerpts. |

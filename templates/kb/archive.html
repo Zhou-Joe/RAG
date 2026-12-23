@@ -35,6 +35,7 @@
         </div>
         <label><input type="checkbox" name="auto_file" {% if policy.auto_file %}checked{% endif %}> <span>原文项目编号明确且与 AI 识别一致时自动归档</span></label>
         <label><input type="checkbox" name="registry" {% if policy.registry %}checked{% endif %}> <span>维护项目信息表：按你的说明收集项目字段，新文件对照项目表自动归入</span></label>
+        {% if policy.registry %}<label><input type="checkbox" name="auto_deep" {% if policy.auto_deep %}checked{% endif %}> <span>归档后自动深度预读：新文件入库并归入项目后，自动逐页分类、读图纸、按类型抽取字段（较慢）</span></label>{% endif %}
         <p>开启项目信息表后，每份文件优先用目录和前几页归档，最多调用两次模型。需要逐页提取图纸、BOM 或报告时，可选择文件进行深度预读。</p>
       </fieldset>
       <label class="arc-stack"><span>分类与项目识别说明（可选）</span>

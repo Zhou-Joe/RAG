@@ -527,9 +527,12 @@ def analyze(record, doc, policy):
         result["project_mentions"] = mentions
     if record.source_digest == digest(doc.md_content) and record.result.get("kind") and not record.result.get("quick"):
         # Preserve any existing detailed pre-read and the document's drawing links on refiling.
-        for key in ("kind", "sections", "parts", "drawing_pages"):
+        for key in ("kind", "sections", "parts", "drawing_pages", "deep"):
             if key in record.result:
                 result[key] = record.result[key]
+        # A detailed reading filed before it was stamped still counts as read.
+        if record.result.get("pre_read") is not False:
+            result.setdefault("deep", record.source_digest)
         result.pop("quick")
     result["pre_read"] = policy.pre_read
     result["registry"] = registry(record, doc, policy, result=result, pages=pages, index=index) if index else {

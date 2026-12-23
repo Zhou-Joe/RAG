@@ -34,6 +34,8 @@ def _settings(post, kb):
         "enabled": enabled, "suggest": suggest, "pre_read": "pre_read" in post,
         "auto_file": suggest and "auto_file" in post, "instructions": instructions,
         "registry": suggest and "registry" in post,
+        # Reading every page in detail follows a filing only where the register files.
+        "auto_deep": suggest and "registry" in post and "auto_deep" in post,
     }
     # The notes are typed only while the register is on: switching it off keeps what was learned.
     if "notes" in post:

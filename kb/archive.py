@@ -608,6 +608,7 @@ def _publish(record, doc, policy, result, drawings=None):
             return
         deep = item.status == "deep_running"
         reading_only = item.status == "reading" or deep
+        filed_now = item.status == "running"
         if reading_only:
             result = _without_comparison(result)
             if deep and item.source_digest == digest(doc.md_content) and "registry" in item.result:
@@ -620,6 +621,9 @@ def _publish(record, doc, policy, result, drawings=None):
         links = None
         if drawings is not None:
             result["pre_read"] = deep or policy.pre_read
+            if deep:
+                # What was read in detail belongs to this content: filing it again keeps that and never reads twice.
+                result["deep"] = digest(doc.md_content)
         if compared and not undecided:
             compared["guidance"] = digest(policy.instructions)
             if compared.get("link_codes") or compared.get("link_names"):
@@ -651,6 +655,12 @@ def _publish(record, doc, policy, result, drawings=None):
                 sheet_ids.append(sheet.pk)
             item.sheets.set(sheet_ids)
         item.save()
+        if (filed_now and current_policy.registry and current_policy.auto_deep
+                and result.get("deep") != digest(doc.md_content)):
+            # The library reads every page in detail once a document is filed. The reading takes its turn
+            # behind the filings of the other documents, and leaves the filing as it is.
+            ArchiveRecord.objects.filter(pk=item.pk).update(
+                status="deep_pending", attempt=uuid.uuid4(), updated_at=timezone.now())
 
 
 def recover():

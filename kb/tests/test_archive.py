@@ -445,6 +445,36 @@ class RegisterTests(RegisterCase):
         row.refresh_from_db()
         self.assertEqual(row.fields["施工地点"], ["项目行政楼", "后勤区"])
 
+    def test_a_library_can_read_every_page_in_detail_once_a_document_is_filed(self):
+        self.enable(registry="on")
+        self.assertFalse(ArchivePolicy.objects.get(kb=self.kb).auto_deep, 'on by default')
+        self.assertContains(self.client.get(self.url), 'name="auto_deep"')
+        self.compared(self.reply("Phase one"))
+        doc = self.upload("one.txt", "Project No. GP-33\nOperations")
+        archive.run_next()
+        record = ArchiveRecord.objects.get(document=doc)
+        self.assertEqual((record.status, record.result["quick"]), ("ready", True), 'read in detail by default')
+        self.enable(registry="on", auto_deep="on")
+        self.compared(self.reply("First phase"), self.reply("First phase"))
+        doc = self.upload("two.txt", "Project No. GP-33\nOperations again")
+        archive.run_next()
+        record = ArchiveRecord.objects.get(document=doc)
+        self.assertEqual(record.status, "deep_pending")
+        self.assertEqual(record.projects.count(), 1, 'not filed before the detailed reading')
+        archive.run_next()
+        self.assertFalse(archive.run_next())
+        record.refresh_from_db()
+        self.assertEqual((record.status, record.result.get("quick"), record.result["deep"]),
+                         ("ready", None, archive.digest(doc.md_content)))
+        self.assertTrue(record.result["sections"], 'no detailed reading')
+        self.assertEqual(record.projects.count(), 1, 'the detailed reading moved the document')
+        # Filing the same content again keeps what was read and does not read it twice.
+        sections = record.result["sections"]
+        archive.queue_register(Document.objects.filter(pk=doc.pk))
+        archive.run_next()
+        record.refresh_from_db()
+        self.assertEqual((record.status, record.result["sections"]), ("ready", sections))
+
     def test_a_candidate_waits_and_a_printed_id_outweighs_the_comparison(self):
         self.enable(registry="on", auto_file="on")
         self.compared(self.reply("Phase one"))

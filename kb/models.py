@@ -1552,6 +1552,8 @@ class ArchivePolicy(models.Model):
     auto_file = models.BooleanField(default=False)
     instructions = models.CharField(max_length=800, blank=True, default="")
     registry = models.BooleanField(default=False)
+    # With the register on: read every page in detail once a new document has been filed, without being asked.
+    auto_deep = models.BooleanField(default=False)
     # What earlier documents taught about recognising the projects of this library; every comparison reads it.
     notes = models.JSONField(default=list, blank=True)
 
