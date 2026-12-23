@@ -20,6 +20,9 @@ MAX_TILES = 6 * SHEET
 MAX_NAMES = 64
 
 # Search all OCR locally even if the register request only needs the cover.
+PROJECT_CODE = re.compile(
+    r"(?i)(?:\bproject\s*(?:n[o0](?![a-z])\.?|(?:number|id|code)(?![a-z]))|项目(?:编号|号|编码))"
+    r"\s*[:：#=]?\s*((?:[A-Z]{1,12}[ \t]+(?=[0-9]))?[A-Z0-9][A-Z0-9./_–—-]{1,59})(?![A-Z0-9./_-])")
 IDENTITY = re.compile(
     r"(?i)\bproject\b|项目(?:名称|名|编号|号|编码)?|工程名称|标段|合同(?:编号|号|包)|"
     r"\b(?:phase|contract\s*(?:number|no\.?|id)|package\s*(?:number|no\.?|id))\b|第?[一二三四五六七八九十\d]+期")
@@ -51,8 +54,13 @@ MANUFACTURER = re.compile(
 PRIMARY = re.compile(r"(?i)\b(?:submittal|transmittal|cover sheet)\b|报审表|送审表|报审单|报验单")
 ATTACHMENTS = re.compile(r"(?i)^(?:attachments?|enclosures?|contents|index|附件(?:清单)?|附录|附表|目录|随附资料)\s*[:：]")
 CATALOG = re.compile(r"(?i)产品(?:介绍|样本|目录|手册)|\b(?:product|supplier)\s+(?:catalog\w*|brochures?|literature)")
+EXAMPLE = re.compile(
+    r"(?i)示例|样例|案例|样图|业绩|过往|以往|此前|历史项目|"
+    r"\b(?:examples?|samples?|previous|past|former|prior|illustrative|typical|reference projects?)\b")
+REPORT = re.compile(r"(?i)报告|合格证|证书|证明书|\b(?:reports?|certificates?)\b")
 PARAMETER = re.compile(
     r"(?i)合同号|合同编号|标段|工程地点|施工地点|建设单位|业主|总包|承包商|"
+    r"\b(?:contract|package)\s*(?:number|no\.?|id)\s+|"
     r"\b(?:contract|package|site|location|client|owner|contractor)\s*(?:number|no\.?|id|name)?\s*[:：#]")
 
 
@@ -69,50 +77,102 @@ def role(body):
     return ""
 
 
-def filing_pages(pages, index=None):
-    """Keep original page numbers. Exclude reference identities only during filing."""
+def _reference_heading(line, *, outlined=False):
+    """A sentence mentioning an attachment doesn't start a new section."""
+    title = line.lstrip(" \t#*")
+    match = MANUFACTURER.search(title)
+    if not match or PRIMARY.search(title) or ATTACHMENTS.match(title):
+        return False
+    if outlined or line.lstrip().startswith("#"):
+        return True
+    if len(title) > 120 or re.search(r"[。！？!?;；]|\.\s*$", title):
+        return False
+    # Plain OCR headings often have a short qualifier ("Material certificate").
+    # A mention in running text or a field value should leave the whole form intact.
+    return bool(re.fullmatch(r"(?i)[\d.\s、-]*(?:(?:material|product|quality|mill|test|generic|type|factory|"
+                             r"laboratory|third.party)\s+|产品|材料|质量|出厂|型式|第三方)*", title[:match.start()]))
+
+
+def filing_pages(pages, index=None, *, catalog_drawings=None):
+    """Keep physical pages for filing separately from the complete searchable OCR."""
     total = max(pages, default=0)
-    references, catalogs = set(), set()
+    references, catalogs, reports = set(), set(), set()
+    boundaries = {n.get("page") for n in (index or {}).get("nodes", [])}
     for node in (index or {}).get("nodes", []):
-        # Keep parent context through nested headings, even if a heading
-        # is beyond the outline excerpt sent to the model.
         title, start, end = node.get("title", ""), node.get("page"), node.get("end_page")
-        if not (start and end and MANUFACTURER.search(title) and not PRIMARY.search(title)):
+        if not (start and end and _reference_heading(title, outlined=True)):
             continue
-        target = catalogs if CATALOG.search(title) else references
-        target.update(range(start, min(end, total) + 1))
-    evidence = {}
-    for number, body in pages.items():
-        # A cover can list its attachments, or share a physical page with one.
-        # Preserve its own fields up to the start of a separate reference heading.
-        cover = PRIMARY.search(body)
-        heading = next((m for m in re.finditer(r"(?m)^[^\n]+", body)
-                        if MANUFACTURER.search(m[0]) and not PRIMARY.search(m[0])
-                        and not ATTACHMENTS.search(m[0].lstrip(" \t#*"))), None)
+        section = range(start, min(end, total) + 1)
+        # Example drawings can have fully populated title blocks, including a
+        # real project number. Keep the parent section through nested headings.
+        if CATALOG.search(title) and not EXAMPLE.search(pages.get(start, "")):
+            catalogs.update(section)
+        else:
+            references.update(section)
+        if REPORT.search(title):
+            reports.update(section)
+
+    evidence, details = {}, {}
+    plain_catalog = False
+    for number, body in sorted(pages.items()):
+        if number in boundaries or PRIMARY.search(body):
+            plain_catalog = False
+        heading = next((m for m in re.finditer(r"(?m)^[^\n]+", body) if _reference_heading(m[0])), None)
         if heading:
+            # Legacy plain OCR can have the heading without a directory node.
+            plain_catalog = number not in boundaries and bool(CATALOG.search(heading[0]))
             before = body[:heading.start()]
-            if not (PRIMARY.search(before) or TITLE.search(before) or TITLE_BLOCK.search(before)):
+            if role(before) or PROJECT_CODE.search(before):
+                evidence[number] = before
                 continue
-            body = before
-        elif not cover and number in references and (IDENTITY.search(body) or not body.strip()):
+            # A form can also follow the attachment on the same physical page.
+            form = next((m for m in re.finditer(r"(?m)^[^\n]+", body) if PRIMARY.search(m[0])), None)
+            if form:
+                evidence[number] = body[form.start():]
+                continue
+        elif PRIMARY.search(body):
+            evidence[number] = body
             continue
-        elif not cover and number in catalogs and not TITLE_BLOCK.search(body) and IDENTITY.search(body):
+        elif number not in references and (number in catalogs or plain_catalog) and IDENTITY.search(body):
+            # A loose outline can run into real drawings or a later contract.
+            # Keep the drawing for the model, but never let its ID force a link.
+            if catalog_drawings is not None and TITLE_BLOCK.search(body) and not EXAMPLE.search(body):
+                catalog_drawings.add(number)
+                evidence[number] = body
+            elif PARAMETER.search(body) and not (PROJECT_CODE.search(body) or TITLE.search(body)):
+                evidence[number] = body
             continue
-        evidence[number] = body
+        elif number not in references or (body.strip() and not IDENTITY.search(body) and not PARAMETER.search(body)):
+            evidence[number] = body
+            continue
+        if number in reports or heading and REPORT.search(heading[0]):
+            # In a standalone certificate the laboratory ID has no authority,
+            # but contract and site details can still identify the customer.
+            kept = [PROJECT_CODE.sub("", line) for line in body.splitlines() if PARAMETER.search(line)]
+            if kept:
+                details[number] = "\n".join(kept)
+    if not any(role(body) or PROJECT_CODE.search(body) for body in evidence.values()):
+        evidence.update(details)
     return evidence
 
 
-def identity_codes(pages, pattern):
+def identity_codes(pages, pattern, *, catalog_drawings=()):
     """Group labels by spelling, keeping a contextual witness instead of counting repetitions."""
     from .archive_matching import code_key
     evidence = {}
+    priority = {"reference": 0, "catalog_drawing": 0, "": 1, "project_name": 2, "project_details": 2,
+                "drawing": 3, "submittal": 3}
     for page, body in pages.items():
         for match in pattern.finditer(body):
             code = match[1].upper()
             if re.search(r"\d", code):
                 key = code_key(code)
-                if key not in evidence or not evidence[key]["context"]:
-                    evidence[key] = {"code": code, "page": page, "context": role(body)}
+                line = body[body.rfind("\n", 0, match.start()) + 1:match.start()]
+                context = "reference" if EXAMPLE.search(line) else role(body)
+                if page in catalog_drawings:
+                    context = "catalog_drawing"
+                if key not in evidence or priority[context] > priority[evidence[key]["context"]]:
+                    evidence[key] = {"code": code, "page": page, "context": context}
     return {v["code"]: v for v in evidence.values()}
 
 
@@ -163,6 +223,8 @@ def excerpt(text, limit, anchor=""):
         start = found.start() if found else -1
     tail = (limit - len(split)) // 3
     head = limit - len(split) - tail
+    if 0 <= start < head and (date := DATED.search(text, head, len(text) - tail)):
+        start = date.start()
     if 0 <= start < len(text) - tail and start + max(120, len(anchor)) > head:
         width = min(limit // 2, max(240, len(anchor) + 80))
         left = max(0, start - 40)

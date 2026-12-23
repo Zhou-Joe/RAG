@@ -40,8 +40,7 @@ FIELDS = {
     "certificate": ("证书编号", "供应商", "材质", "炉批号", "标准", "化学成分", "机械性能", "签发日期"),
     "other": ("文档主题", "摘要", "关键词", "关联编号"),
 }
-CODE = re.compile(r"(?i)(?:\bproject\s*(?:n[o0]\.?|number|id|code)|项目(?:编号|号|编码))"
-                  r"\s*[:：#=]?\s*((?:[A-Z]{1,12}[ \t]+(?=[0-9]))?[A-Z0-9][A-Z0-9./_–—-]{1,59})(?![A-Z0-9./_-])")
+CODE = archive_pages.PROJECT_CODE
 HINTS = (
     ("drawing", r"DWG\.?\s*(?:NO|NUMBER)|DRAWING\s*(?:NO|NUMBER)|图纸编号|图号.{0,50}比例"),
     ("inspection", r"检验报告|检测报告|检查报告|(?:inspection|test|NDT)\s+report"),
@@ -227,11 +226,16 @@ Use outline titles and their physical PDF page ranges to ignore unrelated suppli
 and generic QA/test reports. Look for later project-specific forms, drawing title blocks and phase changes.
 Identify WHOSE project a number belongs to. A certificate, lab report, product example or vendor portfolio
 can say "Project No." for a different job. Ignore those identities, even on a cover or repeated heading.
-code_mentions lists possible IDs with page context. Put incidental IDs in reference_codes.
+code_mentions lists possible IDs with page context. A catalog_drawing can be an example even if it has
+a title block. Use multiple_projects only for real independent projects covered by this file.
+Put incidental IDs in reference_codes. Keep exclusions
+from an earlier pass. Do not discard a primary submittal ID just to fit the register.
 Compare register candidates using names and aliases, contract, package, site, owner, phase, drawing series,
 folder and similar filenames. matching_fields are hints, not proof. OCR can confuse O/0, I/1, S/5, B/8,
 drop characters or join adjacent digits. When other evidence identifies the same project confidently,
-set match to its existing row ID despite noisy OCR. For severe OCR damage set unreadable_code=true
+set match to its existing row ID despite noisy OCR. A matching contract or a combination of other
+details can settle a match without quoting text. Adjacent serial numbers may be separate projects.
+For severe OCR damage set unreadable_code=true
 only when multiple independent details identify the row. Keep its code. Use candidate for uncertainty.
 Never merge distinct phases, packages or genuinely different IDs on similarity or a shared supplier alone.
 Numbered thumbnails are for locating pages only. Never extract values from thumbnails or directory titles.
@@ -261,7 +265,8 @@ cover form, submittal, drawing or package prefix) belong to the row that already
 different phase, renovation, period or place of work is a DIFFERENT project when the guidance separates
 them. "match" is the id of the row this document belongs to, else null. Use "candidate" (an id) when it
 may belong to a row but the evidence is too weak to file it; prefer it over starting a project that may
-duplicate a row. With neither, the document starts a new project.
+duplicate a row. With neither, the document starts a new project when it has its own identity.
+For generic documents with no project, return an empty name and code and classify by kind.
 "row" creates or updates the matched project directly. Use "fields" to add missing fields or append list
 values. A list holds different things, never two spellings of one: a value the row already has under
 another name, language or abbreviation adds nothing. When the row holds one date of a period and this
@@ -358,6 +363,15 @@ def _sheets(drawings):
     return rows[:40]
 
 
+def _references(reply, identifiers):
+    """Only consider exclusions of numbers the document actually contains."""
+    values = reply.get("reference_codes") if isinstance(reply, dict) else None
+    if not isinstance(values, list):
+        return set()
+    keys = {archive_matching.code_key(c) for c in values if isinstance(c, str)}
+    return {code for code in identifiers if archive_matching.code_key(code) in keys}
+
+
 def registry(record, doc, policy, drawings=None, result=None, *, pages=None, index=None):
     """Compare without writes. The publisher rechecks identities and permissions. "result" is the reading
     compared; its suggestion is settled in place, so that what is published says what was relied on."""
@@ -374,33 +388,33 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
         reading = record.result if result is None else result
         total = max(pages, default=1)
         raw_pages = pages
-        pages = archive_pages.filing_pages(raw_pages, index)
-        identifiers = archive_pages.identity_codes(pages, CODE)
-        codes = list(identifiers)
-        mentions = archive_pages.mentions(pages)
+        catalog_drawings = set()
+        pages = archive_pages.filing_pages(raw_pages, index, catalog_drawings=catalog_drawings)
+        identifiers = archive_pages.identity_codes(pages, CODE, catalog_drawings=catalog_drawings)
+        codes = [c for c, m in identifiers.items() if m["context"] not in ("catalog_drawing", "reference")]
+        primary = {p: body for p, body in pages.items() if p not in catalog_drawings}
+        mentions = archive_pages.mentions(primary)
         if not mentions:
             # A prior page classifier may have read a name from a drawing image.
-            mentions = [m for m in reading.get("project_mentions", []) if m["page"] in pages
+            mentions = [m for m in reading.get("project_mentions", []) if m["page"] in primary
                         and raw_pages[m["page"]] == pages[m["page"]]]
         if mentions:
             reading["project_mentions"] = mentions
         else:
             reading.pop("project_mentions", None)
-        # Different OCR spellings in one set of drawings shouldn't trigger a
-        # multi-project bypass. Preserve genuine IDs of two existing projects.
-        if (len(codes) > 1 and len(mentions) <= 1 and
-                all(archive_matching.ocr_variant(codes[0], c) for c in codes[1:])):
-            known = {archive_matching.code_key(c) for c in accessible.values_list("code", flat=True)}
-            matches = [c for c in codes if archive_matching.code_key(c) in known]
-            codes = matches or codes[:1]
+        # Only confusable glyphs can be spellings of one ID. Never drop an
+        # adjacent serial number because its project hasn't been created yet.
+        variants = (len(codes) > 1 and len(mentions) <= 1 and
+                    all(archive_matching.code_difference(codes[0], c) == "glyph" for c in codes[1:]))
         evidence = [{"project": mentions[0]["name"]}] if len(mentions) == 1 else []
-        suggestion = _suggest(pages, evidence, record, True, own=codes)
+        suggestion = _suggest(primary, evidence, record, True, own=codes)
         if not suggestion.get("name") and not suggestion.get("ambiguous"):
             suggestion.pop("reason", None)
         reading["suggestion"] = suggestion
-        reading["signals"] = _signals(record, pages, suggestion)
-        if len(codes) > 1 and (all(identifiers[c]["context"] in ("drawing", "submittal") for c in codes)
-                               or all(not CODE.sub("", body).strip() for body in pages.values())):
+        reading["signals"] = _signals(record, primary, suggestion)
+        if len(codes) > 1 and not variants and (
+                all(identifiers[c]["context"] in ("drawing", "submittal") for c in codes)
+                or all(not CODE.sub("", body).strip() for body in pages.values())):
             # One file can serve several projects. Do not mix their facts.
             if record.project_locked:
                 return {"pending_evidence": True, "conflict": True}
@@ -414,7 +428,8 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
                 return {"pending_evidence": True, "conflict": True}
         if drawings is None:
             drawings = [(sheet.page, sheet.image, sheet.data) for sheet in doc.drawing_sheets.all()]
-        sheets = _sheets([s for s in drawings if s[0] in pages])
+        originals = {p: text for p, text in pages.items() if text == raw_pages[p]}
+        sheets = _sheets([s for s in drawings if s[0] in originals and s[0] in primary])
         outline = archive_pages.sections((index or {}).get("nodes", []), total)
         # Search all pages for project evidence, for what a document files, and for when it dates the project.
         # Do not fill a prompt with generic appendices.
@@ -428,7 +443,8 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             relevant[first] = pages[first]
         relevant.update({m["page"]: pages[m["page"]] for m in mentions if m["page"] in pages})
         sample = _evidence(relevant, budget=12000, share=1800, mentions=mentions)
-        source = "\n".join([doc.original_name, record.source_path, str(sheets), *(p["text"] for p in sample)])
+        source = "\n".join([doc.original_name, record.source_path, str(sheets),
+                            *(p["text"] for p in sample if p["page"] in primary)])
         projects = archive_matching.shortlist(accessible, source, codes)
         # A few files already filed under each row tell the model which series of documents lives there.
         filed = defaultdict(list)
@@ -436,7 +452,7 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
                 "pk").values_list("archive_record__projects__pk", "original_name"):
             if len(filed[project]) < 3:
                 filed[project].append(name[:80])
-        source = archive_matching.normalized(source)
+        source = archive_matching.FilingEvidence(source)
         rows = [archive_matching.row_data(p, filed[p.pk], source) for p in projects]
         notes = list(policy.notes or []) if notes_visible(policy, docs, complete_register(kb, accessible)) else []
         # A comparison includes other people's documents. Never send this
@@ -452,7 +468,7 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             with use_routes({}):
                 images = []
                 if prompt == PROJECT and llm_settings()["vision"]:
-                    images = archive_pages.images(doc, pages, outline, requested=requested)
+                    images = archive_pages.images(doc, originals, outline, requested=requested)
                 return archive_pages.invoke(prompt, data, images=images, label="项目信息表")
 
         payload = {"filename": doc.original_name, "folder_hint": record.source_path,
@@ -461,6 +477,7 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
                    "pages": sample, "page_count": total, "outline": outline, "project_mentions": mentions,
                    "drawing_sheets": sheets, "preview_fields": FIELDS if policy.pre_read else {}}
         reply = invoke(PROJECT, payload)
+        references = _references(reply, identifiers)
         requested = reply.get("need_pages") if isinstance(reply, dict) else None
         if requested:
             requested = requested if isinstance(requested, list) else [requested]
@@ -471,23 +488,42 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             extra = {p: archive_pages.excerpt(pages[p], 3000) for p in requested}
             combined = {p["page"]: p["text"] for p in sample}
             combined.update(extra)
-            payload = {**payload, "final_pass": True,
+            payload = {**payload, "final_pass": True, "reference_codes": sorted(references),
                        "pages": [{"page": p, "text": text} for p, text in sorted(combined.items())]}
-            reply = invoke(PROJECT, payload, requested=list(extra))
+            reply = invoke(PROJECT, payload, requested=[p for p in extra if p in originals])
+            references.update(_references(reply, identifiers))
             if isinstance(reply, dict) and reply.get("need_pages"):
                 return {"pending_evidence": True, "calls": calls}
-        references = reply.get("reference_codes") if isinstance(reply, dict) else None
-        ignored = {archive_matching.code_key(c) for c in (references if isinstance(references, list) else [])
-                   if isinstance(c, str) and c.strip()}
-        if ignored:
-            codes = [c for c in codes if archive_matching.code_key(c) not in ignored]
-            suggestion = _suggest(pages, evidence, record, True, own=codes)
+        # An explicit ID on a primary form is not disposable just because
+        # another register row looks plausible. Incidental mentions on a form
+        # are marked separately at the line where the ID appears.
+        multiple = isinstance(reply, dict) and reply.get("multiple_projects") is True
+        protected = {"submittal", "drawing"}
+        if len(codes) == 1 and any(archive_matching.same_code(p.code, codes[0]) and
+                                   "name" in archive_matching.corroboration(p, source) for p in projects):
+            protected.add("project_name")
+        references = {c for c in references if identifiers[c]["context"] not in protected}
+        # Context can identify references even when the model omitted them.
+        # Independently identified projects may share a bound set of drawings.
+        for code, witness in identifiers.items():
+            if witness["context"] == "catalog_drawing" and multiple and code not in references:
+                codes.append(code)
+            elif witness["context"] in ("reference", "catalog_drawing"):
+                references.add(code)
+        ignored = {archive_matching.code_key(c) for c in references}
+        codes = [c for c in codes if c not in references]
+        if variants and len(codes) > 1 and not multiple:
+            known = {archive_matching.code_key(c) for c in accessible.values_list("code", flat=True)}
+            matches = [c for c in codes if archive_matching.code_key(c) in known]
+            codes = matches or codes[:1]
+        if references or variants:
+            suggestion = _suggest(primary, evidence, record, True, own=codes)
             reading["suggestion"] = suggestion
         if len(codes) > 1:
-            if isinstance(reply, dict) and reply.get("multiple_projects") is True and not record.project_locked:
+            if multiple and not record.project_locked:
                 return {"link_codes": codes, "calls": calls}
             return {"pending_evidence": True, "conflict": True, "calls": calls}
-        if isinstance(reply, dict) and reply.get("multiple_projects") is True:
+        if multiple:
             # Linking several projects is all-or-nothing: nothing of this file merges into one of them.
             if several:
                 return {"link_names": several, "calls": calls}
@@ -505,6 +541,8 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             return {"error": True}
         if reading.get("quick") and not record.override:
             _preview(reading, reply, payload["pages"], policy)
+        if catalog_drawings:
+            payload = {**payload, "pages": [p for p in payload["pages"] if p["page"] in primary]}
         stated = reply.get("row") if isinstance(reply.get("row"), dict) else {}
         decision = {"facts": clean_facts(reply.get("facts")), "row": stored_fields(stated.get("fields")),
                 "correct": stored_fields(stated.get("correct")), "match": reply["match"], "candidate": reply["candidate"],
@@ -519,7 +557,7 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
         selected = next((p for p in projects if p.pk == reply["match"]), None)
         # A returned identifier can also come from an outline, image or older
         # register notes. Don't let a discarded attachment ID re-enter as a fact.
-        excluded = {n: body for n, body in raw_pages.items() if pages.get(n) != body}
+        excluded = {n: body for n, body in raw_pages.items() if primary.get(n) != body}
         if excluded or ignored:
             ignored.update(archive_matching.code_key(c) for body in excluded.values() for c in CODE.findall(body))
             ignored.difference_update(archive_matching.code_key(c) for c in codes)
@@ -530,6 +568,9 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
                 facts["code"] = ""
             if archive_matching.normalized(facts["name"]) in ignored_names or archive_matching.code_key(facts["name"]) in ignored:
                 facts["name"] = ""
+            if decision["candidate"] and any(p.pk == decision["candidate"] and
+                    archive_matching.code_key(p.code) in ignored for p in projects):
+                decision["candidate"] = None
             if selected and (archive_matching.code_key(selected.code) in ignored or
                              archive_matching.names(selected) & ignored_names):
                 if not archive_matching.supported(archive_matching.corroboration(selected, source)):
@@ -546,6 +587,8 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             }
         if not record.project_locked:
             archive_matching.resolve(decision, projects, payload, suggestion, invoke)
+        decision["_contract_keys"] = list(dict.fromkeys(archive_matching.code_key(m[1])
+            for p in payload["pages"] for m in archive_matching.CONTRACT_VALUE.finditer(p["text"])))[:12]
         decision["calls"] = calls
         return decision
     except Exception:

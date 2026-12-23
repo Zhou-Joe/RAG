@@ -148,7 +148,7 @@ class QuickFilingTests(a.RegisterCase):
         doc = self.package()
         self.compared({"need_pages": [2]}, self.reply("North Wing", candidate=row.pk, correct={"Area": "bad"}))
         item = self.run_file(doc, 2)
-        self.assertTrue(item.result["registry"]["pending_evidence"])
+        self.assertEqual(item.result["registry"]["filed_by_kind"], item.kind)
         self.assertFalse(item.projects.exists())
         row.refresh_from_db()
         self.assertFalse(row.fields)
@@ -159,7 +159,7 @@ class QuickFilingTests(a.RegisterCase):
                 self.ai.reset_mock()
                 self.compared({"need_pages": request}, {"need_pages": [3]})
                 item = self.run_file(self.package(count=8), count)
-                self.assertTrue(item.result["registry"]["pending_evidence"])
+                self.assertEqual(item.result["registry"]["filed_by_kind"], item.kind)
                 self.assertFalse(item.projects.exists())
 
     def test_unpaginated_ocr_can_request_late_scans_and_ignore_bad_page_numbers(self):
@@ -185,7 +185,10 @@ class QuickFilingTests(a.RegisterCase):
         doc = self.package(extra={p: "DWG NO. X-1\nSCALE: 1:100\nProject No. GP-77\n" for p in (60, 61, 62)})
         a1 = archive.project_for(self.kb, "First", "GP-33")
         a2 = archive.project_for(self.kb, "Second", "GP-77")
-        item = self.run_file(doc, 0)
+        # The outline still says supplier catalog, so distinguish actual
+        # projects from example drawings before linking either one.
+        self.compared({**self.reply(""), "multiple_projects": True})
+        item = self.run_file(doc, 1)
         self.assertEqual(set(item.projects.all()), {a1, a2})
 
     def test_what_a_manufacturers_report_prints_for_its_own_project_is_not_the_documents(self):
@@ -300,7 +303,7 @@ class QuickFilingTests(a.RegisterCase):
         doc = self.upload("different.txt", "Project No. SD-6X\nProject: North Wing\n合同编号：CW-810\n标段：B")
         item = self.run_file(doc, 2)
         self.assertFalse(item.projects.exists())
-        self.assertTrue(item.result["registry"]["pending_evidence"])
+        self.assertEqual(item.result["registry"]["filed_by_kind"], item.kind)
 
     def test_ocr_match_is_rechecked_if_the_code_changed_during_inference(self):
         row = archive.project_for(self.kb, "North Wing", "IFP-2030")
@@ -312,7 +315,7 @@ class QuickFilingTests(a.RegisterCase):
         self.ai.side_effect = change_code
         item = self.run_file(self.upload("race.txt", "Project No. IFP-2O30\nProject: North Wing"), 1)
         self.assertFalse(item.projects.exists())
-        self.assertTrue(item.result["registry"]["pending_evidence"])
+        self.assertEqual(item.result["registry"]["filed_by_kind"], item.kind)
         row.refresh_from_db()
         self.assertEqual((row.code, row.fields), ("NEW-412", {}))
 
@@ -335,7 +338,7 @@ class QuickFilingTests(a.RegisterCase):
         self.compared(self.reply("East Wing", match=row.pk, row={"材料": "Incorrect"}))
         doc = self.upload("similar.txt", "Project No. IFP-2O30\nSupplier: Acme")
         item = self.run_file(doc, 2)
-        self.assertTrue(item.result["registry"]["pending_evidence"])
+        self.assertEqual(item.result["registry"]["filed_by_kind"], item.kind)
         self.assertFalse(item.projects.exists())
         row.refresh_from_db()
         self.assertNotIn("材料", row.fields)

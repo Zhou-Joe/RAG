@@ -287,7 +287,7 @@ class AutomaticFilingTests(a.RegisterCase):
         self.compared(self.reply("One", fields={"phase": "I"}), self.reply("Two", fields={"phase": "II"}))
         shared = self.upload("both.txt", "Project No. GP-33\nProject No. GP-55")
         archive.run_next()
-        self.assertTrue(shared.archive_record.result["registry"]["pending_evidence"])
+        self.assertEqual(shared.archive_record.result["registry"]["filed_by_kind"], shared.archive_record.kind)
         for name, code in (("one", "GP-33"), ("two", "GP-55")):
             self.upload(name + ".txt", f"Project No. {code}")
             while archive.run_next():
@@ -297,7 +297,7 @@ class AutomaticFilingTests(a.RegisterCase):
         self.assertNotIn("pending_evidence", shared.archive_record.result["registry"])
         self.assertEqual(sum(prompt == archive_reader.PROJECT for prompt, _ in self.calls), 2)
 
-    def test_different_phase_never_merges_by_name_and_verify_must_quote(self):
+    def test_different_phase_never_merges_by_name_even_with_a_quote(self):
         project = ArchiveProject.objects.create(kb=self.kb, name="Rail", key="rail", fields={"阶段": "一期"})
         self.compared(self.reply("Rail", match=project.pk, fields={"阶段": "二期"}, correct={"阶段": "二期"}))
         answer = self.ai.side_effect
@@ -308,7 +308,7 @@ class AutomaticFilingTests(a.RegisterCase):
         self.ai.side_effect = verify
         doc = self.upload("rail.txt", "Project: Rail 二期")
         archive.run_next()
-        self.assertTrue(doc.archive_record.result["registry"]["pending_evidence"])
+        self.assertEqual(doc.archive_record.result["registry"]["filed_by_kind"], doc.archive_record.kind)
         self.assertFalse(doc.archive_record.projects.exists())
         project.refresh_from_db()
         self.assertEqual(project.fields["阶段"], "一期")
@@ -526,7 +526,7 @@ class RegisterSafetyTests(a.RegisterCase):
                          [{"page": 1, "name": "North Wing"}, {"page": 11, "name": "South Wing"}])
         self.assertFalse(record.projects.exists())
         self.assertEqual(record.result["registry"]["link_names"], ["North Wing", "South Wing"])
-        self.assertTrue(record.result["registry"]["pending_evidence"])
+        self.assertEqual(record.result["registry"]["filed_by_kind"], record.kind)
         second = archive.project_for(self.kb, "South Wing")
         archive.retry_related(second)
         self.assertTrue(archive.run_next())

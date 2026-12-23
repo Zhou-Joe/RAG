@@ -16,7 +16,7 @@ from .models import (ArchiveNoteSource, ArchivePolicy, ArchiveProject, ArchivePr
                      ArchiveProjectSource, ArchiveRecord, Document, DrawingSheet, KnowledgeBase, TrackerItem)
 from .publication import digest
 from . import register_text
-from .register_text import LISTED, TEXT, distinct, stored_fields
+from .register_text import distinct, stored_fields
 
 log = logging.getLogger(__name__)
 KINDS = {
@@ -267,22 +267,33 @@ def queue_incremental(docs, policy):
 
 
 def retry_related(project, *, exclude=None, signals=()):
-    """Wake only waiting comparisons with a matching identity. No periodic AI retry loop."""
-    from .archive_matching import names, normalized, same_code
+    """Revisit type filings only on relevant changes, including legacy unresolved records."""
+    from .archive_matching import CONTRACT, code_difference, code_key, names, normalized, same_code
     keys = names(project) | {normalized(project.code)}
     keys.discard("")
-    waiting = ArchiveRecord.objects.filter(status="ready", project_locked=False,
-        document__in=documents(project.kb, KnowledgeBase.objects.all()),
-        result__registry__pending_evidence=True).exclude(pk=exclude)
+    contracts = {code_key(v) for k, value in project.fields.items() if CONTRACT.search(k)
+                 for v in (value if isinstance(value, list) else [value]) if v}
+    # Shared upload folders can contain hundreds of unrelated projects.
+    changed = {s for s in signals if not s.startswith("📁 ")}
+    waiting = ArchiveRecord.objects.filter(
+        Q(result__registry__has_key="filed_by_kind") | Q(result__registry__pending_evidence=True),
+        status="ready", project_locked=False,
+        document__in=documents(project.kb, KnowledgeBase.objects.all())).exclude(pk=exclude)
     ids = []
     for record in waiting.only("result").iterator(chunk_size=200):
         decision = record.result["registry"]
         facts = decision.get("facts", {})
-        watch = [*decision.get("link_codes", []), *decision.get("link_names", []), facts.get("name"), facts.get("code"),
-                 record.result.get("suggestion", {}).get("code")]
-        if (decision.get("candidate") == project.pk or any(
-                normalized(key) in keys or key and same_code(key, project.code) for key in watch)
-                or set(signals).intersection(record.result.get("signals", []))):
+        suggestion = record.result.get("suggestion") or {}
+        watch_names = [*decision.get("link_names", []), facts.get("name"), suggestion.get("project_name")]
+        watch_codes = [*decision.get("link_codes", []), facts.get("code"), suggestion.get("code"),
+                       *suggestion.get("codes", [])]
+        watch_contracts = {code_key(v) for k, value in facts.get("fields", {}).items() if CONTRACT.search(k)
+                           for v in (value if isinstance(value, list) else [value])}
+        watch_contracts.update(decision.get("contract_keys", []))
+        if (decision.get("candidate") == project.pk or contracts & watch_contracts
+                or any(normalized(n) in keys for n in watch_names)
+                or any(same_code(c, project.code) or code_difference(c, project.code) == "glyph" for c in watch_codes)
+                or changed.intersection(record.result.get("signals", []))):
             ids.append(record.pk)
     if ids:
         waiting.filter(pk__in=ids).update(status="matching", attempt=uuid.uuid4(), updated_at=timezone.now())
@@ -389,11 +400,11 @@ def _merge(row, additions, corrections, names=()):
             current = fields.get(label)
             if current is not None and (isinstance(value, list) or isinstance(current, list)):
                 # Another spelling of a value the list holds is not one more value.
-                fields[label] = register_text.joined(current if isinstance(current, list) else [current],
-                                                     value if isinstance(value, list) else [value],
-                                                     cap=max(LISTED, len(current)))
+                fields[label] = register_text.append_values(label, current, value)
             elif current is None or correcting:
                 fields[label] = value
+            elif label not in corrections:
+                fields[label] = register_text.extend_period(label, current, value)
     row.fields = fields
     # Every name a document used for this project helps the next comparison recognise it.
     row.aliases = [name for name in distinct(row.aliases, names, size=120, cap=30)
@@ -478,6 +489,7 @@ def _file_in_register(policy, item, result):
     """Reconcile the proposal with current identities before any project or note changes."""
     decision = result.get("registry") or {}
     edit = decision.pop("_edit", None)
+    snapshot = decision.pop("_ocr_evidence", None)
     if decision.get("error"):
         return None
     facts = clean_facts(decision.get("facts"))
@@ -494,7 +506,7 @@ def _file_in_register(policy, item, result):
     printed = code.casefold()
     additions = decision.get("row") if isinstance(decision.get("row"), dict) else {}
     corrections = decision.get("correct") if isinstance(decision.get("correct"), dict) else {}
-    from .archive_matching import same_code
+    from .archive_matching import same_code, still_supported
     # Only lock rows that can participate in this decision. The search over
     # the register ran outside the write transaction.
     linked_ids = list(item.projects.values_list("pk", flat=True)) if item.project_locked else []
@@ -522,16 +534,17 @@ def _file_in_register(policy, item, result):
         # a manager may have changed the ID while the model was running.
         selected = rows.get(decision.get("match"))
         if (not selected or selected.pk != ocr["id"] or selected.code != ocr["code"]
+                or not snapshot or not still_supported(selected, snapshot)
                 or by_code and by_code != selected):
-            return conflict()
+            decision.pop("ocr_match", None)
+            return conflict(selected)
         code = selected.code
     elif facts["code"] and not same_code(facts["code"], code):
         return conflict()
     joined = dict(facts["fields"])
     for label, value in additions.items():
         current = joined.get(label)
-        joined_values = (register_text.joined(current if isinstance(current, list) else [current],
-                                               value if isinstance(value, list) else [value])
+        joined_values = (register_text.append_values(label, current, value)
                          if current is not None and (isinstance(value, list) or isinstance(current, list)) else value)
         joined[label] = joined_values
     if item.project_locked:
@@ -561,6 +574,12 @@ def _file_in_register(policy, item, result):
         target = by_code
         # A proposed new row cannot correct an existing one it did not identify.
         corrections = {}
+    # Retain an uncertain OCR observation for retrieval, never promote it to
+    # a register number (including on a new or previously unnumbered row).
+    if decision.get("unreadable_code"):
+        if any(same_code(facts["name"], c) for c in (code, suggestion.get("code"), facts["code"])):
+            facts["name"] = ""
+        code = ""
     if target is None and (facts["name"] or code):
         target = project_for(policy.kb, decision.get("separate_name") or facts["name"] or code, code)
     if target is None:
@@ -630,6 +649,8 @@ def _publish(record, doc, policy, result, drawings=None):
             result = _without_comparison(result)
             if deep and item.source_digest == digest(doc.md_content) and "registry" in item.result:
                 result["registry"] = item.result["registry"]
+                if result["registry"].get("filed_by_kind"):
+                    result["registry"]["filed_by_kind"] = result["kind"]
         item.kind = result["kind"]
         compared = not reading_only and policy.registry and policy.suggest and result.get("registry")
         # A comparison that did not finish teaches nothing: the filing stays as it was.
@@ -643,12 +664,21 @@ def _publish(record, doc, policy, result, drawings=None):
                 result["deep"] = digest(doc.md_content)
         if compared and not undecided:
             compared["guidance"] = digest(policy.instructions)
+            contracts = compared.pop("_contract_keys", [])
             if compared.get("link_codes") or compared.get("link_names"):
                 compared.pop("_edit", None)
+                compared.pop("_ocr_evidence", None)
                 if not item.project_locked:
                     links = _link_printed(item, result)
             else:
                 filed = _file_in_register(policy, item, result)
+            if not item.project_locked and not filed and not links and compared.pop("pending_evidence", False):
+                # Final, searchable filing by type. Only a relevant register
+                # change reopens it, never every incremental import.
+                compared["filed_by_kind"] = item.kind
+                if contracts:
+                    compared["contract_keys"] = contracts
+                result["warnings"] = [w for w in result["warnings"] if w not in (AMBIGUOUS, CONFLICT)]
         item.source_digest = digest(doc.md_content)
         item.result = result
         item.status = "ready"

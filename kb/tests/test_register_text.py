@@ -1,6 +1,6 @@
 from django.test import SimpleTestCase
 
-from kb.register_text import clean_fields, joined, same, stored_fields, tidy
+from kb.register_text import append_values, clean_fields, extend_period, joined, same, stored_fields, tidy
 
 
 class RegisterTextTests(SimpleTestCase):
@@ -83,8 +83,26 @@ class RegisterTextTests(SimpleTestCase):
             values = joined(values, [spelling])
         self.assertEqual(values, ["项目行政楼", "BACK OF HOUSE 后勤区", "PAB 2F 新加办公室"])
 
-    def test_a_name_given_in_two_languages_as_two_values_keeps_the_chinese(self):
+    def test_explicit_entries_are_never_discarded_by_language_alone(self):
         bilingual = ["中国建筑第八工程局有限公司", "China Construction Eighth Engineering Division Co., Limited"]
-        self.assertEqual(stored_fields({"总包": bilingual}), {"总包": ["中国建筑第八工程局有限公司"]})
+        self.assertEqual(stored_fields({"总包": bilingual}), {"总包": bilingual})
+        separate = ["上海电气", "Bosch"]
+        self.assertEqual(stored_fields({"供应商": separate}), {"供应商": separate})
         listed = ["Siemens Building Technologies", "浙江金洲管道科技股份有限公司", "3M 中国有限公司"]
         self.assertEqual(stored_fields({"供应商": listed}), {"供应商": listed})
+
+    def test_append_keeps_long_history_and_distinct_engineering_values(self):
+        history = ["甲" * 301 + " ASTM A325", *[f"设备编号 {i}" for i in range(40)]]
+        for label, before, after in [
+            ("设备清单", history, ["设备编号 40"]),
+            ("图号", ["SDLROARMT4311_B.pdf", "SDLROARMT4312_B.pdf"], ["SDLROARMT4311_C.pdf"]),
+            ("材料", ["不锈钢"], ["钢", "不锈钢板"]),
+            ("施工地点", ["A栋办公室"], ["B栋办公室"]),
+        ]:
+            self.assertEqual(append_values(label, before, after), before + after)
+
+    def test_extend_only_comparable_dates_for_project_periods(self):
+        self.assertEqual(extend_period("项目工期", "2015-03", "2013-08"), "2013-08 至 2015-03")
+        self.assertEqual(extend_period("工期", "2013-08 至 2015-03", "2016-12"), "2013-08 至 2016-12")
+        for label, value in [("工期", "2015-13"), ("工期", "2015-12-03"), ("签发日期", "2016-12")]:
+            self.assertEqual(extend_period(label, "2015-03", value), "2015-03")

@@ -95,9 +95,6 @@ def _hints(kb, docs, policy, candidates, projects, complete):
             if row is not None and item.pk not in hints:
                 hints[item.pk] = {"target": row.pk, "name": row.name, "quote": decision.get("quote", ""),
                                   "reason": decision.get("reason") or "等待新线索，自动重试"}
-    if policy and policy.registry:
-        for hint in hints.values():
-            hint["reason"] = "等待新线索，自动重试"
     return hints
 
 
@@ -286,14 +283,20 @@ def home(request, slug):
     kind = request.GET.get("kind", "")
     state = request.GET.get("state", "all")
     query = request.GET.get("q", "").strip()[:160]
+    filters = dict(FILTERS)
+    if policy and policy.registry:
+        filters.pop("review")
+        filters.update(by_kind="按类型归档", unfiled="未完成归档", errors="处理提示")
+        if state == "review":  # Bookmarks from before automatic filing.
+            state = "by_kind"
     if (project and (not project.isdecimal() or len(project) > 18)
-            or kind and kind not in archive.KINDS or state not in FILTERS):
+            or kind and kind not in archive.KINDS or state not in filters):
         return HttpResponseBadRequest()
     accessible = archive.visible_projects(kb, docs)
     complete = archive.complete_register(kb, accessible)
     projects = list(accessible.filter(records__document__in=docs).distinct())
     project_ids = {p.pk for p in projects}
-    hints = _hints(kb, docs, policy, docs, projects, complete)
+    hints = {} if policy and policy.registry else _hints(kb, docs, policy, docs, projects, complete)
     counts = Counter()
     project_counts = Counter()
     by_kind = Counter()
@@ -311,10 +314,17 @@ def home(request, slug):
             result = {**result, "suggestion": hints[item.pk]}
         linked = [p for p in item.projects.all() if p.pk in project_ids] if item else []
         flags = {"all"}
-        if not linked:
+        decision = (item.result.get("registry") or {}) if ready else {}
+        typed = bool(ready and policy and policy.registry and not linked and not item.project_locked
+                       and (decision.get("filed_by_kind") or decision.get("pending_evidence")))
+        if typed:
+            flags.add("by_kind")
+            result = {**result, "suggestion": {},
+                      "warnings": [w for w in result.get("warnings", []) if w not in (archive.CONFLICT, archive.AMBIGUOUS)]}
+        elif not linked:
             flags.add("unfiled")
-        awaiting = ready and (item.result.get("registry") or {}).get("pending_evidence")
-        if ready and not linked and not item.project_locked and (awaiting or result.get("suggestion", {}).get("name")):
+        if (ready and not linked and not item.project_locked and not (policy and policy.registry)
+                and result.get("suggestion", {}).get("name")):
             flags.add("review")
         if status in archive.ACTIVE:
             flags.add("active")
@@ -338,7 +348,7 @@ def home(request, slug):
             continue
         sections = [(archive.KINDS[s["kind"]], s) for s in result.get("sections", [])]
         matches.append({"doc": doc, "item": item, "linked": linked, "sections": sections,
-                        "awaiting": awaiting,
+                        "by_kind": typed,
                         "status": STATES[status], "label": archive.KINDS.get(item.kind) if ready else "",
                         "parts": [(archive.KINDS[s["kind"]], s) for s in result.get("parts", [])],
                         "result": result, "review": "review" in flags, "ready": ready,
@@ -372,7 +382,6 @@ def home(request, slug):
     page = Paginator(matches, 40).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)
-    filters = {**FILTERS, "review": "等待新线索", "errors": "处理提示"} if policy.registry else FILTERS
     return render(request, "kb/archive.html#archive_body" if poll else "kb/archive.html", {
         "revision": revision,
         "kb": kb, "can_manage": manager, "policy": policy, "configured": configured, "show_notes": show_notes,
@@ -382,5 +391,5 @@ def home(request, slug):
         "overview": [(label, by_kind[k]) for k, label in archive.KINDS.items() if by_kind[k]],
         "selected": selected, "history": history,
         "kinds": archive.KINDS.items(), "params": params.urlencode(), "active": counts["active"],
-        "count": counts["all"], "unfiled": counts["unfiled"], "errors": counts["errors"],
+        "count": counts["all"], "unfiled": counts["unfiled"], "filed_by_kind": counts["by_kind"], "errors": counts["errors"],
     })

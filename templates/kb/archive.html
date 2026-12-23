@@ -17,7 +17,10 @@
     <h2 id="arc-title">智能归档</h2>
     <div class="arc-links">
       <span><span>已关联项目</span> <b>{{ projects|length }}</b></span>
-      <a href="?state=unfiled"><b>{{ unfiled }}</b> <span>待归档</span></a>
+      {% if policy.registry %}
+        <a href="?state=by_kind"><b>{{ filed_by_kind }}</b> <span>按类型归档</span></a>
+        {% if unfiled %}<a href="?state=unfiled"><b>{{ unfiled }}</b> <span>未完成归档</span></a>{% endif %}
+      {% else %}<a href="?state=unfiled"><b>{{ unfiled }}</b> <span>待归档</span></a>{% endif %}
       {% if active %}<a href="?state=active" role="status"><b>{{ active }}</b> <span>处理中</span></a>{% endif %}
       {% if errors %}<a href="?state=errors"><b>{{ errors }}</b> <span>{% if policy.registry %}处理提示{% else %}需核对{% endif %}</span></a>{% endif %}
     </div>
@@ -204,7 +207,9 @@
         </div>
         <div class="arc-links">
           {% for p in row.linked %}<a class="arc-tag" href="?project={{ p.pk }}" translate="no">{{ p.name }}</a>
-          {% empty %}{% if row.awaiting %}<small>等待新线索，自动重试</small>{% elif row.review and not policy.registry %}<span class="arc-alert">待确认建议</span> <strong translate="no">{{ hint.name }}</strong>{% else %}<small>待归档</small>{% endif %}{% endfor %}
+          {% empty %}{% if row.by_kind %}<a class="arc-tag" href="?state=by_kind&amp;kind={{ item.kind }}">按类型归档</a>
+          {% elif row.review and not policy.registry %}<span class="arc-alert">待确认建议</span> <strong translate="no">{{ hint.name }}</strong>
+          {% elif not policy.registry %}<small>待归档</small>{% endif %}{% endfor %}
           {% if item.project_locked %}<small>人工指定</small>{% endif %}
           {% if hint.equipment %}<small translate="no">{{ hint.equipment }}</small>{% endif %}
         </div>
@@ -214,7 +219,7 @@
         {% endif %}
         {% if row.ready %}
           {% if row.result.quick %}<small>项目快速归档</small>{% endif %}
-          {% if row.registry.ocr_match and row.registry.project and row.linked and not item.project_locked %}
+          {% if row.registry.ocr_match.code and row.registry.project and row.linked and not item.project_locked %}
           <p class="arc-links">
             <span>OCR 编号有差异，已匹配登记编号</span>
             <strong translate="no">{{ row.registry.ocr_match.code }}</strong>

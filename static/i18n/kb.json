@@ -7,6 +7,8 @@
     "未开启": "Off",
     "个项目": "Projects",
     "待归档": "Unfiled",
+    "按类型归档": "Filed by type",
+    "未完成归档": "Filing incomplete",
     "新文件入库后": "After a new file is indexed",
     "自动识别文档类型": "Classify documents automatically",
     "推荐所属项目": "Suggest projects",

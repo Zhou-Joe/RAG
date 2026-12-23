@@ -1,4 +1,5 @@
 """Validate model facts separately from compact register display text."""
+from datetime import date
 import re
 import unicodedata
 
@@ -53,18 +54,23 @@ def spelled(value):
 
 
 def same(value, other):
-    """Whether two spellings name one thing: the same Chinese, or one that only says more around the other's, as
-    far as their digits agree; or, written in Latin letters alone, the same letters with one saying more around
-    the other's. A parent and its branch, what is written in different scripts, an abbreviation and what it
-    stands for, and two values with different digits are each left as two."""
+    """Recognize a place with a bilingual gloss or a legal suffix, never a shared prefix alone."""
+    if value.casefold() == other.casefold():
+        return True
     han, digits, letters = spelled(value)
     other_han, other_digits, other_letters = spelled(other)
     if han or other_han:
+        # Single letters often distinguish buildings, phases and drawing revisions.
+        if not (LATIN.search(value) or LATIN.search(other)) or TECHNICAL.search(value) or TECHNICAL.search(other):
+            return False
         longer, brief = (han, other_han) if len(han) >= len(other_han) else (other_han, han)
         return (len(han) >= 2 and len(other_han) >= 2 and brief in longer
                 and not BRANCH.search(longer.replace(brief, "", 1))
                 and not (digits and other_digits and digits != other_digits))
-    return min(len(letters), len(other_letters)) >= 4 and (letters in other_letters or other_letters in letters)
+    if digits or other_digits:
+        return False
+    suffix = r"(?i)[ ,]+(?:co[., ]+)?(?:ltd|limited|inc)\.?$"
+    return re.sub(suffix, "", value).casefold() == re.sub(suffix, "", other).casefold()
 
 
 def shorter(value, other):
@@ -76,28 +82,41 @@ def shorter(value, other):
     return len(letters) < len(other_letters)
 
 
-def joined(existing, incoming, size=TEXT, cap=LISTED):
-    """A list after more values arrive, in order: what only spells a value already there another way adds nothing,
-    and the shorter spelling of a thing replaces the longer one. What is different stays."""
-    result = []
-    for value in distinct(existing, incoming, size=size, cap=len(existing) + len(incoming)):
-        index = next((i for i, kept in enumerate(result) if same(value, kept)), None)
+def joined(existing, incoming, *, aliases=True):
+    """Validate incoming data separately. Never truncate or re-merge earlier entries during an append."""
+    result = list(existing)
+    known = {v.casefold() for v in result}
+    for value in incoming:
+        if value.casefold() in known:
+            continue
+        index = next((i for i, kept in enumerate(result) if same(value, kept)), None) if aliases else None
         if index is None:
             result.append(value)
         elif shorter(value, result[index]):
             result[index] = value
-    return result[:cap]
+        known.add(value.casefold())
+    return result
 
 
-def one_language(values):
-    """A name a document prints in Chinese and in another language, and gives as two values: the Chinese alone."""
-    if len(values) == 2:
-        (han, _, letters), (other_han, _, other_letters) = spelled(values[0]), spelled(values[1])
-        if han and not letters and other_letters and not other_han:
-            return values[:1]
-        if other_han and not other_letters and letters and not han:
-            return values[1:]
-    return values
+def append_values(label, existing, incoming):
+    places = re.fullmatch(r"(?i)(?:项目|工程|施工)?地点|site|location", label)
+    return joined(existing if isinstance(existing, list) else [existing],
+                  incoming if isinstance(incoming, list) else [incoming], aliases=bool(places))
+
+
+def extend_period(label, current, incoming):
+    """Combine comparable project dates without inferring missing days or interpreting free text."""
+    if not re.fullmatch(r"(?i)(?:项目|工程)?工期|project period|construction period", label):
+        return current
+    dates = [*current.split(" 至 "), incoming]
+    if len({len(v) for v in dates}) != 1 or len(incoming) not in (7, 10):
+        return current
+    try:
+        for value in dates:
+            date.fromisoformat(value + "-01" if len(value) == 7 else value)
+    except ValueError:
+        return current
+    return f"{min(dates)} 至 {max(dates)}" if min(dates) != max(dates) else current
 
 
 def own_label(label):
@@ -153,7 +172,9 @@ def stored_fields(value):
         if isinstance(item, list):
             if len(item) > LISTED or any(type(v) not in (str, int, float) or len(str(v)) > TEXT for v in item):
                 continue
-            if listed := one_language(distinct(item, size=TEXT, cap=LISTED)):
+            # A pair in different scripts may represent two independent suppliers.
+            # The model resolves translations while it still has the context.
+            if listed := distinct(item, size=TEXT, cap=LISTED):
                 fields[label] = listed
         elif isinstance(item, (str, int, float)) and not isinstance(item, bool):
             text = " ".join(str(item).split())

@@ -436,7 +436,8 @@ class RegisterTests(RegisterCase):
         first = self.upload("one.txt", "Project No. GP-33\nPhase one")
         archive.run_next()
         row = self.project(first.archive_record)
-        self.assertEqual(row.fields["总包"], ["中国建筑第八工程局有限公司"])
+        self.assertEqual(row.fields["总包"], ["中国建筑第八工程局有限公司",
+                                            "China Construction Eighth Engineering Division Co., Limited"])
         # Every file spells the place its own way; the row keeps the place, once, in its shortest spelling.
         for number, spelling in enumerate(("PAB（项目行政楼 / 610 - PROJECT ADMINISTRATION BUILDING）", "项目行政楼", "后勤区"), 2):
             self.compared(self.reply("First phase", match=row.pk, fields={"施工地点": [spelling]}))
@@ -475,7 +476,7 @@ class RegisterTests(RegisterCase):
         record.refresh_from_db()
         self.assertEqual((record.status, record.result["sections"]), ("ready", sections))
 
-    def test_a_candidate_waits_and_a_printed_id_outweighs_the_comparison(self):
+    def test_a_candidate_is_filed_by_type_and_can_still_be_moved(self):
         self.enable(registry="on", auto_file="on")
         self.compared(self.reply("Phase one"))
         first = self.upload("one.txt", "Project No. GP-33\nPhase one")
@@ -485,20 +486,22 @@ class RegisterTests(RegisterCase):
         unsure = self.upload("unsure.txt", "Equipment ID: AX-9\nPhase one maybe")
         archive.run_next()
         self.assertFalse(unsure.archive_record.projects.exists())
-        response = self.client.get(self.url, {"state": "review"})
-        hint = response.context["page"][0]["result"]["suggestion"]
-        self.assertEqual((hint["target"], hint["name"]), (row.pk, "Phase one"))
-        data = {"action": "accept", "document": unsure.pk, str(unsure.pk): unsure.archive_record.updated_at.isoformat(),
-                "target_" + str(unsure.pk): str(row.pk)}
+        response = self.client.get(self.url, {"state": "by_kind"})
+        self.assertEqual(response.context["page"][0]["doc"], unsure)
+        self.assertEqual(response.context["unfiled"], 0)
+        self.assertNotContains(response, "等待新线索")
+        self.assertNotContains(response, "待确认建议")
+        data = {"action": "move", "document": unsure.pk, "project": row.pk}
         self.assertEqual(self.client.post(self.url, data).status_code, 302)
         self.assertEqual(self.project(unsure.archive_record), row)
         other = self.upload("other.txt", "Project No. GP-55\nPhase one drawings")
         archive.run_next()
         record = other.archive_record
         self.assertFalse(record.projects.exists())
-        self.assertIn(archive.CONFLICT, record.result["warnings"])
+        self.assertEqual(record.result["registry"]["filed_by_kind"], record.kind)
+        self.assertNotIn("pending_evidence", record.result["registry"])
         self.assertEqual(record.result["registry"]["candidate"], row.pk)
-        self.assertEqual(self.client.get(self.url, {"state": "errors"}).context["page"].paginator.count, 1)
+        self.assertEqual(self.client.get(self.url, {"state": "errors"}).context["page"].paginator.count, 0)
 
     def test_manager_edits_hold_until_unlocked(self):
         self.enable(registry="on")
