@@ -104,6 +104,11 @@ def _change(request, kb, docs):
         return "设置已保存。"
     if not policy:
         raise Http404
+    if action == "reset":
+        if not policy.registry:
+            raise ValueError("请先开启「维护项目信息表」。")
+        rows, cleared = archive.reset_register(kb, archive.documents(kb, KnowledgeBase.objects.all()))
+        return f"项目信息表已清空 · {rows} 个项目 · {cleared} 份文件的项目归属已清除，改好说明后重新对照即可生成"
     if action in ("history", "retry", "correct") and not policy.enabled:
         raise ValueError("请先开启自动分类。")
     if action in ("history", "retry", "correct"):

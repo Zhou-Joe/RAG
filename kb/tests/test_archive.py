@@ -698,6 +698,28 @@ class RegisterTests(RegisterCase):
         self.assertEqual(ArchiveRecord.objects.get(document=first).status, "matching")
         self.assertEqual(ArchiveRecord.objects.get(document=second).status, "pending")
 
+    def test_a_manager_empties_the_register_to_build_it_again(self):
+        self.enable(registry="on")
+        row = archive.project_for(self.kb, "Phase one", "GP-33")
+        docs = [self.upload("one.txt", "Project No. GP-33\nPhase one"), self.upload("two.txt", "Project No. GP-33\nMore"),
+                self.upload("three.txt", "Project No. GP-33\nQueued")]
+        for index, doc in enumerate(docs):
+            record = doc.archive_record
+            record.status = "matching" if index == 2 else "ready"
+            record.result = {"kind": "manual", "registry": {"match": row.pk, "facts": {"name": "Phase one"}}}
+            record.save()
+            record.projects.set([row])
+        ArchiveRecord.objects.filter(document=docs[0]).update(project_locked=True)
+        self.assertEqual(self.client.post(self.url, {"action": "reset"}).status_code, 302)
+        self.assertEqual(ArchiveProject.objects.filter(kb=self.kb).count(), 0)
+        for doc in docs:
+            record = Document.objects.get(pk=doc.pk).archive_record
+            # The reading stays; what it decided about the register and where it was filed do not.
+            self.assertEqual((record.status, record.project_locked, record.result), ("ready", False, {"kind": "manual"}))
+            self.assertEqual(list(record.projects.all()), [])
+        # Nothing is compared again until it is asked for.
+        self.assertFalse(archive.run_next())
+
 
 class RegisterMigrationTests(TransactionTestCase):
     """The first register kept fixed columns. They become labelled fields without losing a value."""

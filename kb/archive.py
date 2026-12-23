@@ -172,6 +172,30 @@ def queue_register(docs):
         status="matching", attempt=uuid.uuid4(), updated_at=timezone.now())
 
 
+def reset_register(kb, docs):
+    """The register starts over: every row goes, with what the comparisons decided about it and every filing
+    made by hand. The documents, what was read from them and the recognition notes stay. A comparison in
+    flight or queued is spent, so that nothing files into the empty register. Returns the rows and the
+    documents whose filing went."""
+    with transaction.atomic():
+        rows = ArchiveProject.objects.filter(kb=kb)
+        count = rows.count()
+        rows.delete()
+        scope = ArchiveRecord.objects.filter(document__in=docs)
+        scope.filter(status__in=("matching", "checking")).update(
+            status="ready", attempt=uuid.uuid4(), updated_at=timezone.now())
+        scope.update(project_locked=False)
+        cleared = []
+        for record in scope.filter(status="ready").only("pk", "result").iterator():
+            result = dict(record.result) if isinstance(record.result, dict) else {}
+            if "registry" in result:
+                del result["registry"]
+                record.result = result
+                cleared.append(record)
+        ArchiveRecord.objects.bulk_update(cleared, ["result"])
+    return count, len(cleared)
+
+
 def queue_incremental(docs, policy):
     """Read new/changed documents. Compare existing readings without rerunning classification."""
     full, compare = [], []

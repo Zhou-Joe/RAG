@@ -2172,7 +2172,10 @@
     "保存后，填写的内容不再被归档分析改写。": "After saving, what you entered is no longer rewritten by the analysis.",
     "每份文件抽到的项目信息对照此表归档：属于已有项目就归入并补充该项目，否则新建一行。字段按你的说明收集，AI 也可以新增字段。人工保存过的内容不再被归档分析改写。": "Each file's project details are compared with this table: it joins and completes an existing project, or starts a new row. Fields follow your guidance and the analysis may add fields. What you saved by hand is not rewritten.",
     "项目字段请每行写一个：名称 = 值。": "Write one project field a line: name = value.",
-    "项目字段（每行一个：名称 = 值，多个值用 ；分隔，可自行新增一行；值取第一句，名称中外文都有时只留中文）": "Project fields (one per line: name = value; separate several values with ; add a line for a new field; a value keeps its first clause, and a name printed in two languages keeps the Chinese)"
+    "项目字段（每行一个：名称 = 值，多个值用 ；分隔，可自行新增一行；值取第一句，名称中外文都有时只留中文）": "Project fields (one per line: name = value; separate several values with ; add a line for a new field; a value keeps its first clause, and a name printed in two languages keeps the Chinese)",
+    "清空项目信息表": "Empty the project register",
+    "清空": "Empty",
+    "所有项目行和文件的项目归属都会删除，文件和已做的分析保留。想按新的说明重建项目表时用；清空后在「分析历史文档」里重新对照即可生成。": "Every project row and every filing of a document goes. The documents and what was read from them stay. Use it to build the register again from new guidance; after emptying it, compare again under Analyze existing documents."
   },
   "patterns": [
     {
@@ -3066,7 +3069,8 @@
     {"source": "增量归档 · 分析 {full} 份 · 仅匹配项目 {compare} 份", "target": "Incremental filing · {full} for analysis · {compare} for project matching only"},
     {"source": "已加入项目信息表对照 · {count}（已按追踪记录归入项目 · {filed}）", "target": "Queued for the project register · {count} (filed by tracker record · {filed})"},
     {"source": "已加入项目信息表对照 · {count}", "target": "Queued for the project register · {count}"},
-    {"source": "已完成 · {count} 个片段 · {number} 处表格结构异常，请核对原表", "target": "Completed · {count} passages · {number} tables with damaged structure, check the original"}
+    {"source": "已完成 · {count} 个片段 · {number} 处表格结构异常，请核对原表", "target": "Completed · {count} passages · {number} tables with damaged structure, check the original"},
+    {"source": "项目信息表已清空 · {rows} 个项目 · {cleared} 份文件的项目归属已清除，改好说明后重新对照即可生成", "target": "Project register emptied · {rows} projects · {cleared} documents unfiled; compare again once the guidance is rewritten"}
   ],
   "englishSource": {
     "My Favorite": "我的收藏"

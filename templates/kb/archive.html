@@ -74,6 +74,12 @@
   <section class="arc-box" aria-labelledby="arc-register" data-live="register">
     <h3 id="arc-register">项目信息表</h3>
     <p>每份文件抽到的项目信息对照此表归档：属于已有项目就归入并补充该项目，否则新建一行。字段按你的说明收集，AI 也可以新增字段。人工保存过的内容不再被归档分析改写。</p>
+    {% if can_manage and projects %}
+    <form method="post" class="arc-actions" data-confirm-title="清空项目信息表" data-confirm-ok="清空"
+          data-confirm="所有项目行和文件的项目归属都会删除，文件和已做的分析保留。想按新的说明重建项目表时用；清空后在「分析历史文档」里重新对照即可生成。">
+      {% csrf_token %}<button class="btn outline" name="action" value="reset">清空项目信息表</button>
+    </form>
+    {% endif %}
     {% if projects %}
     <div class="arc-table-wrap"><table class="arc-table">
       <thead><tr><th>项目</th><th>编号</th>{% for label in columns %}<th translate="no">{{ label }}</th>{% endfor %}<th>文件数</th></tr></thead>
