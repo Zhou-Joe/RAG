@@ -92,7 +92,7 @@
             <input type="hidden" name="project" value="{{ p.pk }}">
             <label><span>项目名</span><input name="name" maxlength="180" value="{{ p.name }}" required></label>
             <label><span>编号</span><input name="code" maxlength="80" value="{{ p.code }}"></label>
-            <label class="arc-stack"><span>项目字段（每行一个：名称 = 值，多个值用 ；分隔，可自行新增一行）</span><textarea name="fields" rows="6">{{ p.field_lines }}</textarea></label>
+            <label class="arc-stack"><span>项目字段（每行一个：名称 = 值，多个值用 ；分隔，可自行新增一行；值取第一句，名称中外文都有时只留中文）</span><textarea name="fields" rows="6">{{ p.field_lines }}</textarea></label>
             <p>保存后，填写的内容不再被归档分析改写。</p>
             <button class="btn primary" name="action" value="project">保存项目信息</button>
             {% if p.locks %}<button class="btn outline" name="action" value="unlock">解除锁定</button>{% endif %}

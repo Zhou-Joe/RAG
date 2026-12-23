@@ -707,7 +707,7 @@ class RegisterMigrationTests(TransactionTestCase):
         from django.db.migrations.executor import MigrationExecutor
         owner = get_user_model().objects.create_user("curator")
         kb = KnowledgeBase.objects.create(name="Reference", slug="ref", purpose="documents", visibility="individual", created_by=owner)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([("kb", "0117_archive_project_sources")]))
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([("kb", "0118_register_concise")]))
         executor = MigrationExecutor(connection)
         executor.migrate([("kb", "0115_archiveproject_contractors")])
         old = executor.loader.project_state([("kb", "0115_archiveproject_contractors")]).apps
@@ -721,3 +721,23 @@ class RegisterMigrationTests(TransactionTestCase):
                                       "施工方": ["Builder A"], "材料供应商": ["Acme"]})
         self.assertEqual((row.name, row.code, row.aliases, row.locked), ("PAB", "SDL-610-00-00", ["行政楼"], ["name", "材料供应商"]))
         self.assertEqual(ArchivePolicy.objects.filter(kb=kb).count(), 0)
+
+    def test_values_filed_before_values_were_kept_short_are_made_short_once(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+        owner = get_user_model().objects.create_user("curator")
+        kb = KnowledgeBase.objects.create(name="Reference", slug="ref", purpose="documents", visibility="individual", created_by=owner)
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([("kb", "0118_register_concise")]))
+        MigrationExecutor(connection).migrate([("kb", "0117_archive_project_sources")])
+        old = MigrationExecutor(connection).loader.project_state([("kb", "0117_archive_project_sources")]).apps
+        old.get_model("kb", "ArchiveProject").objects.create(
+            kb=old.get_model("kb", "KnowledgeBase").objects.get(pk=kb.pk), key="pab", name="PAB", code="SDL-610-00-00",
+            fields={"材料供应商": "中国京冶工程技术有限公司 CHINA JINGYE ENGINEERING CORPORATION LIMITED；A&FE",
+                    "项目名": "PAB", "阶段与范围": "后勤区安防平面图施工图。另含呼叫中心装修图", "施工地点": "BOH（后勤区）"},
+            locked=["name", "施工地点"])
+        MigrationExecutor(connection).migrate([("kb", "0118_register_concise")])
+        row = ArchiveProject.objects.get(kb=kb)
+        # What a manager typed stays as typed; the rest is kept the way a new comparison keeps it.
+        self.assertEqual(row.fields, {"材料供应商": ["中国京冶工程技术有限公司", "A&FE"], "阶段与范围": "后勤区安防平面图施工图",
+                                      "施工地点": "BOH（后勤区）"})
+        self.assertEqual(row.locked, ["name", "施工地点"])

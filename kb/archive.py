@@ -14,6 +14,8 @@ from django.utils import timezone
 from .models import (ArchivePolicy, ArchiveProject, ArchiveProjectSource, ArchiveRecord, Document,
                      DrawingSheet, KnowledgeBase, TrackerItem)
 from .publication import digest
+# What a value of the register keeps is decided in one place, also for the rows that are already filed.
+from .register_text import ENTRIES, LABEL, LISTED, TEXT, clean_fields, distinct
 
 log = logging.getLogger(__name__)
 KINDS = {
@@ -22,7 +24,6 @@ KINDS = {
     "mixed": "混合文档", "other": "其他文档",
 }
 NAME, CODE = 180, 80  # a project name, and the ID printed with it
-LABEL, TEXT, LISTED, ENTRIES = 40, 300, 40, 30  # a field name, one value, values in a list, fields a project keeps
 NOTE, NOTES = 300, 60  # one note of what earlier documents taught, and how many the comparison reads
 # Only name and code are fixed. Everything else a project knows is a labelled field the manager asks for
 # (in the guidance) or the documents share; a manager may type any of it and the analysis fills the rest.
@@ -236,18 +237,6 @@ def seed_register(kb, docs):
     return opened, filed
 
 
-def distinct(*groups, size, cap):
-    """In order of appearance, ignoring case: one document never removes what another added."""
-    seen, result = set(), []
-    for group in groups:
-        for item in group if isinstance(group, list) else []:
-            value = " ".join(str(item).split())[:size]
-            if value and value.casefold() not in seen:
-                seen.add(value.casefold())
-                result.append(value)
-    return result[:cap]
-
-
 ROW_NUMBER = re.compile(r"(?i)行\s*\d+|第\s*\d+\s*行|(?<![a-z])rows?\s*\d+")
 
 
@@ -255,22 +244,6 @@ def usable_notes(value):
     """What a comparison learned about recognising projects, without a note that points at a register row by
     number: rows are added, merged and moved, a project name stays."""
     return [note for note in distinct(value, size=NOTE, cap=3) if not ROW_NUMBER.search(note)]
-
-
-def clean_fields(value):
-    """Labelled values the model or a manager wrote: a short text, or a list of them. Anything else is dropped."""
-    fields = {}
-    for label, item in (value.items() if isinstance(value, dict) else []):
-        label = " ".join(str(label).split())[:LABEL]
-        if not label or len(fields) >= ENTRIES:
-            continue
-        if isinstance(item, list):
-            if listed := distinct(item, size=120, cap=LISTED):
-                fields[label] = listed
-        elif isinstance(item, (str, int, float)) and not isinstance(item, bool):
-            if text := " ".join(str(item).split())[:TEXT]:
-                fields[label] = text
-    return fields
 
 
 def clean_facts(value):

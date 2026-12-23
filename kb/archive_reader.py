@@ -233,7 +233,11 @@ duplicate a row. With neither, the document starts a new project.
 "row" completes that row, or starts the new one, from this document: in "fields" put what the row lacks
 and what should join a list it already holds; in "correct" put only a value this document proves wrong
 in the row. Keep to the row's field names, and add a field only for something the guidance asks for or
-that describes the project as a whole, never for what is true of this document alone.
+that describes the project as a whole, never for what is true of this document alone. Keep every value
+short and in one language: a name, a number, a date or a place as printed, never a sentence or a
+description of the document; where a company, a person or a place is printed in Chinese and in another
+language, keep the Chinese alone. Never a field for the name or the ID of the project: the register keeps
+them in their own columns.
 "remember" holds at most three short notes that help the NEXT document find its project. A note is a rule
 for this library, not a record of this document: where the project is printed (the cover sheet's submittal
 package, a title block, a transmittal) and which of its fields to weigh; names, codes, abbreviations or

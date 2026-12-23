@@ -2169,10 +2169,10 @@
     "识别要点（分析中自动积累，每行一条，可修改或删除）": "Recognition notes (gathered by the analysis, one per line; edit or delete freely)",
     "例如，首页 Submittal Package 的 Project 字段写着某个名称的文件，属于某个项目。": "For example: files whose first-page Submittal Package names a certain project belong to that project.",
     "想收集哪些项目字段，请写在上方说明里，例如：施工地点、工期、总包、分包、材料供应商。": "Name the project fields to collect in the guidance above, for example: site, duration, general contractor, subcontractors, material suppliers.",
-    "项目字段（每行一个：名称 = 值，多个值用 ；分隔，可自行新增一行）": "Project fields (one per line: name = value; separate several values with ; add a line for a new field)",
     "保存后，填写的内容不再被归档分析改写。": "After saving, what you entered is no longer rewritten by the analysis.",
     "每份文件抽到的项目信息对照此表归档：属于已有项目就归入并补充该项目，否则新建一行。字段按你的说明收集，AI 也可以新增字段。人工保存过的内容不再被归档分析改写。": "Each file's project details are compared with this table: it joins and completes an existing project, or starts a new row. Fields follow your guidance and the analysis may add fields. What you saved by hand is not rewritten.",
-    "项目字段请每行写一个：名称 = 值。": "Write one project field a line: name = value."
+    "项目字段请每行写一个：名称 = 值。": "Write one project field a line: name = value.",
+    "项目字段（每行一个：名称 = 值，多个值用 ；分隔，可自行新增一行；值取第一句，名称中外文都有时只留中文）": "Project fields (one per line: name = value; separate several values with ; add a line for a new field; a value keeps its first clause, and a name printed in two languages keeps the Chinese)"
   },
   "patterns": [
     {
