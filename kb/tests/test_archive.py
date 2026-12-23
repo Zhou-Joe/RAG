@@ -542,6 +542,23 @@ class RegisterTests(ArchiveCase):
         row.refresh_from_db()
         self.assertEqual((row.name, row.summary), ("Phase one", "Scope from document two"))
 
+    def test_contractors_and_material_suppliers_are_kept_apart(self):
+        self.enable(registry="on")
+        self.compared(self.reply("Phase one", facts={"contractors": ["Builder A"], "suppliers": ["Acme"]}))
+        doc = self.upload()
+        archive.run_next()
+        row = self.project(doc.archive_record)
+        self.assertEqual((row.contractors, row.suppliers), (["Builder A"], ["Acme"]))
+        selected = RagSelection(lambda k: True, [], [])
+        result = json.loads(lookup_tool(KnowledgeBase.objects.all(), lambda k: True, selected)("ref"))
+        self.assertEqual(result["records"][0]["project_info"]["contractors"], ["Builder A"])
+        response = self.client.post(self.url, {"action": "project", "project": row.pk, "name": row.name,
+                                               "contractors": "Builder A\nBuilder B", "suppliers": "Acme"})
+        self.assertEqual(response.status_code, 302)
+        row.refresh_from_db()
+        self.assertEqual((row.contractors, row.suppliers, row.locked),
+                         (["Builder A", "Builder B"], ["Acme"], ["contractors", "name", "suppliers"]))
+
     def test_recover_sends_each_interrupted_record_back_to_its_own_queue(self):
         self.enable(registry="on")
         first = self.upload("one.txt")

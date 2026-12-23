@@ -110,6 +110,7 @@ def _change(request, kb, docs):
         if not values["name"]:
             raise ValueError("请填写项目名称。")
         values["suppliers"] = archive.distinct(post.get("suppliers", "").splitlines(), size=120, cap=40)
+        values["contractors"] = archive.distinct(post.get("contractors", "").splitlines(), size=120, cap=40)
         for key, value in values.items():
             setattr(row, key, value)
         # What a manager typed is final. A field left empty may still be filled later.
@@ -260,6 +261,7 @@ def home(request, slug):
         p.count = project_counts[p.pk]
         p.locks = [archive.REGISTER_LABELS[key] for key in p.locked if key in archive.REGISTER_LABELS]
         p.supplier_lines = "\n".join(p.suppliers)
+        p.contractor_lines = "\n".join(p.contractors)
     page = Paginator(matches, 40).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)

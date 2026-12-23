@@ -1564,6 +1564,7 @@ class ArchiveProject(models.Model):
     period = models.CharField(max_length=120, blank=True, default="")
     summary = models.CharField(max_length=600, blank=True, default="")
     suppliers = models.JSONField(default=list, blank=True)
+    contractors = models.JSONField(default=list, blank=True)
     aliases = models.JSONField(default=list, blank=True)
     locked = models.JSONField(default=list, blank=True)
 

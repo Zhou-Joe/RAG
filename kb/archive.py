@@ -20,7 +20,7 @@ KINDS = {
 # What the filed documents say about a project. A manager may type any of it; the comparison fills the rest.
 REGISTER_FIELDS = {"name": 180, "code": 80, "location": 300, "period": 120, "summary": 600}
 REGISTER_LABELS = {"name": "项目名", "code": "编号", "location": "施工地点", "period": "项目进行时间",
-                   "suppliers": "参与供应商", "summary": "阶段与范围"}
+                   "contractors": "施工方", "suppliers": "材料供应商", "summary": "阶段与范围"}
 CONFLICT = "文件上的项目编号与所匹配的项目不一致，需人工确认。"
 UNMATCHED = "项目信息表对照未完成，请稍后重试。"
 # A comparison in progress is told apart from a full analysis so a restart can send each back to its own queue.
@@ -154,15 +154,18 @@ def clean_facts(value):
              for key, limit in REGISTER_FIELDS.items()}
     # A name is a few words: a reply that ran on into a description keeps its first clause.
     facts["name"] = re.split(r"[;；.。\n]", facts["name"])[0].strip()[:80]
-    facts["suppliers"] = distinct(value.get("suppliers"), size=120, cap=40)
+    # Who builds and who supplies are told apart once, by the comparison; here only the shape is checked.
+    for key in ("contractors", "suppliers"):
+        facts[key] = distinct(value.get(key), size=120, cap=40)
     return facts
 
 
 def project_info(project):
     """What a lookup may read. A project that only has its name contributes nothing."""
     info = {key: getattr(project, key) for key in REGISTER_FIELDS if key != "name" and getattr(project, key)}
-    if project.suppliers:
-        info["suppliers"] = project.suppliers[:20]
+    for key in ("contractors", "suppliers"):
+        if getattr(project, key):
+            info[key] = getattr(project, key)[:20]
     return info
 
 
@@ -201,8 +204,9 @@ def _merge(row, values, names=()):
     # Every name a document used for this project helps the next comparison recognise it.
     row.aliases = [name for name in distinct(row.aliases, names, size=120, cap=30)
                    if name.casefold() != row.name.casefold()]
-    if "suppliers" not in locked:
-        row.suppliers = distinct(row.suppliers, values["suppliers"], size=120, cap=40)
+    for key in ("contractors", "suppliers"):
+        if key not in locked:
+            setattr(row, key, distinct(getattr(row, key), values[key], size=120, cap=40))
 
 
 def _file_in_register(policy, item, result):

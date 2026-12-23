@@ -2130,7 +2130,6 @@
     "每周五": "Every Friday",
     "每周六": "Every Saturday",
     "读取来源或调用分析模型失败，本次没有写入。请稍后重试。": "Could not read a source or reach the analysis model. No records were written. Please try again.",
-    "维护项目信息表：记录项目名、施工地点、项目进行时间和参与供应商，新文件对照项目表自动归入": "Keep a project register: project name, site, period and suppliers; new files file themselves against it",
     "仅对照项目信息表归档（不重新预读取）": "File against the project register only (no new pre-reading)",
     "先把现有追踪记录作为初始项目（记录名即项目名，其中的文件视为已归入）": "Start from the existing tracker records (each record name becomes a project and its files count as filed)",
     "项目信息表": "Project register",
@@ -2139,11 +2138,9 @@
     "编号": "ID",
     "施工地点": "Site",
     "项目进行时间": "Period",
-    "参与供应商": "Suppliers",
     "文件数": "Files",
     "阶段与范围": "Phase and scope",
     "已锁定": "Locked",
-    "参与供应商（每行一个）": "Suppliers (one per line)",
     "保存后，填写的字段不再被归档分析改写。": "After saving, the fields you entered are no longer rewritten by the analysis.",
     "保存项目信息": "Save project details",
     "解除锁定": "Unlock",
@@ -2156,7 +2153,12 @@
     "项目信息已保存。": "Project details saved.",
     "与项目信息表里的项目相近，需人工确认。": "Close to a project in the register. Confirm before filing.",
     "文件上的项目编号与所匹配的项目不一致，需人工确认。": "The printed project ID differs from the matched project. Check the source.",
-    "项目信息表对照未完成，请稍后重试。": "The project register check did not finish. Try again later."
+    "项目信息表对照未完成，请稍后重试。": "The project register check did not finish. Try again later.",
+    "维护项目信息表：记录项目名、施工地点、项目进行时间、施工方和材料供应商，新文件对照项目表自动归入": "Keep a project register: project name, site, period, contractors and material suppliers; new files file themselves against it",
+    "施工方": "Contractors",
+    "材料供应商": "Material suppliers",
+    "施工方（每行一个）": "Contractors (one per line)",
+    "材料供应商（每行一个）": "Material suppliers (one per line)"
   },
   "patterns": [
     {
