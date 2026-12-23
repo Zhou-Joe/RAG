@@ -11,14 +11,15 @@
   <a class="btn outline" href="{% url 'kb:manage_detail' kb.slug %}">管理文档</a>
 </header>
 {% include "kb/_library_nav.html" with current_tab="archive" %}
-<section class="arc" aria-labelledby="arc-title" data-archive {% if active %}data-busy{% endif %}>
-  <div class="arc-bar">
+{% partialdef archive_body inline %}
+<section class="arc" aria-labelledby="arc-title" data-archive="{{ kb.pk }}" data-user="{{ request.user.pk }}" data-revision="{{ revision }}" {% if active %}data-busy{% endif %}>
+  <div class="arc-bar" data-live="counts">
     <h2 id="arc-title">智能归档</h2>
     <div class="arc-links">
       <span><span>已关联项目</span> <b>{{ projects|length }}</b></span>
       <a href="?state=unfiled"><b>{{ unfiled }}</b> <span>待归档</span></a>
       {% if active %}<a href="?state=active" role="status"><b>{{ active }}</b> <span>处理中</span></a>{% endif %}
-      {% if errors %}<a href="?state=errors"><b>{{ errors }}</b> <span>需核对</span></a>{% endif %}
+      {% if errors %}<a href="?state=errors"><b>{{ errors }}</b> <span>{% if policy.registry %}处理提示{% else %}需核对{% endif %}</span></a>{% endif %}
     </div>
   </div>
   {% if can_manage %}
@@ -34,12 +35,12 @@
         </div>
         <label><input type="checkbox" name="auto_file" {% if policy.auto_file %}checked{% endif %}> <span>原文项目编号明确且与 AI 识别一致时自动归档</span></label>
         <label><input type="checkbox" name="registry" {% if policy.registry %}checked{% endif %}> <span>维护项目信息表：按你的说明收集项目字段，新文件对照项目表自动归入</span></label>
-        <p>其余建议由管理员确认。人工指定的项目和类型在重新分析时保留。</p>
+        <p>开启项目信息表后，系统自动复核归属，有新线索时重新匹配。手动调整的项目和类型会保留。</p>
       </fieldset>
       <label class="arc-stack"><span>分类与项目识别说明（可选）</span>
         <textarea rows="2" name="instructions" maxlength="800" placeholder="例如，同一设备的不同改造项目请按项目编号区分。">{{ policy.instructions }}</textarea>
       </label>
-      {% if policy.registry %}
+      {% if policy.registry and complete_register %}
       <label class="arc-stack"><span>识别要点（分析中自动积累，每行一条，可修改或删除）</span>
         <textarea rows="4" name="notes" placeholder="例如，首页 Submittal Package 的 Project 字段写着某个名称的文件，属于某个项目。">{{ policy.note_lines }}</textarea>
       </label>
@@ -56,7 +57,11 @@
       <p>使用当前设置处理本库中已完成且可管理的文档。分析会调用推理服务，可先选择少量文件试用。</p>
       <div class="arc-actions">
         <label><span>分析范围</span>
-          <select name="scope"><option value="unread">仅未分析、已暂停或失败的文档</option><option value="all">重新分析全部历史文档</option>{% if policy.registry %}<option value="projects">仅对照项目信息表归档（不重新预读取）</option>{% endif %}</select>
+          <select name="scope">
+            {% if policy.registry %}<option value="incremental">增量归档（跳过已归档且未变化的文件）</option>{% endif %}
+            <option value="unread">仅未分析、已暂停或失败的文档</option><option value="all">重新分析全部历史文档</option>
+            {% if policy.registry %}<option value="projects">仅对照项目信息表归档（不重新预读取）</option>{% endif %}
+          </select>
         </label>
         {% if policy.registry %}<label><input type="checkbox" name="seed"> <span>先把现有追踪记录作为初始项目（记录名即项目名，其中的文件视为已归入）</span></label>{% endif %}
         <button class="btn outline" name="action" value="history">加入分析队列</button>
@@ -66,7 +71,7 @@
   {% endif %}
   {% endif %}
   {% if policy.registry %}
-  <section class="arc-box" aria-labelledby="arc-register">
+  <section class="arc-box" aria-labelledby="arc-register" data-live="register">
     <h3 id="arc-register">项目信息表</h3>
     <p>每份文件抽到的项目信息对照此表归档：属于已有项目就归入并补充该项目，否则新建一行。字段按你的说明收集，AI 也可以新增字段。人工保存过的内容不再被归档分析改写。</p>
     {% if projects %}
@@ -101,7 +106,7 @@
   </section>
   {% endif %}
   <div class="arc-layout">
-    <nav aria-label="项目列表" class="arc-projects">
+    <nav aria-label="项目列表" class="arc-projects" data-live="projects">
       <h3>项目</h3>
       <a href="{% url 'kb:archive' kb.slug %}"{% if not project and state == "all" %} aria-current="page"{% endif %}><span>全部资料</span> <b>{{ count }}</b></a>
       <a href="?state=unfiled"{% if state == "unfiled" and not project %} aria-current="page"{% endif %}><span>待归档</span> <b>{{ unfiled }}</b></a>
@@ -111,7 +116,7 @@
     </nav>
     <div class="arc-main">
       {% if selected %}
-        <section class="arc-box">
+        <section class="arc-box" data-live="selected">
           <h3 translate="no">{{ selected.name }}</h3>
           {% if selected.code or selected.pairs %}
           <dl>
@@ -134,13 +139,13 @@
       <form class="arc-batch" id="arc-batch" method="post">{% csrf_token %}
         <div class="arc-actions">
           <label><input type="checkbox" data-select-page> <span>全选本页</span></label>
-          <button name="action" value="accept" class="btn outline">采纳所选建议</button>
+          {% if not policy.registry %}<button name="action" value="accept" class="btn outline">采纳所选建议</button>{% endif %}
           {% if policy.enabled %}<button name="action" value="retry" class="btn outline">分析所选文件</button>{% endif %}
           <span role="status" data-count></span>
         </div>
         <details><summary>调整项目关联</summary>
           <div class="arc-actions">
-            <select name="project" aria-label="选择已有项目">
+            <select name="project" aria-label="选择已有项目" data-live="choices">
               <option value="">选择已有项目</option>
               {% for p in projects %}<option value="{{ p.pk }}" translate="no">{{ p.name }}</option>{% endfor %}
             </select>
@@ -155,7 +160,7 @@
       </form>
       {% endif %}
       {% for row in page %}{% with doc=row.doc item=row.item hint=row.result.suggestion %}
-      <article class="arc-row">
+      <article class="arc-row" data-document="{{ doc.pk }}" data-update="{{ row.status }}-{{ item.updated_at.isoformat }}">
         <div class="arc-line">
           {% if configured and row.editable %}
             <input type="checkbox" form="arc-batch" name="document" value="{{ doc.pk }}" aria-label="{{ doc.original_name }}">
@@ -166,14 +171,14 @@
             <a href="{% url 'kb:document_html' doc.pk %}" translate="no">{{ doc.original_name }}</a>
             {% if item.source_path %}<small translate="no">{{ item.source_path }}</small>{% endif %}
           </div>
-          <div class="arc-links">
+          <div class="arc-links" data-status>
             {% if row.label %}<span class="arc-tag">{{ row.label }}</span>{% endif %}
             <small>{{ row.status }}</small>
           </div>
         </div>
         <div class="arc-links">
           {% for p in row.linked %}<a class="arc-tag" href="?project={{ p.pk }}" translate="no">{{ p.name }}</a>
-          {% empty %}{% if row.review %}<span class="arc-alert">待确认建议</span> <strong translate="no">{{ hint.name }}</strong>{% else %}<small>待归档</small>{% endif %}{% endfor %}
+          {% empty %}{% if row.awaiting %}<small>等待新线索，自动重试</small>{% elif row.review and not policy.registry %}<span class="arc-alert">待确认建议</span> <strong translate="no">{{ hint.name }}</strong>{% else %}<small>待归档</small>{% endif %}{% endfor %}
           {% if item.project_locked %}<small>人工指定</small>{% endif %}
           {% if hint.equipment %}<small translate="no">{{ hint.equipment }}</small>{% endif %}
         </div>
@@ -223,7 +228,7 @@
         {% endif %}
       </article>
       {% endwith %}{% empty %}<p class="arc-empty">当前没有匹配的已入库资料。</p>{% endfor %}
-      <div class="arc-bar">
+      <div class="arc-bar" data-live="pages">
         <span><span>匹配资料</span> · {{ page.paginator.count }}</span>
         {% if page.has_previous %}<a href="?{{ params }}&amp;page={{ page.previous_page_number }}">上一页</a>{% endif %}
         {% if page.has_next %}<a href="?{{ params }}&amp;page={{ page.next_page_number }}">下一页</a>{% endif %}
@@ -231,5 +236,6 @@
     </div>
   </div>
 </section>
+{% endpartialdef %}
 {% endblock %}
-{% block scripts %}<script data-library-script src="{% static 'js/kb_archive.js' %}?v=1" defer></script>{% endblock %}
+{% block scripts %}<script data-library-script src="{% static 'js/kb_archive.js' %}?v=2" defer></script>{% endblock %}

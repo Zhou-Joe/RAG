@@ -99,21 +99,28 @@ _INVALID_JSON = "模型返回的 JSON 格式无效，请重试。"
 
 
 def _object_among_braces(text: str, last: int, failure: ValueError) -> dict:
-    """第一个从大括号起能读成 JSON 的对象；说明文字里不成 JSON 的花括号跳过。"""
+    """Accept one complete object in prose. Multiple answers require a retry."""
     decoder = json.JSONDecoder()
+    answer, end = None, 0
     for brace in re.finditer(r"\{", text[:last + 1]):
         start = brace.start()
+        if start < end:
+            continue
         try:
             data, end = decoder.raw_decode(text, start)
         except json.JSONDecodeError as exc:
             # {{变量}} 这类花括号在紧挨大括号处就读不下去。出错前已有键或值的，是被截断的对象：
             # 改取它里面的子对象，等于把半截答案当成完整结果。
             if text[start + 1:exc.pos].strip():
-                break
+                raise ValueError(_INVALID_JSON) from failure
             continue
         # {{}} 里的空对象是模板，不是回答。
         if data or text[end:end + 1] != "}":
-            return data
+            if answer is not None:
+                raise ValueError(_INVALID_JSON) from failure
+            answer = data
+    if answer is not None:
+        return answer
     raise ValueError(_INVALID_JSON) from failure
 
 

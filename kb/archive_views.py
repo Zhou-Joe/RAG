@@ -6,8 +6,8 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Q
-from django.http import Http404, HttpResponseBadRequest
+from django.db.models import Count, Max, Q
+from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
@@ -27,7 +27,7 @@ def _settings(post, kb):
     instructions = post.get("instructions", "").strip()
     if len(instructions) > 800:
         raise ValueError("归档说明最多 800 字。")
-    suggest = "suggest" in post
+    suggest = "suggest" in post or "registry" in post
     enabled = "enabled" in post
     defaults = {
         "enabled": enabled, "suggest": suggest, "pre_read": "pre_read" in post,
@@ -72,18 +72,21 @@ def _selected(post, docs):
     return subset
 
 
-def _hints(kb, docs, policy, candidates):
+def _hints(kb, docs, policy, candidates, projects, complete):
     """Suggestions awaiting confirmation: from filed neighbours and from rows a comparison found close."""
-    hints = archive.project_hints(kb, docs) if policy and policy.suggest else {}
-    if policy and policy.registry:
-        rows = {p.pk: p for p in ArchiveProject.objects.filter(kb=kb)}
+    rows = {p.pk: p for p in projects}
+    hints = archive.project_hints(kb, docs, rows) if policy and policy.suggest else {}
+    if policy and policy.registry and complete:
         loose = ArchiveRecord.objects.filter(document__in=candidates, status="ready", project_locked=False, projects=None)
         for item in loose.only("pk", "result"):
             decision = (item.result or {}).get("registry") or {}
             row = rows.get(decision.get("candidate")) if type(decision.get("candidate")) is int else None
             if row is not None and item.pk not in hints:
                 hints[item.pk] = {"target": row.pk, "name": row.name, "quote": decision.get("quote", ""),
-                                  "reason": decision.get("reason") or "与项目信息表里的项目相近，需人工确认。"}
+                                  "reason": decision.get("reason") or "等待新线索，自动重试"}
+    if policy and policy.registry:
+        for hint in hints.values():
+            hint["reason"] = "等待新线索，自动重试"
     return hints
 
 
@@ -92,7 +95,11 @@ def _change(request, kb, docs):
     post = request.POST
     action = post.get("action")
     policy = ArchivePolicy.objects.select_for_update().filter(kb=kb).first()
+    readable = docs_for_user(kb, request.user)
+    accessible = archive.visible_projects(kb, readable)
     if action == "settings":
+        if "notes" in post and not archive.complete_register(kb, accessible):
+            raise Http404
         _settings(post, kb)
         return "设置已保存。"
     if not policy:
@@ -105,13 +112,16 @@ def _change(request, kb, docs):
     if action == "history":
         if post.get("scope") == "unread":
             docs = docs.filter(Q(archive_record__isnull=True) | Q(archive_record__status__in=["waiting", "failed"]))
-        elif post.get("scope") == "projects":
+        elif post.get("scope") in ("projects", "incremental"):
             if not policy.registry:
                 raise ValueError("请先开启「维护项目信息表」。")
             # Seeding comes first so every comparison is queued with the same stamp and runs in upload order.
             filed = archive.seed_register(kb, docs)[1] if "seed" in post else 0
+            if post.get("scope") == "incremental":
+                full, compare = archive.queue_incremental(docs, policy)
+                return f"增量归档 · 分析 {full} 份 · 仅匹配项目 {compare} 份"
             count = archive.queue_register(docs)
-            return f"已加入项目信息表对照 · {count}" + (f"（其中 {filed} 份已按追踪记录归入项目）" if "seed" in post else "")
+            return f"已加入项目信息表对照 · {count}" + (f"（已按追踪记录归入项目 · {filed}）" if "seed" in post else "")
         elif post.get("scope") != "all":
             raise ValueError("请选择分析范围。")
         count = archive.queue(docs)
@@ -120,7 +130,7 @@ def _change(request, kb, docs):
         target = post.get("project", "")
         if not target.isdecimal() or len(target) > 18:
             raise ValueError("请选择要编辑的项目。")
-        row = get_object_or_404(ArchiveProject, kb=kb, pk=target)
+        row = get_object_or_404(accessible.select_for_update(), pk=target)
         if action == "unlock":
             row.locked = []
             row.save(update_fields=["locked"])
@@ -128,14 +138,23 @@ def _change(request, kb, docs):
         name = " ".join(post.get("name", "").split())[:archive.NAME]
         if not name:
             raise ValueError("请填写项目名称。")
-        row.name, row.code = name, " ".join(post.get("code", "").split())[:archive.CODE]
+        code = " ".join(post.get("code", "").split())[:archive.CODE]
+        if code and any(value.casefold() == code.casefold() for value in
+                        ArchiveProject.objects.filter(kb=kb).exclude(pk=row.pk).values_list("code", flat=True)):
+            raise ValueError("项目编号重复，请先核对项目信息表。")
+        if row.code.casefold() != code.casefold() and not row.key.startswith("record:"):
+            # Retire legacy name/code lookup keys. Tracker seed keys are stable identities.
+            row.key = f"project:{row.pk}"
+        row.name, row.code = name, code
         row.fields = _typed_fields(post.get("fields", ""))
         # What a manager typed is final. A field left empty may still be filled later.
         row.locked = sorted([key for key, value in (("name", row.name), ("code", row.code)) if value]
                             + [label for label, value in row.fields.items() if value])
         row.save()
+        archive.retry_related(row)
         return "项目信息已保存。"
-    hints = _hints(kb, docs_for_user(kb, request.user), policy, docs) if action == "accept" else {}
+    hints = _hints(kb, readable, policy, docs, accessible,
+                   archive.complete_register(kb, accessible)) if action == "accept" else {}
     docs = _selected(post, docs)
     if action == "retry":
         return f"已加入分析队列 · {archive.queue(docs)}"
@@ -166,8 +185,7 @@ def _change(request, kb, docs):
             target = post.get("project", "")
             if not target.isdecimal() or len(target) > 18:
                 raise ValueError("请选择已有项目或填写新项目名称。")
-            project = get_object_or_404(ArchiveProject.objects.distinct(), kb=kb, pk=target,
-                                        records__document__in=docs_for_user(kb, request.user))
+            project = get_object_or_404(accessible.distinct(), pk=target, records__document__in=readable)
     for doc in docs.order_by("pk"):
         item, _ = ArchiveRecord.objects.select_for_update().get_or_create(document=doc, defaults={"status": "waiting"})
         if action == "accept":
@@ -178,9 +196,11 @@ def _change(request, kb, docs):
             if candidate.get("target"):
                 if post.get("target_" + str(doc.pk)) != str(candidate["target"]):
                     raise ValueError("匹配的项目已改变，请刷新后重试。")
-                project = get_object_or_404(ArchiveProject, kb=kb, pk=candidate["target"])
+                project = get_object_or_404(accessible, pk=candidate["target"])
             else:
                 project = archive.project_for(kb, candidate["name"], candidate.get("code", ""))
+        if action in ("link", "move", "accept") and not accessible.filter(pk=project.pk).exists():
+            raise Http404
         if action == "link":
             item.projects.add(project)
         elif action in ("clear", "release"):
@@ -220,6 +240,14 @@ def home(request, slug):
     if not manager and not policy:
         raise Http404
     docs = docs_for_user(kb, request.user)
+    # An unchanged poll only needs one aggregate in the viewer's document scope.
+    stats = docs.aggregate(total=Count("pk"), latest=Max("archive_record__updated_at"),
+                           changed=Max("updated_at"), busy=Count("pk", filter=Q(
+                               archive_record__status__in=("pending", "running", "matching", "checking"))))
+    revision = archive.digest(str((request.user.pk, manager, stats)))
+    poll = request.headers.get("X-Archive-Revision")
+    if poll == revision and stats["busy"]:
+        return HttpResponse(status=204)
     project = request.GET.get("project", "")
     kind = request.GET.get("kind", "")
     state = request.GET.get("state", "all")
@@ -227,8 +255,11 @@ def home(request, slug):
     if (project and (not project.isdecimal() or len(project) > 18)
             or kind and kind not in archive.KINDS or state not in FILTERS):
         return HttpResponseBadRequest()
-    projects = list(ArchiveProject.objects.filter(kb=kb, records__document__in=docs).distinct())
-    hints = _hints(kb, docs, policy, docs)
+    accessible = archive.visible_projects(kb, docs)
+    complete = archive.complete_register(kb, accessible)
+    projects = list(accessible.filter(records__document__in=docs).distinct())
+    project_ids = {p.pk for p in projects}
+    hints = _hints(kb, docs, policy, docs, projects, complete)
     counts = Counter()
     project_counts = Counter()
     by_kind = Counter()
@@ -240,13 +271,16 @@ def home(request, slug):
         status = item.status if item else "unread"
         ready = status == "ready"
         result = item.result if ready else {}
+        if not complete and "registry" in result:
+            result = {key: value for key, value in result.items() if key != "registry"}
         if ready and item.pk in hints:
             result = {**result, "suggestion": hints[item.pk]}
-        linked = [p for p in item.projects.all() if p.kb_id == kb.pk] if item else []
+        linked = [p for p in item.projects.all() if p.pk in project_ids] if item else []
         flags = {"all"}
         if not linked:
             flags.add("unfiled")
-        if not linked and result.get("suggestion", {}).get("name") and not item.project_locked:
+        awaiting = ready and (item.result.get("registry") or {}).get("pending_evidence")
+        if ready and not linked and not item.project_locked and (awaiting or result.get("suggestion", {}).get("name")):
             flags.add("review")
         if status in ("pending", "running", "matching", "checking"):
             flags.add("active")
@@ -270,6 +304,7 @@ def home(request, slug):
             continue
         sections = [(archive.KINDS[s["kind"]], s) for s in result.get("sections", [])]
         matches.append({"doc": doc, "item": item, "linked": linked, "sections": sections,
+                        "awaiting": awaiting,
                         "status": STATES[status], "label": archive.KINDS.get(item.kind) if ready else "",
                         "parts": [(archive.KINDS[s["kind"]], s) for s in result.get("parts", [])],
                         "result": result, "review": "review" in flags, "ready": ready,
@@ -293,9 +328,11 @@ def home(request, slug):
     page = Paginator(matches, 40).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)
-    return render(request, "kb/archive.html", {
-        "kb": kb, "can_manage": manager, "policy": policy, "configured": configured,
-        "columns": columns, "projects": projects, "filters": [(k, label, counts[k]) for k, label in FILTERS.items()],
+    filters = {**FILTERS, "review": "等待新线索", "errors": "处理提示"} if policy.registry else FILTERS
+    return render(request, "kb/archive.html#archive_body" if poll else "kb/archive.html", {
+        "revision": revision,
+        "kb": kb, "can_manage": manager, "policy": policy, "configured": configured, "complete_register": complete,
+        "columns": columns, "projects": projects, "filters": [(k, label, counts[k]) for k, label in filters.items()],
         "page": page, "project": project, "state": state, "kind": kind, "query": query,
         "overview": [(label, by_kind[k]) for k, label in archive.KINDS.items() if by_kind[k]],
         "selected": next((p for p in projects if str(p.pk) == project), None),

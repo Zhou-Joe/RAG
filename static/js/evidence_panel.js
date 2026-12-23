@@ -164,12 +164,12 @@
          pages: '引用内页码', unknown: '页码未知', plus: '放大', minus: '缩小', fit: '查看整页', locate: '回到红框',
          pan: '原文，方向键移动，+ 和 − 缩放，0 查看整页', original: '打开原文', close: '关闭',
          estimated: 'AI 估计区域，请核对原图', region: '原文定位', row: '原表行定位', full: '无可靠位置，显示原页',
-         verify: 'AI 提取，待复核', excerpt: '原文片段', reviewed: '已复核', unavailable: '此页无法预览，请打开原文。'}
+         verify: 'AI 提取', excerpt: '原文片段', reviewed: '已复核', unavailable: '此页无法预览，请打开原文。'}
       : {prev: 'Previous Citation', next: 'Next Citation', citation: 'Citation', choose: 'Choose Citation', page: 'Page',
          pages: 'Page Within Citation', unknown: 'Page Unknown', plus: 'Zoom in', minus: 'Zoom out', fit: 'Fit page', locate: 'Show highlight',
          pan: 'Original page. Arrow keys to pan, + and − to zoom, 0 to fit.', original: 'Open original', close: 'Close',
          estimated: 'AI-estimated area · Check the original', region: 'Source region', row: 'Table row', full: 'Page only · No reliable location',
-         verify: 'AI extraction · Unreviewed', excerpt: 'Source excerpt', reviewed: 'Reviewed', unavailable: 'Preview unavailable. Open the original.'};
+         verify: 'AI extraction', excerpt: 'Source excerpt', reviewed: 'Reviewed', unavailable: 'Preview unavailable. Open the original.'};
 
     const dlg = document.createElement('dialog');
     dlg.className = 'fos-dialog ev-dialog' + (opts.chat ? ' ev-chat' : '');

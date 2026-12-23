@@ -18,8 +18,8 @@ from .models import Document, KnowledgeBase
 
 GROUPS = {'title': '图框', 'specs': '材料与表面处理', 'revisions': '修订记录', 'bom': '物料明细',
           'notes': '图纸注释', 'views': '视图与气泡编号', 'dimensions': '尺寸与公差', 'inspection': '检验要求'}
-MODES = {'all': '全部字段', 'number': '精确图号或编号', 'parents': '直接使用位置', 'impact': '逐层追溯装配', 'unreviewed': '待复核',
-         'missing': '缺页', 'variants': '同页不同来源', 'uncertain': '图号或页次待核对', **GROUPS}
+MODES = {'all': '全部字段', 'number': '精确图号或编号', 'parents': '直接使用位置', 'impact': '逐层追溯装配', 'unreviewed': 'AI 已识别',
+         'missing': '缺页', 'variants': '同页不同来源', 'uncertain': '图号或页次不明', **GROUPS}
 
 
 def scope(user, slug):

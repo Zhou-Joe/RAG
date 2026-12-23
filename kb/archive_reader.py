@@ -6,8 +6,9 @@ from itertools import groupby
 import logging
 import re
 
-from . import drawing_reader, pdf_reports, tracker_sheets
-from .archive import NOTE, TEXT, LISTED, UNMATCHED, clean_facts, clean_fields, distinct, notes_digest, root
+from . import archive_matching, drawing_reader, pdf_reports, tracker_sheets
+from .archive import (AMBIGUOUS, NOTE, UNMATCHED, clean_facts, clean_fields, comparison_documents,
+                      complete_register, distinct, notes_digest, root, visible_projects)
 from .config import llm_settings
 from .document_outline import document_index
 from .pdf_pages import PdfPages
@@ -72,7 +73,7 @@ def _suggest(pages, decisions, record):
     names = {_text(r.get("project"), 150) for r in decisions} - {""}
     equipment = next((_text(r.get("equipment")) for r in decisions if r.get("equipment")), "")
     if len(codes) > 1 or len(names) > 1:
-        return {"ambiguous": True, "reason": "发现多个项目编号或名称，需人工确认。", "equipment": equipment}
+        return {"ambiguous": True, "codes": sorted(codes), "reason": AMBIGUOUS, "equipment": equipment}
     code = next(iter(codes), "")
     name = next(iter(names), "")
     context = (source + "\n" + record.source_path + "\n" + record.document.original_name).casefold()
@@ -82,7 +83,7 @@ def _suggest(pages, decisions, record):
         return {"reason": "没有找到明确的项目标识。", "equipment": equipment}
     reason = next((_text(r.get("reason"), 600) for r in decisions if r.get("reason")), "")
     if code and reported and reported != {code}:
-        reason = "模型判断与原文项目编号不同，请人工确认。"
+        reason = "模型判断与原文项目编号不同。"
     evidence = next(((p, m.group()) for p, body in pages.items() for m in CODE.finditer(body)
                      if m[1].upper() == code), None)
     return {"name": code or name, "code": code, "project_name": name, "equipment": equipment,
@@ -259,12 +260,17 @@ def _evidence(pages, budget=16000, share=2600):
     chosen, used = [], 0
     for page in order:
         text = pages[page].strip()
-        if not text or used >= budget:
+        if used >= budget:
+            break
+        if not text:
             continue
         room = min(share, budget - used)
         if len(text) > room:
-            head = room * 2 // 3
-            text = text[:head] + "\n…\n" + text[-(room - head - 3):]
+            if room < 6:
+                text = text[:room]
+            else:
+                tail = (room - 3) // 3
+                text = text[:room - 3 - tail] + "\n…\n" + text[-tail:]
         chosen.append((page, text))
         used += len(text) + 12
     return [{"page": page, "text": text} for page, text in sorted(chosen)]
@@ -283,45 +289,63 @@ def _sheets(drawings):
     return rows[:40]
 
 
-def registry(record, doc, policy, drawings=None):
-    """One comparison of the document with its library's register. Publishing applies it; nothing is written here."""
+def registry(record, doc, policy, drawings=None, suggestion=None):
+    """Compare without writes. The publisher rechecks identities and permissions."""
     try:
-        from .models import ArchiveProject, Document
-        projects = ArchiveProject.objects.filter(kb=root(doc)).order_by("pk")[:100]
+        from .personal_services import use_routes
+        kb = root(doc)
+        docs = comparison_documents(doc)
+        accessible = visible_projects(kb, docs)
+        pages = page_texts(doc)
+        suggestion = (record.result.get("suggestion") if suggestion is None else suggestion) or {}
+        codes = sorted({c.upper() for body in pages.values() for c in CODE.findall(body) if re.search(r"\d", c)})
+        if len(codes) > 1 and not record.project_locked:
+            # One file can serve several projects. Do not mix their facts.
+            return {"link_codes": codes}
+        if drawings is None:
+            drawings = [(sheet.page, sheet.image, sheet.data) for sheet in doc.drawing_sheets.all()]
+        sheets = _sheets(drawings)
+        sample = _evidence(pages)
+        source = "\n".join([doc.original_name, record.source_path, str(sheets), *(p["text"] for p in sample)])
+        projects = archive_matching.shortlist(accessible, source, codes)
         # A few files already filed under each row tell the model which series of documents lives there.
         filed = defaultdict(list)
-        for project, name in Document.objects.filter(archive_record__projects__in=projects, status=Document.Status.COMPLETED).order_by(
+        for project, name in docs.filter(archive_record__projects__in=projects).order_by(
                 "pk").values_list("archive_record__projects__pk", "original_name"):
             if len(filed[project]) < 3:
                 filed[project].append(name[:80])
-        rows = [{"id": p.pk, "name": p.name[:180], "code": p.code[:80], "examples": filed[p.pk],
-                 "aliases": p.aliases[:6] if isinstance(p.aliases, list) else [],
-                 "fields": {label: [text[:TEXT] for text in value[:LISTED]] if isinstance(value, list) else value[:TEXT]
-                            for label, value in (p.fields if isinstance(p.fields, dict) else {}).items()}}
-                for p in projects]
-        if drawings is None:
-            drawings = [(sheet.page, sheet.image, sheet.data) for sheet in doc.drawing_sheets.all()]
-        pages = page_texts(doc)
-        notes = list(policy.notes or [])
-        with _LLM_SEMAPHORE:
-            reply = tracker_sheets.invoke(PROJECT, {
-                "filename": doc.original_name, "folder_hint": record.source_path,
-                "library_guidance": policy.instructions, "notes": notes, "register": rows,
-                "pages": _evidence(pages), "drawing_sheets": _sheets(drawings),
-            }, label="项目信息表", timeout=300)
-        reply = reply if isinstance(reply, dict) else {}
+        source = archive_matching.normalized(source)
+        rows = [archive_matching.row_data(p, filed[p.pk], source) for p in projects]
+        notes = list(policy.notes or []) if complete_register(kb, accessible) else []
+        # A comparison includes other people's documents. Never send this
+        # request through the per-document uploader's personal model.
+        def invoke(prompt, data):
+            with use_routes({}), _LLM_SEMAPHORE:
+                return tracker_sheets.invoke(prompt, data, label="项目信息表", timeout=300)
+        payload = {"filename": doc.original_name, "folder_hint": record.source_path,
+                   "library_guidance": policy.instructions, "notes": notes, "register": rows,
+                   "pages": sample, "drawing_sheets": sheets}
+        reply = invoke(PROJECT, payload)
         ids = {row["id"] for row in rows}
-        # Only an id the model was shown and a page this document has can be acted on.
-        shown = lambda key: reply.get(key) if type(reply.get(key)) is int and reply.get(key) in ids else None
+        # Missing decisions and unknown targets must not become "start a new
+        # project" or clear an existing link. Null is an explicit decision.
+        if (not isinstance(reply, dict) or not isinstance(reply.get("facts"), dict)
+                or any(key not in reply or (reply[key] is not None and
+                       (type(reply[key]) is not int or reply[key] not in ids)) for key in ("match", "candidate"))
+                or (reply["match"] is not None and reply["candidate"] is not None)):
+            return {"error": True}
         stated = reply.get("row") if isinstance(reply.get("row"), dict) else {}
-        return {"facts": clean_facts(reply.get("facts")), "row": clean_fields(stated.get("fields")),
-                "correct": clean_fields(stated.get("correct")), "match": shown("match"), "candidate": shown("candidate"),
+        decision = {"facts": clean_facts(reply.get("facts")), "row": clean_fields(stated.get("fields")),
+                "correct": clean_fields(stated.get("correct")), "match": reply["match"], "candidate": reply["candidate"],
                 "page": reply["page"] if type(reply.get("page")) is int and reply["page"] in pages else None,
                 "quote": _text(reply.get("quote"), 300), "reason": _text(reply.get("reason"), 600),
                 "remember": distinct(reply.get("remember"), size=NOTE, cap=3),
                 "forget": [index for index in (reply.get("forget") if isinstance(reply.get("forget"), list) else [])
                            if type(index) is int and 0 <= index < len(notes)],
                 "notes_digest": notes_digest(notes)}
+        if not record.project_locked:
+            archive_matching.resolve(decision, projects, payload, suggestion, invoke)
+        return decision
     except Exception:
         log.exception("Project register comparison failed for document %s", doc.pk)
         return {"error": True}
@@ -330,7 +354,7 @@ def registry(record, doc, policy, drawings=None):
 def analyze(record, doc, policy):
     result, drawings = _read(record, doc, policy)
     if policy.registry and policy.suggest:
-        result["registry"] = registry(record, doc, policy, drawings)
+        result["registry"] = registry(record, doc, policy, drawings, result.get("suggestion"))
         if result["registry"].get("error"):
             result["warnings"] = [*result["warnings"], UNMATCHED]
     return result, drawings

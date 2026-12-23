@@ -192,7 +192,7 @@ class RagSelection:
         row = self.candidates[cid]['row']
         if snapshot.get('archive_source'):
             from .archive_tools import current
-            if not current(doc, snapshot['archive_source'], snapshot['text']):
+            if not current(doc, snapshot['archive_source'], snapshot['text'], allowed=self.allowed):
                 raise ValueError('归档内容已更新，请重新读取。')
         if snapshot.get('outline_source'):
             from .document_outline import passage_current

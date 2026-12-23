@@ -4,13 +4,13 @@ Choose **Engineering Drawings** when creating a knowledge base. Set access befor
 
 ## Upload and find a sheet
 
-Upload a PDF, PNG, JPEG, WebP or a PPTX containing drawing images. Use the highest resolution original, including the border and title block. Each recognized page keeps its own evidence, source page number and review status. A presentation uses the embedded pictures on each slide. Export slides to PDF first when geometry, labels or markup are separate objects. Keep full-page visual indexing enabled on PDF uploads for image search.
+Upload a PDF, PNG, JPEG, WebP or a PPTX containing drawing images. Use the highest resolution original, including the border and title block. Each recognized page keeps its own evidence, source page number and extraction status. A presentation uses the embedded pictures on each slide. Export slides to PDF first when geometry, labels or markup are separate objects. Keep full-page visual indexing enabled on PDF uploads for image search.
 
-Open **Drawing register** after processing. Each drawing number has one entry per library, including pages from separate uploads. A PDF containing several drawing numbers produces several entries. Vendor, WDC and article numbers are search aliases only. A missing drawing number or revision leaves a separate entry for review.
+Open **Drawing register** after processing. Each drawing number has one entry per library, including pages from separate uploads. A PDF containing several drawing numbers produces several entries. Vendor, WDC and article numbers are search aliases only. A missing drawing number or revision leaves a separate entry so that unrelated pages stay separate.
 
 Select a revision and a printed sheet number. Multiple revisions appear in order of receipt, most recent first. **Missing sheets** uses the printed total and the sheets you can access. Unreadable page labels and conflicting totals require verification. The PDF page number still identifies the original. Identical copies share a sheet position and retain their source links. Differing copies appear as variants.
 
-**Revision summary** links back to each original reading. The first available sheet supplies the display title. Repeated BOM items, notes and revision entries share their sources. Differing readings stay visible for review. Never total alternative quantities. Views, dimension locations and review actions belong to the individual source sheet.
+**Revision summary** links back to each original reading. The first available sheet supplies the display title. Repeated BOM items, notes and revision entries share their sources. Differing readings stay visible for review. Never total alternative quantities. Views, dimension locations and corrections belong to the individual source sheet.
 
 The register is computed from completed, readable sheets whenever you open it. Existing libraries need no reimport. New uploads, corrections, disabled files and access changes affect the next view. **Manage documents** keeps each uploaded file available for maintenance.
 
@@ -40,7 +40,7 @@ Open a row and select a field to see a source crop where available. Use **Open f
 
 On sheets with a recognized two-column application grid, the reader separately magnifies the Next Assembly and Final Assembly cells, including multiple lines above each label. Select either field to see the original. Blank cells and uncertain values have distinct labels. An uncertain or conflicting reference is excluded from assembly tracing until corrected.
 
-Managers can correct values and fill in missing title block or material fields. Saving a correction reindexes the file and reopens review for that sheet. The entry returns to the register when indexing finishes. Use **Mark reviewed** to record who checked the transcription and when. This status covers transcription only. Engineering release and inspection decisions still require the controlled drawings and the applicable review process.
+Title blocks, materials and BOM rows become searchable as soon as processing completes. A vision reader can retry an incomplete title block or empty assembly BOM once. It fills missing entries only if the sheet identifiers agree. Unknown and conflicting values remain labelled. Managers can optionally correct values. The register and chat retain any earlier human review history, and automatic extraction never creates a human sign-off. Use the controlled original for engineering release and inspection decisions.
 
 ## Operation
 

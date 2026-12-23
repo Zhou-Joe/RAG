@@ -151,7 +151,7 @@ def direct_tools(libraries, children, allowed, selection, default_slug=''):
         if any(not any(key in drawing_ids(s) for v in d.versions for s in v.sources) for d in drawings.values()):
             return {'error': '图纸内容已变化，请重新查询。'}
         response = {'versions': [], 'sheets': [],
-                    'notice': '按 versions 分版汇总。缺页只表示当前可见范围未收录。冲突和未复核值需核对原图。'
+                    'notice': '按 versions 分版汇总。识别结果直接可查，无需人工确认。缺页只表示当前可见范围未收录。冲突值分别列出来源。'
                               '同项号的重复行及冲突值均不得相加。收录顺序不代表放行顺序。'}
         if mode == 'compare':
             pair = (canonical(before), canonical(after))

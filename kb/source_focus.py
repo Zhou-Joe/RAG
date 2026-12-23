@@ -271,10 +271,10 @@ def _locate_value(doc, pages, value):
     return matches[0] if matches else None
 
 
-def _archive(doc, part, key, version):
-    from .archive_tools import _chunks
+def _archive(doc, part, key, version, user):
+    from .archive_tools import _chunks, reader_projects
     record = get_object_or_404(ArchiveRecord, document=doc, status='ready', source_digest=digest(doc.md_content))
-    for row in _chunks(record, doc):
+    for row in _chunks(record, doc, project_ids=reader_projects(doc, user)):
         ref = row['archive_source']
         if ref['part'] != part:
             continue
@@ -342,7 +342,7 @@ def preview(request, doc_id):
         data = _passage(doc, request, int(target[2:]), version)
     elif re.fullmatch(r'a\.\d{1,6}\.(?:\d{1,5}|page)', target):
         _, part, key = target.split('.')
-        data = _archive(doc, int(part), key, version)
+        data = _archive(doc, int(part), key, version, request.user)
     else:
         raise Http404
     pages = data['source_pages']

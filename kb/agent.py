@@ -1282,11 +1282,12 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                 "缺页只代表当前可见范围未收录，冲突值并列标明来源。修订表不代表已有该版本原件。"
                 "上述工具直接返回已读取的结构化数据和来源，"
                 "needs_selection=false 时已选定依据，直接回答。true 时再用 kb_select_evidence 选择采用的已读编号。"
-                "复核状态仅指转录。assembly_status 标记 blank 表示原栏空白，uncertain 或 conflict 须核对，不据此认定编号。"
+                "图纸识别后立即可用，reviewed 仅记录历史人工复核，不要求用户确认。"
+                "assembly_status 为 blank 表示原栏空白，uncertain 或 conflict 标明不确定或冲突，不猜测编号。"
                 "保留前导零。分清不同版本、图页和副本，不把重复明细相加。明细分页未读完时说明范围。"
                 "模糊检索、反查装配可用 drawing_lookup。"
                 "核对图号、版本、页码、原图及引用。区分供应商编号、组件和总成，不要推测未列出的技术参数。"
-                "图纸识别与关联关系须工程师复核，不能据此认定放行、适用性、安全性或检验结论。"
+                "直接回答图纸和 BOM 查询。识别结果不能证明放行、适用性、安全性或检验结论。"
             )
         headers = SelectedTrackerHeaders(library_scope)
         selected_slug = (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")

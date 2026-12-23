@@ -5,7 +5,7 @@
       {% for rev in drawing.versions %}
         <a href="{% url 'kb:drawing_detail' kb.slug rev.primary.pk %}"{% if rev == version %} aria-current="true"{% endif %} translate="no">{{ rev.revision|default:"—" }}</a>
       {% endfor %}
-      {% if version.unidentified %}<span class="dwg-pending">图号或版本待核对</span>{% endif %}
+      {% if version.unidentified %}<span class="dwg-pending">图号或版本不明</span>{% endif %}
     </nav>
     {% include "kb/_drawing_coverage.html" with v=version %}
   </div>
@@ -45,7 +45,7 @@
     <tbody>{% for diff in revision_changes %}
       <tr><th scope="row">{{ diff.number|default:"?" }}</th>
         <td>{% if diff.status == 'changed' %}{{ diff.group }} · {{ diff.label }} · {{ diff.field }}
-          {% elif diff.status == 'variants' %}同页不同来源{% elif diff.status == 'conflicting_readings' %}字段有差异{% elif diff.status == 'unmatched' %}页次待核对{% else %}仅一版收录此页{% endif %}</td>
+          {% elif diff.status == 'variants' %}同页不同来源{% elif diff.status == 'conflicting_readings' %}字段有差异{% elif diff.status == 'unmatched' %}页次不明{% else %}仅一版收录此页{% endif %}</td>
         <td>{% if diff.before_id %}<a href="{% url 'kb:drawing_detail' kb.slug diff.before_id %}" translate="no">{{ diff.before|default:"↗" }}</a>{% else %}—{% endif %}</td>
         <td>{% if diff.after_id %}<a href="{% url 'kb:drawing_detail' kb.slug diff.after_id %}#{{ diff.path }}" translate="no">{{ diff.after|default:"↗" }}</a>{% else %}—{% endif %}</td></tr>
     {% endfor %}</tbody>

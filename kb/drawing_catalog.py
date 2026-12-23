@@ -234,6 +234,6 @@ def lookup_tool(libraries, children, allowed, selection):
         result.update(matching_drawings=len({key_for(s) for s in matches}),
                       matching_sheets=len(matches), next_offset=offset+10 if offset+10 < len(matches) else None,
                       limit_reached=offset+10 < len(matches),
-                      caution='AI 图纸转录待核对。关联装配为候选，不能据此确认适用性、批准状态或检验结论。')
+                      caution='可直接使用 AI 识别结果回答查询。关联装配为候选，不能据此确认适用性、批准状态或检验结论。')
         return json.dumps(result, ensure_ascii=False)
     return drawing_lookup

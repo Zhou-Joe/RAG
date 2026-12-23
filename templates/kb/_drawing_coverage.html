@@ -3,7 +3,7 @@
   {% if v.inconsistent %}<span class="dwg-pending">页数冲突</span>
   {% elif v.missing %}<span class="dwg-pending"><span>缺页</span> {{ v.missing|join:", " }}</span>
   {% elif v.complete %}<span class="dwg-reviewed">页次齐全</span>
-  {% else %}<span class="dwg-pending">页次待核对</span>{% endif %}
+  {% else %}<span class="dwg-pending">页次不明</span>{% endif %}
   {% if v.variants %}<span class="dwg-pending">同页不同来源</span>
   {% elif v.sources|length > v.count %}<span>含重复副本</span>{% endif %}
 </span>

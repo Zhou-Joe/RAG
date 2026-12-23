@@ -181,7 +181,7 @@ def validate_sources(evidence, user_id):
             from .archive_tools import current
             if (ev.get('source') != doc.original_name or ev.get('kb_slug') != doc.kb.slug
                     or not ev.get('text') or digest(ev['text']) != ev.get('chunk_digest')
-                    or not current(doc, ev['archive_source'], ev['text'])):
+                    or not current(doc, ev['archive_source'], ev['text'], user=user)):
                 return False
             continue
         if ev.get('outline_source'):
@@ -275,7 +275,7 @@ def visible_citations(citations, user, cache=None):
             for ref in citation['archive_sources']:
                 key = ('archive', doc.pk, repr(ref))
                 if key not in cache:
-                    cache[key] = current(doc, ref)
+                    cache[key] = current(doc, ref, user=user)
                 if not cache[key]:
                     return False
         if citation.get('page_sources'):

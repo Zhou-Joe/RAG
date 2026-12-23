@@ -4,12 +4,12 @@ import json
 from django.urls import reverse
 
 from .active_fields import shows_all_fields
-from .archive import KINDS, documents, project_info, root
-from .models import ArchiveRecord
+from .archive import KINDS, documents, project_info, projects_for_reader, root, visible_projects
+from .models import ArchiveRecord, KnowledgeBase
 from .publication import digest
 
 
-def _chunks(record, doc, sheet=None):
+def _chunks(record, doc, sheet=None, *, project_ids=()):
     """Do not append generated readings to original OCR or claim an OCR passage contains them."""
     if sheet:
         from .drawing_reader import document_text
@@ -17,11 +17,13 @@ def _chunks(record, doc, sheet=None):
         parts, _ = _document_text_chunks(doc, document_text([sheet])[0], doc.original_name)
         values = [(sheet.page, part.page_content) for part in parts]
     else:
-        owned = [p for p in record.projects.all() if p.kb_id == root(doc).pk]
+        owned = [p for p in record.projects.all() if p.kb_id == root(doc).pk and p.pk in project_ids]
         header = {"source": doc.original_name, "kind": record.kind, "projects": [p.name for p in owned],
                   "warnings": record.result.get("warnings", [])}
-        if owned and project_info(owned[0]):
+        if len(owned) == 1 and project_info(owned[0]):
             header["project_info"] = project_info(owned[0])
+        elif len(owned) > 1:
+            header["project_details"] = [{"id": p.pk, "name": p.name, "info": project_info(p)} for p in owned]
         sections = list(record.result.get("sections", []))
         if not sections and not record.sheets.all():
             sections = record.result.get("parts", [])
@@ -39,7 +41,14 @@ def _chunks(record, doc, sheet=None):
                "doc_id": str(doc.pk), "kb_slug": doc.kb.slug}
 
 
-def current(doc, ref, text=None):
+def reader_projects(doc, user):
+    from .access import kb_q
+    kb = root(doc)
+    docs = documents(kb, KnowledgeBase.objects.filter(kb_q(user)))
+    return set(visible_projects(kb, docs).filter(records__document=doc).values_list("pk", flat=True))
+
+
+def current(doc, ref, text=None, *, user=None, allowed=None):
     if (not isinstance(ref, dict) or type(ref.get("sheet")) is not int or type(ref.get("part")) is not int
             or not shows_all_fields(doc.kb) or doc.uses_spreadsheet_rows):
         return False
@@ -47,12 +56,18 @@ def current(doc, ref, text=None):
     if not record or record.source_digest != digest(doc.md_content):
         return False
     sheet = None
+    project_ids = ()
     if ref["sheet"]:
         sheet = record.sheets.filter(pk=ref["sheet"], document=doc).first()
         if not sheet:
             return False
+    elif user is not None:
+        project_ids = reader_projects(doc, user)
+    elif allowed is not None:
+        projects = projects_for_reader(root(doc), allowed)
+        project_ids = set(projects.filter(records=record).values_list("pk", flat=True))
     return any(row["archive_source"] == ref and (text is None or row["text"] == text)
-               for row in _chunks(record, doc, sheet))
+               for row in _chunks(record, doc, sheet, project_ids=project_ids))
 
 
 def drawing_parts(sheet):
@@ -74,6 +89,7 @@ def lookup_tool(libraries, allowed, selection):
             return json.dumps({"error": "请选择可读的手册库及有效类型。"}, ensure_ascii=False)
         docs = documents(lib, libraries).filter(archive_record__status="ready").select_related(
             "kb__parent", "archive_record").prefetch_related("archive_record__projects", "archive_record__sheets")
+        project_ids = set(projects_for_reader(lib, allowed, libraries).values_list("pk", flat=True))
         terms = query.casefold().split()
         rows, output = [], []
         seen = 0
@@ -83,7 +99,7 @@ def lookup_tool(libraries, allowed, selection):
             record = doc.archive_record
             if record.source_digest != digest(doc.md_content):
                 continue
-            for row in _chunks(record, doc):
+            for row in _chunks(record, doc, project_ids=project_ids):
                 item = json.loads(row["text"])
                 if kind and kind not in (record.kind, item["reading"].get("kind")):
                     continue

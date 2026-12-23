@@ -1572,6 +1572,19 @@ class ArchiveProject(models.Model):
         constraints = [models.UniqueConstraint(fields=("kb", "key"), name="archive_project_key")]
 
 
+class ArchiveProjectSource(models.Model):
+    """Contributors to merged project data, independent of current filing.
+
+    Keep the UUID even after removal of the document. Deletion must not grant
+    access to facts that came from a previously restricted source.
+    """
+    project = models.ForeignKey(ArchiveProject, on_delete=models.CASCADE, related_name="sources")
+    document_id = models.UUIDField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("project", "document_id"), name="archive_project_source")]
+
+
 class ArchiveRecord(models.Model):
     """Durable sidecar. A source can be referenced by several projects without copying files."""
     document = models.OneToOneField(Document, on_delete=models.CASCADE, related_name="archive_record")

@@ -344,7 +344,7 @@ class ArchiveTests(ArchiveCase):
             self.assertEqual(fetch('炉批号').status_code, 404)
 
 
-class RegisterTests(ArchiveCase):
+class RegisterCase(ArchiveCase):
     """The register files by comparison; a printed ID, a manager's edit and a hand-made choice outrank it."""
 
     def compared(self, *replies):
@@ -357,6 +357,8 @@ class RegisterTests(ArchiveCase):
             self.calls.append((system, data))
             if system is archive_reader.CLASSIFY:
                 return classify
+            if system == archive_reader.archive_matching.VERIFY:
+                return {"action": "wait"}
             reply = queue.pop(0)
             if isinstance(reply, BaseException):
                 raise reply
@@ -376,6 +378,8 @@ class RegisterTests(ArchiveCase):
     def project(self, record):
         return record.projects.get()
 
+
+class RegisterTests(RegisterCase):
     def test_off_by_default_then_a_new_row_for_each_project(self):
         self.enable()
         first = self.upload("one.txt", "Project No. GP-33\nPhase one")
@@ -694,6 +698,7 @@ class RegisterMigrationTests(TransactionTestCase):
         from django.db.migrations.executor import MigrationExecutor
         owner = get_user_model().objects.create_user("curator")
         kb = KnowledgeBase.objects.create(name="Reference", slug="ref", purpose="documents", visibility="individual", created_by=owner)
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate([("kb", "0117_archive_project_sources")]))
         executor = MigrationExecutor(connection)
         executor.migrate([("kb", "0115_archiveproject_contractors")])
         old = executor.loader.project_state([("kb", "0115_archiveproject_contractors")]).apps

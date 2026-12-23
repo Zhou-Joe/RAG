@@ -1,0 +1,309 @@
+"""Register visibility, automatic filing, comparison retries and reversibility."""
+import json
+from unittest.mock import patch
+
+from kb import access, archive, archive_reader, personal_services
+from kb.models import ArchiveProject, ArchiveRecord, Document, KbTracker, KnowledgeBase, TrackerItem
+from kb.tests import test_archive as a
+from kb.tracker import parse_llm_json
+
+
+class ArchiveRegressionTests(a.RegisterCase):
+    def file(self, name='first.txt', text='Project No. GP-33', reply=None):
+        self.compared(reply if reply is not None else self.reply('One'))
+        doc = self.upload(name, text)
+        self.assertTrue(archive.run_next())
+        return doc
+
+    def mixed_readership(self):
+        self.enable(registry='on')
+        private = self.file('private.txt', text='Project No. GP-33\nSupplier: RestrictedVendor',
+            reply=self.reply('One', fields={'Supplier': 'RestrictedVendor'}))
+        visible = self.file('public.txt', reply=self.reply('One', match=private.archive_record.projects.get().pk))
+        self.assertNotEqual(visible.kb_id, private.kb_id)
+        self.kb.visibility = 'shared'
+        self.kb.save()
+        private.refresh_from_db()
+        private.kb.department = 'Restricted'
+        private.kb.save(update_fields=['department'])
+        self.client.force_login(self.other)
+        visible.refresh_from_db()
+        private.refresh_from_db()
+        self.assertFalse(access.kb_accessible(self.other, private.kb))
+        self.assertTrue(access.kb_accessible(self.other, visible.kb))
+        return (private, visible)
+
+    def test_project_visibility(self):
+        self.mixed_readership()
+        page = self.client.get(self.url)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn('private.txt', page.content.decode())
+        self.assertIn('public.txt', page.content.decode())
+        self.assertFalse('RestrictedVendor' in page.content.decode(),
+            'private document field displayed in public archive')
+
+    def test_chat_visibility(self):
+        private, visible = self.mixed_readership()
+        libraries = KnowledgeBase.objects.filter(access.kb_q(self.other))
+        self.assertFalse(libraries.filter(pk=private.kb_id).exists())
+        selection = a.RagSelection(lambda k: True, [], [])
+        result = json.loads(a.lookup_tool(libraries, lambda k: True, selection)('ref', query='RestrictedVendor'))
+        self.assertFalse(result.get('records'), str([(x['source'],
+            x['project_info']) for x in result.get('records', [])]))
+
+    def test_personal_inference(self):
+        _, visible = self.mixed_readership()
+        Document.objects.filter(pk=visible.pk).update(uploaded_by=self.other)
+        archive.queue_register(Document.objects.filter(pk=visible.pk))
+        marker = object()
+        self.compared(self.reply('One'))
+        invoke = self.ai.side_effect
+        observations = []
+
+        def capture(system, data, **kwargs):
+            if personal_services.current('llm') is marker:
+                observations.append(data['register'])
+            return invoke(system, data, **kwargs)
+        self.ai.side_effect = capture
+        with patch('kb.personal_services.load_routes',
+            side_effect=lambda uid: {'llm': marker} if uid == self.other.pk else {}):
+            self.assertTrue(archive.run_next())
+        self.assertTrue(any(system == archive_reader.PROJECT for system, _ in self.calls))
+        self.assertNotIn("private.txt", str(self.calls))
+        self.assertNotIn("RestrictedVendor", str(self.calls))
+        self.assertNotIn('private.txt', str(observations))
+        self.assertNotIn('RestrictedVendor', str(observations))
+
+    def test_manager_corrected_code(self):
+        self.enable(registry='on')
+        old = self.file()
+        p = old.archive_record.projects.get()
+        self.assertEqual(p.code, 'GP-33')
+        self.assertEqual(self.client.post(self.url,
+            dict(action='project', project=p.pk, name='Other project',
+            code='GP-99')).status_code, 302)
+        p.refresh_from_db()
+        self.assertEqual(p.code, 'GP-99')
+        new = self.file('new.txt', text='Project No. GP-33', reply=self.reply('GP-33 only'))
+        self.assertEqual(new.archive_record.projects.get().code, "GP-33")
+        self.assertFalse(new.archive_record.projects.filter(pk=p.pk).exists(),
+            str((p.key, p.code, new.archive_record.result['warnings'])))
+
+    def test_seed_unread(self):
+        doc = self.upload()
+        self.assertFalse(ArchiveRecord.objects.exists())
+        item = TrackerItem.objects.create(tracker=KbTracker.objects.create(kb=self.kb), name='Phase 3')
+        Document.objects.filter(pk=doc.pk).update(tracker_item=item)
+        self.enable(registry='on')
+        self.assertEqual(self.client.post(self.url,
+            dict(action='history', scope='projects', seed='on')).status_code, 302)
+        with patch('kb.archive_reader.analyze', wraps=archive_reader.analyze) as fn:
+            archive.run_next()
+        self.assertEqual(fn.call_count, 0, 'full analysis called from register-only job')
+
+    def test_malformed_decision_not_unfiled(self):
+        self.enable(registry='on')
+        doc = self.file(text='Phase 3 description', reply=self.reply('Phase 3'))
+        old = doc.archive_record.projects.get()
+        self.compared({})
+        archive.queue_register(Document.objects.filter(pk=doc.pk))
+        archive.run_next()
+        current = ArchiveRecord.objects.get(document=doc)
+        self.assertTrue(current.projects.filter(pk=old.pk).exists(),
+            str((current.status, current.result['warnings'])))
+
+    def test_success_after_timeout(self):
+        self.enable(registry='on')
+        doc = self.file(reply=ValueError('timeout'))
+        self.assertIn(archive.UNMATCHED, doc.archive_record.result['warnings'])
+        self.compared(self.reply('One'))
+        archive.queue_register(Document.objects.filter(pk=doc.pk))
+        archive.run_next()
+        current = ArchiveRecord.objects.get(document=doc)
+        self.assertTrue(current.projects.exists())
+        self.assertNotIn(archive.UNMATCHED, current.result['warnings'])
+
+    def test_multiple_projects(self):
+        self.enable(registry='on')
+        doc = self.file(reply=self.reply('Alpha'))
+        other = ArchiveProject.objects.create(kb=self.kb,
+            name='Zulu', key='zulu', fields={'Supplier': 'SecondSupplier'})
+        doc.archive_record.projects.add(other)
+        selection = a.RagSelection(lambda k: True, [], [])
+        tool = a.lookup_tool(KnowledgeBase.objects.all(), lambda k: True, selection)
+        self.assertTrue(json.loads(tool('ref', query='SecondSupplier'))['records'], 'no match on second project')
+
+    def test_multi_id(self):
+        self.enable(registry='on')
+        doc = self.file(text='Project No. GP-33\nOne\nProject No. GP-99\nTwo', reply=self.reply('One'))
+        self.assertTrue(doc.archive_record.result['suggestion']['ambiguous'])
+        self.assertFalse(doc.archive_record.projects.exists(), 'filed a document containing two explicit project IDs')
+
+    def test_example_before_real_answer(self):
+        raw = 'Here is a sample: {"supplier":"example"}. Actual: {"supplier":"Acme"}'
+        try:
+            parsed = parse_llm_json(raw)
+        except ValueError:
+            return
+        self.assertEqual(parsed, {'supplier': 'Acme'})
+
+    def test_preserve_lists(self):
+        self.enable(registry='on')
+        p = self.file(reply=self.reply('One', fields={'Suppliers': ['Acme', 'Bid']})).archive_record.projects.get()
+        self.file('second.txt', reply=self.reply('One', match=p.pk, correct={'Suppliers': ['Bid', 'New']}))
+        p.refresh_from_db()
+        self.assertIn('Acme', p.fields['Suppliers'])
+
+    def test_conflict_existing_code(self):
+        self.enable(registry='on')
+        row = self.file().archive_record.projects.get()
+        second = self.file('second.txt', text='Project No. GP-44',
+            reply=self.reply('Two', fields={'Location': 'Original'}))
+        project = second.archive_record.projects.get()
+        self.assertNotEqual(project.pk, row.pk)
+        doc = self.file('third.txt', text='Project No. GP-44',
+            reply=self.reply('One', match=row.pk, correct={'Location': 'Changed'}))
+        project.refresh_from_db()
+        self.assertEqual(project.fields['Location'],
+            'Original', str((doc.archive_record.result['registry']['match'],
+            doc.archive_record.result['registry']['project'], doc.archive_record.result['warnings'])))
+
+    def test_evidence_budget(self):
+        pages = {n: 'a' * 2600 for n in range(1, 7)}
+        pages.update({7: 'b' * 309, 8: 'c' * 50000})
+        evidence = archive_reader._evidence(pages)
+        self.assertLessEqual(sum((len(page['text']) for page in evidence)), 16000)
+
+
+class RegisterRollback(a.TransactionTestCase):
+
+    def test_rollback_preserves_legacy_fields_or_refuses(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+        from django.db.migrations.exceptions import IrreversibleError
+        original = [('kb', '0117_archive_project_sources')]
+        previous = [('kb', '0115_archiveproject_contractors')]
+        kb = KnowledgeBase.objects.create(name='Register', slug='rollback', purpose='documents')
+        project = ArchiveProject.objects.create(kb=kb,
+            key='test', name='Test', fields={'施工地点': 'BOH', '施工方': ['Team A']},
+            locked=['施工地点'])
+        executor = MigrationExecutor(connection)
+        try:
+            try:
+                executor.migrate(previous)
+            except IrreversibleError:
+                return
+            old = executor.loader.project_state(previous).apps
+            row = old.get_model('kb', 'ArchiveProject').objects.get(pk=project.pk)
+            self.assertEqual((row.location, row.contractors, row.locked), ('BOH', ['Team A'], ['location']))
+        finally:
+            MigrationExecutor(connection).migrate(original)
+
+
+class AutomaticFilingTests(a.RegisterCase):
+    def setUp(self):
+        super().setUp()
+        self.enable(registry="on")
+
+    def test_alias_beyond_first_hundred_and_incremental_skip(self):
+        ArchiveProject.objects.bulk_create([
+            ArchiveProject(kb=self.kb, key=str(i), name=f"Facility {i}") for i in range(105)])
+        project = ArchiveProject.objects.create(kb=self.kb, key="refurb", name="轨道改造",
+                                                aliases=["轨道工程", "Track refurbishment"])
+        self.compared(self.reply("Track refurbishment"))
+        doc = self.upload("design.txt", "Project: Track refurbishment")
+        archive.run_next()
+        self.assertEqual(doc.archive_record.projects.get(), project)
+        rows = self.calls[-1][1]["register"]
+        self.assertLessEqual(len(rows), 12)
+        self.assertEqual(rows[0]["id"], project.pk)
+        self.ai.reset_mock()
+        self.client.post(self.url, {"action": "history", "scope": "incremental"})
+        self.assertFalse(archive.run_next())
+        self.ai.assert_not_called()
+
+    def test_multi_project_auto_retries_without_mixing_fields(self):
+        self.compared(self.reply("One", fields={"phase": "I"}), self.reply("Two", fields={"phase": "II"}))
+        shared = self.upload("both.txt", "Project No. GP-33\nProject No. GP-55")
+        archive.run_next()
+        self.assertTrue(shared.archive_record.result["registry"]["pending_evidence"])
+        for name, code in (("one", "GP-33"), ("two", "GP-55")):
+            self.upload(name + ".txt", f"Project No. {code}")
+            while archive.run_next():
+                pass
+        shared.refresh_from_db()
+        self.assertEqual(set(shared.archive_record.projects.values_list("code", flat=True)), {"GP-33", "GP-55"})
+        self.assertNotIn("pending_evidence", shared.archive_record.result["registry"])
+        self.assertEqual(sum(prompt == archive_reader.PROJECT for prompt, _ in self.calls), 2)
+
+    def test_different_phase_never_merges_by_name_and_verify_must_quote(self):
+        project = ArchiveProject.objects.create(kb=self.kb, name="Rail", key="rail", fields={"阶段": "一期"})
+        self.compared(self.reply("Rail", match=project.pk, fields={"阶段": "二期"}, correct={"阶段": "二期"}))
+        answer = self.ai.side_effect
+        def verify(prompt, data, **kwargs):
+            if prompt == archive_reader.archive_matching.VERIFY:
+                return {"action": "existing", "id": project.pk, "page": 1, "quote": "Rail 一期"}
+            return answer(prompt, data, **kwargs)
+        self.ai.side_effect = verify
+        doc = self.upload("rail.txt", "Project: Rail 二期")
+        archive.run_next()
+        self.assertTrue(doc.archive_record.result["registry"]["pending_evidence"])
+        self.assertFalse(doc.archive_record.projects.exists())
+        project.refresh_from_db()
+        self.assertEqual(project.fields["阶段"], "一期")
+
+    def test_same_name_different_phases_file_separately_then_reuse_alias(self):
+        self.compared(self.reply("Rail", fields={"阶段": "一期"}), self.reply("Rail", fields={"Phase": "二期"}),
+                      self.reply("Rail", fields={"阶段": "二期"}))
+        projects = []
+        for n, phase in enumerate(["一期", "二期", "二期"]):
+            doc = self.upload(f"rail-{n}.txt", f"Project: Rail {phase}")
+            archive.run_next()
+            projects.append(doc.archive_record.projects.get())
+        self.assertNotEqual(projects[0], projects[1])
+        self.assertEqual(projects[1], projects[2])
+        self.assertEqual(projects[1].name, "Rail · 二期")
+        self.assertIn("Rail", projects[1].aliases)
+
+    def test_second_read_files_by_quoted_identity_without_correction(self):
+        project = ArchiveProject.objects.create(kb=self.kb, name="Rail", key="rail", fields={"Area": "A"})
+        self.compared(self.reply("Rail", candidate=project.pk, correct={"Area": "B"}))
+        answer = self.ai.side_effect
+        def verify(prompt, data, **kwargs):
+            if prompt == archive_reader.archive_matching.VERIFY:
+                return {"action": "existing", "id": project.pk, "page": 1, "quote": "Project: Rail"}
+            return answer(prompt, data, **kwargs)
+        self.ai.side_effect = verify
+        doc = self.upload("rail.txt", "Project: Rail")
+        archive.run_next()
+        self.assertEqual(doc.archive_record.projects.get(), project)
+        project.refresh_from_db()
+        self.assertEqual(project.fields["Area"], "A")
+
+    def test_removing_source_revokes_project_and_citation(self):
+        self.compared(self.reply("Rail", fields={"supplier": "ABC"}), self.reply("Rail"))
+        private = self.upload("one.txt")
+        archive.run_next()
+        public = self.upload("two.txt")
+        archive.run_next()
+        selection = a.RagSelection(lambda k: True, [], [])
+        result = json.loads(a.lookup_tool(KnowledgeBase.objects.all(), lambda k: True, selection)("ref", query="two.txt ABC"))
+        self.assertEqual(len(result["records"]), 1)
+        self.assertTrue(a.validate_sources(selection.evidence, self.owner.pk))
+        private.delete()
+        self.assertFalse(a.validate_sources(selection.evidence, self.owner.pk))
+        self.assertFalse(a.visible_citations(selection.citations, self.owner))
+        self.assertContains(self.client.get(self.url), public.original_name)
+        self.assertNotContains(self.client.get(self.url), "ABC")
+
+    def test_unchanged_poll_does_not_rebuild_document_list(self):
+        doc = self.upload()
+        response = self.client.get(self.url)
+        revision = response.context["revision"]
+        self.assertEqual(self.client.get(self.url, HTTP_X_ARCHIVE_REVISION=revision).status_code, 204)
+        self.compared(self.reply("Rail"))
+        archive.run_next()
+        response = self.client.get(self.url, HTTP_X_ARCHIVE_REVISION=revision)
+        self.assertContains(response, doc.original_name)
+        self.assertNotContains(response, "data-busy")
+        self.assertNotContains(response, "<html")

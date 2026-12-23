@@ -61,6 +61,30 @@ class DrawingTests(TestCase):
         self.assertFalse(resp.json()['ok'])
         self.assertEqual(self.client.get(self.list_url).status_code, 200)
 
+    def test_ai_sheet_is_ready_without_confirmation_or_fabricated_review(self):
+        sheet = self.sheet(bom=[{"item": "1", "qty": "3"}])
+        for url in (self.list_url, self.url("detail", sheet)):
+            response = self.client.get(url)
+            self.assertContains(response, "AI 已识别")
+            self.assertNotContains(response, "待复核")
+            self.assertNotContains(response, "标记已复核")
+        sheet.refresh_from_db()
+        self.assertIsNone(sheet.reviewed_at)
+
+    def test_drawing_detail_retry_only_fills_missing_values_on_same_sheet(self):
+        image = Image.new("RGB", (650, 450), "white")
+        for drawing in ("X-1", "X-2"):
+            first = {"kind": "assembly", "title": {"drawing": "X-1", "title": "Rail"}}
+            detail = {"kind": "assembly", "title": {"drawing": drawing, "title": "Changed", "revision": "C"},
+                      "bom": [{"item": "01", "qty": "4"}]}
+            with patch("kb.config.llm_settings", return_value={"vision": True}), \
+                    patch("kb.tracker_sheets.invoke", side_effect=[first, detail]) as invoke:
+                data = reader.normalise(reader.read_sheet(image))
+            self.assertEqual(invoke.call_count, 2)
+            self.assertEqual(data["title"]["title"], "Rail")
+            self.assertEqual(data["title"].get("revision"), "C" if drawing == "X-1" else None)
+            self.assertEqual(bool(data["bom"]), drawing == "X-1")
+
     def test_pdf_checkpoint_and_provenance(self):
         doc = self.upload(raw=build_pdf([{'text': [(12, 24, 'V-1234', 12)]}, {'rotate': 90}]))
         values = {'kind': 'part', 'title': {'drawing': 'V-1234', 'title': 'Pad'}, 'specs': {'material': 'UHMW'}}

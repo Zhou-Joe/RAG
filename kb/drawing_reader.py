@@ -72,7 +72,7 @@ def read_sheet(image, text=''):
                       'source_text': text[:16000]}, images=images, streamed=True,
                       label='工程图纸', timeout=600, max_tokens=32768)
     try:
-        return extract(COLUMNS)
+        result = extract(COLUMNS)
     except ValueError:
         # Some endpoints cap generated tokens. Retry with disjoint, narrower tasks.
         result = {}
@@ -86,6 +86,35 @@ def read_sheet(image, text=''):
             if isinstance(part.get('warnings'), list):
                 result.setdefault('warnings', []).extend(part['warnings'])
         return result
+
+    # A second, narrow pass is only needed for an incomplete title block
+    # or an empty assembly BOM. Never overwrite a first-pass value or mix
+    # different sheets. Both standalone and archived drawings use this path.
+    if not images or not isinstance(result, dict) or result.get('kind') not in ('part', 'assembly'):
+        return result
+    title = result.get('title') or {}
+    if not isinstance(title, dict):
+        return result
+    missing = [key for key in ('drawing', 'revision', 'title', 'sheet') if not _clean(title.get(key))]
+    empty_bom = result['kind'] == 'assembly' and not result.get('bom')
+    if missing or empty_bom:
+        try:
+            groups = ('title', 'bom') if empty_bom else ('title',)
+            extra = extract(groups, '\nInspect the title block again. Return kind, title and only the requested '
+                            'groups. Leave every unreadable or absent entry empty. Never infer a revision or page. '
+                            'Return BOM rows only when a printed parts list is visible on THIS sheet.')
+            additional = normalise(extra)
+            if additional['kind'] != result['kind'] or any(
+                    _clean(title.get(k)) and additional['title'].get(k)
+                    and _clean(title[k]) != additional['title'][k] for k in ('drawing', 'revision', 'sheet')):
+                return result
+            result['title'] = {**title, **{k: additional['title'][k] for k in missing if additional['title'].get(k)}}
+            if empty_bom and additional['bom']:
+                result['bom'] = additional['bom']
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning('Drawing detail retry unavailable (%s)', type(exc).__name__)
+    return result
 
 
 def identifier(value):
