@@ -16,7 +16,8 @@ from PIL import Image, ImageOps
 from reportlab.graphics.barcode import qrencoder
 
 from kb import wechat_ilink as ilink
-from kb.wechat_connection import LEASE, PENDING, State, enabled, invalidate, pairing_allowed, seal, unseal
+from kb.wechat_connection import (LEASE, PENDING, CredentialKeyReadError, InvalidBinding, State, enabled,
+                                  invalidate, pairing_allowed, seal, unseal)
 from .models import WeChatConnection
 
 TICKET_LIFETIME = timedelta(seconds=120)
@@ -27,6 +28,7 @@ ERRORS = {
     "blocked": "微信验证未通过，请重新扫码。",
     "bound": "此微信已绑定其他服务，请在微信中检查 ClawBot 连接。",
     "key": "微信连接凭据不可用，请重新连接或联系管理员。",
+    "storage": "暂时无法读取微信连接凭据，请稍后重试。",
     "expired": "微信登录已失效，请重新扫码。",
     "network": "暂时收不到微信消息，正在自动重连。",
     "send": "上次回复未能送达，请在微信中重新提问。",
@@ -83,7 +85,7 @@ def _status(link=None, *, message=""):
             if data["enabled"]:
                 try:
                     url = unseal(link)["url"]
-                except (ValueError, KeyError):
+                except (InvalidBinding, KeyError):
                     return _broken(link)
                 data["expires_at"] = link.expires_at.isoformat()
                 if link.state == State.WAITING:
@@ -91,14 +93,14 @@ def _status(link=None, *, message=""):
         elif link.state == State.CONNECTED and data["enabled"]:
             try:
                 config = unseal(link)
-            except ValueError:
+            except InvalidBinding:
                 return _broken(link)
             if config.get("bot") != link.bot_id or config.get("peer") != link.peer_id:
                 return _broken(link)
             data["last_seen"] = link.last_seen.isoformat() if link.last_seen else None
             data["online"] = bool(link.last_seen and link.last_seen > timezone.now() - LEASE
                                   and link.lease_until and link.lease_until > timezone.now()
-                                  and link.last_error != "network")
+                                  and link.last_error not in ("network", "storage"))
         message = message or ERRORS.get(link.last_error, "")
     if message:
         data["message"] = message
@@ -162,7 +164,7 @@ def _poll(link, pin=None):
         return _error("请填写微信显示的验证码。")
     try:
         config = unseal(link)
-    except ValueError:
+    except InvalidBinding:
         return _broken(link)
     result = ilink.poll_login(config["ticket"], host=config["host"], pin=pin or "")
     state = result.get("status")
@@ -216,5 +218,7 @@ def api(request):
         return _poll(link, request.POST.get("pin", "").strip() if action == "pin" else None)
     except ilink.ILinkError:
         return _error(UNAVAILABLE, 502)
+    except CredentialKeyReadError:
+        return _error(ERRORS["storage"], 503)
     except (ValueError, KeyError, OSError):
         return _error(ERRORS["key"], 503)

@@ -10,12 +10,16 @@ from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from accounts.models import WeChatConnection
-from .feed_credentials import _cipher
+from .feed_credentials import CredentialKeyReadError, _cipher
 from .models import SiteConfig
 
 State = WeChatConnection.State
 PENDING = (State.WAITING, State.SCANNED, State.PIN)
 LEASE = timedelta(seconds=100)
+
+
+class InvalidBinding(ValueError):
+    """The encrypted binding failed validation, as distinct from a storage outage."""
 
 
 def deployment_allows():
@@ -71,10 +75,12 @@ def seal(link, config, *, create=False):
 def unseal(link):
     try:
         user_id, key, config = json.loads(_cipher().decrypt(link.encrypted_config.encode()))
+    except CredentialKeyReadError:
+        raise
     except (InvalidToken, TypeError, ValueError):
-        raise ValueError("微信连接凭据不可用。") from None
+        raise InvalidBinding("微信连接凭据不可用。") from None
     if (user_id, key) != (link.user_id, link.session_key.hex) or not isinstance(config, dict):
-        raise ValueError("微信连接凭据不匹配。")
+        raise InvalidBinding("微信连接凭据不匹配。")
     return config
 
 

@@ -384,10 +384,11 @@ def remote_file(row, provider, source_scope=""):
 
 
 class FolderClient:
-    def __init__(self, config, mode):
+    def __init__(self, config, mode, *, local_ipv4=None):
         check_config(config, mode, listing_only=True)
         self.config = config
         self.mode = mode
+        self.local_ipv4 = local_ipv4
         self.token = ""
         self.expires = 0
 
@@ -403,7 +404,8 @@ class FolderClient:
             tenant = uuid.UUID(self.config["tenant_id"])
             status, _, raw = _request(f"https://{authority}/{tenant}/oauth2/v2.0/token", form_body={
                 "grant_type": "client_credentials", "client_id": self.config["client_id"],
-                "client_secret": self.config["secret"], "scope": audience + "/.default"}, limit=65536)
+                "client_secret": self.config["secret"], "scope": audience + "/.default"}, limit=65536,
+                local_ipv4=self.local_ipv4)
             if status != 200:
                 raise WorkflowUnavailable(f"Microsoft Entra 拒绝签发令牌（HTTP {status}）。请检查应用凭据和租户访问策略。")
             data = _json(raw, "Microsoft Entra 返回了无效的令牌。")
@@ -418,7 +420,8 @@ class FolderClient:
         return {"Authorization": "Bearer " + self.token}
 
     def _call(self, url, body, limit, **transfer):
-        status, headers, raw = _request(url, headers=self._headers(), json_body=body, limit=limit, timeout_seconds=110, **transfer)
+        status, headers, raw = _request(url, headers=self._headers(), json_body=body, limit=limit,
+                                        timeout_seconds=110, local_ipv4=self.local_ipv4, **transfer)
         if status != 200:
             if status in (401, 403):
                 raise WorkflowUnavailable(f"工作流拒绝访问（HTTP {status}）。请检查令牌、触发器允许的身份及租户策略。")

@@ -257,12 +257,13 @@
       const table=el('table'),head=el('tr');table.dataset.i18nIgnore='';card.querySelector('h3').dataset.i18nIgnore='';for(const label of job.preview.headers||[])head.append(el('th',null,label));table.append(head);
       for(const row of job.preview.preview||[]){const tr=el('tr');for(const label of job.preview.headers||[])tr.append(el('td',null,String(row[label]??'')));table.append(tr);}const scroll=el('div');scroll.style.overflowX='auto';scroll.append(table);card.append(scroll);
       const delivery=job.report_delivery||job.preview.delivery;
-      if(delivery?.kind)card.append(el('p','cx-meta',delivery.kind==='desktop'?'投递到桌面 EnGenie':delivery.kind==='teams'?'同时投递到桌面 EnGenie 和 Teams':'同时投递到桌面 EnGenie 和邮件'));
-      if(delivery&&!delivery.configured){card.append(el('p','cx-note',delivery.missing?.includes('workflow_url')?delivery.workflow_setup_hint:'发送设置尚未齐全，请在对话中补充收件人或发送方式。'));}
+      if(delivery?.kind)card.append(el('p','cx-meta',delivery.kind==='desktop'?'投递到桌面 EnGenie':delivery.kind==='wechat'?'桌面 EnGenie + 个人微信':delivery.kind==='teams'?'同时投递到桌面 EnGenie 和 Teams':'同时投递到桌面 EnGenie 和邮件'));
+      if(delivery?.kind==='wechat'&&delivery.configured)card.append(el('p','cx-note','私信 ClawBot 后 24 小时内可收到微信摘要。超时后，7 天内再次私信即可补发。'));
+      if(delivery&&!delivery.configured){card.append(el('p','cx-note',delivery.missing?.some(k=>['workflow_url','wechat_connection'].includes(k))?delivery.workflow_setup_hint:'发送设置尚未齐全，请在对话中补充收件人或发送方式。'));}
       if(!trackerPlan&&job.status==='enabled'&&delivery&&!delivery.enabled&&job.spec.schedule?.mode!=='manual'){card.append(el('p','cx-note','报告发送计划当前未启用，请补充发送设置并确认。'));}
       if(job.spec.trigger&&window.ReportTriggerUI)card.append(window.ReportTriggerUI.render(job.spec.trigger,job.preview.trigger_evaluation));
       const teamsCard=window.ConnectorReportDigest?.renderCard(job.spec.title,job.preview.teams_card_preview);if(teamsCard)card.append(teamsCard);
-      const digest=window.ConnectorReportDigest?.render(job.spec.digest,job.preview.digest_preview,{kind:job.spec.delivery?.kind||delivery?.kind,delivery});if(digest)card.append(digest);
+      const digest=window.ConnectorReportDigest?.render(job.spec.digest,job.preview.digest_preview,{kind:delivery?.kind||job.spec.delivery?.kind,delivery});if(digest)card.append(digest);
       if(job.preview.preview_as_of){const zone=job.preview.preview_timezone||job.spec.schedule?.timezone||'Asia/Shanghai';const dateText=value=>new Intl.DateTimeFormat(window.FOSI18n?.locale||'zh-CN',{timeZone:zone,dateStyle:'medium',timeStyle:'short'}).format(new Date(value));card.append(el('p','cx-meta','预览数据截至：'+dateText(job.preview.preview_as_of)+'（'+zone+'）'));if(job.preview.next_check_at)card.append(el('p','cx-meta','下次条件检查：'+dateText(job.preview.next_check_at)));else if(job.preview.next_send_at)card.append(el('p','cx-meta','下次发送：'+dateText(job.preview.next_send_at)));}
       for(const [name,audit] of Object.entries(job.preview.transformation_audit||{})){const details=el('details');details.append(el('summary',null,'后处理 · '+name+'：'+audit.converted+'条有效，'+audit.missing+'条缺失/未解析（原值保留）'));for(const sample of audit.examples||[])details.append(el('p','cx-note',JSON.stringify(sample.input)+' → '+(sample.output===null?'缺失':String(sample.output))));card.append(details);}
       if(job.preview.warning)card.append(el('p','cx-note',job.preview.warning));
@@ -275,7 +276,7 @@
       if(job.status==='enabled'&&delivery&&!delivery.configured){const configure=el('button','btn primary','补充发送设置');configure.type='button';configure.dataset.cxContinue='report';actions.append(configure);}
       if(job.status==='ready'&&!job.spec.schedule){const continueReport=el('button','btn primary','补充报告发送计划');continueReport.type='button';continueReport.dataset.cxContinue='report';actions.append(continueReport);}
       if(job.status==='ready'&&job.spec.schedule){const enable=el('button','btn primary',job.spec.schedule?.mode==='manual'?'确认报告设置':job.spec.trigger?'确认并启用条件触发':'确认并启用报告计划');enable.type='button';enable.dataset.cxEnable=job.id;actions.append(enable);}
-      const test=el('button','btn outline','发送测试报告');test.type='button';test.dataset.reportTest=job.report_test_url;test.disabled=!job.preview.valid||(!job.spec.trigger&&job.preview.items===0)||!['ready','enabled','revised'].includes(job.status);actions.append(test);card.append(actions);if(delivery?.kind!=='desktop')card.append(el('p','cx-note',trackerPlan?'工作流链接保存在本页的投递设置中。':'工作流链接在编辑配置中保存，报告内容和发送时间可在对话中调整。发送测试仅发送一次，不会启用定时报告。工作流接收请求后仍需查看邮件/Teams或工作流运行记录。'));
+      const test=el('button','btn outline','发送测试报告');test.type='button';test.dataset.reportTest=job.report_test_url;test.disabled=!job.preview.valid||(!job.spec.trigger&&job.preview.items===0)||!['ready','enabled','revised'].includes(job.status);actions.append(test);card.append(actions);if(!['desktop','wechat'].includes(delivery?.kind))card.append(el('p','cx-note',trackerPlan?'工作流链接保存在本页的投递设置中。':'工作流链接在编辑配置中保存，报告内容和发送时间可在对话中调整。发送测试仅发送一次，不会启用定时报告。工作流接收请求后仍需查看邮件/Teams或工作流运行记录。'));
       return card;
     }
     const mcp = Boolean(job.mcp_connection || job.spec?.mcp);
@@ -372,10 +373,10 @@
       const box=el('div','cx-questions');box.dataset.nodeKey='workflow-settings';box.append(el('p',null,job.preview.setup_hint));
       const url=job.preview.settings_url||job.report_delivery?.settings_url;
       if(url){
-        const profile=url.endsWith('#teams-workflows');
-        const link=el('a','btn primary',profile?'管理个人投递工作流':'打开编辑配置');
-        link.href=trackerPlan&&!profile?'#deliverySettings':url;
-        if(!trackerPlan||profile){link.target='_blank';link.rel='noopener';}
+        const profile=url.endsWith('#teams-workflows'),wechat=(job.preview.delivery||job.report_delivery)?.kind==='wechat';
+        const link=el('a','btn primary',wechat?'连接个人微信':profile?'管理个人投递工作流':'打开编辑配置');
+        link.href=trackerPlan&&!profile&&!wechat?'#deliverySettings':url;
+        if(!trackerPlan||profile||wechat){link.target='_blank';link.rel='noopener';}
         box.append(link);
       }
       bot.append(box);
@@ -458,6 +459,10 @@
     messages.scrollTop=nearBottom?messages.scrollHeight:scroll;
   }
   document.addEventListener('fos:languagechange',()=>{render();syncComposer(thread.at(-1));}, {signal:tabSignal});
+  page.addEventListener('deliverychange',event=>{
+    const job=thread.findLast(item=>item.status==='enabled'&&item.spec?.kind==='report');
+    if(job){job.report_delivery=event.detail;render();}
+  },{signal:tabSignal});
   reportMode.addEventListener('change', () => {
     const url = new URL(location.href);
     if (digestOption.checked) url.searchParams.set('edit', 'digest');

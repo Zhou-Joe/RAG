@@ -10,6 +10,7 @@ from django.core.exceptions import ValidationError
 
 from .models import Document
 from .publication import digest
+from .search_coverage import report_limit
 
 MAX_CANDIDATES = 240
 MAX_CACHED_CHARS = 1000000
@@ -91,9 +92,10 @@ class RagSelection:
         return doc if (doc and doc.kb.slug in scope and self.allowed(doc.kb)
                        and (self.allowed_document is None or self.allowed_document(doc))) else None
 
-    def discover(self, results, scope, query='', limit=20):
+    def discover(self, results, scope, query='', limit=20, *, wide=False):
         with self.lock:
             if self.discovery_chars >= MAX_DISCOVERY_CHARS-800:
+                report_limit("候选预览")
                 return encode({'error':'本轮候选预览预算已用完，请读取已有候选或明确缩小文档范围。'})
             found = []; seen = set(); omitted = 0; docs = {}; checksums = {}
             for row in results:
@@ -136,7 +138,9 @@ class RagSelection:
             descriptions = {str(doc.pk): short_sentence(doc.description) for doc in docs.values() if doc and doc.description}
             documents = {}
             cards = []
-            cap = min(MAX_RESPONSE_CHARS, MAX_DISCOVERY_CHARS-self.discovery_chars)-100
+            # A wider directory may use more of the same per-turn preview budget.
+            response_chars = MAX_RESPONSE_CHARS * 2 if wide else MAX_RESPONSE_CHARS
+            cap = min(response_chars, MAX_DISCOVERY_CHARS-self.discovery_chars)-100
             for cid in found:
                 item = self.candidates[cid]; row = item['row']; snap = item['snapshot']
                 key = snap['doc_id']
@@ -163,9 +167,12 @@ class RagSelection:
             while len(encode(result))>cap and result['documents']:
                 result['documents'].pop()
             if len(encode(result))>cap:
+                report_limit("候选预览")
                 return encode({'error':'候选目录过长，请指定更小的知识库范围。'})
             result['preview_truncated'] = len(result['candidates'])<len(found)
             result['omitted_documents'] = len(documents)-len(result['documents'])
+            if omitted or result['omitted_documents'] or result['preview_truncated']:
+                report_limit("候选预览")
             self.presented.update(c['candidate_id'] for c in result['candidates'])
             self.presented.update(cid for doc in result['documents'] for cid in doc['candidate_ids'])
             text = encode(result)
@@ -340,6 +347,7 @@ class RagSelection:
                              'page': snap['page'], 'text': snap['text'], 'type': snap['kind']}
                     trial = {**result, 'chunks': result['chunks'] + [chunk]}
                     if len(encode(trial)) > text_cap - 100:
+                        report_limit("原文阅读")
                         result['not_loaded'].append(cid)
                         if cid in image_status:
                             image_status[cid].update(status='not_loaded', reason='response_budget')
@@ -348,6 +356,7 @@ class RagSelection:
                     accepted.append(cid)
                 used = accepted + result['already_loaded']
                 if len(encode(result)) > text_cap:
+                    report_limit("原文阅读")
                     return encode({'error': 'The conversation read budget is exhausted. Select already-read evidence.'})
                 # Optional directories fit around accepted body text, never replace it.
                 result = self._linked_image_hints(result, used, current_docs, cap=text_cap)
@@ -444,7 +453,7 @@ class RagSelection:
                 for cid, ref in refs.items():
                     self.candidates[cid]['snapshot']['outline_source'] = ref
                 self._clear()
-                by_source, regions, sheets = {}, {}, {}
+                by_source, regions, sheets, pages = {}, {}, {}, {}
                 for cid in ids:
                     item = self.candidates[cid]; snap = item['snapshot']; row = item['row']
                     snap = dict(snap)
@@ -461,6 +470,8 @@ class RagSelection:
                     # Retain the index and permission checks for the entire sheet, including header chunks.
                     scope = (page['id'] if page else targets[0]['id'].rsplit('.', 1)[0] if targets else '')
                     key = (snap['doc_id'], scope)
+                    if page:
+                        pages.setdefault(key, page)
                     if scope:
                         snap['source_region_ids'] = [ref['id'] for ref in targets] or [scope]
                         regions.setdefault(key, {}).update((ref['id'], ref) for ref in targets)
@@ -491,10 +502,11 @@ class RagSelection:
                         entry['images'].append(url)
                 for key, entry in by_source.items():
                     targets = list(regions.get(key, {}).values())
-                    if not targets and key[1]:
-                        targets = [self.candidates[entry['candidate_ids'][0]]['row']['source_page']]
-                    if targets:
-                        # A broad lookup may cover many dimensions. Keep the model's source map bounded.
+                    if key in pages:
+                        # One citation per original sheet. Field locations share its page and version.
+                        fields = [{k: ref[k] for k in ('id', 'label', 'value')} for ref in targets]
+                        self.citations.append(dict(entry, source_focus=dict(pages[key], fields=fields)))
+                    elif targets:
                         self.citations.extend(dict(entry, source_focus=ref) for ref in targets[:40])
                     else:
                         self.citations.append(entry)

@@ -34,7 +34,7 @@
  const reports=new Map();
  const taskNames={collection:'数据采集',feed:'采集结果投递',tracker:'追踪表投递',documents:'文档投递',analysis:'跨库分析'};
  const statusNames={enabled:'已启用',paused:'已暂停',draft:'草稿',manual:'仅按需发送'};
- const runNames={...labels,accepted:'已投递',skipped:'已跳过',pending:'排队中',unknown:'投递结果待确认',preparing:'处理中',sending:'处理中'};
+ const runNames={...labels,accepted:'已投递',wechat_waiting:'桌面已送达，微信待补发',skipped:'已跳过',pending:'排队中',unknown:'投递结果待确认',preparing:'处理中',sending:'处理中'};
  const busy=status=>['running','pending','preparing','sending'].includes(status);
  function icon(name){
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');

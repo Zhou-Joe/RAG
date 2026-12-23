@@ -49,6 +49,12 @@ To test the HTTP contract separately, use an authenticated POST from the allowed
 
 Expect a JSON object with a `value` array. An empty array means the flow returned no matching messages.
 
+## Route one Outlook library through a Mac network interface
+
+To use a specific network on macOS while a VPN is active, set `FOS_OUTLOOK_DIRECT_KB_ID` to the library's UUID with hyphens and `FOS_OUTLOOK_DIRECT_INTERFACE` to its physical interface (for example, `en1`) in the host's private `.env`. Restart the sync scheduler and web process after changing these values. Clear both values and restart to restore system routing.
+
+Each sync reads the interface's current IPv4 address and binds that library's Entra token and Power Automate requests to it. Microsoft can see the local network's public IP. DNS still uses the system resolver. The sync reports an error if the interface is unavailable. Other libraries and connection previews keep their usual routes.
+
 ## Group messages in the tracker
 
 **One record per thread** is the default for a new Outlook library. The first matching message names the record. Later matching messages and supported attachments join the same record using the [Outlook conversation ID](https://learn.microsoft.com/en-us/connectors/office365/#graphclientreceivemessage) returned by Get emails (V3). Messages without a usable conversation ID get their own record. Equal subjects alone never merge messages. Only mail returned by the selected folder and matching the filters is included. Sent Items are outside an Inbox flow.

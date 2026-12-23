@@ -36,6 +36,10 @@ class SessionExpired(ILinkError):
     """The bot token is no longer usable."""
 
 
+class ContextRejected(ILinkError):
+    """iLink explicitly refused the reply context without accepting the message."""
+
+
 # httpx logs full query strings (including verify_code) at INFO. Do not change
 # logging levels in a web or worker process shared with other requests.
 _private = ContextVar("wechat_ilink_request", default=False)
@@ -110,6 +114,8 @@ def _decode(body):
     codes = (data.get("ret", 0), data.get("errcode", 0))
     if any(code in (-14, "-14") for code in codes):
         raise SessionExpired(_EXPIRED)
+    if any(code in (-2, "-2") for code in codes):
+        raise ContextRejected("微信未接受当前会话，请重新私信 ClawBot。")
     if any(code not in (0, "0") for code in codes):
         raise ILinkError("微信未完成请求，请稍后重试。")
     return data

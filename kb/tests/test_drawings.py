@@ -85,6 +85,92 @@ class DrawingTests(TestCase):
             self.assertEqual(data["title"].get("revision"), "C" if drawing == "X-1" else None)
             self.assertEqual(bool(data["bom"]), drawing == "X-1")
 
+    def test_repeated_bom_material_uses_the_other_cells_in_each_pdf_row(self):
+        from kb.pdf_pages import PdfPages
+        from kb.drawing_views import sections
+        rows = [{'item': str(i+1), 'description': label, 'part_no': str(3033290+i),
+                 'material': 'X2CrNiMo17-12-2'} for i, label in enumerate(('Wear bush', 'Locking Plate'))]
+        text = [(x, y, value, 10) for y, row in zip((100, 125), rows)
+                for x, value in zip((30, 72, 205, 300), row.values())]
+        doc = self.upload('axle.pdf', build_pdf([{'text': text}]))
+        data = reader.normalise({'kind': 'assembly', 'bom': rows})
+        sheet = DrawingSheet.objects.create(document=doc, page=1, data=data)
+        _, _, legacy = next(group for group in sections(sheet) if group[0] == 'bom')
+        self.assertTrue(all(r['box'] and not r['estimated'] for r in legacy))
+        self.assertNotIn('positions', data)
+        with PdfPages(doc.file.path) as pdf:
+            reader.locate(data, [], pdf=pdf)
+        first, second = (data['positions'][f'bom.{i}'] for i in range(2))
+        self.assertLess(first[3], second[1])
+        self.assertGreater(first[2]-first[0], 400)
+
+    def test_pdf_headers_correct_swapped_identifiers_only_with_two_aligned_values(self):
+        from kb.pdf_pages import PdfPages
+        from kb.drawing_layout import pdf_rows
+        rows = [{'item':'5', 'qty':'1', 'part_no':'60350-52-0014', 'drawing':'3033295'},
+                {'item':'2', 'qty':'2', 'part_no':'3033292', 'drawing':'60350-52-0011'}]
+        text = [(x, y, cell, 10) for y, cells in [
+            (95, ('5','1','60350-52-0014','3033295')),
+            (120, ('2','2','60350-52-0011','3033292')),
+            (145, ('Item','Qty','Drawing','Part nr'))] for x, cell in zip((30,100,180,320), cells)]
+        doc = self.upload('header.pdf', build_pdf([{'text': text}]))
+        with PdfPages(doc.file.path) as pdf:
+            pdf_rows(pdf, 0, rows)
+            self.assertEqual(rows[0]['part_no'], '60350-52-0014')  # Display never mutates a reading.
+            pdf_rows(pdf, 0, rows, check_columns=True)
+        self.assertEqual([r['part_no'] for r in rows], ['3033295','3033292'])
+        self.assertEqual([r['drawing'] for r in rows], ['60350-52-0014','60350-52-0011'])
+
+    def test_shared_material_is_not_a_unique_locator_even_when_ocr_only_read_it_once(self):
+        data = reader.normalise({'kind':'assembly', 'bom':[
+            {'item':'5', 'material':'X2CrNiMo17-12-2', 'description':'Locking Plate'},
+            {'item':'2', 'material':'X2CrNiMo17-12-2', 'description':'Wear bush'}]})
+        reader.locate(data, [{'content':'X2CrNiMo17-12-2','bbox':[105,10,190,40]},
+                             {'content':'Wear bush','bbox':[40,60,100,86]}])
+        self.assertEqual(data['positions'], {'bom.1':[40,60,100,86]})
+
+    def test_layout_read_adds_an_unlabelled_view_and_one_missing_row_never_a_gap_or_variant(self):
+        from PIL import ImageDraw
+        image = Image.new('RGB', (1000, 800), 'white')
+        draw = ImageDraw.Draw(image)
+        for x in (520, 580, 640, 940):
+            draw.line((x, 480, x, 560), fill='black')
+        for y in (480, 500, 520, 540, 560):
+            draw.line((520, y, 940, y), fill='black')
+        first = {'kind': 'assembly', 'title': {'drawing':'X-1','revision':'B','sheet':'1/1','title':'Axle'},
+                 'views': [{'view': 'A-A', 'balloons': '1,2,3,4'}],
+                 'bom': [{'item':'03', 'qty':'1'}, {'item':'01', 'qty':'2'}]}
+        detail = {'views': [{'index':1, 'box':[30, 20, 200, 320]},
+                            {'index':0, 'description':'Side projection', 'box':[240, 20, 410, 320]},
+                            {'index':0, 'description':'Duplicate', 'box':[32, 25, 200, 321]},
+                            {'index':0, 'description':'Out of bounds', 'box':[0, 100, 1100, 450]}],
+                  'tables': [{'grid':1, 'items':['03', '02', '01', '']}],
+                  'bom': [{'item':'02','description':'Wear bush','qty':'3'}, {'item':'01','qty':'4'},
+                          {'item':'04'}, {'item':'05','qty':'4','box':[50, 300, 275, 325]}]}
+        with patch('kb.config.llm_settings', return_value={'vision':True}), \
+             patch('kb.tracker_sheets.invoke', side_effect=[first,detail]) as invoke:
+            data = reader.read_sheet(image)
+        self.assertEqual(invoke.call_count, 2)
+        self.assertEqual([v['box'] for v in data['views']], [[30,20,200,320], [240,20,410,320]])
+        self.assertNotIn('view', data['views'][1])
+        self.assertEqual([r['item'] for r in data['bom']], ['03', '01', '02'])
+        self.assertEqual(data['bom'][1]['qty'], '2')
+        self.assertEqual(data['bom'][2]['box'], [520,625,940,650])
+        self.assertEqual(data['bom'][0]['box'], [520,600,940,625])
+        reader.locate(data, [{'content':'Side projection', 'bbox':[240, 300, 410, 320]}])
+        self.assertNotIn('views.1', data['positions'])
+
+    def test_layout_ignores_shifted_or_duplicate_column_and_preserves_box_only_views(self):
+        from kb.drawing_layout import merge_layout
+        data = reader.normalise({'kind':'assembly', 'views':[{'box':[100,100,300,300]}],
+                                 'bom':[{'item':'1'}, {'item':'2'}]})
+        self.assertNotIn('view', data['views'][0])
+        self.assertEqual(data['views'][0]['box'], [100,100,300,300])
+        grids = [([[0,0,500,10], [0,10,500,20], [0,20,500,40]], None)]
+        for items in (['', '2', '1'], ['2','2',''], ['1','2'], ['1','2','3']):
+            merge_layout(data, {'tables':[{'grid':1,'items':items}]}, grids)
+            self.assertFalse(any('box' in r for r in data['bom']))
+
     def test_pdf_checkpoint_and_provenance(self):
         doc = self.upload(raw=build_pdf([{'text': [(12, 24, 'V-1234', 12)]}, {'rotate': 90}]))
         values = {'kind': 'part', 'title': {'drawing': 'V-1234', 'title': 'Pad'}, 'specs': {'material': 'UHMW'}}
@@ -236,9 +322,11 @@ class DrawingTests(TestCase):
              patch('kb.tracker_sheets.invoke', side_effect=[
                  ValueError('token limit'), {'kind': 'assembly', 'title': {'drawing': 'A-12'}},
                  {'bom': [{'item': '1', 'qty': '2', 'part_no': '001'}]},
-                 {'views': [{'view': 'Front', 'balloons': '1'}]}]) as invoke:
+                 {'views': [{'view': 'Front', 'balloons': '1'}]},
+                 {'views': [{'index': 1, 'box': [50, 80, 380, 420]}]}]) as invoke:
             data = reader.recognise(image)
-        self.assertEqual(invoke.call_count, 4)
+        self.assertEqual(invoke.call_count, 5)
+        self.assertEqual(data['views'][0]['box'], [50, 80, 380, 420])
         self.assertEqual(data['bom'][0]['part_no'], '001')
         self.assertEqual(data['views'][0]['balloons'], '1')
         self.assertTrue(any('Low resolution' in w for w in data['warnings']))
@@ -559,23 +647,35 @@ class DrawingTests(TestCase):
         tools['drawing_info']('M-100', sheet_id=first.pk, fields=['material', 'next_assembly', 'final_assembly'])
         registry = {}
         annotate_citations(citations, registry=registry)
-        self.assertEqual(len(citations), 3)
-        self.assertEqual(len({citation_key(c) for c in citations}), 3)
-        self.assertEqual({r['field'] for r in source_map(citations)}, {'Material', 'Next assembly', 'Final assembly'})
+        self.assertEqual(len(citations), 1)
+        ref = citations[0]['source_focus']
+        self.assertEqual(ref['id'], f'd.{first.pk}.page')
+        self.assertEqual({f['label'] for f in ref['fields']}, {'Material', 'Next assembly', 'Final assembly'})
+        source, = source_map(citations)
+        self.assertEqual((source['sheet_id'], source['page'], source['sheet'], source['revision'], source['value']),
+                         (first.pk, 1, '2/2', 'A', 'M-100'))
         numbered = numbered_evidence(evidence, citations)
-        self.assertIn('[3] Material · UHMW', '\n'.join(e['text'] for e in numbered))
+        self.assertEqual({e['citation_number'] for e in numbered}, {1})
+        self.assertEqual([e['text'] for e in evidence], [e['text'] for e in numbered])
         tools['drawing_bom']('M-100', sheet_id=second.pk, item='03')
         annotate_citations(citations, registry=registry)
         self.assertTrue(visible_citations(citations, self.user))
-        self.assertEqual([c['citation_number'] for c in citations], [1, 2, 3, 4])
-        refs = {c['source_focus']['label']: c['source_focus'] for c in citations}
+        self.assertEqual([c['citation_number'] for c in citations], [1, 2])
+        self.assertEqual(len({citation_key(c) for c in citations}), 2)
+        self.assertEqual({e['citation_number'] for e in numbered_evidence(evidence, citations)}, {1, 2})
+        refs = {f['label']: {**c['source_focus'], **f} for c in citations for f in c['source_focus']['fields']}
         self.assertNotIn('BOM 02', refs)
+        self.assertEqual(refs['BOM 03']['value'], '×6')
         url = reverse('kb:source_focus', args=[first.document_id])
 
         def params(name):
             return {'target': refs[name]['id'], 'v': refs[name]['version']}
 
+        page = self.client.get(url, {'target': ref['id'], 'v': ref['version']}).json()
+        self.assertEqual(page['blocks'], [])
+        self.assertEqual(page['original_url'], self.url('detail', first))
         a = self.client.get(url, params('Material')).json()
+        self.assertEqual(a['image_url'], page['image_url'])
         b = self.client.get(url, params('Next assembly')).json()
         self.assertEqual(a['image_url'], b['image_url'])
         self.assertEqual(a['blocks'][0]['bbox'], [10, 20, 140, 60])
@@ -600,6 +700,38 @@ class DrawingTests(TestCase):
         first.save()
         self.assertEqual(self.client.get(url, params('Material')).status_code, 404)
         self.assertEqual(self.client.get(a['image_url']).status_code, 404)
+
+    def test_bom_skips_unrelated_sheets_but_retains_evidence_for_no_matches(self):
+        one, two = self.drawing_pdf('set.pdf',
+            {'sheet':'1/2', 'bom':[{'item':'5', 'qty':'1', 'description':'Locking Plate'}]},
+            {'sheet':'2/2', 'notes':[{'text':'Wear limits'}]})
+        citations = []
+        tools = self.drawing_tools(self.user, citations=citations, search_scope={'kb': self.kb.slug})
+        result = json.loads(tools['drawing_bom']('M100'))
+        self.assertEqual(result['matching_sheets'], 2)
+        self.assertEqual([s['sheet_id'] for s in result['sheets']], [one.pk])
+        self.assertEqual([c['source_focus']['id'] for c in citations], [f'd.{one.pk}.page'])
+        result = json.loads(tools['drawing_bom']('M100', item='99'))
+        self.assertEqual(result['versions'][0]['matching_rows'], 0)
+        self.assertCountEqual([c['source_focus']['id'] for c in citations],
+                              [f'd.{one.pk}.page', f'd.{two.pk}.page'])
+
+    def test_large_bom_keeps_all_selected_locations_under_one_citation(self):
+        from kb.citation_numbers import annotate_citations, numbered_evidence, source_map
+        sheet, = self.drawing_pdf('large.pdf', {'sheet': '1/1', 'bom': [
+            {'item': str(i+1), 'qty': '2'} for i in range(105)]})
+        citations, evidence = [], []
+        tools = self.drawing_tools(self.user, citations=citations, evidence=evidence, search_scope={'kb': self.kb.slug})
+        for offset in (0, 30, 60, 90):
+            result = json.loads(tools['drawing_bom']('M-100', sheet_id=sheet.pk, offset=offset))
+            self.assertFalse(result.get('needs_selection', True), result.get('error'))
+        annotate_citations(citations)
+        citation, = citations
+        self.assertCountEqual([f['id'] for f in citation['source_focus']['fields']],
+                              [f'd.{sheet.pk}.bom.{i}' for i in range(105)])
+        self.assertEqual(len(citation['candidate_ids']), len(evidence))
+        self.assertEqual({e['citation_number'] for e in numbered_evidence(evidence, citations)}, {1})
+        self.assertLess(len(json.dumps(source_map(citations))), 500)
 
     def test_bom_anchor_expands_only_along_the_matching_row(self):
         from kb.source_focus import drawing_box, ruled_row
@@ -630,7 +762,8 @@ class DrawingTests(TestCase):
         ids = [c['candidate_id'] for c in matches['candidates']]
         sel.read(ids)
         sel.select(ids)
-        self.assertEqual([c['source_focus']['label'] for c in sel.citations], ['Note 3'])
+        citation, = sel.citations
+        self.assertEqual([f['label'] for f in citation['source_focus']['fields']], ['Note 3'])
 
     def test_regular_search_retains_the_selected_sheet_and_ignores_invalid_coordinates(self):
         first, second = self.drawing_pdf('views.pdf', {'sheet': '1/2'},
@@ -644,9 +777,11 @@ class DrawingTests(TestCase):
         ids = [r['candidate_id'] for r in json.loads(sel.discover([row], [doc.kb.slug]))['candidates']]
         sel.read(ids)
         sel.select(ids)
-        ref = next(c['source_focus'] for c in sel.citations if '42 mm' in c['source_focus']['label'])
+        citation, = sel.citations
+        page = citation['source_focus']
+        ref = next(f for f in page['fields'] if '42 mm' in f['label'])
         self.assertEqual(ref['id'], f'd.{second.pk}.dimensions.0')
         data = self.client.get(reverse('kb:source_focus', args=[doc.pk]),
-                               {'target': ref['id'], 'v': ref['version']}).json()
+                               {'target': ref['id'], 'v': page['version']}).json()
         self.assertEqual(data['source_pages'], [1])
         self.assertEqual(data['blocks'], [])

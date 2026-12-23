@@ -28,6 +28,8 @@ from .report_sources import (TrackerReportSource, TrackerReportScope, detail_rec
                              plan_source, report_detail, report_plan, require_tracker_owner, scope_accessible)
 
 MAX_ROWS = 5000
+DELIVERY_KINDS = ('desktop', 'email', 'teams', 'wechat')
+INBOX_CHANNELS = ('desktop', 'wechat')
 
 def workflow_url(value):
     """Only Microsoft HTTPS workflow invocation endpoints, never interactive share links."""
@@ -90,7 +92,11 @@ def remember_request_site(user,feed,request):
 
 def delivery_context(job):
     feed=source_feed(job,required=False)
-    return summary(feed,delivery_selection(job) if job.spec.get('kind')=='report' else None) if feed else {}
+    if not feed:return {}
+    if job.status == 'enabled' and job.spec.get('kind') == 'report':
+        from .report_controls import state
+        return state(feed, job.user)
+    return summary(feed,delivery_selection(job) if job.spec.get('kind')=='report' else None)
 
 
 def require_feed(user,feed):
@@ -191,13 +197,15 @@ def configure(user,feed,data):
     require_feed(user,feed);access.require_feed_builder(user,feed)
     plan=report_plan(feed,lock=True,create_for=user)
     old=_stored_destination(plan);kind=data.get('kind',old.get('kind','desktop'))
-    if kind not in ('desktop','email','teams'):raise ValueError('请选择桌面、邮件或 Teams。')
+    if kind not in DELIVERY_KINDS:raise ValueError('请选择桌面、邮件、Teams 或微信。')
+    if kind == 'wechat' and any(data.get(k) for k in ('recipient','peer_id','url','public_base')):
+        raise ValueError('微信报告仅发送给创建者本人，无需填写收件人或链接。')
     bindings=workflow_bindings(old)
     has_binding = kind in bindings or old.get(f'{kind}_profile')
     supplied=data.get('url') or (old.get('pending_url') if not has_binding else None)
-    if supplied and kind != 'desktop':bindings[kind]=workflow_url(supplied)
+    if supplied and kind not in INBOX_CHANNELS:bindings[kind]=workflow_url(supplied)
     url=bindings.get(kind,'')
-    if kind == 'desktop' and not data.get('public_base'):
+    if kind in INBOX_CHANNELS and not data.get('public_base'):
         address = {'public_base':old.get('public_base',''), 'source':old.get('public_base_source','')}
     else:
         address=site_address({'public_base':data['public_base']} if data.get('public_base') else old)
@@ -295,9 +303,12 @@ def save_workflow_settings(user,feed,data):
     return True
 
 
-def delivery_selection(job):
+def delivery_selection(job, *, plan=None):
     saved=job.spec.get('delivery') or job.preview.get('delivery') or {}
-    if saved.get('kind') not in ('desktop','email','teams'):return {}
+    # The owner may have changed channels in the plan controls since approval.
+    if job.status == 'enabled' and plan and plan.created_by_id == job.user_id:
+        saved = plan.spec.get('delivery') or saved
+    if saved.get('kind') not in DELIVERY_KINDS:return {}
     result={'kind':saved['kind']}
     if saved['kind']=='email' and 'recipient' in saved:result['recipient']=saved['recipient']
     return result
@@ -314,7 +325,9 @@ def select_destination(config,selection=None):
                 return {**config, 'kind':kind}
         return {**config, 'kind': 'desktop'}
     kind=selection.get('kind',config.get('kind'))
-    if kind not in ('desktop','email','teams'):raise ValueError('请选择桌面、邮件或 Teams。')
+    if kind not in DELIVERY_KINDS:raise ValueError('请选择桌面、邮件、Teams 或微信。')
+    if kind == 'wechat' and any(selection.get(k) for k in ('recipient','peer_id','url','public_base')):
+        raise ValueError('微信报告仅发送给创建者本人，无需填写收件人或链接。')
     bindings=workflow_bindings(config)
     result={**config,'kind':kind,'workflows':bindings,'url':bindings.get(kind,''),'url_kind':kind}
     if kind=='email' and 'recipient' in selection:
@@ -340,7 +353,7 @@ def html_attachment_hint(delivery=None):
 
 
 def require_html_attachment_mapping(config,digest):
-    if config.get('kind') == 'desktop':return
+    if config.get('kind') in INBOX_CHANNELS:return
     if digest.get('enabled') and digest.get('email_format')=='html_attachment':
         if config.get('kind')!='email':raise ValueError('HTML 附件仅支持邮件发送；Teams 请使用正文和链接。')
         if not config.get('html_attachments_supported'):raise ValueError(html_attachment_hint(config))
@@ -348,6 +361,9 @@ def require_html_attachment_mapping(config,digest):
 
 def workflow_setup_hint(delivery,kind=None):
     kind=kind or delivery.get('kind')
+    if kind == 'wechat':
+        from .wechat_reports import SETUP
+        return SETUP
     if kind == 'email' and _uses_profile(delivery, kind):
         if 'html_attachment_mapping' in delivery.get('missing', []) and 'workflow_url' not in delivery['missing']:
             return html_attachment_hint(delivery)
@@ -367,7 +383,7 @@ def summary(feed,selection=None,*,digest=None):
     try:
         address=site_address(data)
     except ValueError:
-        if data.get('kind') != 'desktop':raise
+        if data.get('kind') not in INBOX_CHANNELS:raise
         address={'available':False,'public_base':'','source':'','reason':''}
     last=(plan.deliveries.exclude(status='preview').only('status','error','digest','tracker_scope')
           .order_by('-created_at').first()) if plan else None
@@ -378,7 +394,12 @@ def summary(feed,selection=None,*,digest=None):
     display_spec = visible_report_spec(feed, plan.spec) if plan and plan.spec else {}
     bindings=workflow_bindings(data);selected=bindings.get(data.get('kind'),'')
     missing=[]
-    desktop = data.get('kind') == 'desktop'
+    desktop = data.get('kind') in INBOX_CHANNELS
+    wechat = data.get('kind') == 'wechat'
+    if wechat:
+        from .wechat_reports import connected
+        if not connected(feed.created_by_id):
+            missing.append('wechat_connection')
     if not desktop and not selected and (data.get('kind') or not bindings) and not (not data.get('kind') and data.get('pending_url')):missing.append('workflow_url')
     if not data.get('kind'):missing.append('kind')
     requested_digest=(plan.spec.get('digest',{}) if plan else {}) if digest is None else digest
@@ -389,12 +410,14 @@ def summary(feed,selection=None,*,digest=None):
     if digest.get('enabled') and digest.get('email_format')=='html_attachment' and data.get('kind')=='email' and not data.get('html_attachments_supported'):
         missing.append('html_attachment_mapping')
     settings_url = feed.settings_url if tracker_source else reverse('kb:feeds')+'?kb='+feed.kb.slug+'&edit='+str(feed.pk)
+    if wechat:
+        settings_url = reverse('accounts:wechat')
     if _uses_profile(data, data.get('kind')) and ('workflow_url' in missing or 'html_attachment_mapping' in missing):
         settings_url = reverse('accounts:profile') + '#teams-workflows'
     return {'configured':not missing,'has_report':bool(plan and plan.spec.get('kind')=='report' and plan.spec.get('columns')),'enabled':bool(plan and plan.enabled),'workflow_saved':bool(selected),'workflow_type':data.get('kind') if selected else '',
         'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed',
         'settings_url':settings_url,
-        'workflow_setup_hint':'' if desktop else workflow_setup_hint({**data,'missing':missing,'source_kind':'tracker' if isinstance(feed, TrackerReportSource) else 'feed'}),
+        'workflow_setup_hint':'' if desktop and not missing else workflow_setup_hint({**data,'missing':missing,'source_kind':'tracker' if tracker_source else 'feed'}),
         'html_attachments_supported':bool(data.get('html_attachments_supported')),
         'email_workflow_source':(data.get('email_profile') or {}).get('target', 'task'),
         'task_email_workflow_saved':data.get('task_email_workflow_saved', 'email' in bindings),
@@ -948,13 +971,17 @@ def approve(job,user):
             raise ValueError('请在最新一轮对话中确认计划。')
         selection=delivery_selection(current)
         config=select_destination(destination(plan),selection)
-        if config.get('kind') != 'desktop':
+        if config.get('kind') == 'wechat':
+            from .wechat_reports import require_connection
+            require_connection(user.pk)
+        elif config.get('kind') != 'desktop':
             selected_workflow(config)
             address=site_address(config)
             if not address['available'] and current.spec.get('digest',{}).get('email_format')!='html_attachment':raise ValueError(address['reason'])
         missing=summary(feed,selection,digest=current.spec.get('digest',{'enabled':False}))['missing']
         if 'html_attachment_mapping' in missing:raise ValueError(html_attachment_hint(config))
-        if missing:raise ValueError('请先补充发送设置：'+'、'.join({'workflow_url':'工作流链接','kind':'邮件或Teams','public_base':'本站公开地址','recipient':'收件邮箱'}[key] for key in missing))
+        if 'wechat_connection' in missing:raise ValueError(workflow_setup_hint(config))
+        if missing:raise ValueError('请先补充发送设置：'+'、'.join({'workflow_url':'工作流链接','kind':'投递方式','public_base':'本站公开地址','recipient':'收件邮箱'}[key] for key in missing))
         plan.spec=normalize(current.spec,feed)
         plan.document_based = 'documents' in plan.spec
         plan.trigger_state={}
@@ -1147,14 +1174,16 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
                 release_trigger(plan,delivery)
             return entry.first()
         chosen = selection or spec.get('delivery')
-        external = (chosen or select_destination(destination(plan))).get('kind') != 'desktop'
+        channel = (chosen or select_destination(destination(plan))).get('kind')
+        external = channel != 'desktop'
         from .desktop_reports import publish
         with transaction.atomic():
             current = (FeedReportPlan.objects.select_for_update(of=('self',))
                        .select_related('tracker__kb', 'feed__kb', 'created_by').get(pk=plan.pk))
             current_source = plan_source(current)
             require_feed(current.created_by, current_source)
-            if current.created_by_id != plan.created_by_id or scheduled and (not current.enabled or current.updated_at != plan.updated_at):
+            if (current.created_by_id != plan.created_by_id or scheduled and not current.enabled
+                    or (scheduled or run or channel == 'wechat') and current.updated_at != plan.updated_at):
                 raise ValueError('报告配置已变更或停用，本次发送已取消。')
             if plan.tracker_id and not scope_accessible(current_source, delivery.tracker_scope):
                 raise ValueError('追踪表可见数据已变更，请重新生成报告。')
@@ -1165,9 +1194,18 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
             elif not FeedReportDelivery.objects.filter(pk=delivery.pk,status='preparing').update(status='sending',processing_started_at=timezone.now()):
                 raise ValueError('报告发送已取消，本次未发送。')
             publish(delivery, spec, source)
-            if not external:
+            if channel == 'wechat':
+                from . import wechat_reports
+                if not delivery.digest.get('text'):
+                    delivery.digest = {**delivery.digest, 'wechat_preview': wechat_reports.preview(spec, headers, rows)}
+                entry.update(status=wechat_reports.WAITING, plan_revision=current.updated_at,
+                             processing_started_at=None, digest=delivery.digest)
+            elif not external:
                 FeedReportDelivery.objects.filter(pk=delivery.pk).update(status='accepted')
         desktop_delivered = True
+        if channel == 'wechat':
+            wechat_reports.dispatch(delivery.pk)
+            return entry.first()
         if not external:
             delivery.status = 'accepted'
             return delivery
@@ -1210,6 +1248,8 @@ def run_due(now=None):
     from .feed_cron import CronSchedule
     from django.db.models import Exists, OuterRef, Q
     now=now or timezone.now();results=[]
+    from .wechat_reports import expire
+    expire()
     stale=now-timedelta(minutes=10)
     expired = Q(processing_started_at__lte=stale) | Q(processing_started_at__isnull=True, created_at__lte=stale)
     FeedReportDelivery.objects.filter(expired, status='sending').update(status='unknown',error='发送进程中断，结果未知；请检查工作流记录，不自动重试。')
@@ -1319,11 +1359,14 @@ def capture_question_answers(user,job,feedback,answers):
 
 
 def redundant_workflow_question(field,delivery):
+    if delivery.get('kind') == 'wechat':
+        return is_workflow_question(field) or field.get('key') in (
+            'recipient','wechat_id','peer_id','public_base','report_site','report_site_url')
     if not is_workflow_question(field):return False
     expected=workflow_question_kind(field)
     if delivery.get('untyped_workflow_saved'):return True
     if expected:return expected in delivery.get('saved_workflow_types',[])
-    return bool(delivery.get('workflow_saved') or delivery.get('kind') == 'desktop')
+    return bool(delivery.get('workflow_saved') or delivery.get('kind') in INBOX_CHANNELS)
 
 
 @transaction.atomic

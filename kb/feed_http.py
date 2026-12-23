@@ -24,7 +24,7 @@ def validate_headers(mapping):
     return mapping
 
 
-def resolve_target(url,allow_private=False):
+def resolve_target(url,allow_private=False,*,ipv4_only=False):
     validate_url(url);parts=urlsplit(url);host=parts.hostname
     try:addresses=list(dict.fromkeys(row[4][0] for row in socket.getaddrinfo(host,parts.port or (443 if parts.scheme=='https' else 80),type=socket.SOCK_STREAM)))
     except OSError as exc:raise ValueError('API 主机解析失败。') from exc
@@ -34,6 +34,11 @@ def resolve_target(url,allow_private=False):
         if ip.version==6 and ip.ipv4_mapped:ip=ip.ipv4_mapped
         if ip.is_link_local or ip.is_multicast or ip.is_unspecified or (ip.is_reserved and not (allow_private and ip.is_loopback)) or (not ip.is_global and not allow_private):
             raise ValueError('API 指向受限网络地址；内网服务需由全局管理员明确启用。')
+    # Check the entire DNS answer before selecting a compatible pinned destination.
+    if ipv4_only:
+        addresses = [address for address in addresses if ipaddress.ip_address(address).version == 4]
+        if not addresses:
+            raise ValueError("API 主机没有可用于直连的 IPv4 地址。")
     return host,addresses[0]
 
 
@@ -129,16 +134,21 @@ class ResponseInterrupted(ValueError):
 
 
 def read_url(url,*,allow_private=False,headers=None,method='GET',json_body=None,form_body=None,limit=MAX_BYTES,
-             timeout_seconds=None,total_seconds=None,checkpoint=None):
+             timeout_seconds=None,total_seconds=None,checkpoint=None,local_ipv4=None):
     """供连接器工具使用的有限请求，复用地址校验与固定 DNS 连接。"""
-    host,address=resolve_target(url,allow_private);original=httpx.URL(url)
+    host,address=resolve_target(url,allow_private,ipv4_only=local_ipv4 is not None)
+    original=httpx.URL(url)
     values={'Accept-Encoding':'identity','User-Agent':'FOS-Connector-Agent/1',**(headers or {}),'Host':original.netloc.decode('ascii')}
     deadline = time.monotonic() + (total_seconds or timeout_seconds or 30)
     data=bytearray()
     if json_body is not None and form_body is not None:raise ValueError('请求体不能同时使用 JSON 和表单。')
     body={'data':form_body} if form_body is not None else {'json':json_body}
     try:
-        with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 20,connect=20 if checkpoint is not None else 5),follow_redirects=False,trust_env=False) as client:
+        client_options = {}
+        if local_ipv4 is not None:
+            client_options["transport"] = httpx.HTTPTransport(local_address=local_ipv4, trust_env=False)
+        with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 20,connect=20 if checkpoint is not None else 5),
+                          follow_redirects=False,trust_env=False,**client_options) as client:
             with client.stream(method,original.copy_with(host=address),headers=values,**body,extensions={'sni_hostname':host}) as response:
                 if response.headers.get('content-encoding','identity').lower() not in ('','identity'):raise ValueError('服务返回压缩内容，无法进行有界采样。')
                 # Power Automate publishes the exact uncompressed length before sending the mail data.

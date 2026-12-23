@@ -7,6 +7,7 @@
   {% elif plan.last_result == 'failed' %}<span>失败</span>
   {% elif plan.last_result == 'skipped' %}<span>本次检查已跳过</span>
   {% elif plan.last_result == 'pending' %}<span>排队中</span>
+  {% elif plan.last_result == 'wechat_waiting' %}<span>桌面已送达，微信待补发</span>
   {% elif plan.last_result == 'unknown' %}<span>投递结果待确认</span>
   {% else %}<span>处理中</span>{% endif %}{% endif %}
 </small>

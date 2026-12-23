@@ -209,6 +209,10 @@ def direct_tools(libraries, children, allowed, selection, default_slug=''):
                         # Keep the legacy per-sheet view for direct single-sheet reads.
                         rows = [_fields('bom', row) for row in summary['bom']
                                 if any(ref['sheet_id'] == sheet.pk for ref in row['sources'])]
+                        # This batch has matches. Cite only their actual sheets,
+                        # keeping the full set of headers for a no-match answer.
+                        if summary['bom'] and not rows:
+                            continue
                         if len(selected) == 1:
                             entry.update(bom=rows, matching_rows=summary['matching_rows'], next_offset=summary['next_offset'])
                     elif mode == 'info':

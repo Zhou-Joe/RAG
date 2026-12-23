@@ -258,6 +258,20 @@ class WeChatApiTests(TestCase):
         self.assertEqual(self.other.get(self.api).json()["state"], "waiting")
         self.assertNotEqual(self.action("start")["session"], original)
 
+    def test_unreadable_key_does_not_cancel_pairing_or_disconnect_the_account(self):
+        session = self.action("start")["session"]
+        with patch.object(Path, "read_bytes", side_effect=OSError):
+            self.assertEqual(self.client.get(self.api).status_code, 503)
+            self.action("poll", session, status=503)
+        self.poll.assert_not_called()
+        self.assertEqual(self.action("poll", session)["state"], "connected")
+        before = WeChatConnection.objects.get().encrypted_config
+        with patch.object(Path, "read_bytes", side_effect=OSError):
+            self.assertEqual(self.client.get(self.api).status_code, 503)
+        current = self.client.get(self.api).json()
+        self.assertEqual((current["session"], current["state"]), (session, "connected"))
+        self.assertEqual(WeChatConnection.objects.get().encrypted_config, before)
+
     def test_damaged_key_never_gets_replaced_and_repair_allows_a_fresh_login(self):
         current = self.action("start")["session"]
         self.action("poll", current)

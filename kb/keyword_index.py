@@ -24,6 +24,8 @@ from pathlib import Path
 
 from django.conf import settings
 
+from .search_coverage import report_gap
+
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
@@ -206,6 +208,7 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
                         _CHUNKS_CHARS[0] -= _CHUNKS.popitem(last=False)[1][0]
         return [{"text": t, "section": s or "", "chunk_id": c or ""} for t, s, c in rows]
     except Exception:
+        report_gap("原文", kb_slug)
         logger.exception("关键词索引读取失败（kb=%s source=%s）", kb_slug, source)
         return []
 
@@ -320,5 +323,6 @@ def search(kb_slug: str, query: str, limit: int = 20, *, source: str | None = No
         scored.sort(key=lambda r: r["score"], reverse=True)
         return scored[:limit]
     except Exception:
+        report_gap("关键词", kb_slug)
         logger.exception("关键词检索失败（kb=%s）", kb_slug)
         return []

@@ -33,8 +33,11 @@ Read every revision and BOM row. Read the printed headers before assigning item,
 wdc, vendor_no or drawing. Item numbers usually form a sequence. Skip blank rows. Never expand
 a vendor prefix into a different number. Do not merge materials
 from components into assembly specs. Keep note references (including boxed numbers), numbered notes,
-inspection and testing requirements and linked standards. Identify sections and detail views and list
-their visible circled BOM balloons as comma-separated item numbers. Transcribe dimension callouts
+inspection and testing requirements and linked standards. Locate EVERY projection, including unlabelled
+main, side, plan, isometric, section, detail and inset views. For unlabelled views omit view and give a
+short description. Box the geometry of each view, not its caption. Give each populated BOM row its
+own box. Scan all columns and continuation tables. List visible circled BOM balloons as comma-separated
+item numbers. Transcribe dimension callouts
 including GD&T, fits, tolerances, welds and datums only where clear. Never scale the image.
 Flag conflicts, illegible/partial items and unresolved references in warnings (array of short strings).
 Use not_drawing for a photo, index or unrelated page. Never claim approval or invent an inspection plan."""
@@ -85,36 +88,22 @@ def read_sheet(image, text=''):
             result.setdefault('kind', part.get('kind'))
             if isinstance(part.get('warnings'), list):
                 result.setdefault('warnings', []).extend(part['warnings'])
-        return result
 
-    # A second, narrow pass is only needed for an incomplete title block
-    # or an empty assembly BOM. Never overwrite a first-pass value or mix
-    # different sheets. Both standalone and archived drawings use this path.
     if not images or not isinstance(result, dict) or result.get('kind') not in ('part', 'assembly'):
         return result
-    title = result.get('title') or {}
-    if not isinstance(title, dict):
+    # A populated list can still omit a row or an uncaptioned projection.
+    # Audit the whole sheet once, including after a split response.
+    from .drawing_layout import inspect_layout, merge_layout
+    data = normalise(result, allow_empty=True)
+    missing = [key for key in ('drawing', 'revision', 'title', 'sheet') if not data['title'].get(key)]
+    try:
+        detail, grids = inspect_layout(data, image, missing)
+        merge_layout(data, detail, grids, missing)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning('Drawing layout retry unavailable (%s)', type(exc).__name__)
         return result
-    missing = [key for key in ('drawing', 'revision', 'title', 'sheet') if not _clean(title.get(key))]
-    empty_bom = result['kind'] == 'assembly' and not result.get('bom')
-    if missing or empty_bom:
-        try:
-            groups = ('title', 'bom') if empty_bom else ('title',)
-            extra = extract(groups, '\nInspect the title block again. Return kind, title and only the requested '
-                            'groups. Leave every unreadable or absent entry empty. Never infer a revision or page. '
-                            'Return BOM rows only when a printed parts list is visible on THIS sheet.')
-            additional = normalise(extra)
-            if additional['kind'] != result['kind'] or any(
-                    _clean(title.get(k)) and additional['title'].get(k)
-                    and _clean(title[k]) != additional['title'][k] for k in ('drawing', 'revision', 'sheet')):
-                return result
-            result['title'] = {**title, **{k: additional['title'][k] for k in missing if additional['title'].get(k)}}
-            if empty_bom and additional['bom']:
-                result['bom'] = additional['bom']
-        except Exception as exc:
-            import logging
-            logging.getLogger(__name__).warning('Drawing detail retry unavailable (%s)', type(exc).__name__)
-    return result
+    return data
 
 
 def identifier(value):
@@ -130,7 +119,7 @@ def _clean(value):
     return ' '.join(str(value).replace('\x00', '').split())[:2500]
 
 
-def normalise(result):
+def normalise(result, *, allow_empty=False):
     from .provenance import valid_bbox
     if not isinstance(result, dict) or result.get('kind') not in ('part', 'assembly', 'other', 'not_drawing'):
         raise ValueError('图纸识别未返回可用的类型，请重试。')
@@ -150,16 +139,18 @@ def normalise(result):
             if not isinstance(item, dict):
                 raise ValueError(f'图纸记录结构不完整 ({name})')
             row = {key: _clean(item.get(key)) for key in keys if _clean(item.get(key))}
+            box = valid_bbox(item.get('box') or item.get('bbox'))
+            if name == 'views' and box and not row:
+                row['description'] = 'Unlabelled view'
             if not row:
                 if item:
                     data['warnings'].append(f'{name} · Unknown fields')
                 continue
-            box = valid_bbox(item.get('box') or item.get('bbox'))
             if box:
                 row['box'] = box
             rows.append(row)
         data[name] = (rows[0] if rows else {}) if single else rows
-    if data['kind'] != 'not_drawing' and not any(data[k] for k in COLUMNS):
+    if not allow_empty and data['kind'] != 'not_drawing' and not any(data[k] for k in COLUMNS):
         raise ValueError('工程图纸未提取到任何字段。')
     return data
 
@@ -217,6 +208,7 @@ def locate(data, regions, *, pdf=None, number=0):
     """Prefer unique, measured positions to estimated regions."""
     from .provenance import valid_bbox
     from .ocr_geometry import block_label
+    from .drawing_layout import bom_labels, pdf_rows
     positions = {}
     candidates = []
     for region in regions:
@@ -225,6 +217,9 @@ def locate(data, regions, *, pdf=None, number=0):
             candidates.append((identifier(block_label({'text': region.get('content', '')})), box))
     labels = {}
     for group, key, fields, _ in entries(data):
+        # Use the geometry of the view, not the position of a caption or balloon.
+        if group in ('views', 'bom'):
+            continue
         values = [v for v in fields.values() if len(identifier(v)) >= 4]
         if values:
             labels[f'{group}.{key}'] = max(values, key=len)
@@ -236,6 +231,18 @@ def locate(data, regions, *, pdf=None, number=0):
             matched = [box for text, box in candidates if identifier(label) in text]
             if len(matched) == 1:
                 positions[path] = matched[0]
+    if pdf and data['bom']:
+        positions.update(pdf_rows(pdf, number, data['bom'], check_columns=True))
+    for i, values in enumerate(bom_labels(data['bom'])):
+        path = f'bom.{i}'
+        if path in positions:
+            continue
+        for value in values:
+            needle = identifier(value)
+            matches = [box for text, box in candidates if needle and needle in text and box[3]-box[1] <= 45]
+            if len(matches) == 1:
+                positions[path] = matches[0]
+                break
     data['positions'] = positions
 
 

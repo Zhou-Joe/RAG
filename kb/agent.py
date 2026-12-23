@@ -13,6 +13,7 @@ from langgraph.constants import TAG_NOSTREAM
 from .clocked_chat import ClockedChatOpenAI as ChatOpenAI
 
 from .config import llm_settings, retrieval_settings
+from .search_coverage import report_gap, report_limit
 from .tracker_tool_schema import TrackerFilter, TrackerGroup, TrackerMetric, TrackerOrder
 
 # SSE 事件类型（与前端约定）
@@ -403,8 +404,11 @@ def _image_search_core(query: str, target: str, lane_slugs: list[str],
             return no_images
         from .pipeline import _embeddings
         q_emb = _embeddings().embed_query(query)
+        if q_emb is None:
+            report_gap("图片", *lane_slugs)
         cands = _image_lane(lane_slugs, q_emb, limit=_IMG_LANE_CANDIDATES)
     except Exception as e:
+        report_gap("图片", *lane_slugs)
         return f"图片召回失败（库 {target}）：{e}"
     # 同一文档同一张图去重（一张图可能被多行图注引用产生多个块）
     seen: set[tuple[str, str]] = set()
@@ -690,20 +694,22 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         except ValueError as exc:
             return json.dumps({'error': str(exc)}, ensure_ascii=False)
 
+    search_cap = 80 if llm_cfg.get("wechat_chat") else 40
+
     def kb_search(query: str, k: int = 0, kb_slug: str = "", document_ids: list[str] | None = None) -> str:
         """检索候选目录，不把全部命中正文发送给模型。
 
         返回各知识库/文档的候选数量、短预览和candidate_id。数量仅针对本次有界召回，
         不是全库精确命中总数。先确认正确文档/版本，再用kb_read_chunks读取所选候选。
-        query 为问题或术语；kb_slug 指定库或文件夹。可传目录中几个文件的 document_ids 限定范围。k 默认20，最多40。
+        query 为问题或术语，kb_slug 指定库或文件夹。可传目录中几个文件的 document_ids 限定范围。k 默认20，常规上限40。
         """
         from .retriever import search as _search, search_folder as _search_folder
         from .models import Document, KnowledgeBase
         from .search_timing import search_timing, stage
         if not isinstance(query,str) or not 1<=len(query.strip())<=1000:
             return json.dumps({"error":"请提供1至1000字符的检索词。"},ensure_ascii=False)
-        if isinstance(k,bool) or not isinstance(k,int) or not 0<=k<=40:
-            return json.dumps({"error":"k使用0（默认）或1至40。"},ensure_ascii=False)
+        if isinstance(k,bool) or not isinstance(k,int) or not 0<=k<=search_cap:
+            return json.dumps({"error":f"k使用0（默认）或1至{search_cap}。"},ensure_ascii=False)
         k = k or min(max(top_k,20),40)
         target = kb_slug
         if not target:return "请从当前知识库清单选择来源并明确提供 kb_slug。"
@@ -746,7 +752,10 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                 else:
                     results = _search(target,query,k=k)
             except Exception as exc:
+                report_gap("文档", *scopes)
                 return json.dumps({"error":f"检索失败：{str(exc)[:200]}"},ensure_ascii=False)
+            # A full top-k page is expected even for a narrow query. Keep the
+            # page size in the tool result, not as a turn-wide budget warning.
             with stage("previews"):
                 try:
                     from .provenance import annotate_results
@@ -756,7 +765,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                 if selection:
                     results = [row for row in results if row.get("doc_id")
                                and selection.get(row.get("kb_slug"), {}).get(row.get("source")) == str(row["doc_id"])]
-                return rag_selection.discover(results,scopes,query=query,limit=k)
+                return rag_selection.discover(results, scopes, query=query, limit=k, wide=k > 40)
 
     def kb_read_chunks(candidate_ids: list[str]):
         """读取所选candidate_id的完整文字或图片，最多16个，受本轮预算限制。
@@ -894,9 +903,14 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                     original_headings = _re.findall(r'^#{1,6}\s+(.+)$', doc.md_content or '', _re.M)
                     coverage.append(doc.original_name + '：' + ' / '.join(dict.fromkeys(original_headings or headings)))
             else:
+                probe = int(bool(llm_cfg.get("wechat_chat")))
                 results = _fetch_doc(target, source=source, section=section,
-                                     contains=contains, limit=limit)
+                                     contains=contains, limit=limit + probe)
+                if len(results) > limit:
+                    report_limit("原文提取")
+                    results = results[:limit]
         except Exception as e:
+            report_gap("原文", target)
             return f"提取失败（库 {target}）：{e}"
         if not results:
             cond = []
@@ -1238,6 +1252,13 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
     from .prompt_context import chat_instructions, knowledge_prompt
     system_prompt = chat_instructions(search_scope, enhanced=llm_cfg.get("qa_enhance", False), text_only=text_only,
                                       memory=llm_cfg.get("teams_memory"), wechat=llm_cfg.get("wechat_chat", False))
+    if llm_cfg.get("wechat_chat"):
+        system_prompt += (
+            f"\n日常查询使用默认候选数。用户要求全面核对多份资料时，可将 kb_search 的 k 提高到 {search_cap}，"
+            "按来源分批读取原文。若候选达到上限，按文档或子库补查。未核对全部资料时，说明覆盖范围，避免声称已经查全。"
+            "追问中的序号、代词按上轮已展示的顺序和来源理解。核对具体事实时重新读取对应原文。"
+            "limit_reached 仅说明本次结果数达到请求数量，不代表阅读或模型预算用完。"
+        )
     catalog = ""
     first_tracker = ""
     if record_scope:
@@ -1275,7 +1296,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
             system_prompt += (
                 "\n工程图纸有完整编号时直接用 drawing_info 查图框、材料、涂层、上下级装配，"
                 "用 fields 仅指定提问涉及的字段，如 material、finish、next_assembly、final_assembly。"
-                "按字段或行对应的编号紧邻标注 [N]，同一张图可有多个不同编号。"
+                "同一来源的同一图页共用一个 [N]，连续信息或整张 BOM 在段末或表题标注一次即可，"
+                "避免逐项逐行重复标注。不同图页、版本或来源分别引用。"
                 "用 drawing_bom 查物料清单、项号、零件、数量。drawing_sheets 查页次、缺页和重复来源，"
                 "drawing_revisions 查收录版本和修订表，drawing_compare 比较同图号两版字段。"
                 "使用 versions 中的分版汇总，partial_read 时仅代表本批图页，检查 next_sheet_offset 和 next_offset。"
@@ -1289,6 +1311,18 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                 "核对图号、版本、页码、原图及引用。区分供应商编号、组件和总成，不要推测未列出的技术参数。"
                 "直接回答图纸和 BOM 查询。识别结果不能证明放行、适用性、安全性或检验结论。"
             )
+        if llm_cfg.get("wechat_chat"):
+            mailboxes = library_scope.filter(is_folder=True, sharepoint_source__provider="outlook")
+            if mailboxes.exists():
+                from .outlook_search import day_tool
+                tools.append(day_tool(mailboxes, _document_allowed, _child_slugs, rag_selection))
+                system_prompt += (
+                    "\n按日查询 Outlook 邮件（例如今天有什么邮件）优先用 outlook_day，今天留空日期。"
+                    "用 synced_messages 核对已同步的邮件数，按 next_offset 翻页。"
+                    "若只问某封邮件的内容，按上轮来源定位，必要时再用 kb_fetch_doc 补读。"
+                    "要求查看原文时先读取并选定唯一对应的邮件来源，由系统直接显示正文。"
+                    "不得根据模板、记忆或其他邮件补写收件人、联系人、署名和引文。缺失字段说明未提供。"
+                )
         headers = SelectedTrackerHeaders(library_scope)
         selected_slug = (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")
         catalog = knowledge_prompt(library_scope, _structured_target, catalog_question,
@@ -1875,6 +1909,7 @@ def _tool_label(name: str) -> str:
         "drawing_compare": "按页次对比图纸版本…",
         "archive_lookup": "查询项目与预读取结果…",
         "drawing_lookup": "检索工程图纸…",
+        "outlook_day": "按收件日期查找邮件…",
         "kb_image_search": "查找图片",
         "record_sources": "查看记录来源…",
         "read_record_fields": "读取记录字段…",

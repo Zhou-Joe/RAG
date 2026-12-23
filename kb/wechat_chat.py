@@ -4,7 +4,10 @@ import re
 from asgiref.sync import sync_to_async
 
 from . import personal_services
+from .search_coverage import track_coverage
+from .wechat_answer import isolated_answer
 from .wechat_connection import active_connections
+from .wechat_mail import original_reply
 from .teams_chat import GREETING, Question, TextChat, _uuid, access_scope
 
 HELP = "直接发送文字即可提问，也可以用「Hi EnGenie」开头。发送 /new 开始新对话，发送 /help 查看帮助。"
@@ -22,7 +25,7 @@ class WeChatQuestion(Question):
         if self.group:
             return None
         link = self.binding().select_related("user").only("user", "bot_id", "linked_at").first()
-        return access_scope(link, revision=link.bot_id) if link else None
+        return access_scope(link, revision=link.bot_id, allow_new_mail=True) if link else None
 
     def llm_options(self):
         return {"wechat_chat": True}
@@ -52,7 +55,32 @@ class WeChatChat(TextChat):
         return await self._ask(q, thread)
 
     async def _generate(self, thread, cfg):
+        original = await sync_to_async(original_reply)(cfg)
+        if original is not None:
+            return original
         # The background worker does not pass through the website's personal service middleware.
         routes = await sync_to_async(personal_services.load_routes)(cfg["user_id"])
-        with personal_services.use_routes(routes):
-            return await super()._generate(thread, cfg)
+        with personal_services.use_routes(routes), track_coverage() as coverage:
+            result = await super()._generate(thread, cfg)
+        if coverage.gaps:
+            # A normal-looking answer based on a failed search can misreport
+            # missing evidence as a negative finding. Discard it and its sources.
+            count = len({slug for _, slug in coverage.gaps})
+            lanes = "、".join(sorted({lane for lane, _ in coverage.gaps}))
+            return (f"本轮有 {count} 个知识库的{lanes}检索未完成。为避免遗漏，暂不下结论，请稍后重试。", [])
+        if result:
+            original = await sync_to_async(original_reply)(cfg, result)
+            if original is not None:
+                return original
+        if result and coverage.limits:
+            answer, citations = result
+            stages = "、".join(sorted(coverage.limits))
+            return f"本轮有部分{stages}内容被截断，以下回答仅基于已读资料，可能有遗漏。\n\n" + answer, citations
+        return result
+
+
+class ReceiverChat(WeChatChat):
+    """Keep history, concurrency control and authorization checks in the receiver."""
+
+    async def _generate(self, thread, cfg):
+        return await isolated_answer(thread, cfg)

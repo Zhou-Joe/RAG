@@ -4,6 +4,8 @@
 约 11 个文件句柄，到第 95 个就把容器的 1024 句柄用光，此后全站 500。
 """
 import contextlib
+import errno
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -11,6 +13,7 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase, TestCase
 
 from kb import folder_vectors, pipeline, retriever
+from kb.search_coverage import track_coverage
 
 
 class _Client:
@@ -92,6 +95,67 @@ class VectorStoreCacheTests(SimpleTestCase):
             again = retriever.get_kb_vectorstore("kb-0")
             self.assertIsNot(again, opened[0])
             self.assertEqual(len(retriever._VS_CACHE), size)
+
+    def test_small_file_limit_reserves_half_the_process_and_evicts_before_open(self):
+        with patch.object(retriever, "_file_limit", return_value=256):
+            self.assertEqual(retriever._cache_size(), 8)
+        with fake_chroma(), patch.object(retriever, "_VS_CACHE_SIZE", 1):
+            first = retriever.get_kb_vectorstore("first")
+
+            def open_next(**kwargs):
+                self.assertTrue(first.client.closed)
+                return _Store(**kwargs)
+
+            with patch.object(retriever, "Chroma", side_effect=open_next):
+                retriever.get_kb_vectorstore("next")
+
+    def test_pressure_frees_only_idle_stores_and_refuses_open_if_still_low(self):
+        with fake_chroma(), retriever.kb_vectorstore("busy") as busy:
+            idle = retriever.get_kb_vectorstore("idle")
+            with patch.object(retriever, "_file_pressure", return_value=True):
+                with self.assertRaises(OSError):
+                    retriever.get_kb_vectorstore("new")
+                self.assertEqual(len(_Store.instances), 2)
+                self.assertTrue(idle.client.closed)
+                busy._collection.query()
+            self.assertFalse(retriever.get_kb_vectorstore("new").client.closed)
+
+    def test_live_file_count_can_trigger_pressure_before_cache_limit(self):
+        with patch.object(retriever, "_FD_DIR", "/fake"), patch.object(retriever, "_file_limit", return_value=256), \
+                patch("kb.retriever.os.listdir", side_effect=[range(50), range(210), OSError(24, "full")]):
+            self.assertFalse(retriever._file_pressure())
+            self.assertTrue(retriever._file_pressure())
+            self.assertTrue(retriever._file_pressure())
+
+    def test_waiting_for_capacity_releases_the_lock_and_opens_the_same_library(self):
+        waiting = threading.Event()
+
+        def pressure():
+            waiting.set()
+            return "busy" in retriever._VS_CACHE
+
+        def query():
+            with retriever.kb_vectorstore("last") as store:
+                return store._collection.query()["ids"]
+
+        with fake_chroma(), ThreadPoolExecutor(max_workers=1) as pool:
+            with patch.object(retriever, "_file_pressure", side_effect=pressure):
+                with retriever.kb_vectorstore("busy") as busy:
+                    waiting.clear()
+                    future = pool.submit(query)
+                    self.assertTrue(waiting.wait(timeout=5))
+                    self.assertFalse(busy.client.closed)
+                self.assertEqual(future.result(timeout=5), [["c1"]])
+                self.assertTrue(busy.client.closed)
+                self.assertIn("last", retriever._VS_CACHE)
+
+    def test_real_open_failure_is_retried_only_for_descriptor_exhaustion(self):
+        open_store = Mock(side_effect=[OSError(errno.EMFILE, "full"), _Store(), PermissionError()])
+        with retriever.kb_vectorstore("first", opener=open_store) as store:
+            self.assertEqual(store._collection.query()["ids"], [["c1"]])
+        with self.assertRaises(PermissionError), retriever.kb_vectorstore("next", opener=open_store):
+            self.fail("permissions must still be enforced")
+        self.assertEqual(open_store.call_count, 3)
 
     def test_a_leased_client_is_not_closed_while_other_searches_evict(self):
         size = retriever._VS_CACHE_SIZE
@@ -193,6 +257,32 @@ class VectorStoreCacheTests(SimpleTestCase):
 
 
 class SearchLeaseTests(TestCase):
+    def test_unresolved_pressure_marks_keyword_only_results_as_incomplete(self):
+        retriever._VS_CACHE.clear()
+        row = {"source": "a.pdf", "section": "", "text": "fallback", "chunk_id": "c"}
+        with fake_chroma(), patch.object(retriever, "_OPEN_WAIT_SECONDS", 0), \
+                patch.object(retriever, "_file_pressure", return_value=True), \
+                patch.object(retriever, "_merge_graph"), patch("kb.keyword_index.search", return_value=[row]), \
+                self.assertLogs("kb.retriever", level="WARNING"), track_coverage() as coverage:
+            results = retriever.search("limited", "query", k=3, rerank_enabled=False)
+        self.assertEqual([r["via"] for r in results], ["kw"])
+        self.assertEqual(coverage.gaps, {("语义", "limited")})
+
+    def test_small_cache_returns_identical_hits_from_all_libraries(self):
+        slugs = [f"library-{i}" for i in range(59)]
+        retriever._VS_CACHE.clear()
+        with fake_chroma(), patch.object(retriever, "_embeddings") as embedding, \
+                patch("kb.keyword_index.search", return_value=[]), track_coverage() as coverage:
+            embedding.return_value.embed_query.return_value = [0.1, 0.2]
+            with patch.object(retriever, "_VS_CACHE_SIZE", 8):
+                small = retriever.search_folder(slugs, "query", k=59, include_graph=False, rerank_enabled=False)
+            with patch.object(retriever, "_VS_CACHE_SIZE", 24):
+                large = retriever.search_folder(slugs, "query", k=59, include_graph=False, rerank_enabled=False)
+            self.assertEqual([r["kb_slug"] for r in small], slugs)
+            self.assertEqual(small, large)
+            self.assertFalse(coverage.gaps)
+        retriever.close_chroma_handles()
+
     def test_search_keeps_its_client_across_the_remote_embedding_call(self):
         """嵌入是远程调用：期间别的检索把缓存挤一遍，这个库的客户端也不能被关。"""
         retriever._VS_CACHE.clear()

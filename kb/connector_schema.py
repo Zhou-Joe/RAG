@@ -102,6 +102,8 @@ def model_tools(tools):
     for tool in tools:
         schema=convert_to_openai_tool(tool)
         props=schema['function']['parameters'].get('properties',{})
+        if tool.name == 'configure_report_delivery':
+            props['kind']['enum'] = ['desktop', 'email', 'teams', 'wechat']
         if 'spec' in props:
             props['spec']={'type':'object','required':['name','url','id_paths','body_fields'],
                 'description':'完整配置，保留已有正确字段。网页 source_type=browser，必须包含 browser.output；不能只提交动作。',
@@ -164,8 +166,8 @@ def model_tools(tools):
                     'cron': {'type': 'string', 'description': 'Five-field schedule for cron mode.'},
                     'timezone': {'type': 'string', 'description': 'IANA timezone for the check or delivery.'}}},
                 'delivery': {'type': 'object', 'properties': {
-                    'kind': {'type': 'string', 'enum': ['desktop','email','teams'],
-                             'description': 'Desktop inbox is the default. Email and Teams also deliver to the plan owner’s desktop.'},
+                    'kind': {'type': 'string', 'enum': ['desktop','email','teams','wechat'],
+                             'description': 'Desktop is always included. WeChat sends only to the owner’s linked personal ClawBot, without a recipient or workflow.'},
                     'recipient': {'type': 'string', 'description': 'Email recipient, only for email.'}}},
                 'filters': {'type': 'array', 'items': {'type': 'object', 'required': ['field','op','value'],
                     'properties': {'field': {'type': 'string'}, 'op': {'type': 'string','enum': ['eq','contains','gte','lte']}, 'value': {}}}},

@@ -1,8 +1,9 @@
 <details class="tracker-delivery-settings" id="deliverySettings">
   <summary>投递设置</summary>
+  <div id="trackerDeliveryChannel"></div>
   <form id="trackerDeliveryForm">
     {% csrf_token %}
-    <p>报告和生成的文件会投递到你的桌面 EnGenie。需要同时发送邮件或 Teams 时，可配置对应工作流。</p>
+    <p>完整报告保存在桌面 EnGenie。新建计划时可以直接说“通过微信提醒我”。邮件和 Teams 需要配置工作流。</p>
     {% include "kb/_delivery_workflows.html" with prefix="tracker" email_field="trackerEmailOverride" teams_field="trackerTeamsOverride" html_field="trackerHtmlSupport" %}
     <div><button class="btn outline sm" type="submit">保存投递设置</button></div>
   </form>

@@ -117,7 +117,12 @@
     if (!chunkId) return;
 
     const requested = Array.isArray(opts.citations) && opts.citations.find(item => item?.chunk_id === chunkId);
-    const ref = requested?.source_focus;
+    const focus = requested?.source_focus;
+    const isSheet = /^d\.\d{1,18}\.page$/.test(focus?.id);
+    const fields = isSheet && Array.isArray(focus.fields) ? focus.fields : [];
+    const selected = opts.drawingField ? fields.find(field => field.id === opts.drawingField)
+      : fields.length === 1 && !fields[0].id.includes('.dimensions.') ? fields[0] : null;
+    const ref = selected ? {...focus, id: selected.id} : focus;
     const base = globalThis.APP_BASE || '';
     const url = ref ? '/kb/doc/' + encodeURIComponent(requested.doc_id) + '/focus/?target=' +
       encodeURIComponent(ref.id) + '&v=' + encodeURIComponent(ref.version) + (ref.quote ? '&h=' + encodeURIComponent(ref.quote.slice(0, 160)) : '')
@@ -158,14 +163,16 @@
     }
     if (!seen.has(chunkId)) alternatives.unshift({chunk_id: chunkId, source: data.source, page: data.page_label});
     const position = alternatives.findIndex(item => item.chunk_id === chunkId);
-    const navigationOptions = {...opts, citations: alternatives};
+    const navigationOptions = {...opts, citations: alternatives, drawingField: undefined};
     const labels = () => window.FOSI18n?.language === 'zh-hans'
       ? {prev: '上一条引用', next: '下一条引用', citation: '引用', choose: '选择引用', page: '页码',
+         sheet: '整张图纸', locateField: '图页内定位',
          pages: '引用内页码', unknown: '页码未知', plus: '放大', minus: '缩小', fit: '查看整页', locate: '回到红框',
          pan: '原文，方向键移动，+ 和 − 缩放，0 查看整页', original: '打开原文', close: '关闭',
          estimated: 'AI 估计区域，请核对原图', region: '原文定位', row: '原表行定位', full: '无可靠位置，显示原页',
          verify: 'AI 提取', excerpt: '原文片段', reviewed: '已复核', unavailable: '此页无法预览，请打开原文。'}
       : {prev: 'Previous Citation', next: 'Next Citation', citation: 'Citation', choose: 'Choose Citation', page: 'Page',
+         sheet: 'Full sheet', locateField: 'Locate on sheet',
          pages: 'Page Within Citation', unknown: 'Page Unknown', plus: 'Zoom in', minus: 'Zoom out', fit: 'Fit page', locate: 'Show highlight',
          pan: 'Original page. Arrow keys to pan, + and − to zoom, 0 to fit.', original: 'Open original', close: 'Close',
          estimated: 'AI-estimated area · Check the original', region: 'Source region', row: 'Table row', full: 'Page only · No reliable location',
@@ -202,10 +209,11 @@
     docLink.href = (globalThis.APP_BASE||'')+'/kb/doc/' + encodeURIComponent(data.doc_id) + '/html/';
     docLink.textContent = '整篇文档';
     if (data.original_url) docLink.href = data.original_url;
-    toolbar.append(prev, pageIdx, next);
+    if (isSheet && alternatives.length === 1) toolbar.append(pageIdx);
+    else toolbar.append(prev, pageIdx, next);
     if (!opts.chat) toolbar.append(zoom, docLink);
     else head.append(docLink, closeBtn);
-    let select, pageSelect;
+    let select, pageSelect, fieldSelect;
     if (alternatives.length > 1) {
       select = document.createElement('select'); select.className = 'ev-citation-select';
       alternatives.forEach(function (item) {
@@ -216,6 +224,22 @@
       });
       select.addEventListener('change', function () { window.fosEvidencePanel(select.value, navigationOptions); });
       toolbar.prepend(select);
+    }
+    if (fields.length) {
+      fieldSelect = document.createElement('select');
+      fieldSelect.className = 'ev-drawing-select';
+      for (const field of [focus, ...fields]) {
+        const option = document.createElement('option');
+        option.value = field.id;
+        option.selected = field.id === ref.id;
+        fieldSelect.appendChild(option);
+      }
+      fieldSelect.addEventListener('change', () => {
+        const drawingField = fieldSelect.value;
+        fieldSelect.value = ref.id; // Keep the displayed target if navigation fails.
+        window.fosEvidencePanel(chunkId, {...navigationOptions, drawingField});
+      });
+      toolbar.appendChild(fieldSelect);
     }
     if (multi) {
       pageSelect = document.createElement('select'); pageSelect.className = 'ev-citation-page-select';
@@ -229,7 +253,7 @@
       });
       toolbar.appendChild(pageSelect);
     }
-    for (const control of [prev, pageIdx, next, select, pageSelect].filter(Boolean)) control.setAttribute('translate', 'no');
+    for (const control of [prev, pageIdx, next, select, pageSelect, fieldSelect].filter(Boolean)) control.setAttribute('translate', 'no');
     const precision = document.createElement('span');
     precision.textContent = '红圈为解析区域定位，非精确单元格';
     precision.className = 'ev-precision';
@@ -298,7 +322,7 @@
         closeBtn.textContent = text.close;
         docLink.textContent = text.original;
         const marked = data.blocks?.some(b => b.page === cur && validBox(b.bbox));
-        const precisionName = !marked ? text.full : text[data.location_precision] || text.region;
+        const precisionName = isSheet && !selected ? text.sheet : !marked ? text.full : text[data.location_precision] || text.region;
         precision.textContent = data.has_pdf || data.image_url ? precisionName : text.original;
         precision.classList.toggle('ev-estimated', marked && data.location_precision === 'estimated');
         viewport.translate();
@@ -324,6 +348,14 @@
           option.textContent = (opts.chat && number ? '' : text.citation + ' ' + (index + 1) + ' · ') + number
             + (item.source || data.source) + ' · ' + (item.source_focus ? 'P' : '') + (item.page || text.unknown);
         }
+      }
+      if (fieldSelect) {
+        fieldSelect.setAttribute('aria-label', text.locateField);
+        fieldSelect.children[0].textContent = text.sheet + ' · ' + text.locateField + ' (' + fields.length + ')';
+        fields.forEach((field, index) => {
+          const name = window.EnGenieChatCitations?.fieldName(field, window.FOSI18n?.language) || field.label;
+          fieldSelect.children[index+1].textContent = [name, field.value].filter(Boolean).join(' · ');
+        });
       }
       if (pageSelect) {
         pageSelect.setAttribute('aria-label', text.pages);
@@ -404,6 +436,7 @@
       if (marker?.hasAttribute('data-chat-cite-marker')) marker.scrollIntoView({block: 'nearest'});
     }
     else dlg.showModal();
+    if (opts.drawingField) fieldSelect?.focus?.({preventScroll: true});
   };
   window.fosEvidencePanel.closeChat = function () {
     requestSequence++;

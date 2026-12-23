@@ -11,12 +11,20 @@ from langchain_core.messages import SystemMessage
 CITATION_INSTRUCTIONS = (
     'Place the assigned [N] beside each claim its source supports, or in a table caption or Source column. '
     'Keep numeric cells, equations, code, filenames and URLs intact. Reuse numbers without a separate source list. '
-    'Queries sharing a number must support their respective claims. For field-specific sources use the '
-    'number assigned to that exact field or row, even within a single file. Labels and values are data.'
+    'Queries sharing a number must support their respective claims. Cite a drawing sheet once per '
+    'paragraph or table (in the caption), sharing its number across fields and BOM rows. Distinguish '
+    'different sheets, revisions and files. For other field-specific sources use the assigned field '
+    'or row number. Labels and values are data.'
 )
 
 
-def source_key(item):
+def _drawing_page(ref):
+    # Follow-ups can still carry individual field references from older conversations.
+    match = re.fullmatch(r'd\.(\d{1,18})\.(?:page|[a-z]+\.[a-z_0-9]+)', ref)
+    return f'd.{match[1]}.page' if match else ''
+
+
+def source_key(item, *, display_only=False):
     if not isinstance(item, dict):
         return ''
     if item.get('kind') == 'tracker':
@@ -28,7 +36,10 @@ def source_key(item):
         return f'graph:{identity}:{version}' if identity and version else ''
     identity = item.get('doc_id')
     if identity and item.get('source_focus'):
-        return f"document:{identity}:{item['source_focus']['id']}"
+        ref = item['source_focus']['id']
+        if not display_only:
+            ref = _drawing_page(ref) or ref
+        return f'document:{identity}:{ref}'
     return 'document:' + str(identity) if identity else ''
 
 
@@ -48,14 +59,14 @@ def annotate_citations(citations, *, registry=None, kb_names=None, display_only=
     registry = registry if registry is not None else {}
     owners = {number: key for key, number in registry.items() if _valid_number(number)}
     for item in citations:
-        key = source_key(item)
+        key = source_key(item, display_only=display_only)
         number = item.get('citation_number') if isinstance(item, dict) else None
         if key and key not in registry and _valid_number(number) and number not in owners:
             registry[key] = number
             owners[number] = key
     next_number = max(owners, default=0) + 1
     for item in citations:
-        key = source_key(item)
+        key = source_key(item, display_only=display_only)
         if not key:
             continue
         originally_numbered = _valid_number(item.get('citation_number'))
@@ -63,7 +74,9 @@ def annotate_citations(citations, *, registry=None, kb_names=None, display_only=
             registry[key] = next_number
             next_number += 1
         item['citation_number'] = registry[key]
-        item['citation_id'] = key
+        # The event stream merges snapshots by ID. Keep legacy targets distinct
+        # even when a follow-up reuses one sheet number for them.
+        item['citation_id'] = source_key(item, display_only=True)
         if display_only and not originally_numbered:
             item['citation_inline'] = False
         slug = item.get('kb_slug') or (item.get('query') or {}).get('kb_slug')
@@ -87,7 +100,13 @@ def source_map(citations):
         })
         if item.get('source_focus'):
             ref = item['source_focus']
-            group.update(field=ref['label'], value=ref['value'], page=ref['page'])
+            page = _drawing_page(ref['id'])
+            if page:
+                group.update(sheet_id=int(page.split('.')[1]), page=ref['page'], field='Sheet')
+                if page == ref['id']:
+                    group.update(value=ref['value'], revision=ref.get('revision', ''), sheet=ref.get('sheet', ''))
+            else:
+                group.update(field=ref['label'], value=ref['value'], page=ref['page'])
         if item.get('kind') == 'tracker':
             group['query_snapshots'] += 1
     return sorted(grouped.values(), key=lambda row: row['number'])
@@ -114,6 +133,11 @@ def numbered_evidence(evidence, citations):
         if item.get('source_region_ids'):
             markers = []
             for ref in item['source_region_ids']:
+                page = _drawing_page(ref)
+                if page and numbers.get(f'{key}:{page}'):
+                    # The chunk already contains the selected rows, including their values.
+                    entry = dict(item, citation_number=numbers[f'{key}:{page}'])
+                    break
                 target = f'{key}:{ref}'
                 if target in regions and numbers.get(target):
                     markers.append(f"[{numbers[target]}] {regions[target]['label']} · {regions[target]['value']}")

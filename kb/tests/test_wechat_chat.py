@@ -1,5 +1,8 @@
 """Exercise iLink chat isolation without contacting WeChat or a model service."""
-from unittest.mock import AsyncMock, patch
+import asyncio
+import json
+import sys
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
@@ -11,10 +14,11 @@ from langchain_core.messages import AIMessage
 
 from accounts.models import WeChatConnection
 from kb import personal_services, teams_chat
-from kb.models import KnowledgeBase, PersonalMemoryEntry, SiteConfig
+from kb.models import Document, KnowledgeBase, PersonalMemoryEntry, SharePointFile, SharePointSource, SiteConfig
 from kb.personal_memory import edit_entries
+from kb.search_coverage import report_limit
 from kb.tests.test_conversation_context import ConversationModel, call
-from kb.wechat_chat import HELP, WeChatChat
+from kb.wechat_chat import HELP, ReceiverChat, WeChatChat
 
 
 @override_settings(WECHAT_ENABLED=True, LOCAL_ONLY=False)
@@ -37,6 +41,154 @@ class WeChatChatTests(TransactionTestCase):
         with patch("kb.teams_chat._answer", new_callable=AsyncMock) as answer:
             self.assertIsNone(await self.ask("我的报告"))
             answer.assert_not_awaited()
+
+    async def test_receiver_survives_child_failure_and_keeps_only_published_history(self):
+        self.chat = ReceiverChat()
+        failed = Mock(returncode=1, communicate=AsyncMock(return_value=(b"", None)))
+        ok = Mock(returncode=0, communicate=AsyncMock(return_value=(b'["ok", []]', None)))
+        with patch("kb.teams_chat.llm_settings", return_value={"api_key": "private-key"}), \
+                patch("kb.wechat_answer.asyncio.create_subprocess_exec", side_effect=[failed, ok, ok]) as spawn:
+            self.assertEqual(await self.ask("first"), teams_chat.RETRY)
+            self.assertEqual(await self.ask("/help"), HELP)
+            self.assertFalse(self.chat.history)
+            self.assertEqual(await self.ask("second question"), "ok")
+            self.assertEqual(await self.ask("follow up"), "ok")
+        self.assertEqual(spawn.await_count, 3)
+        self.assertNotIn("second question", str(spawn.await_args_list))
+        request = ok.communicate.await_args.args[0]
+        self.assertNotIn(b"private-key", request)
+        self.assertNotIn(self.first.peer_id.encode(), request)
+        thread, payload = json.loads(request)
+        self.assertTrue(thread.startswith("wechat-"))
+        self.assertEqual(payload["allowed_kb_slugs"], ["first"])
+        self.assertEqual(payload["published_history"], [["human", "second question"], ["ai", "ok"]])
+
+    async def test_cancelled_receiver_stops_and_reaps_the_answer_worker(self):
+        self.chat = ReceiverChat()
+        started = asyncio.Event()
+
+        async def wait_for_exit(data=None):
+            if data is not None:
+                started.set()
+                await asyncio.Event().wait()
+            return b"", None
+
+        child = Mock(returncode=None, communicate=AsyncMock(side_effect=wait_for_exit))
+        with patch("kb.wechat_answer.asyncio.create_subprocess_exec", return_value=child):
+            task = asyncio.create_task(self.ask("stop this turn"))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        child.kill.assert_called_once_with()
+        self.assertEqual(child.communicate.await_count, 2)
+        self.assertFalse(self.chat.history)
+
+    async def test_deadline_reaps_a_stalled_subprocess_and_receiver_remains_available(self):
+        self.chat = ReceiverChat()
+        launch, timeout = asyncio.create_subprocess_exec, asyncio.timeout
+        children = []
+
+        async def stall(*args, **kwargs):
+            child = await launch(sys.executable, "-c", "import time; time.sleep(30)", **kwargs)
+            children.append(child)
+            return child
+
+        with patch("kb.wechat_answer.asyncio.create_subprocess_exec", side_effect=stall), \
+                patch("kb.wechat_answer.asyncio.timeout", side_effect=lambda _: timeout(0.1)):
+            self.assertEqual(await self.ask("stalled"), teams_chat.RETRY)
+        self.assertIsNotNone(children[0].returncode)
+        self.assertEqual(await self.ask("/help"), HELP)
+        self.assertFalse(self.chat.history)
+
+    async def test_incomplete_semantic_search_suppresses_a_confident_negative(self):
+        model = ConversationModel(responses=[
+            call("kb_search", {"query": "check", "kb_slug": "first"}, "search"),
+            AIMessage(content="没有匹配的记录。")])
+        with patch("kb.teams_chat.llm_settings", return_value={"qa_enhance": False}), \
+                patch("kb.agent._get_llm", return_value=model), \
+                patch("kb.retriever.get_kb_vectorstore", side_effect=OSError("unavailable")), \
+                patch("kb.keyword_index.search", return_value=[]), patch("kb.retriever._merge_graph"):
+            answer = await self.ask("有没有匹配记录？")
+        self.assertIn("1 个知识库的语义检索未完成", answer)
+        self.assertNotIn("没有匹配", answer)
+        _, _, turns = next(iter(self.chat.history.values()))
+        self.assertEqual(turns, [("有没有匹配记录？", answer, [])])
+
+    async def test_candidate_limit_is_visible_only_on_the_affected_turn(self):
+        async def limited(*args):
+            await asyncio.to_thread(report_limit, "原文阅读")
+            return "已核实的结果", []
+
+        with patch("kb.teams_chat._answer", side_effect=limited):
+            reply = await self.ask("查询")
+        self.assertIn("可能有遗漏", reply)
+        self.assertIn("原文阅读", reply)
+        self.assertIn("已核实的结果", reply)
+        with patch("kb.teams_chat._answer", return_value=("ok", [])):
+            self.assertEqual(await self.ask("继续"), "ok")
+
+    async def test_mailbox_growth_preserves_followups_but_lost_sources_still_reset_history(self):
+        box = await KnowledgeBase.objects.acreate(
+            slug="inbox", name="inbox", is_folder=True, visibility="individual", created_by_id=self.first.user_id)
+        await SharePointSource.objects.acreate(kb=box, provider="outlook")
+        added = await KnowledgeBase.objects.acreate(parent=box, slug="first-email", name="first-email")
+        with patch("kb.teams_chat._answer", return_value=("两封", [])) as answer:
+            await self.ask("今天几封邮件？")
+            await KnowledgeBase.objects.acreate(parent=box, slug="new-email", name="new-email")
+            await self.ask("第一封呢？")
+            cfg = answer.await_args.args[1]
+            self.assertIn("new-email", cfg["allowed_kb_slugs"])
+            self.assertEqual(cfg["published_history"], [("human", "今天几封邮件？"), ("ai", "两封")])
+            await added.adelete()
+            await self.ask("再看看")
+            self.assertEqual(answer.await_args.args[1]["published_history"], [])
+
+    async def test_new_mail_during_generation_keeps_answer_but_does_not_widen_that_turn(self):
+        box = await KnowledgeBase.objects.acreate(slug="inbox", name="inbox", is_folder=True)
+        await SharePointSource.objects.acreate(kb=box, provider="outlook")
+
+        async def sync_during_answer(thread, cfg):
+            await KnowledgeBase.objects.acreate(parent=box, slug="arriving", name="arriving")
+            self.assertNotIn("arriving", cfg["allowed_kb_slugs"])
+            return "before sync", []
+
+        with patch("kb.teams_chat._answer", side_effect=sync_during_answer):
+            self.assertEqual(await self.ask("what arrived?"), "before sync")
+
+    async def test_outlook_day_uses_local_receipt_time_and_retains_only_validated_replies(self):
+        box = await KnowledgeBase.objects.acreate(
+            slug="inbox", name="inbox", is_folder=True, visibility="individual", created_by_id=self.first.user_id)
+        source = await SharePointSource.objects.acreate(kb=box, provider="outlook")
+        chunks = {}
+        for i, stamp in enumerate(("2026-12-13T15:59:59", "2026-12-13T16:00:00",
+                                   "2026-12-14T15:59:59", "2026-12-14T16:00:00")):
+            slug = f"msg-{i}"
+            child = await KnowledgeBase.objects.acreate(parent=box, slug=slug, name=slug)
+            body = f"# Mail {i}\n\n**Date:** {stamp}+00:00\n\n今天的邮件"
+            doc = await Document.objects.acreate(kb=child, original_name=stamp[:10] + " mail.txt",
+                file_type="txt", status="completed", md_content=body, chunk_count=2)
+            await SharePointFile.objects.acreate(source=source, current=doc, remote_id=slug)
+            chunks[slug] = [{"text": body, "chunk_id": slug}, {"text": "quoted mail", "chunk_id": slug+"x"}]
+        model = ConversationModel(responses=[
+            call("outlook_day", {"kb_slug": "inbox", "received_on": "2026-12-14"}, "by-day"),
+            call("kb_read_chunks", {"candidate_ids": ["C1", "C2"]}, "read"),
+            call("kb_select_evidence", {"candidate_ids": ["C1", "C2"]}, "select"),
+            AIMessage(content="两封 [1][2]")])
+        with timezone.override("Asia/Shanghai"), patch("kb.teams_chat.llm_settings", return_value={"qa_enhance": False}), \
+                patch("kb.agent._get_llm", return_value=model), \
+                patch("kb.outlook_search.get_chunks", side_effect=lambda slug, _: chunks[slug]) as fetched, \
+                patch("kb.keyword_index.get_chunks", side_effect=lambda slug, _: chunks[slug]), \
+                patch("kb.retriever.search_folder") as broad:
+            reply = await self.ask("今天有什么邮件？")
+            self.assertIn("两封", reply)
+            self.assertNotIn("上限", reply)
+            self.assertEqual([c.args[0] for c in fetched.call_args_list], ["msg-2", "msg-1"])
+            broad.assert_not_called()
+            await Document.objects.filter(kb__slug="msg-1").aupdate(md_content="changed")
+            with patch("kb.teams_chat._answer", return_value=("ok", [])) as followup:
+                await self.ask("第二封呢？")
+                self.assertFalse(followup.await_args.args[1]["published_history"])
 
     async def ask(self, text, conn=None, mid=None):
         conn = conn or self.first

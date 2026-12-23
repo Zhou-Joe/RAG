@@ -37,7 +37,7 @@ dialog.ev-chat .ev-head{padding:10px 14px;gap:8px}
 dialog.ev-chat .ev-head .ev-title{flex:1}
 dialog.ev-chat.ev-dialog :is(button,a,select){min-height:34px;flex-shrink:0}
 dialog.ev-chat .ev-toolbar{padding:8px 14px}
-dialog.ev-chat .ev-citation-select{flex:1 1 100%;width:100%;max-width:none}
+dialog.ev-chat :is(.ev-citation-select,.ev-drawing-select){flex:1 1 100%;width:100%;max-width:100%}
 dialog.ev-chat .ev-page-idx{flex:1}
 dialog.ev-chat .ev-tools,dialog.ev-chat .ev-zoom{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 dialog.ev-chat .ev-tools{padding:8px 14px;justify-content:space-between;border-bottom:1px solid var(--rule-soft)}
@@ -63,6 +63,6 @@ dialog.ev-chat .ev-quote-label{font-size:11px}
 }
 @media(max-height:530px){
   dialog.ev-chat :is(.ev-quote,.ev-page-idx){display:none}
-  dialog.ev-chat .ev-citation-select{flex:1 1 100px}
+  dialog.ev-chat :is(.ev-citation-select,.ev-drawing-select){flex:1 1 100px}
   dialog.ev-chat .ev-zoom{width:auto}
 }

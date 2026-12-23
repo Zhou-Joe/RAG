@@ -60,6 +60,21 @@ class CitationNumberTests(TestCase):
         annotate_citations(restored, registry=registry)
         self.assertEqual([row['citation_number'] for row in restored], [1, 2, 3])
 
+    def test_old_drawing_markers_survive_display_and_use_sheet_numbers_in_followups(self):
+        rows = [{'doc_id': 'doc', 'source_focus': {'id': ref, 'page': 1, 'label': 'Row', 'value': 'A'},
+                 'citation_number': n} for n, ref in enumerate(
+                     ('d.7.specs.material', 'd.7.bom.0', 'd.8.bom.0', 'a.0.1', 'a.0.2'), 2)]
+        annotate_citations(rows, display_only=True)
+        self.assertEqual([row['citation_number'] for row in rows], [2, 3, 4, 5, 6])
+        annotate_citations(rows)
+        self.assertEqual([row['citation_number'] for row in rows], [2, 2, 4, 5, 6])
+        self.assertEqual(len({row['citation_id'] for row in rows}), len(rows))
+        self.assertEqual([s['number'] for s in source_map(rows)], [2, 4, 5, 6])
+        snapshots = [{'doc_id': 'doc', 'text': 'Header', 'source_region_ids': ['d.7.page']},
+                     {'doc_id': 'doc', 'text': 'Details', 'source_region_ids': ['d.7.bom.0']}]
+        self.assertEqual([s['citation_number'] for s in numbered_evidence(snapshots, rows)], [2, 2])
+        self.assertNotIn('citation_number', snapshots[0])
+
     def test_legacy_or_colliding_metadata_gets_deterministic_distinct_numbers(self):
         rows = [dict(tracker('first'), citation_number=4), dict(tracker('second'), citation_number=4),
                 dict(tracker('third'), citation_number=True)]

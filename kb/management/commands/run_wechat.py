@@ -7,6 +7,20 @@ from django.core.management.base import BaseCommand, CommandError
 from kb import wechat
 
 
+def _ensure_file_limit():
+    """Leave room for the Chroma cache, the long poll and concurrent searches."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return None
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 4096 if hard == resource.RLIM_INFINITY else min(4096, hard)
+    if soft != resource.RLIM_INFINITY and soft < target:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        soft = target
+    return soft
+
+
 class Command(BaseCommand):
     help = "接收个人微信 ClawBot 私聊，并按绑定账号的权限回答。"
 
@@ -29,6 +43,12 @@ class Command(BaseCommand):
             count = asyncio.run(wechat.run(once=True))
             self.stdout.write(f"已回答 {count} 条消息。")
             return
+        try:
+            limit = _ensure_file_limit()
+            if limit is not None:
+                self.stdout.write(f"微信接收进程文件描述符上限为 {limit}。")
+        except (OSError, ValueError):
+            self.stderr.write("无法提高微信接收进程的文件描述符上限，请检查服务配置。")
         self.stdout.write("微信私聊接收服务已启动。")
         asyncio.run(self.serve())
 

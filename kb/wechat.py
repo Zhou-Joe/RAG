@@ -12,9 +12,9 @@ from django.utils import timezone
 
 from accounts.models import WeChatConnection
 from . import wechat_ilink as ilink
-from .wechat_chat import WeChatChat
-from .wechat_connection import (LEASE, active_connections, deployment_allows, enabled, expire_pending,
-                                invalidate, seal, unseal)
+from .wechat_chat import ReceiverChat, WeChatChat
+from .wechat_connection import (LEASE, CredentialKeyReadError, InvalidBinding, active_connections,
+                                deployment_allows, enabled, expire_pending, invalidate, seal, unseal)
 
 logger = logging.getLogger(__name__)
 DISCOVERY_INTERVAL = 5
@@ -109,8 +109,13 @@ class Listener:
         # Claim before model/tool use. Do not repeat an operation or a send
         # of uncertain outcome after a restart or iLink redelivery.
         seen = [*link.seen, digest][-SEEN_WINDOW:]
-        if not await self._owned().filter(seen=link.seen).aupdate(seen=seen):
+        from .wechat_reports import remember_context
+        updated = config.copy()
+        remember_context(updated, context, msg.get("create_time_ms"))
+        encrypted = await sync_to_async(seal)(link, updated)
+        if not await self._owned().filter(seen=link.seen).aupdate(seen=seen, encrypted_config=encrypted):
             return 0
+        config.update(updated)
         link.seen = seen
         answer = await self.chat(self.key, link.peer_id, mid, text) if text else TEXT_ONLY
         if not answer:
@@ -138,8 +143,8 @@ class Listener:
         try:
             config = await sync_to_async(unseal)(link)
             if config.get("bot") != link.bot_id or config.get("peer") != link.peer_id:
-                raise ValueError
-        except ValueError:
+                raise InvalidBinding
+        except InvalidBinding:
             await sync_to_async(invalidate)(self._owned(), reason="key")
             return None
         batch = await ilink.get_updates(config["token"], config["base"], config["cursor"], client=self.client)
@@ -147,6 +152,7 @@ class Listener:
                                            last_error="send" if link.last_error == "send" else ""):
             return None
         count = 0
+        previous = config.get("reply_at")
         for msg in batch["msgs"]:
             count += await self._process(link, config, msg)
         cursor = batch.get("get_updates_buf")
@@ -154,6 +160,12 @@ class Listener:
             config["cursor"] = cursor
             encrypted = await sync_to_async(seal)(link, config)
             await self._owned().aupdate(encrypted_config=encrypted)
+        if config.get("reply_at") != previous:
+            from .wechat_reports import flush
+            try:
+                await asyncio.to_thread(flush, link.user_id)
+            except Exception as exc:
+                logger.warning("微信报告补发未完成（%s）", type(exc).__name__)
         return count
 
     async def run(self, once=False):
@@ -173,9 +185,10 @@ class Listener:
                 except ilink.SessionExpired:
                     await sync_to_async(invalidate)(self._owned(), reason="expired")
                     break
-                except ilink.ILinkError:
+                except (ilink.ILinkError, CredentialKeyReadError) as exc:
                     failures = min(failures + 1, 6)
-                    if not await self._owned().aupdate(last_error="network"):
+                    reason = "storage" if isinstance(exc, CredentialKeyReadError) else "network"
+                    if not await self._owned().aupdate(last_error=reason):
                         break
                 if once:
                     break
@@ -202,7 +215,9 @@ async def run(once=False):
     """Use one event loop and one model concurrency limit across all accounts."""
     if not deployment_allows():
         return 0
-    chat = WeChatChat()
+    # The diagnostic --once process itself exits after the batch. The resident
+    # receiver must never retain native search handles between questions.
+    chat = WeChatChat() if once else ReceiverChat()
     tasks = {}
     async with ilink.updates_client() as client:
         try:

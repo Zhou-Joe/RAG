@@ -1,5 +1,6 @@
 """End-to-end private inbox and delivery tests with no real messages or model traffic."""
 import asyncio
+import errno
 import json
 from datetime import timedelta
 from io import StringIO
@@ -154,6 +155,39 @@ class WeChatWorkerTests(TransactionTestCase):
         self.assertFalse(self.link.encrypted_config)
         self.once()
         self.assertEqual(self.receive.await_count, 2)
+
+    def test_file_exhaustion_keeps_binding_and_resumes_from_the_same_cursor(self):
+        self.batch(self.message())
+        self.once()
+        self.link.refresh_from_db()
+        before = self.link.encrypted_config, self.link.seen, self.link.peer_id
+        with patch.object(Path, "read_bytes", side_effect=OSError(errno.EMFILE, "too many open files")):
+            self.once()
+        self.link.refresh_from_db()
+        self.assertEqual((self.link.state, self.link.last_error), ("connected", "storage"))
+        self.assertEqual((self.link.encrypted_config, self.link.seen, self.link.peer_id), before)
+        self.assertEqual(self.receive.await_count, 1)
+        self.once()
+        self.link.refresh_from_db()
+        self.assertEqual(self.receive.await_args.args[2], "opaque-cursor")
+        self.assertEqual(self.link.last_error, "")
+        self.send.assert_called_once()
+
+    def test_file_limit_respects_hard_cap_and_existing_higher_limits(self):
+        from kb.management.commands.run_wechat import _ensure_file_limit
+        from unittest.mock import Mock
+
+        resource = Mock(RLIM_INFINITY=-1, RLIMIT_NOFILE=8)
+        with patch.dict("sys.modules", resource=resource):
+            for soft, hard, target in ((256, -1, 4096), (256, 1024, 1024), (8192, -1, 8192), (-1, -1, -1)):
+                with self.subTest(soft=soft, hard=hard):
+                    resource.reset_mock()
+                    resource.getrlimit.return_value = soft, hard
+                    self.assertEqual(_ensure_file_limit(), target)
+                    if soft == target:
+                        resource.setrlimit.assert_not_called()
+                    else:
+                        resource.setrlimit.assert_called_once_with(8, (target, hard))
 
     def test_second_worker_cannot_steal_a_lease_and_uncertain_send_is_not_repeated(self):
         self.batch(self.message())

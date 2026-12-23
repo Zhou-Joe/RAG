@@ -469,7 +469,7 @@ def execute(source_id):
         config = runtime_config(source)
         if source.provider == "outlook":
             from .outlook_client import OutlookClient
-            client = OutlookClient(config, source.auth_mode)
+            client = OutlookClient(config, source.auth_mode, kb_id=source.kb_id)
             counts["messages"] = 0
             for files in client.batches(run.started_at, run.trigger == "manual", checkpoint):
                 counts["messages"] = client.messages

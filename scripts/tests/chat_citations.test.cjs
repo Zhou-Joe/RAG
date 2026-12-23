@@ -365,20 +365,41 @@ test('outline citations open each physical page and keep one document reference'
   assert.ok(links[1].href.includes('block=13'));
 });
 
-test('the same drawing chunk can open two different field locations from inline references', () => {
+test('old inline drawing references keep their own targets under a single sheet chip', () => {
   const h = environment(), m = h.message('Material [2]. Assembly [3].');
   const field = (number, id, label) => doc(number, {chunks: [{chunk_id: 'a', page: '1'}],
     source_focus: {id, label, page: 1, version: 'v'}});
   const citations = [field(2, 'd.7.specs.material', 'Material'), field(3, 'd.7.title.next_assembly', 'Next assembly')];
-  assert.equal(h.api.render(m.ai, citations), 2);
+  assert.equal(h.api.render(m.ai, citations), 1);
   const links = m.answer.querySelectorAll('.chat-inline-citation');
+  assert.equal(links.length, 2);
   links[1].emit('click');
   const [target, opts] = h.evidence[0];
   assert.equal(opts.chat, true);
-  assert.equal(opts.citations.length, 2);
-  assert.equal(opts.citations.find(c => c.chunk_id === target).source_focus.id, 'd.7.title.next_assembly');
+  assert.equal(opts.citations.length, 1);
+  assert.equal(opts.citations[0].source_focus.id, 'd.7.page');
+  assert.equal(opts.citations[0].source_focus.fields.length, 2);
+  assert.equal(opts.drawingField, 'd.7.title.next_assembly');
   links[0].emit('click');
-  assert.notEqual(h.evidence[1][0], target);
+  assert.equal(h.evidence[1][0], target);
+  assert.equal(h.evidence[1][1].drawingField, 'd.7.specs.material');
   h.api.render(m.ai, citations, {language:'zh-hans'});
-  assert.match(m.bubble.querySelector('.chat-source-chip').textContent, /材料/);
+  assert.match(m.bubble.querySelector('.chat-source-chip').textContent, /图纸/);
+});
+
+test('a large BOM has one source per original sheet, with distinct files, versions and archive fields', () => {
+  const h = environment(), m = h.message('BOM [1].');
+  const fields = Array.from({length: 110}, (_, i) => ({id: 'd.7.bom.' + i, label: 'BOM ' + i}));
+  const ref = {id: 'd.7.page', label: 'Sheet', value: 'M-12', revision: 'B', sheet: '1/2', page: 1, version: 'v'};
+  const citations = [doc(1, {source_focus: {...ref, fields: [...fields, fields[0], {id: 'd.8.bom.1'}]}}),
+    doc(2, {source_focus: {...ref, id: 'd.8.page', page: 2}}),
+    doc(3, {source_focus: {...ref, version: 'old'}}), doc(4, {doc_id: 'doc-2', source_focus: ref}),
+    doc(5, {source_focus: {id: 'a.0.1', label: 'Material'}}), doc(6, {source_focus: {id: 'a.0.2', label: 'Qty'}})];
+  assert.equal(h.api.render(m.ai, citations), 6);
+  assert.match(m.bubble.querySelector('.chat-source-chip').textContent, /M-12 · Rev B · 1\/2/);
+  m.answer.querySelector('.chat-inline-citation').emit('click');
+  const [, opts] = h.evidence[0];
+  assert.equal(opts.citations.length, 6);
+  assert.equal(opts.citations[0].source_focus.fields.length, 110);
+  assert.equal(opts.drawingField, undefined);
 });

@@ -19,7 +19,7 @@ def with_last_result(plans):
 
 def selection(plan):
     saved=plan.spec.get('delivery')
-    if isinstance(saved,dict) and saved.get('kind') in ('desktop','email','teams'):return saved
+    if isinstance(saved,dict) and saved.get('kind') in reports.DELIVERY_KINDS:return saved
     if plan.tracker_id:
         return {}
     # Legacy approvals did not persist their channel in the plan. Recover only
@@ -39,12 +39,20 @@ def state(feed,user):
         can_edit=access.can_edit_feed(user,feed),control_url=(reverse('kb:tracker_delivery_action',args=[feed.kb.slug, plan.pk])
             if isinstance(feed, TrackerReportSource) else reverse('kb:report_schedule_control',args=[feed.pk])))
     if plan:result['schedule']={'mode':plan.schedule_mode,'cron':plan.cron,'timezone':plan.timezone}
+    if result['can_edit'] and plan and plan.created_by_id == user.pk:
+        result['wechat_settings_url'] = reverse('accounts:wechat')
+        if 'email' in result['saved_workflow_types']:
+            result['saved_recipient'] = result['recipient'] or reports._stored_destination(plan).get('recipient', '')
     return result
 
 
 def require_ready(plan,chosen,digest=None):
     config=reports.select_destination(reports.destination(plan),chosen)
     if config.get('kind') == 'desktop':return
+    if config.get('kind') == 'wechat':
+        from .wechat_reports import require_connection
+        require_connection(plan.created_by_id)
+        return
     reports.selected_workflow(config)
     digest=plan.spec.get('digest',{}) if digest is None else digest
     reports.require_html_attachment_mapping(config,digest)
@@ -92,9 +100,33 @@ def change(user,feed,data):
     reports.require_feed(user,feed);access.require_feed_builder(user,feed)
     if not isinstance(data,dict):raise ValueError('报告计划格式无效。')
     action=data.get('action')
-    if action not in ('pause','resume','update_schedule','update_digest','delete'):raise ValueError('不支持的报告计划操作。')
+    if action not in ('pause','resume','update_schedule','update_digest','update_delivery','delete'):raise ValueError('不支持的报告计划操作。')
     plan=report_plan(feed,lock=True)
     if not plan:raise ValueError('请先通过 EnGenie 创建并确认报告。')
+    if action == 'update_delivery':
+        if (plan.created_by_id != user.pk or plan.spec.get('kind') != 'report' or plan.writes_tracker
+                or data.get('plan_revision') != plan.updated_at.isoformat()):
+            raise ValueError('投递计划已变更，请刷新后再操作。')
+        chosen = {'kind': data.get('kind')}
+        if chosen['kind'] not in reports.DELIVERY_KINDS:
+            raise ValueError('请选择桌面、邮件、Teams 或微信。')
+        config = reports._stored_destination(plan)
+        previous = selection(plan)
+        if previous.get('kind') == 'email' and previous.get('recipient'):
+            config['recipient'] = previous['recipient']
+        if chosen['kind'] == 'email':
+            recipient = config.get('recipient')
+            if recipient:
+                chosen['recipient'] = recipient
+        require_ready(plan, chosen)
+        reports.validate_report_visibility(feed, plan.spec)
+        # Preserve the encrypted workflow settings for later use. Never switch
+        # a running plan merely because a different channel was previewed.
+        config = reports.select_destination(config, chosen)
+        plan.destination = reports._pack_destination(config)
+        plan.spec = {**plan.spec, 'delivery':chosen}
+        plan.save(update_fields=['spec','destination','updated_at'])
+        return {'ok':True,'report':state(feed,user),'message':'投递方式已更新。'}
     if action == 'delete':
         if plan.created_by_id not in (None, user.pk) or plan.spec.get('kind') != 'report' or data.get('plan_revision') != plan.updated_at.isoformat():
             raise ValueError('投递计划已变更，请刷新后再操作。')

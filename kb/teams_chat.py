@@ -146,7 +146,19 @@ def _scope(q):
                         revision=getattr(link, "updated_at", None))
 
 
-def access_scope(link, *, restrict_group=False, revision=None):
+@dataclass(frozen=True)
+class _MailboxScope:
+    permissions: str
+    children: frozenset
+
+
+def _valid_scope(previous, current):
+    if isinstance(previous, _MailboxScope) and isinstance(current, _MailboxScope):
+        return previous.permissions == current.permissions and previous.children <= current.children
+    return previous == current
+
+
+def access_scope(link, *, restrict_group=False, revision=None, allow_new_mail=False):
     """Re-read the caller's libraries and visible fields on every turn and before publication.
 
     The link revision must only reflect binding or audience changes, never a polling heartbeat.
@@ -169,7 +181,17 @@ def access_scope(link, *, restrict_group=False, revision=None):
         departments = access.user_departments(user)
     allowed = set(slugs)
     fields = {s: v for s, v in field_visibility_scope(user).items() if s in allowed}
-    stamp = _key(user.pk, link.pk, link.linked_at, revision, slugs, departments, fields)
+    if allow_new_mail and not restrict_group:
+        # Outlook creates one child per synced file. A new message under an
+        # already visible mailbox doesn't invalidate yesterday's conversation.
+        # Keep old child identities so a deletion, move or revocation still does.
+        children = frozenset(KnowledgeBase.objects.filter(
+            parent__sharepoint_source__provider="outlook", parent__slug__in=allowed, slug__in=allowed,
+        ).values_list("slug", "pk", "parent_id"))
+        fixed = sorted(allowed - {slug for slug, _, _ in children})
+        stamp = _MailboxScope(_key(user.pk, link.pk, link.linked_at, revision, fixed, departments, fields), children)
+    else:
+        stamp = _key(user.pk, link.pk, link.linked_at, revision, slugs, departments, fields)
     return user, stamp, slugs, departments
 
 
@@ -180,7 +202,7 @@ def _prepare(q, previous):
         return None
     user, stamp, slugs, departments = scope
     kept = []
-    if previous and previous[0] == stamp and time.monotonic() - previous[1] < HISTORY_SECONDS:
+    if previous and _valid_scope(previous[0], stamp) and time.monotonic() - previous[1] < HISTORY_SECONDS:
         cache = {}
         if all(visible_citations(turn[2], user, cache) for turn in previous[2]):
             kept = previous[2]
@@ -192,6 +214,13 @@ def _prepare(q, previous):
         "published_history": [message for ask, reply, _ in kept
                               for message in (("human", ask), ("ai", reply))],
     }
+    if q.channel == "wechat" and kept:
+        # Preserve the last reply's validated document identity for requests
+        # such as "show the original of [1]". Never send these references to the model.
+        keys = ("doc_id", "document_digest", "kb_slug", "source", "citation_number", "record_excerpt",
+                "selected_chunk_ids")
+        cfg["previous_sources"] = [{key: item[key] for key in keys if key in item}
+                                   for item in kept[-1][2] if item.get("doc_id")]
     # Personal memory on external channels: a turn is the text the channel took
     # from the verified sender. Whoever asks is answered from their own memory and may teach it there, in a group
     # of the owner channel as well as one-to-one. A reply others read is kept to the question asked, so that no
@@ -203,7 +232,7 @@ def _prepare(q, previous):
 
 def _publishable(q, stamp, turns):
     scope = q.scope()
-    if not scope or stamp != scope[1]:
+    if not scope or not _valid_scope(stamp, scope[1]):
         return False
     user, _, slugs, _ = scope
     cache = {}

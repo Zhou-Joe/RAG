@@ -207,7 +207,7 @@ def _change(request, slug, plan_id, data):
                                  tracker__kb=kb, created_by=request.user)
         report_controls.delete_plan(plan)
         return {"ok":True, "message":"投递计划已删除。"}
-    if action not in ("settings", "start", "pause", "resume"):
+    if action not in ("settings", "start", "pause", "resume", "update_delivery"):
         raise ValueError("不支持的投递操作。")
     tracker, _ = KbTracker.objects.select_for_update().get_or_create(kb=kb)
     plan = FeedReportPlan.objects.select_for_update().filter(pk=plan_id).first()
@@ -221,7 +221,7 @@ def _change(request, slug, plan_id, data):
     source = TrackerReportSource(plan)
     if not plan.source_enabled:
         raise ValueError("追踪表已关闭，启用后才能修改投递计划。")
-    if action in ("pause", "resume"):
+    if action in ("pause", "resume", "update_delivery"):
         return report_controls.change(request.user, source, data)
     feed_reports.remember_request_site(request.user, source, request)
     if action == "settings":

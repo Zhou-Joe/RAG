@@ -61,17 +61,42 @@
  }
  const pending=new Set();
  const el=(tag,text,cls)=>{const node=global.document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;};
+ function channelPicker(report,save,feedId){
+  const group=el('div',undefined,'report-channel-picker'),label=el('label',t('投递方式')+' ');
+  const select=el('select'),button=el('button',t('保存投递方式'),'btn sm outline');
+  const names={desktop:'仅桌面 EnGenie',wechat:'桌面 EnGenie + 个人微信',email:'桌面 EnGenie + 邮件',teams:'桌面 EnGenie + Teams'};
+  const current=report.kind||'desktop';
+  for(const [kind,name] of Object.entries(names)){
+   if(kind!==current&&!['desktop','wechat'].includes(kind)&&!report.saved_workflow_types?.includes(kind))continue;
+   const recipient=kind==='email'&&(report.saved_recipient||report.recipient);
+   if(kind==='email'&&kind!==current&&!recipient)continue;
+   const option=el('option',t(name)+(recipient?' · '+recipient:''));option.value=kind;select.append(option);
+  }
+  select.value=current;label.append(select);button.type='button';
+  const note=el('p',t('私信 ClawBot 后 24 小时内可收到微信摘要。超时后，7 天内再次私信即可补发。')+' ','feed-meta');
+  const link=el('a',t('连接个人微信'));link.href=report.wechat_settings_url;link.target='_blank';link.rel='noopener';note.append(link);
+  const reflect=()=>{note.hidden=select.value!=='wechat';button.disabled=select.value===current;};
+  select.addEventListener('change',reflect);reflect();
+  if(feedId){
+   button.dataset.reportAction='update_delivery';button.dataset.feedId=feedId;button.dataset.revision=report.plan_revision;
+  }else button.addEventListener('click',async()=>{
+   button.disabled=true;select.disabled=true;
+   try{await save({action:'update_delivery',kind:select.value,plan_revision:report.plan_revision},button);}
+   finally{select.disabled=false;reflect();}
+  });
+  group.append(label,' ',button,note);return group;
+ }
  function render(feed){
   const report=feed.report;if(!report)return null;
   if(!report.has_report&&!report.saved_workflow_types?.length)return null;
-  const section=el('section',undefined,'feed-report-controls');section.append(el('h3','M365 报告发送计划'));
+  const section=el('section',undefined,'feed-report-controls');section.append(el('h3',t('报告发送计划')));
   if(!report.has_report){
    section.append(el('p','尚未确认报告计划。请先在对话中确认报告，再管理发送频率。','feed-meta'));
    if(feed.can_edit&&feed.ai_edit_url){const link=el('a','打开报告对话','btn sm outline');link.href=feed.ai_edit_url;section.append(link);}
    return section;
   }
   const title=el('p',report.title,'feed-meta');title.translate='no';section.append(title);
-  const channels=[t('桌面 EnGenie'),report.kind==='teams'?t('Teams 频道'):report.kind==='email'?t('邮件'):''].filter(Boolean);
+  const channels=[t('桌面 EnGenie'),report.kind==='teams'?t('Teams 频道'):report.kind==='email'?t('邮件'):report.kind==='wechat'?t('个人微信'):''].filter(Boolean);
   section.append(el('p',channels.join(' + ')+' · '+t(report.enabled?'报告计划已启用':report.schedule?.mode==='manual'?'仅按需发送':'报告已暂停'),'feed-report-status'));
   section.append(el('p',(report.trigger?t('条件检查计划')+': ':'')+scheduleText(report.schedule||{})+' · '+(report.schedule?.timezone||feed.timezone),'feed-meta'));
   if(report.digest?.enabled){
@@ -79,7 +104,7 @@
    const instructions=el('p',report.digest.instructions||t('自动概述报告数据并附上汇总数字。'),'feed-meta');if(report.digest.instructions)instructions.translate='no';digest.append(instructions);
    digest.append(el('small',t('Digest 语言')+': '+t(report.digest.language==='zh-hans'?'简体中文':'英语')));section.append(digest);
    if(report.digest.include_source_links)digest.append(el('p',t('包含来源链接'),'feed-meta'));
-   if(report.kind==='desktop'&&['html_link','html_attachment'].includes(report.digest.email_format))digest.append(el('p',t('HTML 报告文件'),'feed-meta'));
+   if(['desktop','wechat'].includes(report.kind)&&['html_link','html_attachment'].includes(report.digest.email_format))digest.append(el('p',t('HTML 报告文件'),'feed-meta'));
    else if(report.digest.email_format==='html_link')digest.append(el('p',t('HTML 报告链接'),'feed-meta'));
    if(report.kind==='email'&&report.digest.email_format==='html_attachment'){
     digest.append(el('p',t('HTML 邮件附件'),'feed-meta'));
@@ -94,6 +119,7 @@
   }
   if(!report.configured){const note=el('p','需要补充发送设置','feed-meta');section.append(note);}
   if(feed.can_edit&&report.can_edit){
+   if(report.wechat_settings_url)section.append(channelPicker(report,null,feed.id));
    const actions=el('div',undefined,'feed-actions');
    const button=(text,action)=>{const node=el('button',text,'btn sm outline');node.type='button';node.dataset.reportAction=action;node.dataset.feedId=feed.id;node.disabled=pending.has(feed.id);return node;};
    if(report.enabled)actions.append(button('暂停报告发送','pause'));
@@ -118,7 +144,7 @@
    }
    const digestFields=document.getElementById('feedReportDigestFields');
    if(digestFields){
-    const enabled=form.elements.digest_enabled.checked,email=editing?.report.kind==='email',desktop=editing?.report.kind==='desktop';digestFields.hidden=!enabled;for(const input of digestFields.querySelectorAll('textarea,select,input'))input.disabled=!enabled;
+    const enabled=form.elements.digest_enabled.checked,email=editing?.report.kind==='email',desktop=['desktop','wechat'].includes(editing?.report.kind);digestFields.hidden=!enabled;for(const input of digestFields.querySelectorAll('textarea,select,input'))input.disabled=!enabled;
     const emailFields=document.getElementById('feedReportDigestEmailFields');if(emailFields)emailFields.hidden=false;
     form.elements.digest_email_format.disabled=!enabled;
     const format=form.elements.digest_email_format;
@@ -171,6 +197,10 @@
    if(['edit','digest'].includes(button.dataset.reportAction)){edit(feed,button.dataset.reportAction==='digest');return;}
    const action=button.dataset.reportAction;
    const data={};
+   if(action==='update_delivery'){
+    data.kind=button.closest('.report-channel-picker').querySelector('select').value;
+    data.plan_revision=button.dataset.revision;
+   }
    if(action==='delete'){
     data.plan_revision=feed.report.plan_revision;
     const accepted=await global.fosConfirm({title:t('删除投递计划'),confirmText:t('删除计划'),danger:true,
@@ -193,7 +223,7 @@
   });
   dialog.addEventListener('close',()=>{editing=null;digestOnly=false;form.reset();error.textContent='';});
  }
- const api={parseSchedule,buildSchedule,scheduleText,parseDigest,buildDigest,render,init};
+ const api={parseSchedule,buildSchedule,scheduleText,parseDigest,buildDigest,channelPicker,render,init};
  if(typeof module!=='undefined'&&module.exports)module.exports=api;
  global.FeedReportControls=api;
 })(typeof window!=='undefined'?window:globalThis);

@@ -11,6 +11,7 @@ from django.views.decorators.http import require_GET
 
 from . import access
 from .active_fields import shows_all_fields
+from .drawing_layout import row_box
 from .drawing_reader import entries, entry_text, identifier
 from .models import ArchiveRecord, Document
 from .pdf_pages import PdfError, PdfPages, _box_text
@@ -29,14 +30,27 @@ def _drawing_label(group, key, fields):
     return (f'{title} {fields[column]}' if fields.get(column) else f'{title} · row {int(key)+1}')[:80]
 
 
+def _drawing_value(group, fields):
+    if group == 'bom':
+        # The option label already contains the printed item. Keep the name and
+        # quantity visible on narrow screens. The preview retains all columns.
+        name = fields.get('description') or fields.get('part_no') or fields.get('drawing')
+        quantity = '×' + fields['qty'] if fields.get('qty') else ''
+        parts = [name, quantity, fields.get('part_no') or fields.get('wdc')]
+        return ' · '.join(dict.fromkeys(filter(None, parts)))[:96]
+    return ' · '.join(fields.values())[:96]
+
+
 def _drawing_version(sheet):
     # Review status can change without invalidating the location of an unchanged value.
     return digest(json.dumps([sheet.page, sheet.image, sheet.data], sort_keys=True))
 
 
 def drawing_page(sheet):
+    title = sheet.data['title']
     return {'id': f'd.{sheet.pk}.page', 'version': _drawing_version(sheet),
-            'page': sheet.page, 'label': 'Sheet', 'value': sheet.data['title'].get('drawing', '')[:96]}
+            'page': sheet.page, 'label': 'Sheet', 'value': title.get('drawing', '')[:96],
+            'revision': title.get('revision', '')[:48], 'sheet': title.get('sheet', '')[:48]}
 
 
 def bind_drawing(sheet, parts, mode, *, paths=(), terms=()):
@@ -63,7 +77,7 @@ def bind_drawing(sheet, parts, mode, *, paths=(), terms=()):
         line = entry_text(group, fields)
         score = sum(t in identifier(line) for t in terms)
         ref = {'id': f'd.{sheet.pk}.{path}', 'version': version, 'page': sheet.page,
-               'label': _drawing_label(group, key, fields), 'value': ' · '.join(fields.values())[:96]}
+               'label': _drawing_label(group, key, fields), 'value': _drawing_value(group, fields)}
         matched.append((score, _md_for_embedding(line).strip(), ref))
     if terms and any(score for score, _, _ in matched):
         matched = [entry for entry in matched if entry[0]]
@@ -102,30 +116,6 @@ def archive_regions(source, reading):
         {'id': f'a.{source["part"]}.page', 'version': version, 'page': page, 'label': reading['kind'], 'value': ''}]
 
 
-def _row_box(pdf, page, anchor, fields):
-    """Align CAD glyphs on the anchor baseline, then span only cells read in this row."""
-    height = anchor[3] - anchor[1]
-    if height > 45:
-        return None
-    runs = sorted(((text, box) for text, box in pdf.text_runs(page)
-                   if anchor[1] <= (box[1]+box[3])/2 <= anchor[3] and box[3]-box[1] <= height*1.6),
-                  key=lambda pair: pair[1][0])
-    cells = []
-    for text, box in runs:
-        if cells and box[0] - cells[-1][1][2] < height * .55:
-            label, prev = cells[-1]
-            cells[-1] = (label+text, [prev[0], min(prev[1], box[1]), max(prev[2], box[2]), max(prev[3], box[3])])
-        else:
-            cells.append((text, box))
-    values = {_box_text(v) for v in fields.values() if v}
-    boxes = [box for text, box in cells if _box_text(text) in values]
-    if len(boxes) < 2 or not any(box[0] < anchor[2] and box[2] > anchor[0] for box in boxes):
-        return None
-    boxes.append(anchor)
-    return [max(0, min(b[0] for b in boxes)-3), max(0, min(b[1] for b in boxes)-1),
-            min(1000, max(b[2] for b in boxes)+3), min(1000, max(b[3] for b in boxes)+1)]
-
-
 def ruled_row(image, anchor):
     """A narrow OCR match can sit in one cell. Extend only between two matching printed rules."""
     import numpy as np
@@ -159,6 +149,8 @@ def ruled_row(image, anchor):
 def drawing_box(sheet, path, fields, estimate):
     box = valid_bbox(sheet.data.get('positions', {}).get(path))
     estimate = valid_bbox(estimate)
+    if path.startswith('views.') and estimate:
+        box = None  # A legacy text anchor may point to the caption rather than the view.
     if path.startswith(('bom.', 'revisions.')) and sheet.document.file_type == 'pdf':
         try:
             with PdfPages(sheet.document.file.path) as pdf:
@@ -168,7 +160,7 @@ def drawing_box(sheet, path, fields, estimate):
                     box = next((a for a in anchors if any(b is not a and b[1] < a[3] and b[3] > a[1]
                                                          for b in anchors)), None)
                 if box:
-                    row = _row_box(pdf, sheet.page-1, box, fields)
+                    row = row_box(pdf.text_runs(sheet.page-1), box, fields)
                     if row:
                         return row, 'row'
         except (OSError, PdfError, IndexError, ValueError):
@@ -200,7 +192,7 @@ def _drawing(doc, pk, path, version, user):
         raise Http404
     page = sheet.page-1
     data = {'source_pages': [page], 'image_url': reverse('kb:drawing_source', args=[slug, pk]) + '?v=' + version,
-            'original_url': reverse('kb:drawing_detail', args=[slug, pk]) + '#' + path,
+            'original_url': reverse('kb:drawing_detail', args=[slug, pk]) + ('' if path == 'page' else '#' + path),
             'reviewed': bool(sheet.reviewed_at), 'blocks': [], 'location_precision': 'page', 'quote': ''}
     if path == 'page':
         return data

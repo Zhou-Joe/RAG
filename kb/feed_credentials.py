@@ -27,6 +27,10 @@ def api_origin(url: str) -> str:
     return json.dumps([parts.scheme.lower(),parts.hostname.lower(),parts.port or (443 if parts.scheme=='https' else 80)])
 
 
+class CredentialKeyReadError(ValueError):
+    """The key could not be read. No stored credential has been verified yet."""
+
+
 def _cipher(*, create: bool = False) -> Fernet:
     """首次自动创建独立随机密钥，后续进程复用；丢失密钥时不静默替换。"""
     path = Path(settings.DATA_DIR)/'secrets'/'feed-credentials.key'
@@ -48,7 +52,8 @@ def _cipher(*, create: bool = False) -> Fernet:
         try: return Fernet(path.read_bytes())
         except ValueError:
             if attempt<2: time.sleep(0.02)
-        except OSError: break
+        except OSError:
+            raise CredentialKeyReadError('凭据加密密钥暂时无法读取。') from None
     raise ValueError('凭据加密密钥不可用，请恢复部署备份中的密钥文件。')
 
 

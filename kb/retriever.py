@@ -5,9 +5,14 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import math
+import os
 import re
+import sys
+import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -16,6 +21,7 @@ from django.conf import settings
 from langchain_chroma import Chroma
 
 from . import folder_vectors
+from .search_coverage import report_gap
 from .search_timing import counts, stage
 from .config import config_read_scope, embedding_settings, retrieval_settings
 from .pipeline import (
@@ -28,15 +34,50 @@ from .pipeline import (
     closing_chroma,
 )
 
+
+def _file_limit():
+    try:
+        import resource
+        limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        return None if limit == resource.RLIM_INFINITY else limit
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None
+
+
+# A Chroma client typically holds 10–12 descriptors. Budget 16 and leave at
+# least half the soft limit for other users of the process (DB, HTTP, indexing).
+_CLIENT_FDS = 16
+_FD_DIR = "/dev/fd" if sys.platform == "darwin" else "/proc/self/fd" if sys.platform == "linux" else None
+
+
+def _cache_size():
+    limit = _file_limit()
+    return 24 if limit is None else min(24, max(1, limit // (2 * _CLIENT_FDS)))
+
+
+def _file_pressure():
+    """Check live headroom only when opening a new index, under the cache lock."""
+    limit = _file_limit()
+    if limit is None or not _FD_DIR:
+        return False
+    try:
+        available = limit - len(os.listdir(_FD_DIR))
+    except OSError as exc:
+        return exc.errno in (errno.EMFILE, errno.ENFILE)
+    return available < _CLIENT_FDS + min(64, limit // 4)
+
+
 # 进程级缓存：kb_slug -> Chroma，带上限的近似 LRU（末尾是最近使用）。Chroma 的
 # Rust 后端在多线程下重复创建 PersistentClient 会触发 'RustBindingsAPI' object
 # has no attribute 'bindings'，因此同一个库复用客户端实例、创建过程串行化。
 # 但每个客户端常驻约 11 个文件句柄和若干线程：全站检索会挨个打开几百个库，
 # 不设上限就把容器的 1024 个句柄用光（此后连登录页都 500）。超出上限时最久
 # 未用的被关掉；正被租用（kb_vectorstore）的不会在查询途中被关。
-_VS_CACHE_SIZE = 24
+_VS_CACHE_SIZE = _cache_size()
 _VS_CACHE: "OrderedDict[str, _CachedStore]" = OrderedDict()
 _VS_LOCK = CHROMA_LOCK
+_VS_AVAILABLE = threading.Condition(_VS_LOCK)
+_OPEN_WAIT_SECONDS = 2.0
 # 缓存对应的 embedding 配置指纹（base_url + model）。设置页换了 embedding
 # 端点/模型后指纹变化，缓存全部失效——否则运行中的服务会继续拿【旧模型】
 # 编码查询向量去比【新模型】入库的向量，结果静默变成垃圾。
@@ -68,12 +109,12 @@ def _close_stores(clients: list) -> None:
             pass
 
 
-def _evict_idle_locked(keep: str | None = None) -> list:
+def _evict_idle_locked(*, reserve=0) -> list:
     """缓存超限时淘汰最久未用的空闲项（调用方持 _VS_LOCK），返回让出的客户端。"""
     stores: list = []
-    while len(_VS_CACHE) > _VS_CACHE_SIZE:
+    while len(_VS_CACHE) + reserve > _VS_CACHE_SIZE:
         slug = next((slug for slug, cached in _VS_CACHE.items()
-                     if cached.in_use == 0 and slug != keep), None)
+                     if cached.in_use == 0), None)
         if slug is None:
             break  # 全在用：先超着，等租约归还时再淘汰
         stores.append(_VS_CACHE.pop(slug).store)
@@ -86,6 +127,8 @@ def _release(cached: _CachedStore) -> None:
         cached.in_use -= 1
         close = [cached.store] if cached.retired and cached.in_use == 0 else []
         _close_stores(close + _evict_idle_locked())
+        if cached.in_use == 0:
+            _VS_AVAILABLE.notify_all()
 
 
 def get_kb_vectorstore(kb_slug: str) -> Chroma:
@@ -113,6 +156,14 @@ def get_kb_vectorstore(kb_slug: str) -> Chroma:
                     close.append(stale.store)
         cached = _VS_CACHE.get(kb_slug)
         if cached is None:
+            # Free capacity *before* Chroma opens its files. In particular, a
+            # full cache must not make it impossible to open its replacement.
+            _close_stores(close + _evict_idle_locked(reserve=1))
+            if _file_pressure():
+                _close_stores(_evict_idle_locked(reserve=_VS_CACHE_SIZE))
+                if _file_pressure():
+                    # kb_vectorstore retries this same index after releasing the lock.
+                    raise OSError(errno.EMFILE, "Insufficient headroom to open another vector index")
             cached = _CachedStore(Chroma(
                 collection_name=_chroma_collection_name(kb_slug),
                 embedding_function=_embeddings(cached=True),
@@ -121,7 +172,6 @@ def get_kb_vectorstore(kb_slug: str) -> Chroma:
             ))
             _VS_CACHE[kb_slug] = cached
         _VS_CACHE.move_to_end(kb_slug)
-        _close_stores(close + _evict_idle_locked(keep=kb_slug))
         return cached.store
 
 
@@ -132,11 +182,26 @@ def kb_vectorstore(kb_slug: str, opener=None, *, generation=None):
     opener 默认是本模块的 get_kb_vectorstore；别的模块若自己 from-import 了它
     （以便打桩），把自己的名字传进来。取用与登记租约在同一把锁里完成。
     """
-    with _VS_LOCK:
-        previous = _VS_CACHE.get(kb_slug)
-        if generation is not None and previous is not None and generation != previous.generation:
-            close_kb_vectorstore(kb_slug)
-        store = (opener or get_kb_vectorstore)(kb_slug)
+    with _VS_AVAILABLE:
+        deadline = None
+        while True:
+            previous = _VS_CACHE.get(kb_slug)
+            if generation is not None and previous is not None and generation != previous.generation:
+                close_kb_vectorstore(kb_slug)
+            try:
+                store = (opener or get_kb_vectorstore)(kb_slug)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EMFILE, errno.ENFILE):
+                    raise
+                if deadline is None:
+                    deadline = time.monotonic() + _OPEN_WAIT_SECONDS
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                # Let active readers return their leases. Non-Chroma files can
+                # close without a notification, so also recheck periodically.
+                _VS_AVAILABLE.wait(timeout=min(0.1, remaining))
         cached = _VS_CACHE.get(kb_slug)
         if cached is None or cached.store is not store:
             cached = None  # 打了桩：没有可登记的缓存项
@@ -274,6 +339,7 @@ def _merge_graph(fused: dict, scope_slugs: list[str], document_slugs: list[str],
             item["via"] = via | {"graph"}
             item["graph_paths"] = list(dict.fromkeys(item.get("graph_paths", []) + row["graph_paths"]))
     except Exception:
+        report_gap("图谱", *document_slugs)
         logging.getLogger(__name__).warning("图谱召回失败（继续常规检索）", exc_info=True)
 
 
@@ -475,7 +541,9 @@ def search(kb_slug: str, query: str, k: int | None = None,
                 if query_embedding is None:
                     with stage("embedding"):
                         query_embedding = vs.embeddings.embed_query(query)
-                if query_embedding is not None:
+                if query_embedding is None:
+                    report_gap("语义", kb_slug)
+                else:
                     with stage("vector"):
                         res = vs._collection.query(
                             query_embeddings=[query_embedding], n_results=recall,
@@ -487,6 +555,7 @@ def search(kb_slug: str, query: str, k: int | None = None,
                                 res["documents"][0], res["metadatas"][0], res["ids"][0]), 1):
                             vec_docs.append((rank, text, {**(meta or {}), "chunk_id": cid}))
         except Exception as e:
+            report_gap("语义", kb_slug)
             # 降级为纯关键词检索，但必须留痕——embedding 端点挂掉时运维要能发现
             logging.getLogger(__name__).warning("向量检索失败（降级纯关键词）kb=%s: %s", kb_slug, e)
             vec_docs = []
@@ -680,6 +749,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
                     item["page_index"] = m["page"]
                 ranked.append((distance, item))
         except Exception:
+            report_gap("图片", slug)
             logging.getLogger(__name__).warning(
                 "图片召回道失败（跳过该库）kb=%s", slug, exc_info=True)
     ranked.sort(key=lambda t: (t[0], order[t[1]["kb_slug"]]))
@@ -711,6 +781,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
                     r["chunk_id"] = f"img-{r['doc_id']}-{r['image']}"
             out = [r for r in out if r["doc_id"]]
         except Exception:
+            report_gap("图片", *slugs)
             logging.getLogger(__name__).warning("图片召回道 doc_id 映射失败", exc_info=True)
             return []
     return out
@@ -756,6 +827,8 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     except Exception as e:
         logging.getLogger(__name__).warning(
             "跨库查询嵌入失败（各库降级纯关键词）: %s", str(e)[:120])
+    if q_emb is None:
+        report_gap("语义", *child_slugs)
 
     shared = {}
     if folder is not None and q_emb is not None and not selected_documents:
@@ -769,6 +842,7 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
                                      skip_vector=q_emb is None, folder=folder,
                                      **({"vector_rows": shared[slug]} if slug in shared else {}))
         except Exception:
+            report_gap("子库", slug)
             logging.getLogger(__name__).exception("子库检索失败（跳过）kb=%s", slug)
     # Merge in the original scope order so cache state never breaks ranking ties.
     all_results = [row for slug in child_slugs for row in per_child.get(slug, ())]

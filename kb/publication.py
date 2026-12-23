@@ -263,6 +263,14 @@ def visible_citations(citations, user, cache=None):
         doc = completed_document(citation.get('doc_id'), cache)
         if doc is None or not kb_accessible(user, doc.kb):
             return False
+        if 'outlook_version' in citation:
+            from .active_fields import shows_all_fields
+            from .models import SharePointFile
+            from .spreadsheet_rows import is_table_query_kb
+            if (not shows_all_fields(doc.kb) or is_table_query_kb(doc.kb) or
+                    not SharePointFile.objects.filter(current=doc, source__kb_id=doc.kb.parent_id,
+                        source__provider="outlook", current_version=citation["outlook_version"]).exists()):
+                return False
         if citation.get("record_excerpt"):
             from .chat_scope import contains_source
             if not contains_source(user, citation["record_excerpt"], doc):

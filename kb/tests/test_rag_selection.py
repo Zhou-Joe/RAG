@@ -44,6 +44,28 @@ class RagFixture:
 
 
 class RagSelectionTests(RagFixture, TestCase):
+    def test_wide_wechat_search_keeps_default_and_can_present_the_last_of_80_candidates(self):
+        from kb.search_coverage import track_coverage
+
+        with patch('langchain.agents.create_agent') as create, patch('kb.agent._get_llm'):
+            _build_agent(self.folder.slug, 'wechat-test', {'wechat_chat': True}, 5, None, retrieval_state={})
+        search = next(tool for tool in create.call_args.kwargs['tools'] if tool.__name__ == 'kb_search')
+        rows = [dict(self.rows[i % 2], chunk_id=str(i)) for i in range(80)]
+        with patch('kb.retriever.search_folder', return_value=[]) as folder, patch('kb.provenance.annotate_results'):
+            search('单项', kb_slug=self.folder.slug)
+            self.assertEqual(folder.call_args.kwargs['k'], 20)
+            folder.return_value = rows
+            with track_coverage() as coverage:
+                found = json.loads(search('全面核对', k=80, kb_slug=self.folder.slug))
+            self.assertTrue(found['limit_reached'])
+            self.assertFalse(coverage.limits)
+            self.assertEqual(folder.call_args.kwargs['k'], 80)
+            self.assertEqual(found['returned_candidates'], 80)
+            self.assertEqual(found['candidates'][-1]['candidate_id'], 'C80')
+            self.assertNotIn('ONLY_FULL_TEXT', str(found))
+            self.assertIn('error', json.loads(search('超限', k=81, kb_slug=self.folder.slug)))
+            self.assertIn('error', json.loads(self.tools()['kb_search']('常规', k=41, kb_slug=self.folder.slug)))
+
     def test_explicit_files_share_a_query_and_invalid_selection_never_widens_scope(self):
         from uuid import uuid4
         search = self.tools()["kb_search"]

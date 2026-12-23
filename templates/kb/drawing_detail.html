@@ -1,23 +1,85 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ title.drawing }} · {{ kb.name }}{% endblock %}
-{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/drawings.css' %}?v=3">{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/drawings.css' %}?v=layers-1">{% endblock %}
 {% block content %}
 {% url 'kb:drawings' kb.slug as catalog %}
 {% url 'kb:drawing_review' kb.slug sheet.pk as review %}
 {% url 'kb:drawing_source' kb.slug sheet.pk as source_url %}
-<header class="page-head library-head">
-  <div class="page-head-main">
-    <a href="{{ catalog }}" class="page-back">图纸台账</a>
-    <h1 translate="no">{% if title.title %}{% firstof title.drawing title.vendor_no "—" %} · {{ title.title }}{% else %}{% firstof sheet.document.description title.drawing title.vendor_no sheet.document.original_name %}{% endif %}</h1>
-    <p class="page-desc" translate="no">{{ sheet.document.original_name }} · {{ sheet.page }} · Rev {{ title.revision|default:"—" }} · {{ title.sheet|default:"—" }}</p>
+<section class="dwg dwg-viewer" data-drawing data-kb="{{ kb.pk }}" aria-labelledby="dwg-name">
+  <header class="dwg-head">
+    <a class="dwg-tool dwg-back" href="{{ catalog }}" aria-label="图纸台账" title="图纸台账">
+      <svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg><span>图纸台账</span>
+    </a>
+    <div class="dwg-name" translate="no">
+      <h1 id="dwg-name">{% firstof title.drawing title.vendor_no sheet.document.original_name %}</h1>
+      {% if title.title or sheet.document.description %}<span>{% firstof title.title sheet.document.description %}</span>{% endif %}
+    </div>
+    <button type="button" class="dwg-tool dwg-pages" data-open="dwg-versions" aria-haspopup="dialog" title="图页与版本">
+      <span translate="no">Rev {{ title.revision|default:"—" }}</span>
+      <span translate="no">{% if title.sheet %}{{ title.sheet }}{% else %}{{ slot.number|default:sheet.page }} / {{ version.total|default:"?" }}{% endif %}</span>
+      <svg class="ic" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    </button>
+    <button type="button" class="dwg-tool dwg-list" data-open="dwg-fields" aria-haspopup="dialog" aria-label="字段明细" title="字段明细">
+      <svg class="ic" aria-hidden="true"><use href="#i-records"/></svg><span>字段明细</span>
+    </button>
+  </header>
+
+  <div class="dwg-tools">
+    <div class="dwg-modes" role="group" aria-label="标注显示">
+      <button type="button" data-mode="labels" aria-pressed="true">边框和摘要</button>
+      <button type="button" data-mode="boxes" aria-pressed="false">仅边框</button>
+      <button type="button" data-mode="off" aria-pressed="false">原图</button>
+    </div>
+    <div class="dwg-layers" role="group" aria-label="按类型显示或隐藏标注">
+      {% for group,label,rows in groups %}
+      {% if group != 'dimensions' %}
+      <button type="button" data-layer="{{ group }}" aria-pressed="true" title="{{ label }}">
+        <i aria-hidden="true"></i><span>{% if group == 'specs' %}材料与表面{% elif group == 'revisions' %}修订{% elif group == 'bom' %}BOM{% elif group == 'notes' %}注释{% elif group == 'views' %}视图{% elif group == 'inspection' %}检验{% else %}{{ label }}{% endif %}</span><small></small>
+      </button>
+      {% endif %}
+      {% endfor %}
+    </div>
+    <button type="button" class="dwg-restore" data-restore hidden><svg class="ic" aria-hidden="true"><use href="#i-refresh-cw"/></svg><span>恢复隐藏</span></button>
   </div>
-  <div class="page-actions">
-    {% if title.drawing %}<a class="btn outline" href="{{ catalog }}?mode=impact&amp;q={{ title.drawing|urlencode }}">逐层追溯装配</a>{% endif %}
-    <a href="{% url 'kb:document_html' sheet.document.pk %}" class="btn outline">查看文档</a>
+
+  <div class="dwg-stage" tabindex="0" role="region" aria-label="图纸查看区" aria-describedby="dwg-gestures">
+    <div class="dwg-paper">
+      <img data-sheet src="{{ source_url }}" fetchpriority="high" draggable="false" alt="{{ sheet.document.original_name }}">
+      <div data-overlay></div>
+    </div>
+    <p class="dwg-loading" role="status">正在加载图纸…</p>
   </div>
-</header>
-{% include "kb/_library_nav.html" with current_tab="drawings" %}
-<section class="dwg" data-drawing>
+
+  <footer class="dwg-foot">
+    <div class="dwg-state">
+      <span class="dwg-accuracy">虚线为估算位置</span>
+      <button type="button" class="dwg-tool" data-unplaced aria-haspopup="dialog" hidden><span>未定位</span> <b></b></button>
+    </div>
+    <div class="dwg-zoom" role="group" aria-label="缩放图纸">
+      <button type="button" class="dwg-tool" data-zoom="out" title="缩小" aria-label="缩小"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      <output data-scale translate="no">100%</output>
+      <button type="button" class="dwg-tool" data-zoom="in" title="放大" aria-label="放大"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      <button type="button" class="dwg-tool" data-zoom="fit" title="适应窗口" aria-label="适应窗口">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><rect x="7" y="8" width="10" height="8" rx="1"/></svg><span>适应窗口</span>
+      </button>
+    </div>
+    <div class="dwg-source">
+      <span id="dwg-gestures">滚轮缩放 · 拖动平移</span>
+      <a href="{{ source_url }}" class="dwg-tool" target="_blank" rel="noopener" aria-label="打开原图" title="打开原图"><span>打开原图</span><svg class="ic" aria-hidden="true"><use href="#i-external-link"/></svg></a>
+    </div>
+  </footer>
+
+  <dialog id="dwg-versions" class="dwg-drawer" aria-labelledby="dwg-ver-name" closedby="any"{% if previous or baseline %} data-compare{% endif %}>
+    <div class="dwg-drawer-head">
+      <h2 id="dwg-ver-name">图页与版本</h2>
+      <button type="button" class="dwg-tool" data-close aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="dwg-body">
+      <strong translate="no">{{ sheet.document.original_name }} · {{ sheet.page }}</strong>
+      <div class="dwg-bar">
+        {% if title.drawing %}<a href="{{ catalog }}?mode=impact&amp;q={{ title.drawing|urlencode }}">逐层追溯装配</a>{% endif %}
+        <a href="{% url 'kb:document_html' sheet.document.pk %}">查看文档</a>
+      </div>
   {% include "kb/_drawing_set.html" %}
   <div class="dwg-bar">
     <div>
@@ -46,24 +108,32 @@
       </table></div>
     </details>
   {% endif %}
-  <div class="dwg-grid">
-    <figure>
-      <figcaption class="dwg-bar"><strong>原图定位</strong><a href="{{ source_url }}" target="_blank" rel="noopener">打开原图</a></figcaption>
-      <div class="dwg-stage"><div class="dwg-paper"><img data-sheet src="{{ source_url }}" alt="{{ sheet.document.original_name }}"><div data-box hidden></div></div></div>
-      <div class="dwg-focus">
-        <p role="status" data-status>选择字段查看对应区域。AI 估计位置须核对原图。</p>
+      {% include "kb/_library_nav.html" with current_tab="drawings" %}
+    </div>
+  </dialog>
+
+  <dialog id="dwg-fields" class="dwg-drawer" aria-labelledby="dwg-fields-name" closedby="any">
+    <div class="dwg-drawer-head">
+      <h2 id="dwg-fields-name">字段明细</h2>
+      <button type="button" class="dwg-tool" data-all hidden>全部字段</button>
+      <button type="button" class="dwg-tool" data-close aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="dwg-body">
+      <div class="dwg-focus" hidden>
         <canvas data-crop hidden role="img" aria-label="选中区域"></canvas>
+        <div class="dwg-bar">
+          <p class="dwg-help" data-status></p>
+          <button type="button" class="dwg-tool" data-hide-region hidden>隐藏此框</button>
+        </div>
       </div>
-    </figure>
-    <div class="dwg-data">
       {% if warnings %}<details class="dwg-panel dwg-check"><summary><span>需核对</span> · {{ warnings|length }}</summary><ul>{% for warning in warnings %}<li>{{ warning }}</li>{% endfor %}</ul></details>{% endif %}
       {% for group, label, rows in groups %}
-      <details class="dwg-panel" {% if group == 'title' or group == 'specs' or group == 'bom' %}open{% endif %}>
-        <summary><span>{{ label }}</span> · {{ rows|length }}</summary>
+      <details class="dwg-panel" data-layer="{{ group }}" {% if group == 'title' or group == 'specs' or group == 'bom' %}open{% endif %}>
+        <summary><span>{{ label }}</span> · <span data-count>{{ rows|length }}</span></summary>
         {% for row in rows %}
           <div class="dwg-row{% if row.path in changed %} dwg-change{% endif %}" id="{{ row.path }}">
-            <button type="button" data-locate="{{ row.box }}" aria-pressed="false" data-estimate="{{ row.estimated|yesno:'yes,no' }}">
-              {% for k,caption,v in row.fields %}<span><small>{{ caption }}</small> <b translate="no">{{ v }}</b></span>{% endfor %}
+            <button type="button" data-locate="{{ row.box }}" data-key="{{ row.key }}" aria-pressed="false" data-estimate="{{ row.estimated|yesno:'yes,no' }}">
+              {% for k,caption,v in row.fields %}<span><small>{{ caption }}</small> <b translate="no" data-field="{{ k }}">{{ v }}</b></span>{% endfor %}
               {% if row.state == 'blank' %}<span class="dwg-help">原图此栏为空</span>
               {% elif row.state %}<span class="dwg-pending">识别不确定，查看原图</span>{% endif %}
             </button>
@@ -106,8 +176,9 @@
         {% endfor %}
       </details>
       {% endif %}
+
     </div>
-  </div>
+  </dialog>
 </section>
 {% endblock %}
-{% block scripts %}<script data-library-script src="{% static 'js/drawings.js' %}?v=2" defer></script>{% endblock %}
+{% block scripts %}<script data-library-script src="{% static 'js/drawings.js' %}?v=layers-1" defer></script>{% endblock %}

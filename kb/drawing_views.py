@@ -76,6 +76,17 @@ def field_label(key):
 def sections(sheet):
     groups = {}
     positions = sheet.data.get('positions', {})
+    bom = sheet.data['bom']
+    if sheet.document.file_type == 'pdf' and any(
+            f'bom.{i}' not in positions and not row.get('box') for i, row in enumerate(bom)):
+        # Existing sheets may have only the longest (often repeated) grade as a locator.
+        from .drawing_layout import pdf_rows
+        from .pdf_pages import PdfError, PdfPages
+        try:
+            with PdfPages(sheet.document.file.path) as pdf:
+                positions = {**positions, **pdf_rows(pdf, sheet.page-1, bom)}
+        except (OSError, PdfError, IndexError, ValueError):
+            pass
     statuses = sheet.data.get('assembly_status', {})
     items = list(entries(sheet.data))
     for key in ('next_assembly', 'final_assembly'):
@@ -83,9 +94,10 @@ def sections(sheet):
             items.append(('title', key, {key: ''}, None))
     for group, key, fields, estimate in items:
         path = group + '.' + key
-        box = positions.get(path) or estimate
+        measured = positions.get(path) if group != 'views' or not estimate else None
+        box = measured or estimate
         record = {'key': key, 'path': path, 'fields': [(k, field_label(k), v) for k, v in fields.items()],
-                  'box': ','.join(map(str, box)) if box else '', 'estimated': path not in positions,
+                  'box': ','.join(map(str, box)) if box else '', 'estimated': not measured,
                   'links': [], 'editable': []}
         if group in ('title', 'specs'):
             record['editable'] = record['fields']

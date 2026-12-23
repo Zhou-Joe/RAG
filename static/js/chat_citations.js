@@ -4,13 +4,13 @@
   const states = new WeakMap(), active = new Set(), messageIds = new WeakMap();
   let serial = 0;
   const words = language => language === 'zh-hans' ? {
-    sources: '来源', tracker: '追踪表', document: '文档', graph: '知识图谱',
+    sources: '来源', tracker: '追踪表', document: '文档', graph: '知识图谱', drawing: '图纸',
     open: '查看来源', evidence: '查看证据', image: '来源图片', queries: '次查询',
     source: '来源', pages: '页码', reference: '查看来源',
     images: '知识库图片', expand: '展开', collapse: '收起', expandImage: '展开图片',
     collapseImage: '收起图片', original: '查看原图', unavailable: '图片暂不可用',
   } : {
-    sources: 'Sources', tracker: 'Tracker', document: 'Document', graph: 'Knowledge Graph',
+    sources: 'Sources', tracker: 'Tracker', document: 'Document', graph: 'Knowledge Graph', drawing: 'Drawing',
     open: 'Open Source', evidence: 'View Evidence', image: 'Source Image', queries: 'queries',
     source: 'Source', pages: 'Pages', reference: 'View Source',
     images: 'Knowledge Base Images', expand: 'Expand', collapse: 'Collapse', expandImage: 'Expand Image',
@@ -18,13 +18,37 @@
   };
   const string = value => typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value);
   const validNumber = value => Number.isSafeInteger(value) && value > 0 && value <= 9999;
+  function drawingPage(ref) {
+    const match = /^d\.(\d{1,18})\.(?:page|[a-z]+\.[a-z_0-9]+)$/.exec(ref?.id);
+    return match ? 'd.' + match[1] + '.page' : '';
+  }
   function sourceKey(citation) {
     if (!citation || typeof citation !== 'object') return '';
     if (citation.kind === 'tracker') return citation.kb_slug ? 'tracker:' + string(citation.kb_slug) : '';
     if (citation.kind === 'graph') return citation.relation_id && citation.fact_digest
       ? 'graph:' + string(citation.relation_id) + ':' + string(citation.fact_digest) : '';
-    if (citation.doc_id) return 'document:' + string(citation.doc_id) + (citation.source_focus?.id ? ':' + citation.source_focus.id : '');
+    if (citation.doc_id) {
+      const ref = citation.source_focus, page = drawingPage(ref);
+      const target = page ? page + ':' + string(ref.version) : ref?.id;
+      return 'document:' + string(citation.doc_id) + (target ? ':' + target : '');
+    }
     return '';
+  }
+  // Older answers stored each field as a separate source. Keep those exact
+  // targets for inline links, but give the sheet a single place in navigation.
+  function sheetReference(items) {
+    const first = items[0].source_focus, id = drawingPage(first);
+    if (!id) return null;
+    const fields = new Map();
+    let page = {id, label: 'Sheet', page: first.page, version: first.version};
+    for (const {source_focus: ref} of items) {
+      if (ref.id === id) page = ref;
+      const targets = ref.id !== id ? [ref] : Array.isArray(ref.fields) ? ref.fields : [];
+      for (const field of targets) {
+        if (drawingPage(field) === id && field.id !== id) fields.set(field.id, field);
+      }
+    }
+    return {...page, fields: Array.from(fields.values())};
   }
   function grouped(citations) {
     const result = [], byKey = new Map(), occupied = new Set(), assignments = new Map();
@@ -42,8 +66,12 @@
     for (const group of result) for (const number of group.explicit) {
       occupied.add(number); assignments.set(number, (assignments.get(number) || 0) + 1);
     }
-    for (const group of result) if (group.explicit.length === 1 && assignments.get(group.explicit[0]) === 1)
-      group.number = group.explicit[0];
+    for (const group of result) {
+      group.drawing = sheetReference(group.items);
+      group.aliases = group.drawing || group.explicit.length === 1
+        ? group.explicit.filter(number => assignments.get(number) === 1) : [];
+      group.number = group.aliases[0];
+    }
     let next = 1;
     for (const group of result) if (!group.number) {
       while (occupied.has(next)) next++;
@@ -171,7 +199,7 @@
   }
   function sourceChip(document, group, id, language, citations) {
     const labels = words(language), first = group.items[0], chunks = uniqueValues(group.items, 'chunks').filter(item => item && item.chunk_id);
-    const kind = first.kind === 'tracker' ? 'tracker' : first.kind === 'graph' ? 'graph' : 'document';
+    const kind = first.kind === 'tracker' ? 'tracker' : first.kind === 'graph' ? 'graph' : group.drawing ? 'drawing' : 'document';
     let name, chip;
     if (kind === 'tracker') {
       name = string(group.items.find(item => item.kb_name)?.kb_name || first.kb_slug);
@@ -183,12 +211,22 @@
       chip.href = (globalThis.APP_BASE||'')+'/kb/graph/fact/' + encodeURIComponent(string(first.relation_id)) + '/?v=' + encodeURIComponent(string(first.fact_digest));
     } else {
       name = string(first.source || labels.document);
-      if (first.source_focus) name = fieldName(first.source_focus, language) + ' · ' + name;
+      if (group.drawing) {
+        const {value, revision, sheet} = group.drawing;
+        name = [value || name, revision && 'Rev ' + revision, sheet].filter(Boolean).join(' · ');
+      } else if (first.source_focus) name = fieldName(first.source_focus, language) + ' · ' + name;
       if (first.source_focus || chunks.length) {
         chip = element(document, 'button', 'cite-chip chat-source-chip has-ev'); chip.type = 'button';
         const target = first.source_focus ? group.key : chunks[0].chunk_id;
-        chip.openEvidence = () => root.fosEvidencePanel?.(target, {chunks, citations, chat: true});
-        chip.addEventListener('click', chip.openEvidence);
+        chip.openEvidence = number => {
+          const opts = {chunks, citations, chat: true};
+          if (group.drawing && group.explicit.length > 1 && number) {
+            const original = group.items.find(item => item.citation_number === number);
+            opts.drawingField = original?.source_focus.id;
+          }
+          root.fosEvidencePanel?.(target, opts);
+        };
+        chip.addEventListener('click', () => chip.openEvidence());
       } else if (outlineLinks(group).length) {
         chip = element(document, 'a', 'cite-chip chat-source-chip');
         const link = outlineLinks(group)[0];
@@ -205,7 +243,7 @@
     if (chip.tagName.toLowerCase() === 'a') { chip.target = '_blank'; chip.rel = 'noopener'; }
     chip.id = id; chip.setAttribute('data-chat-source-number', String(group.number));
     chip.setAttribute('aria-label', '[' + group.number + '] ' + name + ' — ' + labels[kind] + ', ' + (chip.openEvidence ? labels.evidence : labels.open));
-    chip.title = name;
+    chip.title = group.drawing?.value && first.source ? name + ' · ' + first.source : name;
     chip.appendChild(element(document, 'span', 'chat-source-number', '[' + group.number + ']'));
     chip.appendChild(element(document, 'span', 'chat-source-name', name));
     chip.appendChild(element(document, 'span', 'chat-source-kind', labels[kind]));
@@ -231,7 +269,7 @@
         const value = node.nodeValue || '', regex = /\[([1-9][0-9]{0,3})\]/g; let match, cursor = 0, replaced = false;
         const fragment = document.createDocumentFragment();
         while ((match = regex.exec(value))) {
-          const chip = state.references.get(Number(match[1])); if (!chip) continue;
+          const number = Number(match[1]), chip = state.references.get(number); if (!chip) continue;
           if (match.index > cursor) fragment.appendChild(document.createTextNode(value.slice(cursor, match.index)));
           const link = element(document, 'a', 'chat-inline-citation', match[0]);
           link.href = '#' + chip.id; link.setAttribute('data-chat-cite-marker', match[1]);
@@ -239,7 +277,7 @@
           link.title = chip.title;
           link.addEventListener('click', event => {
             event.preventDefault();
-            if (chip.openEvidence && typeof root.fosEvidencePanel === 'function') chip.openEvidence();
+            if (chip.openEvidence && typeof root.fosEvidencePanel === 'function') chip.openEvidence(number);
             else focusSource(state, chip);
           });
           fragment.appendChild(link); cursor = regex.lastIndex; replaced = true;
@@ -272,9 +310,9 @@
         if (!group.items[0].doc_id || ['tracker', 'graph'].includes(group.items[0].kind)) continue;
         const first = group.items[0];
         if (first.source_focus) {
-          const ref = first.source_focus;
+          const ref = group.drawing || first.source_focus;
           evidence.push({chunk_id: group.key, doc_id: first.doc_id, source_focus: ref, page: ref.page,
-            source: fieldName(ref, language) + ' · ' + string(first.source), citation_number: group.number});
+            source: (group.drawing?.value || fieldName(ref, language)) + ' · ' + string(first.source), citation_number: group.number});
           continue;
         }
         for (const link of outlineLinks(group)) {
@@ -290,7 +328,6 @@
             source: string(group.items[0].source), citation_number: group.number});
         }
       }
-      const counts = new Map(); for (const group of groups) counts.set(group.number, (counts.get(group.number) || 0) + 1);
       for (const group of groups) {
         const chip = sourceChip(document, group, messageId + '-source-' + group.number + '-' + row.children.length, language, evidence);
         if (group.items[0].source_focus) state.fields.set(group.number, chip);
@@ -308,9 +345,8 @@
         } else row.appendChild(chip);
         // Legacy/fallback list numbers remain visible, but only unambiguous server
         // assignments can turn answer text into a source assertion.
-        if (group.explicit.length === 1 && group.explicit[0] === group.number && counts.get(group.number) === 1
-            && !group.items.some(item => item.citation_inline === false))
-          state.references.set(group.number, chip);
+        if (!group.items.some(item => item.citation_inline === false))
+          for (const number of group.aliases) state.references.set(number, chip);
         for (const item of group.items) for (const value of item.show_visuals !== false && Array.isArray(item.images) ? item.images : []) {
           const url = protectedImage(value); if (!url || imageUrls.has(url)) continue; imageUrls.add(url);
           images.appendChild(imageCard(document, state, group, item, url, chip, messageId + '-image-' + imageUrls.size));
@@ -323,11 +359,14 @@
         more.addEventListener('click', () => { state.showAll = !state.showAll; state.updateFields(); });
         state.updateFields = () => {
           const markers = aiMsg.querySelector('.answer')?.querySelectorAll('[data-chat-cite-marker]') || [];
-          const used = new Set(Array.from(markers, node => Number(node.getAttribute('data-chat-cite-marker')))
-            .filter(number => state.fields.has(number)));
+          const used = new Set();
+          for (const marker of markers) {
+            const chip = state.references.get(Number(marker.getAttribute('data-chat-cite-marker')));
+            if (chip && state.fields.has(Number(chip.getAttribute('data-chat-source-number')))) used.add(chip);
+          }
           let skipped = 0, index = 0;
-          for (const [number, chip] of state.fields) {
-            const extra = used.size ? !used.has(number) : index++ >= 4;
+          for (const chip of state.fields.values()) {
+            const extra = used.size ? !used.has(chip) : index++ >= 4;
             if (extra) skipped++;
             chip.hidden = extra && !state.showAll;
           }
@@ -365,7 +404,7 @@
       else render(state.aiMsg, state.citations, {...state.options, language});
     }
   });
-  const api = {render, destroy, grouped, sourceKey, protectedImage};
+  const api = {render, destroy, grouped, sourceKey, protectedImage, fieldName};
   root.EnGenieChatCitations = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(globalThis);

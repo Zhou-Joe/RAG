@@ -51,12 +51,19 @@ def test_send(request,job_id):
             key=data.get('request_key')
             if not isinstance(key,str) or not 8<=len(key)<=100:raise ValueError('请使用有效的发送请求编号。')
             plan=report_plan(feed,create_for=request.user)
-        delivery=reports.send(plan,spec=job.spec,selection=reports.delivery_selection(job),request_key='test:'+str(job.pk)+':'+key)
+        selection=reports.delivery_selection(job, plan=plan)
+        delivery=reports.send(plan,spec=job.spec,selection=selection,request_key='test:'+str(job.pk)+':'+key)
         if delivery is None:
             return JsonResponse({'ok':False,'error':'投递计划已变更，请刷新后再操作。'},status=409)
         skipped = delivery.status == 'skipped'
         desktop_ready = hasattr(delivery, 'desktop_notice')
-        selected = reports.select_destination(reports.destination(plan), reports.delivery_selection(job)).get('kind')
+        selected = reports.select_destination(reports.destination(plan), selection).get('kind')
+        if selected == 'wechat':
+            from .wechat_reports import WAITING, DEFERRED
+            if delivery.status in (WAITING, 'accepted'):
+                message = DEFERRED if delivery.status == WAITING else '报告已送达桌面，微信已接收通知请求。'
+                return JsonResponse({'ok':True, 'status':delivery.status, 'error':'',
+                                     'desktop_delivered':desktop_ready, 'message':message})
         message = ('当前数据未满足触发条件，本次未发送。' if skipped else
                    '报告已投递到桌面收件箱。' if selected == 'desktop' else '桌面收件箱已收到报告，M365 工作流已接收请求。')
         if delivery.status not in ('accepted', 'skipped'):

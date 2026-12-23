@@ -36,11 +36,19 @@ Use the revision or sheet ID to distinguish copies. The tools return up to 12 so
 
 ## Review the evidence
 
-Open a row and select a field to see a source crop where available. Use **Open full image** if the location is missing or approximate. Check item and quantity columns, units, decimal points, note references, dimensions, GD&T symbols and the revision block against the controlled source. A view balloon can link to a recognized BOM item.
+Chat groups the selected fields and BOM rows under one citation per original sheet. Open the citation and use **Locate on sheet** to select an individual row or field. Choose **Full sheet** to return to the original drawing. Separate files, pages and revisions have their own citations.
+
+Open a sheet to see color-coded boxes and labels on the original drawing. Dashed boxes indicate estimated locations. Dimensions and tolerances stay in **Field details** without an overlay. Choose **Boxes only** to hide text, **Original** to hide all annotations, or a colored category to toggle just that layer. Select a box and choose **Hide this box** to remove an individual annotation. **Restore hidden boxes** brings them back.
+
+Select a label to see its full fields and the original crop. A plus sign shows how many other readings share the same box. Zoom in to reveal crowded labels, drag to pan, or use **Fit to window**. With the drawing focused, use the arrow keys to pan, plus and minus to zoom, and zero to fit. **Field details** includes every reading, including fields without coordinates. Use **Unmapped** to see only those fields. Open the revision and sheet selector for version comparisons and assembly tracing.
+
+Check item and quantity columns, units, decimal points, note references, dimensions, GD&T symbols and the revision block against the controlled source. A view balloon can link to a recognized BOM item.
 
 On sheets with a recognized two-column application grid, the reader separately magnifies the Next Assembly and Final Assembly cells, including multiple lines above each label. Select either field to see the original. Blank cells and uncertain values have distinct labels. An uncertain or conflicting reference is excluded from assembly tracing until corrected.
 
-Title blocks, materials and BOM rows become searchable as soon as processing completes. A vision reader can retry an incomplete title block or empty assembly BOM once. It fills missing entries only if the sheet identifiers agree. Unknown and conflicting values remain labelled. Managers can optionally correct values. The register and chat retain any earlier human review history, and automatic extraction never creates a human sign-off. Use the controlled original for engineering release and inspection decisions.
+Title blocks, materials and BOM rows become searchable as soon as processing completes. For part and assembly drawings, the vision reader makes one additional pass over the sheet to look for missing title fields, populated BOM rows and views without printed labels. It keeps the first reading if this check fails. Gaps in item numbers and balloons alone cannot add a component. PDF row locations use multiple cells to distinguish parts with the same material. Scanned sheets can use the printed grid to locate rows.
+
+Unknown and conflicting values remain labelled. Managers can optionally correct values. The register and chat retain any earlier human review history, and automatic extraction never creates a human sign-off. Use the controlled original for engineering release and inspection decisions.
 
 ## Operation
 

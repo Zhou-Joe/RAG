@@ -1,5 +1,9 @@
 """Pull read-only Outlook mail through one owner-authorized Power Automate flow."""
+import os
+import re
+import subprocess
 from datetime import datetime, timedelta, timezone
+from ipaddress import IPv4Address
 from urllib.parse import parse_qs, urlsplit
 
 from django.core.exceptions import ValidationError
@@ -17,6 +21,24 @@ TARGET_BYTES = 1024 * 1024
 MAX_SIZE_DEPTH = 10
 INCOMPLETE = "Outlook 单日邮件过多或响应不完整。请在工作流中选择更小的邮件文件夹，并核对 Top 和搜索查询。"
 WRONG_RESPONSE = "请在工作流的响应中返回「获取电子邮件 (V3)」的完整正文。"
+
+
+def _direct_ipv4(kb_id):
+    """Resolve the designated Mac interface once per sync, including after DHCP changes."""
+    if kb_id is None or str(kb_id) != os.environ.get("FOS_OUTLOOK_DIRECT_KB_ID", "").strip().lower():
+        return None
+    interface = os.environ.get("FOS_OUTLOOK_DIRECT_INTERFACE", "").strip()
+    if not re.fullmatch(r"en[0-9]+", interface):
+        raise FolderError("请配置 Outlook 直连使用的 macOS 网络接口，例如 en1。")
+    try:
+        address = IPv4Address(subprocess.check_output(
+            ["/usr/sbin/ipconfig", "getifaddr", interface], text=True, stderr=subprocess.DEVNULL, timeout=3,
+        ).strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise FolderError(f"Outlook 直连接口 {interface} 没有可用的 IPv4 地址，请检查网络。") from None
+    if address.is_unspecified or address.is_loopback or address.is_link_local or address.is_multicast:
+        raise FolderError(f"Outlook 直连接口 {interface} 的 IPv4 地址不可用。")
+    return str(address)
 
 
 def outlook_config(post, old, mode, layout, minutes, personal):
@@ -68,10 +90,10 @@ def outlook_config(post, old, mode, layout, minutes, personal):
 class OutlookClient(FolderClient):
     """Only the trigger URL is callable. Folder and mailbox stay fixed in the flow."""
 
-    def __init__(self, config, mode):
+    def __init__(self, config, mode, *, kb_id=None):
         if mode != "application" or not config.get("outlook"):
             raise FolderError("请重新保存 Outlook 同步设置。")
-        super().__init__(config, mode)
+        super().__init__(config, mode, local_ipv4=_direct_ipv4(kb_id))
         self.options = config["outlook"]
         url = urlsplit(config["list_url"])
         self.scope = (url.hostname or "") + url.path

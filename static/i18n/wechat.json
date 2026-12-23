@@ -6,6 +6,7 @@
     "微信验证未通过，请重新扫码。": "WeChat could not verify the connection. Scan a new QR code.",
     "此微信已绑定其他服务，请在微信中检查 ClawBot 连接。": "WeChat is already linked to another service. Check ClawBot in WeChat.",
     "微信连接凭据不可用，请重新连接或联系管理员。": "Your WeChat credentials are unavailable. Reconnect or contact your administrator.",
+    "暂时无法读取微信连接凭据，请稍后重试。": "WeChat credentials are temporarily unavailable. Try again later.",
     "微信登录已失效，请重新扫码。": "Your WeChat session expired. Scan a new QR code.",
     "暂时收不到微信消息，正在自动重连。": "WeChat messages are temporarily unavailable. Reconnecting automatically.",
     "上次回复未能送达，请在微信中重新提问。": "The last reply could not be delivered. Ask again in WeChat.",

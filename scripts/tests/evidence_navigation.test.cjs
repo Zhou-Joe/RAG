@@ -43,7 +43,7 @@ function fixture(responses) {
   document.body = new Element('body', document); document.createElement = tag => new Element(tag, document);
   const calls = [], notices = [], window = {FOSI18n: {language: 'en'}, fosToast: (...args) => notices.push(args)};
   const fetch = async (url, options) => {
-    const chunk = decodeURIComponent(url.split('/')[3]); calls.push({chunk, ...options});
+    const chunk = decodeURIComponent(url.split('/')[3]); calls.push({chunk, url, ...options});
     let data = responses[chunk]; if (typeof data === 'function') data = await data(options);
     return {ok: !data?.status, status: data?.status || 200, json: async () => data};
   };
@@ -154,6 +154,29 @@ test('chat field navigation uses the original sheet, validates boxes, and marks 
   dialog.querySelector('.ev-next-citation').emit('click'); await tick();
   assert.match(h.dialog().querySelector('.ev-precision').textContent, /Page only/);
   assert.equal(h.dialog().querySelectorAll('.ev-box').length, 0);
+});
+
+test('sheet picker changes focus within a citation and resets on the next sheet', async () => {
+  const h = fixture({doc: preview('A.pdf', {image_url: '/sheet.png'})});
+  const citations = [{chunk_id:'first', doc_id:'doc', citation_number:2, source_focus:{
+    id:'d.7.page', version:'v', fields:[{id:'d.7.bom.0', label:'BOM 1', value:'<nut>'},
+      {id:'d.7.bom.1', label:'BOM 2', value:'bolt'}]}}, {chunk_id:'second', doc_id:'doc', citation_number:3,
+      source_focus:{id:'d.8.page', version:'v2', fields:[{id:'d.8.specs.material', label:'Material'}]}}];
+  await h.window.fosEvidencePanel('first', {citations, chat:true});
+  assert.match(h.calls[0].url, /target=d\.7\.page&v=v$/);
+  assert.equal(h.dialog().querySelector('.ev-precision').textContent, 'Full sheet');
+  const select = h.dialog().querySelector('.ev-drawing-select');
+  assert.equal(select.children.length, 3);
+  assert.equal(select.children[1].textContent, 'BOM 1 · <nut>');
+  assert.equal(select.getAttribute('aria-label'), 'Locate on sheet');
+  select.value = 'd.7.bom.1'; select.emit('change'); await tick();
+  assert.match(h.calls[1].url, /target=d\.7\.bom\.1&v=v$/);
+  assert.match(h.dialog().querySelector('.ev-page-idx').textContent, /1 \/ 2.*\[2\]/);
+  h.dialog().querySelector('.ev-next-citation').emit('click'); await tick();
+  assert.match(h.calls[2].url, /target=d\.8\.specs\.material&v=v2$/);
+  const next = h.dialog().querySelector('.ev-drawing-select');
+  next.value = 'd.8.page'; next.emit('change'); await tick();
+  assert.match(h.calls[3].url, /target=d\.8\.page&v=v2$/);
 });
 
 test('embedded chat keeps field identities and previous/next navigation inside the answer frame', () => {

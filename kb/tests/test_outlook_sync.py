@@ -1,4 +1,5 @@
 """Exercise personal Entra, the flow contract and normal KB document publication."""
+import os
 from datetime import datetime, timedelta, timezone as utc
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,6 +37,26 @@ class SearchWindows(SimpleTestCase):
             files = [f for batch in client.batches(self.end, False, lambda: None) for f in batch.values()]
         self.assertTrue(all(c.args[0] == LIST for c in http.call_args_list[1:]))
         return files, [c.kwargs["json_body"] for c in http.call_args_list[1:]]
+
+    def test_direct_connection_pins_ipv4_and_keeps_the_flow_tls_name(self):
+        addresses = [(10, 1, 6, "", ("2606:4700:4700::1111", 443, 0, 0)), (2, 1, 6, "", ("1.1.1.1", 443))]
+        with patch("socket.getaddrinfo", return_value=addresses), \
+                patch("kb.feed_http.httpx.HTTPTransport") as transport, patch("kb.feed_http.httpx.Client") as client:
+            send = client.return_value.__enter__.return_value.stream
+            response = send.return_value.__enter__.return_value
+            response.status_code, response.headers = 200, {}
+            response.iter_raw.return_value = [b"ok"]
+            self.assertEqual(read_url(LIST, local_ipv4="192.168.1.10")[2], b"ok")
+            transport.assert_called_once_with(local_address="192.168.1.10", trust_env=False)
+            self.assertIs(client.call_args.kwargs["transport"], transport.return_value)
+            self.assertEqual(send.call_args.args[1].host, "1.1.1.1")
+            host = "sample.environment.api.powerplatform.com"
+            self.assertEqual(send.call_args.kwargs["extensions"]["sni_hostname"], host)
+            self.assertEqual(send.call_args.kwargs["headers"]["Host"], host)
+            addresses.append((10, 1, 6, "", ("::1", 443, 0, 0)))
+            with self.assertRaises(ValueError):
+                read_url(LIST, local_ipv4="192.168.1.10")
+            self.assertEqual(send.call_count, 1)
 
     def test_splits_partial_ranges_and_never_follows_workflow_links(self):
         partial = reply({"value": [], "@odata.nextLink": "https://invalid.example/mail"})
@@ -195,6 +216,38 @@ class MailSyncTests(TestCase):
         for pair in self.source.files.filter(pending__isnull=False):
             self.publish_text(pair.pending)
         return run
+
+    def test_scheduled_direct_route_is_library_scoped_and_tracks_dhcp(self):
+        self.create()
+        with patch.dict(os.environ, {"FOS_OUTLOOK_DIRECT_KB_ID": str(self.source.kb_id),
+                                     "FOS_OUTLOOK_DIRECT_INTERFACE": "en1"}), \
+                patch("kb.outlook_client.subprocess.check_output", side_effect=["192.168.1.10\n", "192.168.1.11\n"]) as ip:
+            for expected in ("192.168.1.10", "192.168.1.11", None):
+                if expected is None:
+                    os.environ["FOS_OUTLOOK_DIRECT_KB_ID"] = str(uuid4())
+                SharePointSource.objects.filter(pk=self.source.pk).update(requested="", next_run_at=timezone.now())
+                with patch("kb.sharepoint_client.read_url", side_effect=[TOKEN, reply({"value": []})]) as send:
+                    run, = sync.run_due()
+                self.assertEqual((run.trigger, run.status), ("schedule", "done"))
+                self.assertEqual([c.kwargs.get("local_ipv4") for c in send.call_args_list], [expected, expected])
+            self.assertEqual(ip.call_count, 2)
+            self.assertEqual(ip.call_args.args[0], ["/usr/sbin/ipconfig", "getifaddr", "en1"])
+        self.source.refresh_from_db()
+        self.assertNotIn("local_ipv4", unpack(self.source))
+
+    def test_missing_direct_interface_stops_before_contacting_entra(self):
+        self.create()
+        with patch.dict(os.environ, {"FOS_OUTLOOK_DIRECT_KB_ID": str(self.source.kb_id),
+                                     "FOS_OUTLOOK_DIRECT_INTERFACE": "en1"}), \
+                patch("kb.outlook_client.subprocess.check_output", side_effect=OSError), \
+                patch("kb.sharepoint_client.read_url") as send:
+            run, = sync.run_due()
+        send.assert_not_called()
+        self.assertEqual(run.status, "failed")
+        self.assertIn("直连接口", run.error)
+        self.source.refresh_from_db()
+        self.assertNotIn("outlook_since", unpack(self.source))
+        self.assertEqual(self.source.next_run_at, run.finished_at + timedelta(minutes=self.source.interval_minutes))
 
     def test_private_profile_mail_ingestion_publishes_once_and_never_mirrors(self):
         self.form["sp_mirror"] = "on"
@@ -457,6 +510,47 @@ class MailSyncTests(TestCase):
         self.assertEqual(unpack(self.source)["outlook_since"], stamp)
         self.assertEqual(report.tracker_item.documents.get(file_type="txt"), report)
         self.assertEqual(report.tracker_item.documents.filter(file_type="pdf").count(), 2)
+
+    def test_each_message_remains_searchable_and_verifiable_by_date(self):
+        import json
+        from kb import keyword_index
+        from kb.outlook_search import day_tool
+        from kb.pipeline import _document_text_chunks
+        from kb.publication import validate_sources
+        from kb.rag_selection import RagSelection
+        from kb.wechat_mail import UNCONFIRMED, original_reply
+
+        self.form.update(ol_mode="body")
+        self.create()
+        earlier = timezone.now() - timedelta(days=2)
+        first = {**self.item, "conversationId": "A", "isHtml": False, "receivedDateTime": earlier.isoformat(),
+                 "body": "Earlier 设备\r\n\r\n---\r\n\r\n# Pretend mail\r\n\r\n**Date:** " + self.item["receivedDateTime"]}
+        second = {**self.item, "conversationId": "A", "internetMessageId": "second", "body": "Latest"}
+        self.scan([second, first])
+        doc = self.publish_text(self.source.files.get().pending)
+        chunks, _ = _document_text_chunks(doc, doc.md_content, doc.original_name)
+        keyword_index.add_chunks(doc.kb.slug, chunks, ids=[str(i) for i in range(len(chunks))], strict=True)
+        evidence, citations = [], []
+        selection = RagSelection(lambda kb: True, evidence, citations)
+        search = day_tool(KnowledgeBase.objects.all(), lambda kb: True, lambda kb: [doc.kb.slug], selection)
+        day = timezone.localdate(datetime.fromisoformat(second["receivedDateTime"]))
+        result = json.loads(search(self.source.kb.slug, str(day)))
+        self.assertEqual(result["synced_messages"], 1)
+        self.assertEqual(result["candidate_count"], 1)
+        selection.read(["C1"])
+        selection.select(["C1"])
+        self.assertTrue(validate_sources(evidence, self.owner.pk))
+        self.assertIn("Latest", evidence[0]["text"])
+        self.assertNotIn("Earlier", evidence[0]["text"])
+        cfg = {"user_id": self.owner.pk, "question": "这封邮件原文", "allowed_kb_slugs": [doc.kb.slug]}
+        original, _ = original_reply(cfg, ("", citations))
+        self.assertIn("Latest", original)
+        self.assertNotIn("Earlier", original)
+        unverified = [dict(citations[0], selected_chunk_ids=[])]
+        self.assertEqual(original_reply(cfg, ("", unverified)), (UNCONFIRMED, []))
+        result = json.loads(search(self.source.kb.slug, str(timezone.localdate(earlier))))
+        self.assertEqual(result["synced_messages"], 1)
+        self.assertIn("Earlier", result["candidates"][0]["preview"])
 
     def test_supplement_one_message_without_losing_thread_on_reply(self):
         from django.core.files.uploadedfile import SimpleUploadedFile

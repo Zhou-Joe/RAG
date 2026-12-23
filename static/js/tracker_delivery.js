@@ -12,7 +12,7 @@
   const t = value => window.FOSI18n?.t(value) || value;
   const parse = id => JSON.parse(get(id).textContent);
   const outcome = {pending:'排队中', preparing:'正在准备', sending:'正在发送', accepted:'已投递',
-    skipped:'本次检查已跳过', failed:'投递失败', unknown:'投递结果待确认'};
+    wechat_waiting:'桌面已送达，微信待补发', skipped:'本次检查已跳过', failed:'投递失败', unknown:'投递结果待确认'};
   const reasons = {condition_not_met:'未满足触发条件', already_notified:'本轮条件已提醒', cooldown:'处于通知冷却期',
     stale_check:'已有更新的检查结果', check_in_progress:'前一次检查仍在运行', check_cancelled:'本次检查已取消'};
   const origins = {scheduled:'定时运行', test:'测试发送', manual:'手动运行'};
@@ -49,6 +49,15 @@
     const panel = get('trackerPlanDefinition'), badge = get('trackerPlanPhase'), status = get('trackerDeliveryStatus');
     panel.replaceChildren();
     const approved = overview.phase === 'approved', preview = overview.phase === 'preview';
+    const channel = get('trackerDeliveryChannel');
+    if (channel) {
+      const key = approved && state.can_edit && state.wechat_settings_url ? state.plan_revision + '|' + t('个人微信') : '';
+      if (key !== channel.dataset.key) {
+        channel.dataset.key = key;
+        channel.replaceChildren();
+        if (key) channel.append(window.FeedReportControls.channelPicker(state, change));
+      }
+    }
     const label = approved ? (state.enabled ? '已启用' : overview.schedule?.mode === 'manual' ? '仅按需发送' : '已暂停') :
       preview ? '待确认' : saved ? '草稿' : '';
     const mode = overview.conditional ? '条件投递' : overview.schedule?.mode === 'manual' ? '按需投递' : '定时投递';
@@ -74,7 +83,7 @@
       const schedule = overview.schedule;
       if (schedule?.mode) fact(overview.conditional ? '检查频率' : '投递频率',
         window.FeedReportControls.scheduleText(schedule) + ' · ' + schedule.timezone);
-      if (overview.kind) fact('投递方式', [t('桌面 EnGenie'), overview.kind === 'email' ? [t('邮件'), overview.recipient].filter(Boolean).join(' · ') : overview.kind === 'teams' ? 'Teams' : ''].filter(Boolean).join(' + '));
+      if (overview.kind) fact('投递方式', [t('桌面 EnGenie'), overview.kind === 'email' ? [t('邮件'), overview.recipient].filter(Boolean).join(' · ') : overview.kind === 'teams' ? 'Teams' : overview.kind === 'wechat' ? t('个人微信') : ''].filter(Boolean).join(' + '));
       if (overview.uses_documents) fact('数据来源', t('知识库文档'));
       if (overview.range?.mode) {
         const field = overview.range.field;
@@ -173,7 +182,7 @@
   more.addEventListener('click', () => refresh(runs.next));
   refreshButton.addEventListener('click', () => refresh());
   function checkWhenVisible() {
-    const running = runs.items.some(run => ['pending','preparing','sending'].includes(run.status));
+    const running = runs.items.some(run => ['pending','preparing','sending','wechat_waiting'].includes(run.status));
     if (!document.hidden && saved && !busy && !olderLoaded && (state.enabled || running)) void refresh();
   }
   document.addEventListener('visibilitychange', checkWhenVisible, {signal:tabSignal});
@@ -196,6 +205,7 @@
       if (tabSignal?.aborted) return;
       if (payload.action === 'settings') workflows.load(data.report);
       sync(data.report);
+      if (payload.action === 'update_delivery') page.dispatchEvent(new CustomEvent('deliverychange', {detail:data.report}));
       feedback.textContent = t('已保存');
     } catch (error) { feedback.textContent = error.message; }
     finally { button.disabled = false; }
