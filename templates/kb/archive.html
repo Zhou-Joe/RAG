@@ -36,7 +36,7 @@
         <label><input type="checkbox" name="auto_file" {% if policy.auto_file %}checked{% endif %}> <span>原文项目编号明确且与 AI 识别一致时自动归档</span></label>
         <label><input type="checkbox" name="registry" {% if policy.registry %}checked{% endif %}> <span>维护项目信息表：按你的说明收集项目字段，新文件对照项目表自动归入</span></label>
         {% if policy.registry %}<label><input type="checkbox" name="auto_deep" {% if policy.auto_deep %}checked{% endif %}> <span>归档后自动深度预读：新文件入库并归入项目后，自动逐页分类、读图纸、按类型抽取字段（较慢）</span></label>{% endif %}
-        <p>开启项目信息表后，每份文件优先用目录和前几页归档，最多调用两次模型。需要逐页提取图纸、BOM 或报告时，可选择文件进行深度预读。</p>
+        <p>开启项目信息表后，AI 会结合目录、图框和项目字段从全文选择归档线索，每份文件最多调用两次模型。需要逐页提取图纸、BOM 或报告时，可选择文件进行深度预读。</p>
       </fieldset>
       <label class="arc-stack"><span>分类与项目识别说明（可选）</span>
         <textarea rows="2" name="instructions" maxlength="800" placeholder="例如，同一设备的不同改造项目请按项目编号区分。">{{ policy.instructions }}</textarea>
@@ -214,6 +214,16 @@
         {% endif %}
         {% if row.ready %}
           {% if row.result.quick %}<small>项目快速归档</small>{% endif %}
+          {% if row.registry.ocr_match and row.registry.project and row.linked and not item.project_locked %}
+          <p class="arc-links">
+            <span>OCR 编号有差异，已匹配登记编号</span>
+            <strong translate="no">{{ row.registry.ocr_match.code }}</strong>
+            <span>匹配依据</span>
+            {% for clue in row.registry.ocr_match.clues %}
+              {% if clue == "name" %}<small>项目名</small>{% else %}<small translate="no">{{ clue }}</small>{% endif %}
+            {% endfor %}
+          </p>
+          {% endif %}
           {% if row.facts %}
           <div class="arc-links"><span>文件中的项目信息</span>
             {% for label, value in row.facts %}<small translate="no">{{ label }}：{{ value }}</small>{% endfor %}

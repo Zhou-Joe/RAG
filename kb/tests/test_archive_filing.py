@@ -33,7 +33,7 @@ class QuickFilingTests(a.RegisterCase):
         self.drawing.assert_not_called()
         return ArchiveRecord.objects.get(document=doc, status="ready")
 
-    def test_outline_and_front_file_90_pages_in_one_request_then_update(self):
+    def test_outline_and_context_file_90_pages_in_one_request_then_update(self):
         doc = self.package()
         self.assertGreater(len(doc.md_content), 400000)
         self.compared({**self.reply("North Wing", fields={"供应商": "Acme"}),
@@ -48,7 +48,8 @@ class QuickFilingTests(a.RegisterCase):
         self.assertEqual(prompt, archive_reader.PROJECT)
         self.assertEqual(payload["page_count"], 90)
         self.assertEqual([s["page"] for s in payload["outline"]], [1, 6, 70])
-        self.assertEqual([p["page"] for p in payload["pages"]], [1, 2, 3, 4, 5])
+        self.assertEqual([p["page"] for p in payload["pages"]], [1])
+        self.assertNotIn("unrelated marketing", str(payload["pages"]))
         self.assertFalse(self.ai.call_args.kwargs["images"])
         self.assertLess(len(json.dumps(payload, ensure_ascii=False)) + len(prompt), 16000)
         self.assertNotIn("LAB-EXAMPLE", str(payload))
@@ -203,6 +204,160 @@ class QuickFilingTests(a.RegisterCase):
         self.compared(self.reply("North Wing", match=first.pk))
         item = self.run_file(doc, 1)
         self.assertEqual(list(item.projects.all()), [first])
+
+    def test_certificate_on_first_page_and_vendor_portfolio_have_no_filing_authority(self):
+        project = archive.project_for(self.kb, "North Wing", "GP-33")
+        other = archive.project_for(self.kb, "Old Factory", "LAB-555")
+        doc = self.package(extra={
+            1: "# Product Certificate\nProject No. LAB-555\nProject: Old Factory\nDrawing No. ZZ-9",
+            2: "# 供应商业绩\n项目编号：OLD-777\n项目名称：其他工厂",
+            3: "项目编号：OLD-777\n项目名称：其他工厂",
+            4: "项目编号：OLD-777\n项目名称：其他工厂",
+            79: "# Material Submittal\nProject: North Wing\nProject No. GP-33\nSite: East Gate",
+        })
+        self.compared(self.reply("North Wing", match=project.pk))
+        item = self.run_file(doc, 1)
+        self.assertEqual(item.projects.get(), project)
+        self.assertEqual(item.result["suggestion"]["page"], 79)
+        payload = self.calls[0][1]
+        self.assertEqual([c["code"] for c in payload["code_mentions"]], ["GP-33"])
+        self.assertNotIn("LAB-555", str(payload["pages"]))
+        self.assertNotIn("其他工厂", str(payload["project_mentions"]))
+        self.assertFalse(other.sources.exists())
+
+    def test_no_primary_id_and_stale_register_retry_ignore_the_certificate(self):
+        project = archive.project_for(self.kb, "North Wing", "SDL-610")
+        doc = self.package(extra={1: "# Submittal\nProject: North Wing\nSite: West",
+                                  2: "# Test report\nProject No. LAB-123\nProject: Test Bench"})
+        reply = self.reply("North Wing", match=project.pk)
+        reply["facts"]["code"] = "LAB-123"
+        self.compared(reply, reply)
+        item = self.run_file(doc, 1)
+        self.assertEqual(item.projects.get(), project)
+        self.assertFalse(item.result["registry"]["facts"]["code"])
+        item.result.update(suggestion={"code": "LAB-123"}, project_mentions=[{"name": "Test Bench", "page": 2}])
+        item.save()
+        archive.queue_register(Document.objects.filter(pk=doc.pk))
+        item = self.run_file(doc, 2)
+        self.assertEqual(item.projects.get(), project)
+        self.assertFalse(item.result["suggestion"]["code"])
+        self.assertEqual(ArchiveProject.objects.count(), 1)
+
+    def test_model_can_identify_an_incidental_id_from_its_context(self):
+        project = archive.project_for(self.kb, "North Wing", "GP-33")
+        doc = self.package(extra={1: "项目名称：North Wing\n客户此前委托的项目编号：EX-303"})
+        self.compared({**self.reply("North Wing", match=project.pk), "reference_codes": ["EX-303"]})
+        item = self.run_file(doc, 1)
+        self.assertEqual(item.projects.get(), project)
+        self.assertFalse(item.result["suggestion"]["code"])
+
+    def test_noisy_id_and_late_contract_location_identify_project_among_many(self):
+        for n in range(20):
+            archive.project_for(self.kb, "Other " + str(n), "XX-" + str(n))
+        row = archive.project_for(self.kb, "Rail Upgrade", "IFP-2030")
+        row.fields = {"合同号": "CW-754", "施工地点": "East Gate"}
+        row.save()
+        doc = self.package(extra={1: "# Submittal\nProject N0. IFP 2O3O",
+                                  2: "Product certificate\nProject number XX-16",
+                                  83: "# Installation\nContract No. CW-754\nSite: East Gate"})
+        reply = self.reply("", match=row.pk, row={"材料": "Steel"})
+        reply["facts"]["code"] = "IFP-2030"
+        self.compared(reply)
+        item = self.run_file(doc, 1)
+        self.assertEqual(item.projects.get(), row)
+        self.assertEqual(self.calls[0][1]["register"][0]["id"], row.pk)
+        self.assertCountEqual(item.result["registry"]["ocr_match"]["clues"], ["合同号", "施工地点"])
+        page = self.client.get(self.url)
+        self.assertContains(page, "OCR 编号有差异，已匹配登记编号")
+        self.assertContains(page, "匹配依据")
+        row.refresh_from_db()
+        self.assertEqual((row.code, row.fields["材料"]), ("IFP-2030", "Steel"))
+        self.assertEqual(ArchiveProject.objects.count(), 21)
+
+    def test_glued_digits_need_a_corroborating_name_or_other_fields(self):
+        row = archive.project_for(self.kb, "North Wing", "IFP-2030")
+        self.compared(self.reply("North Wing", match=row.pk))
+        item = self.run_file(self.upload("joined.txt", "Project No. IFP-2030610\nProject: North Wing"), 1)
+        self.assertEqual(item.projects.get(), row)
+        self.assertEqual(item.projects.get().code, "IFP-2030")
+
+    def test_unreadable_number_with_independent_contract_site_and_project(self):
+        row = archive.project_for(self.kb, "North Wing", "SDL-610-00-00")
+        row.fields = {"合同编号": "CW-810", "施工地点": "East Gate"}
+        row.save()
+        self.compared({**self.reply("North Wing", match=row.pk), "unreadable_code": True})
+        doc = self.upload("blurred.txt", "Project No. SD-6X\nProject: North Wing\n合同编号：CW-810\nSite: East Gate")
+        item = self.run_file(doc, 1)
+        self.assertEqual(item.projects.get(), row)
+        self.assertEqual(item.projects.get().code, "SDL-610-00-00")
+        self.assertCountEqual(item.result["registry"]["ocr_match"]["clues"], ["name", "合同编号", "施工地点"])
+
+    def test_unreadable_number_does_not_override_package_conflict(self):
+        row = archive.project_for(self.kb, "North Wing", "SDL-610-00-00")
+        row.fields = {"合同编号": "CW-810", "标段": "A"}
+        row.save()
+        self.compared({**self.reply("North Wing", match=row.pk, fields={"标段": "B"}), "unreadable_code": True})
+        doc = self.upload("different.txt", "Project No. SD-6X\nProject: North Wing\n合同编号：CW-810\n标段：B")
+        item = self.run_file(doc, 2)
+        self.assertFalse(item.projects.exists())
+        self.assertTrue(item.result["registry"]["pending_evidence"])
+
+    def test_ocr_match_is_rechecked_if_the_code_changed_during_inference(self):
+        row = archive.project_for(self.kb, "North Wing", "IFP-2030")
+
+        def change_code(*args, **kwargs):
+            ArchiveProject.objects.filter(pk=row.pk).update(code="NEW-412")
+            return self.reply("North Wing", match=row.pk, row={"材料": "Wrong"})
+
+        self.ai.side_effect = change_code
+        item = self.run_file(self.upload("race.txt", "Project No. IFP-2O30\nProject: North Wing"), 1)
+        self.assertFalse(item.projects.exists())
+        self.assertTrue(item.result["registry"]["pending_evidence"])
+        row.refresh_from_db()
+        self.assertEqual((row.code, row.fields), ("NEW-412", {}))
+
+    def test_vendor_section_with_its_own_contract_and_subheading_is_still_reference_material(self):
+        project = archive.project_for(self.kb, "North Wing", "GP-33")
+        doc = self.package(extra={1: "# Submittal\nAttachments: Product certificate\nProject No. GP-33",
+                                  2: "# Vendor capabilities\nExample jobs",
+                                  3: "## Prior installation\nProject No. ZZ-42\nContract No. P-17\nSite: Harbor",
+                                  4: "Drawing No. EX-12\nProject: Harbor Tower\nProject No. ZZ-42"})
+        self.compared(self.reply("North Wing", match=project.pk))
+        item = self.run_file(doc, 1)
+        self.assertEqual(item.projects.get(), project)
+        self.assertNotIn("ZZ-42", str(self.calls[0][1]["pages"]))
+        self.assertNotIn("Harbor Tower", str(self.calls[0][1]["project_mentions"]))
+
+    def test_supplier_or_code_similarity_alone_cannot_override_a_conflict(self):
+        row = archive.project_for(self.kb, "East Wing", "IFP-2030")
+        row.fields = {"供应商": "Acme"}
+        row.save()
+        self.compared(self.reply("East Wing", match=row.pk, row={"材料": "Incorrect"}))
+        doc = self.upload("similar.txt", "Project No. IFP-2O30\nSupplier: Acme")
+        item = self.run_file(doc, 2)
+        self.assertTrue(item.result["registry"]["pending_evidence"])
+        self.assertFalse(item.projects.exists())
+        row.refresh_from_db()
+        self.assertNotIn("材料", row.fields)
+
+    def test_exact_existing_code_wins_over_ocr_neighbour_without_mixing_fields(self):
+        a = archive.project_for(self.kb, "North Wing", "IFP-2030")
+        b = archive.project_for(self.kb, "North Wing Annex", "IFP-2030610")
+        self.compared(self.reply("North Wing", match=a.pk, row={"材料": "Wrong"}))
+        item = self.run_file(self.upload("exact.txt", "Project No. IFP-2030610\nProject: North Wing Annex"), 1)
+        self.assertEqual(item.projects.get(), b)
+        self.assertFalse(item.projects.get().fields)
+
+    def test_tentative_match_can_verify_by_contract_without_reprinting_project_name(self):
+        row = archive.project_for(self.kb, "North Wing", "IFP-2030")
+        row.fields = {"合同号": "CW-754", "施工地点": "East Gate"}
+        row.save()
+        self.ai.side_effect = [self.reply("", candidate=row.pk),
+                               {"action": "existing", "id": row.pk, "page": 1, "quote": "Contract No. CW-754"}]
+        doc = self.upload("verify.txt", "Project No. IFP-2O30\nContract No. CW-754\nSite: East Gate")
+        item = self.run_file(doc, 2)
+        self.assertEqual(item.projects.get(), row)
+        self.assertTrue(item.result["registry"]["link_only"])
 
     def test_a_date_in_a_generic_section_reaches_the_model(self):
         # A period of the project is often printed far from any project label: on a revision record.

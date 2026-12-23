@@ -511,13 +511,22 @@ def _file_in_register(policy, item, result):
         result["warnings"].append(CONFLICT)
         decision.update(match=None, candidate=candidate.pk if candidate else None, project=None, pending_evidence=True)
 
-    if facts["code"] and not same_code(facts["code"], code):
-        return conflict()
     matches = [row for row in rows.values() if printed and (same_code(row.code, code)
                or not row.code and row.key == printed)]
     if len(matches) > 1:
         return conflict()
     by_code = matches[0] if matches else None
+    ocr = decision.get("ocr_match")
+    if ocr:
+        # Recheck the compared row under lock. An exact row may have arrived or
+        # a manager may have changed the ID while the model was running.
+        selected = rows.get(decision.get("match"))
+        if (not selected or selected.pk != ocr["id"] or selected.code != ocr["code"]
+                or by_code and by_code != selected):
+            return conflict()
+        code = selected.code
+    elif facts["code"] and not same_code(facts["code"], code):
+        return conflict()
     joined = dict(facts["fields"])
     for label, value in additions.items():
         current = joined.get(label)
@@ -579,7 +588,7 @@ def _link_printed(item, result):
     from .archive_matching import names, normalized, same_code
     decision = result["registry"]
     by_name = "link_names" in decision
-    wanted = set(decision["link_names" if by_name else "link_codes"])
+    wanted = {normalized(n) for n in decision["link_names"]} if by_name else set(decision["link_codes"])
     found = defaultdict(list)
     for project in comparison_projects(item.document).select_for_update():
         identities = wanted & names(project) if by_name else {text for text in wanted if same_code(project.code, text)}

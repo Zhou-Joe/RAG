@@ -534,13 +534,15 @@ class RegisterSafetyTests(a.RegisterCase):
         self.assertEqual(self.ai.call_count, 2)
 
     def test_two_printed_ids_apart_from_their_marks_are_one(self):
-        from kb.archive_matching import same_code
+        from kb.archive_matching import ocr_variant, same_code
         self.assertTrue(same_code("IFP 2030", "IFP-2030"))
         self.assertTrue(same_code("IFP-19FAM-03", "IFP19FAM03"))
-        self.assertTrue(same_code("IFP-2030", "IFP-2030610"), "OCR glued the building code behind it")
+        self.assertTrue(ocr_variant("IFP-2030", "IFP-2030610"), "OCR may have glued a building code behind it")
+        self.assertFalse(same_code("IFP-2030", "IFP-2030610"), "a possible OCR error cannot merge rows by itself")
         self.assertFalse(same_code("IFP-2030", "IFP-2030A"), "a letter behind it belongs to another ID")
         self.assertFalse(same_code("GP-33", "GP-330"), "a short ID is taken as printed")
         self.assertFalse(same_code("SDL-610-00-00", "610"))
         self.assertFalse(same_code("", "610"))
         row = archive.project_for(self.kb, "Renovation", "IFP 2030")
-        self.assertEqual(archive.project_for(self.kb, "Renovation again", "IFP-2030610").pk, row.pk)
+        self.assertEqual(archive.project_for(self.kb, "Renovation again", "IFP-2030").pk, row.pk)
+        self.assertNotEqual(archive.project_for(self.kb, "Separate contract", "IFP-2030610").pk, row.pk)
