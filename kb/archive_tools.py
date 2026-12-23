@@ -79,13 +79,24 @@ def drawing_parts(sheet):
 
 
 def lookup_tool(libraries, allowed, selection):
-    def archive_lookup(kb_slug: str, query: str = "", kind: str = "", offset: int = 0) -> str:
+    def archive_lookup(kb_slug: str, query: str | None = "", kind: str | None = "", offset: int | None = 0) -> str:
         """在手册库按已归档项目名、项目信息表里该项目的各项信息（地点、工期、供应商等）、文件名、设备号或字段关键词查预读取结果。kind 可选 manual、inspection、
         certificate、drawing、photo、spreadsheet、other。按 next_offset 翻页。仅作线索，需核实原件。"""
         from .drawing_tools import _evidence
         from .source_focus import archive_regions, drawing_page
         lib = libraries.filter(slug=kb_slug, archive_policy__isnull=False).first()
-        if not lib or not allowed(lib) or offset < 0 or len(query) > 160 or kind and kind not in KINDS:
+        query = "" if query is None else query
+        kind = "" if kind is None else kind
+        offset = 0 if offset is None or offset == "" else offset
+        if isinstance(offset, str) and len(offset) <= 20 and offset.strip().isdecimal():
+            offset = int(offset)
+        if isinstance(kind, str):
+            kind = kind.strip().casefold()
+            aliases = {label: key for key, label in KINDS.items()}
+            aliases.update({key + "s": key for key in KINDS if key not in ("mixed", "other")})
+            kind = aliases.get(kind, kind)
+        if (not lib or not allowed(lib) or type(offset) is not int or offset < 0
+                or not isinstance(query, str) or not isinstance(kind, str) or kind and kind not in KINDS):
             return json.dumps({"error": "请选择可读的手册库及有效类型。"}, ensure_ascii=False)
         docs = documents(lib, libraries).filter(archive_record__status="ready").select_related(
             "kb__parent", "archive_record").prefetch_related("archive_record__projects", "archive_record__sheets")

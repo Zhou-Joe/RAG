@@ -112,6 +112,7 @@ def row_data(project, examples, source):
         if cost <= room:
             result["fields"][label] = value
             room -= cost
+    result["locked"] = [key for key in project.locked if key in ("name", "code") or key in result["fields"]]
     return result
 
 

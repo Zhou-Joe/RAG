@@ -7,15 +7,15 @@ import logging
 import re
 import uuid
 
+from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
-from .models import (ArchivePolicy, ArchiveProject, ArchiveProjectSource, ArchiveRecord, Document,
-                     DrawingSheet, KnowledgeBase, TrackerItem)
+from .models import (ArchiveNoteSource, ArchivePolicy, ArchiveProject, ArchiveProjectChange,
+                     ArchiveProjectSource, ArchiveRecord, Document, DrawingSheet, KnowledgeBase, TrackerItem)
 from .publication import digest
-# What a value of the register keeps is decided in one place, also for the rows that are already filed.
-from .register_text import ENTRIES, LABEL, LISTED, TEXT, clean_fields, distinct
+from .register_text import LISTED, TEXT, distinct, stored_fields
 
 log = logging.getLogger(__name__)
 KINDS = {
@@ -32,7 +32,9 @@ CONFLICT = "项目编号有冲突，有新线索时会自动重新匹配。"
 AMBIGUOUS = "发现多个项目编号或名称，系统将自动核对。"
 UNMATCHED = "项目信息表对照未完成，请稍后重试。"
 # A comparison in progress is told apart from a full analysis so a restart can send each back to its own queue.
-RUNNING = ("running", "checking")
+CLAIM = {"pending": "running", "matching": "checking", "deep_pending": "deep_running"}
+RUNNING = (*CLAIM.values(), "reading")
+ACTIVE = (*CLAIM, *RUNNING)
 
 
 def supported(kb):
@@ -60,14 +62,18 @@ def documents(kb, libraries):
     return Document.objects.filter(kb__in=scope, status=Document.Status.COMPLETED)
 
 
+def _readable_ids(docs):
+    from .spreadsheet_rows import row_documents_q
+    return docs.filter(kb__active_fields__isnull=True).exclude(row_documents_q()).order_by().values("pk")
+
+
 def visible_projects(kb, docs):
     """A project is a merged record. Every contributor must still be readable.
 
     Check both the current links and the durable sources. A file can be moved
     after its facts were merged, and a link need not have been analysed yet.
     """
-    from .spreadsheet_rows import row_documents_q
-    readable = docs.filter(kb__active_fields__isnull=True).exclude(row_documents_q()).order_by().values("pk")
+    readable = _readable_ids(docs)
     absent = ArchiveProjectSource.objects.filter(project_id=OuterRef("pk")).exclude(document_id__in=readable)
     hidden = ArchiveRecord.objects.filter(projects=OuterRef("pk")).exclude(document_id__in=readable)
     return ArchiveProject.objects.filter(~Exists(absent), ~Exists(hidden), kb=kb)
@@ -84,6 +90,12 @@ def projects_for_reader(kb, allowed, libraries=None):
 def complete_register(kb, projects):
     """Learned notes and comparison text may refer to any project."""
     return not ArchiveProject.objects.filter(kb=kb).exclude(pk__in=projects.values("pk")).exists()
+
+
+def notes_visible(policy, docs, complete):
+    """Notes can refer to both the current register and sources from previous registers."""
+    return complete and (not policy or not policy.notes or
+                         not policy.note_sources.exclude(document_id__in=_readable_ids(docs)).exists())
 
 
 def comparison_documents(doc):
@@ -147,7 +159,7 @@ def project_hints(kb, docs, project_ids):
     return hints
 
 
-def queue(docs):
+def queue(docs, *, deep=False):
     """Invalidate outstanding work. Reanalysis never edits the document or its tracker row."""
     total = 0
     with transaction.atomic():
@@ -156,7 +168,7 @@ def queue(docs):
             ArchiveRecord.objects.bulk_create([ArchiveRecord(document_id=pk) for pk in batch],
                                               ignore_conflicts=True)
             total += ArchiveRecord.objects.filter(document_id__in=batch).update(
-                attempt=uuid.uuid4(), status="pending", updated_at=timezone.now())
+                attempt=uuid.uuid4(), status="deep_pending" if deep else "pending", updated_at=timezone.now())
     return total
 
 
@@ -172,28 +184,66 @@ def queue_register(docs):
         status="matching", attempt=uuid.uuid4(), updated_at=timezone.now())
 
 
-def reset_register(kb, docs):
-    """The register starts over: every row goes, with what the comparisons decided about it and every filing
-    made by hand. The documents, what was read from them and the recognition notes stay. A comparison in
-    flight or queued is spent, so that nothing files into the empty register. Returns the rows and the
-    documents whose filing went."""
-    with transaction.atomic():
-        rows = ArchiveProject.objects.filter(kb=kb)
-        count = rows.count()
-        rows.delete()
-        scope = ArchiveRecord.objects.filter(document__in=docs)
-        scope.filter(status__in=("matching", "checking")).update(
-            status="ready", attempt=uuid.uuid4(), updated_at=timezone.now())
-        scope.update(project_locked=False)
-        cleared = []
-        for record in scope.filter(status="ready").only("pk", "result").iterator():
-            result = dict(record.result) if isinstance(record.result, dict) else {}
-            if "registry" in result:
-                del result["registry"]
-                record.result = result
-                cleared.append(record)
-        ArchiveRecord.objects.bulk_update(cleared, ["result"])
-    return count, len(cleared)
+def _register_records(kb):
+    # Disabled documents retain their readings and may be re-enabled after a reset.
+    return ArchiveRecord.objects.filter(Q(document__kb=kb) | Q(document__kb__parent=kb))
+
+
+def can_reset_register(kb, user):
+    """A reset affects even unfiled records and sources that have since been moved."""
+    from .access import can_manage_kb, managed_q
+    if not can_manage_kb(user, kb):
+        return False
+    writable = Document.objects.filter(kb__in=KnowledgeBase.objects.filter(managed_q(user)))
+    return not (_register_records(kb).exclude(document__in=writable).exists()
+                or ArchiveRecord.objects.filter(projects__kb=kb).exclude(document__in=writable).exists()
+                or ArchiveProjectSource.objects.filter(project__kb=kb).exclude(document_id__in=writable).exists())
+
+
+def _retain_note_sources(policy):
+    if not policy.notes:
+        return
+    sources = ArchiveProjectSource.objects.filter(project__kb=policy.kb)
+    links = ArchiveRecord.objects.filter(projects__kb=policy.kb)
+    ids = sources.values_list("document_id", flat=True).union(links.values_list("document_id", flat=True))
+    pending = ids.iterator(chunk_size=500)
+    while batch := list(islice(pending, 500)):
+        ArchiveNoteSource.objects.bulk_create(
+            [ArchiveNoteSource(policy=policy, document_id=pk) for pk in batch], ignore_conflicts=True)
+
+
+def _without_comparison(result):
+    result = dict(result) if isinstance(result, dict) else {}
+    result.pop("registry", None)
+    if "warnings" in result:
+        result["warnings"] = [w for w in result["warnings"] if w not in (CONFLICT, AMBIGUOUS, UNMATCHED)]
+    return result
+
+
+@transaction.atomic
+def reset_register(kb, user):
+    """Serialize against publication. Keep the underlying readings, including work in flight."""
+    policy = ArchivePolicy.objects.select_for_update().get(kb=kb)
+    if not policy.registry or not can_reset_register(kb, user):
+        raise PermissionDenied
+    rows = ArchiveProject.objects.filter(kb=kb)
+    count = rows.count()
+    cleared = ArchiveRecord.objects.filter(projects__kb=kb).distinct().count()
+    _retain_note_sources(policy)
+    rows.delete()
+    scope = _register_records(kb)
+    now = timezone.now()
+    scope.filter(status__in=("matching", "checking")).update(status="ready", attempt=uuid.uuid4())
+    scope.filter(status="pending", result__has_key="kind").update(status="ready", attempt=uuid.uuid4())
+    scope.filter(status="pending").update(status="waiting", attempt=uuid.uuid4())
+    scope.filter(status="running").update(status="reading")
+    scope.update(project_locked=False, updated_at=now)
+    records = scope.filter(result__has_key="registry").only("pk", "result").order_by("pk").iterator(chunk_size=200)
+    while batch := list(islice(records, 200)):
+        for record in batch:
+            record.result = _without_comparison(record.result)
+        ArchiveRecord.objects.bulk_update(batch, ["result"])
+    return count, cleared
 
 
 def queue_incremental(docs, policy):
@@ -201,7 +251,7 @@ def queue_incremental(docs, policy):
     full, compare = [], []
     for doc in docs.select_related("archive_record").defer("html_content").iterator(chunk_size=100):
         item = getattr(doc, "archive_record", None)
-        if item and item.status in (*RUNNING, "pending", "matching"):
+        if item and item.status in ACTIVE:
             continue
         if (not item or item.status != "ready" or item.source_digest != digest(doc.md_content)
                 or item.result.get("pre_read") is False and policy.pre_read):
@@ -226,7 +276,7 @@ def retry_related(project, *, exclude=None, signals=()):
     for record in waiting.only("result").iterator(chunk_size=200):
         decision = record.result["registry"]
         facts = decision.get("facts", {})
-        watch = [*decision.get("link_codes", []), facts.get("name"), facts.get("code"),
+        watch = [*decision.get("link_codes", []), *decision.get("link_names", []), facts.get("name"), facts.get("code"),
                  record.result.get("suggestion", {}).get("code")]
         if (decision.get("candidate") == project.pk or any(normalized(key) in keys for key in watch)
                 or set(signals).intersection(record.result.get("signals", []))):
@@ -275,7 +325,7 @@ def clean_facts(value):
     value = value if isinstance(value, dict) else {}
     facts = {"name": value.get("name") if isinstance(value.get("name"), str) else "",
              "code": value.get("code") if isinstance(value.get("code"), str) else "",
-             "fields": clean_fields(value.get("fields"))}
+             "fields": stored_fields(value.get("fields"))}
     # A name is a few words: a reply that ran on into a description keeps its first clause.
     facts["name"] = re.split(r"[;；.。\n]", facts["name"])[0].strip()[:80]
     facts["code"] = " ".join(facts["code"].split())[:CODE]
@@ -293,7 +343,7 @@ def shown_fields(project):
 
 
 def lock_labels(project):
-    """What a manager typed into a project, in words: the analysis leaves each of these alone."""
+    """The fields the manager explicitly protected against automatic updates."""
     return [OWN_LABELS.get(key, key) for key in (project.locked if isinstance(project.locked, list) else [])]
 
 
@@ -326,19 +376,19 @@ def _schedule(doc):
 
 
 def _merge(row, additions, corrections, names=()):
-    """Add what the row lacks, apply the corrections the document states and keep every list entry. A manager's
-    edit is left alone, and a project keeps the name it was first given: changing that is a manager's decision."""
+    """Merge additions and legacy scalar corrections while respecting per-field locks."""
     locked = set(row.locked) if isinstance(row.locked, list) else set()
     fields = dict(row.fields) if isinstance(row.fields, dict) else {}
     for changes, correcting in ((corrections, True), (additions, False)):
         for label, value in changes.items():
-            if label in locked or label not in fields and len(fields) >= ENTRIES:
+            if label in locked:
                 continue
             current = fields.get(label)
             if current is not None and (isinstance(value, list) or isinstance(current, list)):
                 existing = current if isinstance(current, list) else [current]
                 incoming = value if isinstance(value, list) else [value]
-                fields[label] = distinct(existing, incoming, size=TEXT, cap=max(LISTED, len(existing)))
+                seen = {s.casefold() for s in existing}
+                fields[label] = [*existing, *(s for s in incoming if s.casefold() not in seen)]
             elif current is None or correcting:
                 fields[label] = value
     row.fields = fields
@@ -369,9 +419,62 @@ def _remember(policy, decision):
     current.save(update_fields=["notes"])
 
 
+def _update_project(target, item, additions, corrections, name, edit, code=""):
+    """Apply the explicit operations from a single matched project, preserving later edits and locks."""
+    before = target.fields
+    locked = set(target.locked or [])
+    if not edit or edit["id"] != target.pk:
+        edit = {}
+    original = edit.get("before", {})
+    unchanged = {k for k, v in original.items() if k not in locked and before.get(k) == v}
+    # Legacy comparisons used "correct" for scalar changes and list additions.
+    corrections = {k: v for k, v in corrections.items() if k not in before or k in unchanged}
+    names = [name]
+    changes = []
+    if code and not target.code and "code" not in locked:
+        changes.append({"field": "编号", "before": "", "after": code})
+        target.code = code
+    renamed = edit.get("rename")
+    if (renamed and "name" not in locked and target.name == edit["name"] and renamed != target.name
+            and not ArchiveProject.objects.filter(kb=target.kb, name__iexact=renamed).exclude(pk=target.pk).exists()):
+        names.append(target.name)
+        changes.append({"field": "项目名", "before": target.name, "after": renamed})
+        if not target.key.startswith(("record:", "code:")):
+            target.key = f"project:{target.pk}"
+        target.name = renamed
+    _merge(target, additions, corrections, names=names)
+    fields = target.fields
+    for label, value in edit.get("replace", {}).items():
+        if label in unchanged:
+            fields[label] = value
+    for label, values in edit.get("remove", {}).items():
+        if label not in unchanged or not isinstance(fields.get(label), list):
+            continue
+        discard = {s.casefold() for s in (values if isinstance(values, list) else [values])}
+        kept = [s for s in fields[label] if s.casefold() not in discard]
+        if kept:
+            fields[label] = kept
+        else:
+            fields.pop(label)
+    deleted = edit.get("delete")
+    if isinstance(deleted, str):
+        deleted = [deleted]
+    for label in deleted if isinstance(deleted, list) else ():
+        if isinstance(label, str) and label in unchanged:
+            fields.pop(label, None)
+    target.save()
+    ArchiveProjectSource.objects.get_or_create(project=target, document_id=item.document_id)
+    for label in dict.fromkeys([*before, *fields]):
+        if before.get(label) != fields.get(label):
+            changes.append({"field": label, "before": shown(before.get(label)), "after": shown(fields.get(label))})
+    if changes:
+        ArchiveProjectChange.objects.create(project=target, document_id=item.document_id, changes=changes)
+
+
 def _file_in_register(policy, item, result):
     """Reconcile the proposal with current identities before any project or note changes."""
     decision = result.get("registry") or {}
+    edit = decision.pop("_edit", None)
     if decision.get("error"):
         return None
     facts = clean_facts(decision.get("facts"))
@@ -407,6 +510,12 @@ def _file_in_register(policy, item, result):
     if len(matches) > 1:
         return conflict()
     by_code = matches[0] if matches else None
+    joined = dict(facts["fields"])
+    for label, value in additions.items():
+        current = joined.get(label)
+        joined[label] = (distinct(current if isinstance(current, list) else [current],
+                                  value if isinstance(value, list) else [value], size=TEXT, cap=LISTED)
+                         if current is not None and (isinstance(value, list) or isinstance(current, list)) else value)
     if item.project_locked:
         linked = [rows[pk] for pk in linked_ids if pk in rows]
         # Never guess which of several manually linked rows should receive a fact.
@@ -415,9 +524,10 @@ def _file_in_register(policy, item, result):
             if ((printed and chosen.code and chosen.code.casefold() != printed)
                     or not comparison_projects(item.document).filter(pk=chosen.pk).exists()):
                 return conflict()
-            _merge(chosen, facts["fields"], {}, names=[facts["name"]])
-            chosen.save()
-            ArchiveProjectSource.objects.get_or_create(project=chosen, document_id=item.document_id)
+            if decision.get("match") == chosen.pk:
+                _update_project(chosen, item, joined, corrections, facts["name"], edit)
+            else:
+                _update_project(chosen, item, facts["fields"], {}, facts["name"], None)
         return None
     pick = decision.get("match")
     target = rows.get(pick)
@@ -446,35 +556,29 @@ def _file_in_register(policy, item, result):
     if decision.get("link_only"):
         decision["project"] = target.pk
         return target
-    previous = (target.code, target.aliases, target.fields)
-    locked = set(target.locked) if isinstance(target.locked, list) else set()
-    if not target.code and "code" not in locked:
-        target.code = code
-    # What the document states about the project joins what it says the row should gain.
-    joined = dict(facts["fields"])
-    for label, value in additions.items():
-        current = joined.get(label)
-        joined[label] = (distinct([*(current if isinstance(current, list) else [current])],
-                                  [*(value if isinstance(value, list) else [value])], size=120, cap=LISTED)
-                         if current is not None and (isinstance(value, list) or isinstance(current, list)) else value)
-    _merge(target, joined, corrections, names=[facts["name"]])
-    target.save()
-    ArchiveProjectSource.objects.get_or_create(project=target, document_id=item.document_id)
+    previous = (target.name, target.code, target.aliases, target.fields)
+    _update_project(target, item, joined, corrections, facts["name"], edit, code)
     _remember(policy, decision)
     decision["project"] = target.pk
-    if target.pk not in rows or previous != (target.code, target.aliases, target.fields):
+    if target.pk not in rows or previous != (target.name, target.code, target.aliases, target.fields):
         retry_related(target, exclude=item.pk, signals=result.get("signals", ()))
     return target
 
 
 def _link_printed(item, result):
-    """Resolve all explicitly printed IDs together without writing inferred facts to any row."""
+    """Resolve every identity under the current permissions without copying facts across projects."""
+    from .archive_matching import names, normalized
     decision = result["registry"]
-    wanted = {code.casefold() for code in decision["link_codes"]}
-    rows = [p for p in comparison_projects(item.document).select_for_update() if p.code.casefold() in wanted]
-    if len(rows) != len(wanted) or {p.code.casefold() for p in rows} != wanted:
+    by_name = "link_names" in decision
+    wanted = {normalized(text) for text in decision["link_names" if by_name else "link_codes"]}
+    found = defaultdict(list)
+    for project in comparison_projects(item.document).select_for_update():
+        for identity in wanted & (names(project) if by_name else {normalized(project.code)}):
+            found[identity].append(project)
+    if any(len(found[identity]) != 1 for identity in wanted):
         decision["pending_evidence"] = True
         return []
+    rows = list(dict.fromkeys(matches[0] for matches in found.values()))
     decision["projects"] = [p.pk for p in rows]
     if len(rows) == 1:
         decision["project"] = rows[0].pk
@@ -483,6 +587,8 @@ def _link_printed(item, result):
 
 def _publish(record, doc, policy, result, drawings=None):
     with transaction.atomic():
+        # Same lock order as settings/reset. A completed comparison must not race a reset.
+        current_policy = ArchivePolicy.objects.select_for_update().filter(pk=policy.pk).first()
         current = Document.objects.select_for_update().filter(pk=doc.pk, status="completed").first()
         if current is None:
             ArchiveRecord.objects.filter(pk=record.pk, attempt=record.attempt, status__in=RUNNING).update(status="waiting")
@@ -492,23 +598,30 @@ def _publish(record, doc, policy, result, drawings=None):
         if not item:
             return
         if (current.md_content != doc.md_content or current.file.name != doc.file.name
-                or current.kb_id != doc.kb_id or not ArchivePolicy.objects.filter(
-                    kb_id=policy.kb_id, enabled=True, pre_read=policy.pre_read, suggest=policy.suggest,
-                    auto_file=policy.auto_file, instructions=policy.instructions, registry=policy.registry).exists()):
+                or current.kb_id != doc.kb_id or not current_policy or not current_policy.enabled
+                or any(getattr(current_policy, field) != getattr(policy, field)
+                       for field in ("kb_id", "pre_read", "suggest", "auto_file", "instructions", "registry"))):
             item.status = "waiting"
             item.save(update_fields=["status", "updated_at"])
             return
+        deep = item.status == "deep_running"
+        reading_only = item.status == "reading" or deep
+        if reading_only:
+            result = _without_comparison(result)
+            if deep and item.source_digest == digest(doc.md_content) and "registry" in item.result:
+                result["registry"] = item.result["registry"]
         item.kind = result["kind"]
-        compared = policy.registry and policy.suggest and result.get("registry")
+        compared = not reading_only and policy.registry and policy.suggest and result.get("registry")
         # A comparison that did not finish teaches nothing: the filing stays as it was.
         undecided = bool(compared and result["registry"].get("error"))
         filed = None
         links = None
         if drawings is not None:
-            result["pre_read"] = policy.pre_read
+            result["pre_read"] = deep or policy.pre_read
         if compared and not undecided:
             compared["guidance"] = digest(policy.instructions)
-            if compared.get("link_codes"):
+            if compared.get("link_codes") or compared.get("link_names"):
+                compared.pop("_edit", None)
                 if not item.project_locked:
                     links = _link_printed(item, result)
             else:
@@ -517,7 +630,7 @@ def _publish(record, doc, policy, result, drawings=None):
         item.result = result
         item.status = "ready"
         suggestion = result.get("suggestion", {})
-        if not item.project_locked and not undecided:
+        if not reading_only and not item.project_locked and not undecided:
             if links is not None:
                 item.projects.set(links)
             elif filed is not None:
@@ -540,23 +653,22 @@ def _publish(record, doc, policy, result, drawings=None):
 
 def recover():
     """Called when the worker starts: nothing it stopped can still be running."""
-    ArchiveRecord.objects.filter(status="running").update(status="pending")
-    # An interrupted comparison goes back to the comparisons, not to a full analysis of the document.
-    ArchiveRecord.objects.filter(status="checking").update(status="matching")
+    ArchiveRecord.objects.filter(status="reading").update(status="waiting")
+    for queued, running in CLAIM.items():
+        ArchiveRecord.objects.filter(status=running).update(status=queued)
 
 
 def run_next():
-    pending = ArchiveRecord.objects.filter(status__in=("pending", "matching"), document__status="completed")
+    pending = ArchiveRecord.objects.filter(status__in=tuple(CLAIM), document__status="completed")
     record = pending.select_related("document__kb__parent").order_by("updated_at", "document__created_at", "pk").first()
     if not record:
         return False
     active = ArchiveRecord.objects.filter(pk=record.pk, attempt=record.attempt)
     register_only = record.status == "matching"
-    if not active.filter(status__in=("pending", "matching")).update(
-            status="checking" if register_only else "running", updated_at=timezone.now()):
+    if not active.filter(status=record.status).update(status=CLAIM[record.status], updated_at=timezone.now()):
         return True
     try:
-        from .archive_reader import UNMATCHED, analyze, registry
+        from .archive_reader import analyze, registry
         from .personal_services import document_routes, use_routes
         doc = record.document
         kb = root(doc)
@@ -569,8 +681,8 @@ def run_next():
                 if record.source_digest != digest(doc.md_content):
                     active.update(status="waiting")
                     return True
-                warnings = [w for w in record.result.get("warnings", []) if w not in (UNMATCHED, CONFLICT, AMBIGUOUS)]
-                result, drawings = {**record.result, "warnings": warnings}, None
+                result, drawings = _without_comparison(record.result), None
+                result.setdefault("warnings", [])
                 result["registry"] = registry(record, doc, policy, result=result)
                 if result["registry"].get("error"):
                     result["warnings"] = [*result.get("warnings", []), UNMATCHED]

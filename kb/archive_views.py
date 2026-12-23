@@ -12,12 +12,13 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from . import access, archive
+from . import access, archive, register_text
 from .archive_reader import parse_pages
 from .models import ArchivePolicy, ArchiveProject, ArchiveRecord, KnowledgeBase
 from .pdf_pages import PdfError, PdfPages
 
 STATES = {"unread": "未分析", "waiting": "已暂停", "pending": "排队中", "running": "分析中",
+          "deep_pending": "排队中", "deep_running": "分析中", "reading": "分析中",
           "matching": "待对照项目", "checking": "待对照项目", "ready": "已分析", "failed": "分析失败"}
 FILTERS = {"all": "全部资料", "unfiled": "待归档", "review": "待确认建议", "errors": "需核对",
            "active": "处理中", "unread": "未分析"}
@@ -37,13 +38,15 @@ def _settings(post, kb):
     # The notes are typed only while the register is on: switching it off keeps what was learned.
     if "notes" in post:
         defaults["notes"] = archive.distinct(post.get("notes", "").splitlines(), size=archive.NOTE, cap=archive.NOTES)
-    ArchivePolicy.objects.update_or_create(kb=kb, defaults=defaults)
+    policy, _ = ArchivePolicy.objects.update_or_create(kb=kb, defaults=defaults)
+    if "notes" in post and not policy.notes:
+        policy.note_sources.all().delete()
     if not enabled:
         scope = archive.documents(kb, KnowledgeBase.objects.all())
-        ArchiveRecord.objects.filter(document__in=scope, status__in=["pending", "running", "matching", "checking"]).update(status="waiting")
+        ArchiveRecord.objects.filter(document__in=scope, status__in=archive.ACTIVE).update(status="waiting")
 
 
-def _typed_fields(text):
+def _typed_fields(text, previous):
     """Fields as a manager types them, one a line: 名称 = 值, several values parted by ; or ；."""
     fields = {}
     for line in text.splitlines():
@@ -52,9 +55,15 @@ def _typed_fields(text):
         parts = re.split(r"\s*[=＝:：]\s*", line.strip(), maxsplit=1)
         if len(parts) != 2 or not parts[0]:
             raise ValueError("项目字段请每行写一个：名称 = 值。")
-        values = [value.strip() for value in re.split(r"\s*[;；]\s*", parts[1]) if value.strip()]
-        fields[parts[0]] = values[0] if len(values) == 1 else values
-    return archive.clean_fields(fields)
+        label, raw = parts
+        if label in previous and raw == archive.shown(previous[label]):
+            fields[label] = previous[label]
+            continue
+        values = [value.strip() for value in re.split(r"\s*[;；]\s*", raw) if value.strip()]
+        if values:
+            values = archive.distinct(values, size=max(map(len, values)), cap=len(values))
+            fields[label] = values[0] if len(values) == 1 else values
+    return fields
 
 
 def _selected(post, docs):
@@ -98,7 +107,7 @@ def _change(request, kb, docs):
     readable = docs_for_user(kb, request.user)
     accessible = archive.visible_projects(kb, readable)
     if action == "settings":
-        if "notes" in post and not archive.complete_register(kb, accessible):
+        if "notes" in post and not archive.notes_visible(policy, readable, archive.complete_register(kb, accessible)):
             raise Http404
         _settings(post, kb)
         return "设置已保存。"
@@ -107,11 +116,11 @@ def _change(request, kb, docs):
     if action == "reset":
         if not policy.registry:
             raise ValueError("请先开启「维护项目信息表」。")
-        rows, cleared = archive.reset_register(kb, archive.documents(kb, KnowledgeBase.objects.all()))
+        rows, cleared = archive.reset_register(kb, request.user)
         return f"项目信息表已清空 · {rows} 个项目 · {cleared} 份文件的项目归属已清除，改好说明后重新对照即可生成"
-    if action in ("history", "retry", "correct") and not policy.enabled:
+    if action in ("history", "retry", "correct", "deep") and not policy.enabled:
         raise ValueError("请先开启自动分类。")
-    if action in ("history", "retry", "correct"):
+    if action in ("history", "retry", "correct", "deep"):
         from .ingestion import start
         transaction.on_commit(start, robust=True)
     if action == "history":
@@ -140,27 +149,45 @@ def _change(request, kb, docs):
             row.locked = []
             row.save(update_fields=["locked"])
             return "已解除锁定，归档分析可以继续补充这个项目。"
-        name = " ".join(post.get("name", "").split())[:archive.NAME]
+        name = " ".join(post.get("name", row.name).split())[:archive.NAME]
         if not name:
             raise ValueError("请填写项目名称。")
-        code = " ".join(post.get("code", "").split())[:archive.CODE]
+        code = " ".join(post.get("code", row.code).split())[:archive.CODE]
         if code and any(value.casefold() == code.casefold() for value in
                         ArchiveProject.objects.filter(kb=kb).exclude(pk=row.pk).values_list("code", flat=True)):
             raise ValueError("项目编号重复，请先核对项目信息表。")
-        if row.code.casefold() != code.casefold() and not row.key.startswith("record:"):
+        if (row.code.casefold() != code.casefold() or row.name != name and not code) and not row.key.startswith("record:"):
             # Retire legacy name/code lookup keys. Tracker seed keys are stable identities.
             row.key = f"project:{row.pk}"
         row.name, row.code = name, code
-        row.fields = _typed_fields(post.get("fields", ""))
-        # What a manager typed is final. A field left empty may still be filled later.
-        row.locked = sorted([key for key, value in (("name", row.name), ("code", row.code)) if value]
-                            + [label for label, value in row.fields.items() if value])
+        if "fields" in post:
+            if "original_fields" in post:
+                # A background comparison may have updated other lines while the
+                # form was open. Only apply the lines the manager changed.
+                original = _typed_fields(post["original_fields"], row.fields)
+                edited = _typed_fields(post["fields"], original)
+                for label in original.keys() - edited.keys():
+                    row.fields.pop(label, None)
+                row.fields.update({k: v for k, v in edited.items() if v != original.get(k)})
+            else:
+                row.fields = _typed_fields(post["fields"], row.fields)
+        # A form with no checked boxes unlocks everything. Legacy edits omit the
+        # marker and leave the manager's choices for surviving fields alone.
+        locks = post.getlist("locked") if "locks_present" in post or "locked" in post else row.locked
+        if "original_locks_present" in post:
+            initial, selected = set(post.getlist("original_locked")), set(locks)
+            locks = (set(row.locked) - (initial - selected)) | (selected - initial)
+        row.locked = sorted({"name", "code", *row.fields}.intersection(locks or []))
         row.save()
         archive.retry_related(row)
         return "项目信息已保存。"
     hints = _hints(kb, readable, policy, docs, accessible,
                    archive.complete_register(kb, accessible)) if action == "accept" else {}
     docs = _selected(post, docs)
+    if action == "deep":
+        if not policy.registry:
+            raise Http404
+        return f"已加入分析队列 · {archive.queue(docs, deep=True)}"
     if action == "retry":
         return f"已加入分析队列 · {archive.queue(docs)}"
     if action == "correct":
@@ -178,7 +205,7 @@ def _change(request, kb, docs):
             with PdfPages(doc.file.path) as pdf:
                 parse_pages(ranges, len(pdf))
         ArchiveRecord.objects.update_or_create(document=doc, defaults={"override": kind, "drawing_pages": ranges})
-        archive.queue(docs)
+        archive.queue(docs, deep=policy.registry)
         return "已保存人工分类并安排重新分析。"
     if action not in ("move", "link", "clear", "accept", "release"):
         raise Http404
@@ -248,7 +275,7 @@ def home(request, slug):
     # An unchanged poll only needs one aggregate in the viewer's document scope.
     stats = docs.aggregate(total=Count("pk"), latest=Max("archive_record__updated_at"),
                            changed=Max("updated_at"), busy=Count("pk", filter=Q(
-                               archive_record__status__in=("pending", "running", "matching", "checking"))))
+                               archive_record__status__in=archive.ACTIVE)))
     revision = archive.digest(str((request.user.pk, manager, stats)))
     poll = request.headers.get("X-Archive-Revision")
     if poll == revision and stats["busy"]:
@@ -287,7 +314,7 @@ def home(request, slug):
         awaiting = ready and (item.result.get("registry") or {}).get("pending_evidence")
         if ready and not linked and not item.project_locked and (awaiting or result.get("suggestion", {}).get("name")):
             flags.add("review")
-        if status in ("pending", "running", "matching", "checking"):
+        if status in archive.ACTIVE:
             flags.add("active")
         if status in ("unread", "waiting"):
             flags.add("unread")
@@ -321,26 +348,37 @@ def home(request, slug):
         p.count = project_counts[p.pk]
         p.locks = archive.lock_labels(p)
         p.pairs = archive.shown_fields(p)
+        p.lock_choices = [("name", "项目名"), ("code", "编号")]
+        p.lock_choices.extend((label, label) for label, _ in p.pairs if label not in ("name", "code"))
         p.field_lines = "\n".join(f"{label} = {text}" for label, text in p.pairs)
     # The table shows the fields the projects share, in the order they first appeared.
     columns = list(dict.fromkeys(label for p in projects for label, _ in p.pairs))[:12]
     for p in projects:
-        table = dict(p.pairs)
-        p.cells = [table.get(label, "") for label in columns]
+        compact = register_text.clean_fields(p.fields)
+        p.cells = [archive.shown(compact.get(label, p.fields.get(label, ""))) for label in columns]
     configured = bool(policy)
+    selected = next((p for p in projects if str(p.pk) == project), None)
+    history = []
+    if manager and selected:
+        entries = list(selected.changes.order_by("-pk")[:30])
+        sources = dict(docs.filter(pk__in=[e.document_id for e in entries]).values_list("pk", "original_name"))
+        history = [(entry, sources[entry.document_id]) for entry in entries if entry.document_id in sources]
     policy = policy or ArchivePolicy(kb=kb)
-    policy.note_lines = "\n".join(note for note in (policy.notes if isinstance(policy.notes, list) else []) if isinstance(note, str))
+    show_notes = manager and policy.registry and archive.notes_visible(policy, docs, complete)
+    if show_notes:
+        policy.note_lines = "\n".join(note for note in (policy.notes if isinstance(policy.notes, list) else []) if isinstance(note, str))
     page = Paginator(matches, 40).get_page(request.GET.get("page"))
     params = request.GET.copy()
     params.pop("page", None)
     filters = {**FILTERS, "review": "等待新线索", "errors": "处理提示"} if policy.registry else FILTERS
     return render(request, "kb/archive.html#archive_body" if poll else "kb/archive.html", {
         "revision": revision,
-        "kb": kb, "can_manage": manager, "policy": policy, "configured": configured, "complete_register": complete,
+        "kb": kb, "can_manage": manager, "policy": policy, "configured": configured, "show_notes": show_notes,
+        "can_reset": manager and policy.registry and bool(projects) and archive.can_reset_register(kb, request.user),
         "columns": columns, "projects": projects, "filters": [(k, label, counts[k]) for k, label in filters.items()],
         "page": page, "project": project, "state": state, "kind": kind, "query": query,
         "overview": [(label, by_kind[k]) for k, label in archive.KINDS.items() if by_kind[k]],
-        "selected": next((p for p in projects if str(p.pk) == project), None),
+        "selected": selected, "history": history,
         "kinds": archive.KINDS.items(), "params": params.urlencode(), "active": counts["active"],
         "count": counts["all"], "unfiled": counts["unfiled"], "errors": counts["errors"],
     })

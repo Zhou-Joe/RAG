@@ -8,9 +8,8 @@ from dataclasses import dataclass
 from django.core.cache import cache
 
 from .knowledge_tables import separator, split_cells
-from .table_structure import table_grid
+from .table_structure import table_grid, table_spans
 
-HTML_TABLE = re.compile(r"<table\b[^>]*>.*?</table\s*>", re.I | re.S)
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 SPREADSHEET = {"csv", "tsv", "xlsx", "xlsm"}
 
@@ -72,14 +71,14 @@ def markdown_tables(source, title):
 
 def text_tables(source, file_type):
     offset, title = 0, ""
-    for match in HTML_TABLE.finditer(source):
-        prefix = source[offset:match.start()]
+    for start, end in table_spans(source):
+        prefix = source[offset:start]
         yield from markdown_tables(prefix, title)
         headings = [item[1] for line in prefix.splitlines() if (item := HEADING.match(line.strip()))]
         if headings:
             title = headings[-1]
-        offset = match.end()
-        markup = match[0]
+        offset = end
+        markup = source[start:end]
         if file_type in SPREADSHEET and markup.startswith("<table><thead><tr><th>行号</th>"):
             # spreadsheet_to_markdown generated this rectangular table without spans.
             # Read it directly so a large workbook does not need the OCR merger's cell map.

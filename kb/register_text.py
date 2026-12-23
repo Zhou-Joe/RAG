@@ -1,5 +1,4 @@
-"""What a value of the project register keeps: short, in one language, without a field that repeats the name or
-the ID of the project. Pure text rules with no models, so a migration can apply them to rows already filed."""
+"""Validate model facts separately from compact register display text."""
 import re
 
 CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
@@ -18,7 +17,8 @@ CLAUSE = re.compile(r"[。；;\n]|，?\s*(?:另含|另附|另包括|另涉及|�
 MARKS = re.compile(r"[\s_\-—–:：()（）]")
 MONTHS = {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 LABEL, TEXT, LISTED, ENTRIES = 40, 300, 40, 30  # a field name, one value, values in a list, fields a project keeps
-SHORT = 80  # characters of one value: a name, a number, a date or a place, never a description
+SHORT = 80  # compact display only
+TECHNICAL = re.compile(r"(?i)\b(?:phase|package|rev(?:ision)?|ASTM|DIN|ISO|ANSI|ASME|JIS|GB/T)\b|[a-z]\d|\d[a-z]")
 # A field that only repeats the name or the ID of the project, which the register keeps in their own columns.
 OWN = {"项目名", "项目名称", "项目", "名称", "编号", "项目编号", "项目号", "项目代码", "项目id", "code", "project",
        "projectname", "projectno", "projectnumber", "projectid", "id"}
@@ -44,6 +44,8 @@ def own_label(label):
 def _name(run):
     """Whether words in Latin letters name something in another language, rather than standing for a code, a
     date or a unit: a name has several words, and a month is not one of them."""
+    if TECHNICAL.search(run):
+        return False
     words = [word for word in re.split(r"[\s,&+]+", run) if re.search(r"[A-Za-z]", word)]
     return len([word for word in words if word.strip(".-'’").casefold() not in MONTHS]) >= 2
 
@@ -68,7 +70,7 @@ def tidy(value):
     """One value as the register keeps it: the first clause, short, and Chinese alone where it was printed in
     two languages."""
     text = SPACE.sub(" ", str(value)).strip()
-    if CJK.search(text):
+    if CJK.search(text) and not TECHNICAL.search(text):
         text = _chinese(text)
     text = CLAUSE.split(text, maxsplit=1)[0].strip("，,、 ") or text
     if len(text) > SHORT:
@@ -77,9 +79,27 @@ def tidy(value):
     return text
 
 
+def stored_fields(value):
+    """Keep engineering identifiers and bilingual values intact for matching and editing."""
+    fields = {}
+    for label, item in (value.items() if isinstance(value, dict) else []):
+        label = " ".join(str(label).split())
+        if not label or len(label) > LABEL or own_label(label) or len(fields) >= ENTRIES:
+            continue
+        if isinstance(item, list):
+            if len(item) > LISTED or any(type(v) not in (str, int, float) or len(str(v)) > TEXT for v in item):
+                continue
+            if listed := distinct(item, size=TEXT, cap=LISTED):
+                fields[label] = listed
+        elif isinstance(item, (str, int, float)) and not isinstance(item, bool):
+            text = " ".join(str(item).split())
+            if text and len(text) <= TEXT:
+                fields[label] = text
+    return fields
+
+
 def clean_fields(value):
-    """Labelled values the model or a manager wrote: a short text, or a list of them. Anything else is dropped,
-    and so is a field that repeats the name or the ID of the project."""
+    """Compact table cells only. Never persist these descriptions or use them for identity."""
     fields = {}
     for label, item in (value.items() if isinstance(value, dict) else []):
         label = " ".join(str(label).split())[:LABEL]

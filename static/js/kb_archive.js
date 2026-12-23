@@ -24,6 +24,56 @@
     }
     sync();
   }, options);
+  // Preserve each choice while its line is edited or temporarily removed.
+  const fieldLocks = new WeakMap();
+  root.addEventListener('formdata', event => {
+    const form = event.target;
+    if (!form.querySelector('[data-lock-choices]')) return;
+    // The editor may have stayed open across several background updates.
+    // Send the starting values for changed lines, and omit untouched inputs.
+    const data = event.formData;
+    for (const key of ['name', 'code', 'fields']) {
+      const control = form.elements.namedItem(key);
+      if (control.value === control.defaultValue) data.delete(key);
+      else if (key === 'fields') data.set('original_fields', control.defaultValue);
+    }
+    data.set('original_locks_present', '1');
+    for (const box of form.querySelectorAll('input[name=locked]')) {
+      if (box.defaultChecked) data.append('original_locked', box.value);
+    }
+  }, options);
+  root.addEventListener('click', event => {
+    const button = event.target.closest('[data-unlock-all]');
+    if (!button) return;
+    for (const box of button.form.querySelectorAll('input[name=locked]')) box.checked = false;
+  }, options);
+  root.addEventListener('input', event => {
+    const editor = event.target;
+    if (!editor.matches('textarea[name=fields]')) return;
+    const group = editor.form.querySelector('[data-lock-choices]');
+    const labels = fieldLocks.get(editor) || new Map(
+      [...group.querySelectorAll('input')].map(box => [box.value, box.parentElement])
+    );
+    fieldLocks.set(editor, labels);
+    const keys = new Set(['name', 'code']);
+    for (const line of editor.value.split('\n')) {
+      const key = line.match(/^([^=＝:：]+)[=＝:：]/)?.[1].trim();
+      if (!key || keys.has(key)) continue;
+      keys.add(key);
+      if (!labels.has(key)) {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        const text = document.createElement('span');
+        box.type = 'checkbox';
+        box.name = 'locked';
+        box.value = text.textContent = key;
+        text.translate = false;
+        label.append(box, text);
+        labels.set(key, label);
+      }
+    }
+    group.replaceChildren(...[...keys].map(key => labels.get(key)));
+  }, options);
   sync();
   if (!root.hasAttribute('data-busy')) return;
 

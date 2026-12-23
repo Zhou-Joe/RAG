@@ -25,6 +25,11 @@ class RegisterTextTests(SimpleTestCase):
                       "IFP-2030 项目二层装修", "TWT 瓦斯特斯阀门有限公司", "Lenel 上海诺恒实业有限公司"):
             self.assertEqual(tidy(value), value)
 
+    def test_technical_identifiers_are_visible_in_compact_table(self):
+        for value in ("螺栓 ASTM A325", "涂层（ASTM A123 热浸镀锌）", "施工阶段 Phase II",
+                      "图号 SDLROARMT4311 REV B", "阶段 Package B"):
+            self.assertEqual(tidy(value), value)
+
     def test_a_gloss_in_another_language_goes_and_a_chinese_bracket_stays(self):
         self.assertEqual(tidy("上海迪士尼度假区项目行政楼一层数据中心（PROJECT AREA 项目区域 BACK OF HOUSE 后勤区）"),
                          "上海迪士尼度假区项目行政楼一层数据中心")

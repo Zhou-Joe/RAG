@@ -11,19 +11,20 @@ def read_html_tables(fetched: dict, ordered_ids: list[str], document) -> list:
     """用原始 HTML 恢复行列，只暴露已经在相邻索引片段中读到的内容。"""
     from .knowledge_tables import ReadTable, SourceLine
     from .pipeline import _md_for_embedding
-    from .table_structure import table_grid
+    from .table_structure import table_grid, table_spans
     result=[]
-    for match in re.finditer(r'<table\b[^>]*>.*?</table\s*>',document.md_content,re.I|re.S):
-        before=document.md_content[:match.start()].splitlines()
+    for left, right in table_spans(document.md_content):
+        markup = document.md_content[left:right]
+        before=document.md_content[:left].splitlines()
         caption=next((line.strip() for line in reversed(before[-12:]) if re.match(r'^\s*表\s*\S+',line)),None)
         if not caption:continue  # An unanchored table must not borrow another table's chunk.
         anchors=[(cid,i) for cid,chunk in fetched.items() for i,line in enumerate(chunk['text'].splitlines()) if line.strip()==caption]
         if len(anchors)!=1:continue
         cid,start=anchors[0]
-        table_id='html_'+hashlib.sha256(f'{document.pk}:{match.start()}'.encode()).hexdigest()[:16]
+        table_id='html_'+hashlib.sha256(f'{document.pk}:{left}'.encode()).hexdigest()[:16]
         try:
-            grid,raw_rows=table_grid(match.group())
-            rendered=_md_for_embedding(match.group()).splitlines()
+            grid,raw_rows=table_grid(markup)
+            rendered=_md_for_embedding(markup).splitlines()
         except ValueError as exc:
             result.append(ReadTable(table_id,SourceLine(caption,cid),[],issue=str(exc),format='html'));continue
         if not grid or len(rendered)!=len(grid):continue

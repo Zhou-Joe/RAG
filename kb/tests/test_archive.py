@@ -370,7 +370,7 @@ class RegisterCase(ArchiveCase):
         """One comparison: what the document says in `fields`, what the row should gain in `row`, what it should
         have corrected in `correct`, and what the model learned about recognising projects."""
         policy = ArchivePolicy.objects.filter(kb=self.kb).first()
-        return {"facts": {"name": name, "fields": fields or {}}, "match": match, "candidate": candidate,
+        return {"kind": "manual", "facts": {"name": name, "fields": fields or {}}, "match": match, "candidate": candidate,
                 "page": 1, "quote": "Project No. GP-33", "reason": "Printed on the cover",
                 "row": {"fields": row or {}, "correct": correct or {}}, "remember": remember or [], "forget": forget or [],
                 "notes_digest": archive.notes_digest(policy.notes if policy else [])}
@@ -459,7 +459,8 @@ class RegisterTests(RegisterCase):
         first = self.upload("one.txt", "Project No. GP-33\nPhase one")
         archive.run_next()
         row = self.project(first.archive_record)
-        typed = {"action": "project", "project": row.pk, "name": "Renamed", "fields": "地点 = Site A\n施工方 = Acme ； acme；Bid"}
+        typed = {"action": "project", "project": row.pk, "name": "Renamed", "fields": "地点 = Site A\n施工方 = Acme ； acme；Bid",
+                 "locks_present": "1", "locked": ["name", "地点", "施工方"]}
         # A line without a name is refused as a whole: nothing is saved half way.
         self.assertEqual(self.client.post(self.url, {**typed, "fields": typed["fields"] + "\n没有等号的一行"}).status_code, 400)
         self.assertEqual(self.client.post(self.url, typed).status_code, 302)
@@ -729,7 +730,8 @@ class RegisterMigrationTests(TransactionTestCase):
         from django.db.migrations.executor import MigrationExecutor
         owner = get_user_model().objects.create_user("curator")
         kb = KnowledgeBase.objects.create(name="Reference", slug="ref", purpose="documents", visibility="individual", created_by=owner)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([("kb", "0118_register_concise")]))
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes("kb")
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
         executor = MigrationExecutor(connection)
         executor.migrate([("kb", "0115_archiveproject_contractors")])
         old = executor.loader.project_state([("kb", "0115_archiveproject_contractors")]).apps
@@ -744,22 +746,22 @@ class RegisterMigrationTests(TransactionTestCase):
         self.assertEqual((row.name, row.code, row.aliases, row.locked), ("PAB", "SDL-610-00-00", ["行政楼"], ["name", "材料供应商"]))
         self.assertEqual(ArchivePolicy.objects.filter(kb=kb).count(), 0)
 
-    def test_values_filed_before_values_were_kept_short_are_made_short_once(self):
+    def test_compact_display_does_not_rewrite_existing_fields(self):
         from django.db import connection
         from django.db.migrations.executor import MigrationExecutor
         owner = get_user_model().objects.create_user("curator")
         kb = KnowledgeBase.objects.create(name="Reference", slug="ref", purpose="documents", visibility="individual", created_by=owner)
-        self.addCleanup(lambda: MigrationExecutor(connection).migrate([("kb", "0118_register_concise")]))
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes("kb")
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
         MigrationExecutor(connection).migrate([("kb", "0117_archive_project_sources")])
         old = MigrationExecutor(connection).loader.project_state([("kb", "0117_archive_project_sources")]).apps
-        old.get_model("kb", "ArchiveProject").objects.create(
+        original = old.get_model("kb", "ArchiveProject").objects.create(
             kb=old.get_model("kb", "KnowledgeBase").objects.get(pk=kb.pk), key="pab", name="PAB", code="SDL-610-00-00",
             fields={"材料供应商": "中国京冶工程技术有限公司 CHINA JINGYE ENGINEERING CORPORATION LIMITED；A&FE",
+                    "材料": "螺栓 ASTM A325", "阶段": "施工阶段 Phase II",
                     "项目名": "PAB", "阶段与范围": "后勤区安防平面图施工图。另含呼叫中心装修图", "施工地点": "BOH（后勤区）"},
             locked=["name", "施工地点"])
         MigrationExecutor(connection).migrate([("kb", "0118_register_concise")])
         row = ArchiveProject.objects.get(kb=kb)
-        # What a manager typed stays as typed; the rest is kept the way a new comparison keeps it.
-        self.assertEqual(row.fields, {"材料供应商": ["中国京冶工程技术有限公司", "A&FE"], "阶段与范围": "后勤区安防平面图施工图",
-                                      "施工地点": "BOH（后勤区）"})
+        self.assertEqual(row.fields, original.fields)
         self.assertEqual(row.locked, ["name", "施工地点"])

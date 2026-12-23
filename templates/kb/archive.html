@@ -35,12 +35,12 @@
         </div>
         <label><input type="checkbox" name="auto_file" {% if policy.auto_file %}checked{% endif %}> <span>原文项目编号明确且与 AI 识别一致时自动归档</span></label>
         <label><input type="checkbox" name="registry" {% if policy.registry %}checked{% endif %}> <span>维护项目信息表：按你的说明收集项目字段，新文件对照项目表自动归入</span></label>
-        <p>开启项目信息表后，系统自动复核归属，有新线索时重新匹配。手动调整的项目和类型会保留。</p>
+        <p>开启项目信息表后，每份文件优先用目录和前几页归档，最多调用两次模型。需要逐页提取图纸、BOM 或报告时，可选择文件进行深度预读。</p>
       </fieldset>
       <label class="arc-stack"><span>分类与项目识别说明（可选）</span>
         <textarea rows="2" name="instructions" maxlength="800" placeholder="例如，同一设备的不同改造项目请按项目编号区分。">{{ policy.instructions }}</textarea>
       </label>
-      {% if policy.registry and complete_register %}
+      {% if show_notes %}
       <label class="arc-stack"><span>识别要点（分析中自动积累，每行一条，可修改或删除）</span>
         <textarea rows="4" name="notes" placeholder="例如，首页 Submittal Package 的 Project 字段写着某个名称的文件，属于某个项目。">{{ policy.note_lines }}</textarea>
       </label>
@@ -73,11 +73,12 @@
   {% if policy.registry %}
   <section class="arc-box" aria-labelledby="arc-register" data-live="register">
     <h3 id="arc-register">项目信息表</h3>
-    <p>每份文件抽到的项目信息对照此表归档：属于已有项目就归入并补充该项目，否则新建一行。字段按你的说明收集，AI 也可以新增字段。人工保存过的内容不再被归档分析改写。</p>
-    {% if can_manage and projects %}
+    <p>AI 根据文件内容和归档说明新建或更新项目。编辑项目时，可以逐项选择要锁定的内容。</p>
+    {% if can_reset %}
     <form method="post" class="arc-actions" data-confirm-title="清空项目信息表" data-confirm-ok="清空"
           data-confirm="所有项目行和文件的项目归属都会删除，文件和已做的分析保留。想按新的说明重建项目表时用；清空后在「分析历史文档」里重新对照即可生成。">
-      {% csrf_token %}<button class="btn outline" name="action" value="reset">清空项目信息表</button>
+      {% csrf_token %}<input type="hidden" name="action" value="reset">
+      <button class="btn outline" type="submit">清空项目信息表</button>
     </form>
     {% endif %}
     {% if projects %}
@@ -98,10 +99,16 @@
             <input type="hidden" name="project" value="{{ p.pk }}">
             <label><span>项目名</span><input name="name" maxlength="180" value="{{ p.name }}" required></label>
             <label><span>编号</span><input name="code" maxlength="80" value="{{ p.code }}"></label>
-            <label class="arc-stack"><span>项目字段（每行一个：名称 = 值，多个值用 ；分隔，可自行新增一行；值取第一句，名称中外文都有时只留中文）</span><textarea name="fields" rows="6">{{ p.field_lines }}</textarea></label>
-            <p>保存后，填写的内容不再被归档分析改写。</p>
+            <label class="arc-stack"><span>项目字段（每行填写 名称 = 值，多个值用 ；分隔。表格简略显示，编辑时保留原值。）</span><textarea name="fields" rows="6">{{ p.field_lines }}</textarea></label>
+            <input type="hidden" name="locks_present" value="1">
+            <p>只锁定勾选的字段。未锁定的字段可由 AI 补充、修改或删除。</p>
+            <div class="arc-options" data-lock-choices>
+              {% for key,label in p.lock_choices %}
+              <label><input type="checkbox" name="locked" value="{{ key }}"{% if key in p.locked %} checked{% endif %}><span{% if key != 'name' and key != 'code' %} translate="no"{% endif %}>{{ label }}</span></label>
+              {% endfor %}
+            </div>
             <button class="btn primary" name="action" value="project">保存项目信息</button>
-            {% if p.locks %}<button class="btn outline" name="action" value="unlock">解除锁定</button>{% endif %}
+            <button class="btn outline" type="button" data-unlock-all>全部解锁</button>
           </form>
         </details></td></tr>
         {% endif %}
@@ -131,6 +138,17 @@
           </dl>
           {% endif %}
           <div class="arc-links">{% for type,n in overview %}<span><b>{{ n }}</b> <span>{{ type }}</span></span>{% endfor %}</div>
+          {% if history %}
+          <details>
+            <summary>AI 字段变更记录</summary>
+            {% for entry,filename in history %}
+            <p>{{ entry.created_at|date:"Y-m-d H:i" }} · <a href="{% url 'kb:document_html' entry.document_id %}" translate="no">{{ filename }}</a></p>
+            <dl translate="no">
+              {% for change in entry.changes %}<dt>{{ change.field }}</dt><dd>{{ change.before|default:"—" }} → {{ change.after|default:"—" }}</dd>{% endfor %}
+            </dl>
+            {% endfor %}
+          </details>
+          {% endif %}
         </section>
       {% endif %}
       <form class="arc-actions arc-search" method="get" role="search">
@@ -147,6 +165,7 @@
           <label><input type="checkbox" data-select-page> <span>全选本页</span></label>
           {% if not policy.registry %}<button name="action" value="accept" class="btn outline">采纳所选建议</button>{% endif %}
           {% if policy.enabled %}<button name="action" value="retry" class="btn outline">分析所选文件</button>{% endif %}
+          {% if policy.enabled and policy.registry %}<button name="action" value="deep" class="btn outline">逐页深度预读</button>{% endif %}
           <span role="status" data-count></span>
         </div>
         <details><summary>调整项目关联</summary>
@@ -193,6 +212,7 @@
             <span>{{ hint.reason }}</span></p>
         {% endif %}
         {% if row.ready %}
+          {% if row.result.quick %}<small>项目快速归档</small>{% endif %}
           {% if row.facts %}
           <div class="arc-links"><span>文件中的项目信息</span>
             {% for label, value in row.facts %}<small translate="no">{{ label }}：{{ value }}</small>{% endfor %}
@@ -244,4 +264,4 @@
 </section>
 {% endpartialdef %}
 {% endblock %}
-{% block scripts %}<script data-library-script src="{% static 'js/kb_archive.js' %}?v=2" defer></script>{% endblock %}
+{% block scripts %}<script data-library-script src="{% static 'js/kb_archive.js' %}?v=3" defer></script>{% endblock %}

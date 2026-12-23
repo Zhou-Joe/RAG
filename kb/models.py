@@ -1556,6 +1556,15 @@ class ArchivePolicy(models.Model):
     notes = models.JSONField(default=list, blank=True)
 
 
+class ArchiveNoteSource(models.Model):
+    """A source of library-wide notes that must outlive a register reset or file deletion."""
+    policy = models.ForeignKey(ArchivePolicy, on_delete=models.CASCADE, related_name="note_sources")
+    document_id = models.UUIDField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("policy", "document_id"), name="archive_note_source")]
+
+
 class ArchiveProject(models.Model):
     kb = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="archive_projects")
     key = models.CharField(max_length=180)
@@ -1583,6 +1592,14 @@ class ArchiveProjectSource(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("project", "document_id"), name="archive_project_source")]
+
+
+class ArchiveProjectChange(models.Model):
+    """AI updates belong to the merged project and share its source visibility rules."""
+    project = models.ForeignKey(ArchiveProject, on_delete=models.CASCADE, related_name="changes")
+    document_id = models.UUIDField()
+    changes = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class ArchiveRecord(models.Model):

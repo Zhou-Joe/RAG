@@ -4,6 +4,21 @@ from kb.pipeline import _html_table_to_text, _md_for_embedding, _embeddings
 
 
 class TableQualityTests(SimpleTestCase):
+    def test_nested_bom_keeps_original_quantities_and_later_rows(self):
+        from types import SimpleNamespace
+        from kb.knowledge_rules import read_html_tables
+        from kb.original_documents import text_tables
+        source = ("表1 BOM\n<table><tr><th>Part</th><th>Qty</th></tr>"
+                  "<tr><td>Bolt<table><tr><td>M12</td></tr></table></td><td>8</td></tr>"
+                  "<tr><td>Nut</td><td>16</td></tr></table>")
+        table, = text_tables(source, "pdf")
+        self.assertEqual(table.rows, [["Bolt；M12", "8"], ["Nut", "16"]])
+        rendered = _md_for_embedding(source)
+        self.assertIn("Nut | 16", rendered)
+        result, = read_html_tables({"c": {"text": rendered}}, ["c"], SimpleNamespace(pk=1, md_content=source))
+        self.assertFalse(result.issue)
+        self.assertEqual(len(result.rows), 2)
+
     def test_quoted_missing_reordered_attributes_and_headers(self):
         value = '<TABLE class="report"><tr><th>Part</th><th>Interval</th></tr><tr><td class="x" colspan="1" rowspan="1">Valve<br>assembly</td><td>Daily &amp; before use</td></tr></TABLE>'
         result = _md_for_embedding(value)
