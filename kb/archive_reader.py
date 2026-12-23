@@ -7,8 +7,8 @@ import logging
 import re
 
 from . import archive_matching, drawing_reader, pdf_reports, tracker_sheets
-from .archive import (AMBIGUOUS, NOTE, UNMATCHED, clean_facts, clean_fields, comparison_documents,
-                      complete_register, distinct, notes_digest, root, visible_projects)
+from .archive import (AMBIGUOUS, UNMATCHED, clean_facts, clean_fields, comparison_documents,
+                      complete_register, notes_digest, root, usable_notes, visible_projects)
 from .config import llm_settings
 from .document_outline import document_index
 from .pdf_pages import PdfPages
@@ -234,10 +234,16 @@ duplicate a row. With neither, the document starts a new project.
 and what should join a list it already holds; in "correct" put only a value this document proves wrong
 in the row. Keep to the row's field names, and add a field only for something the guidance asks for or
 that describes the project as a whole, never for what is true of this document alone.
-"remember" holds at most three short notes for later documents: a feature verified on this document
-that identifies its project (a labelled value on a cover sheet, a contract or package number, a title
-block name, a folder or filename pattern) and the project it points to. Leave it empty when nothing new
-was learned, and never repeat a note. "forget" lists the positions in "notes" this document proved wrong.
+"remember" holds at most three short notes that help the NEXT document find its project. A note is a rule
+for this library, not a record of this document: where the project is printed (the cover sheet's submittal
+package, a title block, a transmittal) and which of its fields to weigh; names, codes, abbreviations or
+languages that are the SAME project; a pitfall that is easy to get wrong. A specific value belongs in a
+note only when it is the value of a project field (one the guidance asks for: code, site, period,
+contractor, supplier, ...) that lets a later document recognise its project, and the project is then
+named by name. Never this document's own submittal number, item, page or wording, and never a row
+number in place of a project name. Ask of each note whether a different file would be filed better for
+it; when not, leave it out. Leave it empty when nothing of the kind was learned, and never repeat a note.
+"forget" lists the positions in "notes" this document proved wrong.
 "reason" is one short sentence in the source language.
 {"facts":{"name":"","code":"","fields":{}},"match":null,"candidate":null,"page":1,"quote":"","reason":"",
 "row":{"code":"","fields":{},"correct":{}},"remember":[],"forget":[]}"""
@@ -339,7 +345,7 @@ def registry(record, doc, policy, drawings=None, suggestion=None):
                 "correct": clean_fields(stated.get("correct")), "match": reply["match"], "candidate": reply["candidate"],
                 "page": reply["page"] if type(reply.get("page")) is int and reply["page"] in pages else None,
                 "quote": _text(reply.get("quote"), 300), "reason": _text(reply.get("reason"), 600),
-                "remember": distinct(reply.get("remember"), size=NOTE, cap=3),
+                "remember": usable_notes(reply.get("remember")),
                 "forget": [index for index in (reply.get("forget") if isinstance(reply.get("forget"), list) else [])
                            if type(index) is int and 0 <= index < len(notes)],
                 "notes_digest": notes_digest(notes)}

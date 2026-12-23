@@ -645,6 +645,15 @@ class RegisterTests(RegisterCase):
         self.client.post(self.url, {"action": "settings", "enabled": "on", "suggest": "on", "pre_read": "on"})
         self.assertNotIn(cue, self.client.get(self.url).content.decode())
 
+    def test_a_note_that_points_at_a_register_row_by_number_is_not_kept(self):
+        # What is kept guides later documents: a row number tells a later comparison nothing once rows move.
+        self.enable(registry="on")
+        rule = "首页 Submittal Package 的 Project 栏最可靠，优先据此判断归属。"
+        self.compared(self.reply("Phase one", remember=["供应商 Acme → 行1", rule, "Acme 的报审都归 row 1"]))
+        doc = self.upload("one.txt", "Project No. GP-33\nPhase one")
+        archive.run_next()
+        self.assertEqual(ArchivePolicy.objects.get(kb=self.kb).notes, [rule])
+
     def test_notes_a_manager_moved_meanwhile_are_not_dropped_by_a_late_reply(self):
         self.enable(registry="on")
         ArchivePolicy.objects.filter(kb=self.kb).update(notes=["旧要点一", "旧要点二"])

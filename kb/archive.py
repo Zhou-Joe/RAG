@@ -248,6 +248,15 @@ def distinct(*groups, size, cap):
     return result[:cap]
 
 
+ROW_NUMBER = re.compile(r"(?i)行\s*\d+|第\s*\d+\s*行|(?<![a-z])rows?\s*\d+")
+
+
+def usable_notes(value):
+    """What a comparison learned about recognising projects, without a note that points at a register row by
+    number: rows are added, merged and moved, a project name stays."""
+    return [note for note in distinct(value, size=NOTE, cap=3) if not ROW_NUMBER.search(note)]
+
+
 def clean_fields(value):
     """Labelled values the model or a manager wrote: a short text, or a list of them. Anything else is dropped."""
     fields = {}
