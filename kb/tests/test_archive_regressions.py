@@ -5,6 +5,7 @@ from unittest.mock import patch
 from kb import access, archive, archive_reader, personal_services
 from kb.models import ArchiveProject, ArchiveRecord, Document, KbTracker, KnowledgeBase, TrackerItem
 from kb.tests import test_archive as a
+from kb.tests.pdf_samples import build_pdf
 from kb.tracker import parse_llm_json
 
 
@@ -138,6 +139,63 @@ class ArchiveRegressionTests(a.RegisterCase):
         doc = self.file(text='Project No. GP-33\nOne\nProject No. GP-99\nTwo', reply=self.reply('One'))
         self.assertTrue(doc.archive_record.result['suggestion']['ambiguous'])
         self.assertFalse(doc.archive_record.projects.exists(), 'filed a document containing two explicit project IDs')
+
+    def named_differently(self, *replies):
+        """Eleven pages: the classifier runs two batches and names the project differently in each."""
+        names = iter(['610 - PROJECT ADMINISTRATION BUILDING', '项目行政楼'])
+        self.compared(*replies)
+        answer = self.ai.side_effect
+
+        def classified(system, data, **options):
+            if system != archive_reader.CLASSIFY:
+                return answer(system, data, **options)
+            self.calls.append((system, data))
+            return {'pages': [{'page': page['page'], 'kind': 'manual'} for page in data['pages']],
+                    'code': 'GP-33', 'project': next(names, '项目行政楼'), 'reason': 'Printed on the cover'}
+        self.ai.side_effect = classified
+        return self.upload('as-built.pdf', raw=build_pdf([{'text': [(10, 20, f'Page {p}', 15)]} for p in range(1, 12)]))
+
+    def test_one_project_named_differently_by_page_batches_is_compared(self):
+        self.enable(registry='on')
+        row = self.file().archive_record.projects.get()
+        doc = self.named_differently(self.reply('610 - PROJECT ADMINISTRATION BUILDING', match=row.pk))
+        archive.run_next()
+        record = ArchiveRecord.objects.get(document=doc)
+        self.assertEqual(list(record.projects.values_list('pk', flat=True)), [row.pk],
+                         str((record.result['warnings'], record.result['suggestion'])))
+        row.refresh_from_db()
+        self.assertEqual(row.aliases, ['610 - PROJECT ADMINISTRATION BUILDING'])
+        self.assertFalse(record.result['suggestion'].get('ambiguous'))
+        self.assertFalse(any(system == archive_reader.archive_matching.VERIFY for system, _ in self.calls),
+                         'a confident comparison was verified again')
+
+    def test_differing_names_still_hold_a_document_without_the_register(self):
+        self.enable()
+        doc = self.named_differently()
+        archive.run_next()
+        self.assertTrue(doc.archive_record.result['suggestion']['ambiguous'])
+        self.assertFalse(doc.archive_record.projects.exists())
+
+    def test_a_reading_held_for_differing_names_is_settled_when_compared_again(self):
+        self.enable(registry='on')
+        row = self.file().archive_record.projects.get()
+        doc = self.file('held.txt', text='Project No. GP-33\nAs-built drawings',
+                        reply=self.reply('610 - PROJECT ADMINISTRATION BUILDING', match=row.pk))
+        record = ArchiveRecord.objects.get(document=doc)
+        # What a comparison published while the flag of the page batches still held the document back.
+        record.result = {**record.result, 'suggestion': {'ambiguous': True, 'codes': ['GP-33'],
+                                                         'reason': archive.AMBIGUOUS, 'equipment': ''},
+                         'registry': {**record.result['registry'], 'pending_evidence': True}}
+        record.projects.clear()
+        record.save()
+        self.compared(self.reply('610 - PROJECT ADMINISTRATION BUILDING', match=row.pk))
+        archive.queue_register(Document.objects.filter(pk=doc.pk))
+        archive.run_next()
+        record.refresh_from_db()
+        self.assertEqual(list(record.projects.values_list('pk', flat=True)), [row.pk], str(record.result['registry']))
+        self.assertEqual((record.result['suggestion'].get('ambiguous'), record.result['suggestion']['code']),
+                         (None, 'GP-33'))
+        self.assertNotIn(archive.AMBIGUOUS, record.result['warnings'])
 
     def test_example_before_real_answer(self):
         raw = 'Here is a sample: {"supplier":"example"}. Actual: {"supplier":"Acme"}'

@@ -570,7 +570,8 @@ def run_next():
                     active.update(status="waiting")
                     return True
                 warnings = [w for w in record.result.get("warnings", []) if w not in (UNMATCHED, CONFLICT, AMBIGUOUS)]
-                result, drawings = {**record.result, "registry": registry(record, doc, policy), "warnings": warnings}, None
+                result, drawings = {**record.result, "warnings": warnings}, None
+                result["registry"] = registry(record, doc, policy, result=result)
                 if result["registry"].get("error"):
                     result["warnings"] = [*result.get("warnings", []), UNMATCHED]
             else:

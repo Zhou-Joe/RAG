@@ -65,17 +65,19 @@ def parse_pages(raw, total):
     return result
 
 
-def _suggest(pages, decisions, record):
-    """Model confidence never authorizes filing. Require agreement on a labeled source ID."""
+def _suggest(pages, decisions, record, register=False):
+    """Model confidence never authorizes filing. Require agreement on a labeled source ID. With the
+    register, the comparison with its rows settles the names the page batches gave: a project named
+    differently from one batch to the next is not ambiguous, as several printed IDs are."""
     source = "\n".join(pages.values())
     codes = {c.upper() for c in CODE.findall(source) if re.search(r"\d", c)}
     reported = {_text(r.get("code"), 60).upper() for r in decisions} - {""}
-    names = {_text(r.get("project"), 150) for r in decisions} - {""}
+    names = list(dict.fromkeys(name for r in decisions if (name := _text(r.get("project"), 150))))
     equipment = next((_text(r.get("equipment")) for r in decisions if r.get("equipment")), "")
-    if len(codes) > 1 or len(names) > 1:
+    if len(codes) > 1 or len(names) > 1 and not register:
         return {"ambiguous": True, "codes": sorted(codes), "reason": AMBIGUOUS, "equipment": equipment}
     code = next(iter(codes), "")
-    name = next(iter(names), "")
+    name = names[0] if names else ""
     context = (source + "\n" + record.source_path + "\n" + record.document.original_name).casefold()
     if name.casefold() not in context:
         name = ""
@@ -299,19 +301,29 @@ def _sheets(drawings):
     return rows[:40]
 
 
-def registry(record, doc, policy, drawings=None, suggestion=None):
-    """Compare without writes. The publisher rechecks identities and permissions."""
+def registry(record, doc, policy, drawings=None, result=None):
+    """Compare without writes. The publisher rechecks identities and permissions. "result" is the reading
+    compared; its suggestion is settled in place, so that what is published says what was relied on."""
     try:
         from .personal_services import use_routes
         kb = root(doc)
         docs = comparison_documents(doc)
         accessible = visible_projects(kb, docs)
         pages = page_texts(doc)
-        suggestion = (record.result.get("suggestion") if suggestion is None else suggestion) or {}
+        reading = record.result if result is None else result
+        suggestion = reading.get("suggestion") or {}
         codes = sorted({c.upper() for body in pages.values() for c in CODE.findall(body) if re.search(r"\d", c)})
         if len(codes) > 1 and not record.project_locked:
             # One file can serve several projects. Do not mix their facts.
             return {"link_codes": codes}
+        if suggestion.get("ambiguous") and len(codes) < 2:
+            # A linked document lists its IDs together below. Otherwise several printed IDs did not hold
+            # the document back, so the page batches named one project differently: what is left to rely
+            # on is the ID printed, if any.
+            code = codes[0] if codes else ""
+            suggestion = {"name": code, "code": code, "project_name": "", "reason": "",
+                          "equipment": suggestion.get("equipment", "")}
+            reading["suggestion"] = suggestion
         if drawings is None:
             drawings = [(sheet.page, sheet.image, sheet.data) for sheet in doc.drawing_sheets.all()]
         sheets = _sheets(drawings)
@@ -364,7 +376,7 @@ def registry(record, doc, policy, drawings=None, suggestion=None):
 def analyze(record, doc, policy):
     result, drawings = _read(record, doc, policy)
     if policy.registry and policy.suggest:
-        result["registry"] = registry(record, doc, policy, drawings, result.get("suggestion"))
+        result["registry"] = registry(record, doc, policy, drawings, result)
         if result["registry"].get("error"):
             result["warnings"] = [*result["warnings"], UNMATCHED]
     return result, drawings
@@ -384,7 +396,7 @@ def _read(record, doc, policy):
         if policy.suggest:
             pages = {1: doc.md_content if not doc.uses_spreadsheet_rows else ""}
             decisions = _classify(doc, record, policy, pages, None, warnings)[1] if pages[1] else []
-            result["suggestion"] = _suggest(pages, decisions, record)
+            result["suggestion"] = _suggest(pages, decisions, record, policy.registry)
             result["signals"] = _signals(record, pages, result["suggestion"])
         return result, drawings
 
@@ -394,7 +406,7 @@ def _read(record, doc, policy):
         kinds, decisions, captions = _classify(doc, record, policy, pages, pdf, warnings)
         result["kind"] = next(iter(kinds.values())) if len(set(kinds.values())) == 1 else "mixed"
         if policy.suggest:
-            result["suggestion"] = _suggest(pages, decisions, record)
+            result["suggestion"] = _suggest(pages, decisions, record, policy.registry)
             result["signals"] = _signals(record, pages, result["suggestion"])
         result["drawing_pages"] = [p for p, k in kinds.items() if k == "drawing"]
         if pdf and result["kind"] == "mixed":
