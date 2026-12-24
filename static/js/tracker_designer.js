@@ -2,6 +2,7 @@
   'use strict';
   const root = document.getElementById('trackerDesigner');
   if (!root) return;
+  const projects = root.hasAttribute('data-projects');
   const tabSignal = window.FosLibrary?.signal;
   const get = key => root.querySelector('[data-' + key + ']');
   const t = value => window.FOSI18n?.t(value) || value;
@@ -110,7 +111,7 @@
     if(get('edit')) get('edit').hidden=!sheet;
     if (updateUrl) {
       const url = new URL(location.href);
-      if (!sheets.length || sheet?.id === sheets[0].id) {
+      if (!sheets.length || (projects ? !sheet : sheet?.id === sheets[0].id)) {
         url.searchParams.delete('tracker_view');
         if (url.searchParams.has('record') || document.getElementById('trkRecords')) {
           for (const key of ['record','status','page','per']) url.searchParams.delete(key);
@@ -418,7 +419,7 @@
   function requestedSheet(){
     const params = new URL(location.href).searchParams;
     const selected = params.get('tracker_view');
-    const rawLink = params.has('record') || params.has('status') ||
+    const rawLink = projects || params.has('record') || params.has('status') ||
       (document.getElementById('trkRecords') && (params.has('page') || params.has('per')));
     const requested = sheets.find(sheet => String(sheet.id) === selected);
     return selected === 'archive' || (!selected && rawLink) ? null : requested || sheets[0] || null;

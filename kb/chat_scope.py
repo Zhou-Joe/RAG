@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404
 
 from . import access
 from .models import Document, KnowledgeBase, TrackerRow
-from .tracker_items import visible_items
+from .tracker_items import active_record_rows, visible_items
 from .tracker_tool_schema import TrackerFilter
 from .tracker_subtables import available_details, inherited_fields
 
@@ -16,8 +16,8 @@ from .tracker_subtables import available_details, inherited_fields
 def visible_record_rows(user):
     docs = Document.objects.filter(access.visible_q(user, "kb__")).exclude(status__in=(Document.Status.SUPERSEDED, Document.Status.DISABLED))
     sources = Q(item__isnull=True, document__isnull=True) | Q(document__in=docs) | visible_items(docs)
-    return TrackerRow.objects.filter(sources, access.kb_q(user, "tracker__kb__")).filter(
-        Q(tracker__enabled=True) | access.managed_q(user, "tracker__kb__"))
+    return active_record_rows(TrackerRow.objects.filter(sources, access.kb_q(user, "tracker__kb__")).filter(
+        Q(tracker__enabled=True) | access.managed_q(user, "tracker__kb__")))
 
 
 @dataclass
@@ -35,6 +35,8 @@ class ChatScope:
         docs = _scope_docs(self.kb, user)
         if not self.row:
             return docs
+        if self.row.item_id and self.row.item.project_id:
+            return docs.filter(archive_record__projects=self.row.item.project_id)
         return docs.filter(tracker_item_id=self.row.item_id) if self.row.item_id else docs.filter(pk=self.row.document_id)
 
     def slugs(self, user):
@@ -70,7 +72,7 @@ def contains_source(user, row_id, doc, *, text=None):
     owner = field_selection_owner(doc.kb)
     if uses_rows(doc) or (owner is not None and owner.active_fields is not None):
         return False
-    source = Q(document_id=doc.pk)
+    source = Q(document_id=doc.pk) | Q(item__project__records__document_id=doc.pk)
     if doc.tracker_item_id:
         source |= Q(item_id=doc.tracker_item_id)
     rows = visible_record_rows(user).filter(source, pk=row_id)

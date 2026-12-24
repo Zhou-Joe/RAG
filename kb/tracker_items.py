@@ -49,7 +49,14 @@ def _visible_members(visible_docs, item_key):
     return Exists(members) & ~Exists(members.exclude(pk__in=visible_docs.values("pk")))
 
 
-def active_record_rows(rows, joined=True):
+def project_items(docs):
+    from .archive import readable_projects
+    projects = readable_projects(docs.filter(status=Document.Status.COMPLETED))
+    return TrackerItem.objects.filter(tracker__enabled=True, project__in=projects,
+                                      project__records__isnull=False).order_by().values("pk")
+
+
+def active_record_rows(rows, joined=True, *, project_docs=None):
     """Rows whose own document and whose set of materials are not disabled.
 
     joined=False gives the same rows without joining the documents, so counting them reads an index alone.
@@ -58,19 +65,31 @@ def active_record_rows(rows, joined=True):
     hidden = disabled.filter(tracker_item__isnull=False)
     own = (Q(document__status=Document.Status.DISABLED) if joined else
            Q(document_id__in=disabled.values("pk")))
-    return rows.exclude(own).exclude(item_id__in=hidden.values("tracker_item_id"))
+    # Only the project projection is published while the register owns the table.
+    # Turning it off restores the original manual records and upload groups.
+    registered = KbTracker.objects.filter(kb__archive_policy__registry=True).values("pk")
+    projects = TrackerItem.objects.filter(project__isnull=False).values("pk")
+    project_docs = Document.objects.all() if project_docs is None else project_docs
+    mode = Q(tracker_id__in=registered)
+    return (rows.filter((mode & Q(item_id__in=project_items(project_docs))) |
+                        (~mode & ~Q(item_id__in=projects)))
+            .exclude(own).exclude(item_id__in=hidden.values("tracker_item_id")))
 
 
 def rows_in_libraries(rows, libraries, joined=True):
-    rows = active_record_rows(rows, joined=joined)
+    rows = active_record_rows(rows, joined=joined, project_docs=Document.objects.filter(kb__in=libraries))
     hidden_members = Document.objects.filter(tracker_item__isnull=False).exclude(kb__in=libraries)
     inside = (Q(document__isnull=True) | Q(document__kb__in=libraries) if joined else
               Q(document_id__isnull=True) | Q(document_id__in=Document.objects.filter(kb__in=libraries).values("pk")))
     return rows.filter(inside).exclude(item_id__in=hidden_members.values("tracker_item_id"))
 
 
-def visible_items(visible_docs):
+def visible_uploads(visible_docs):
     return Q(item__isnull=False) & _visible_members(visible_docs, "item_id")
+
+
+def visible_items(visible_docs):
+    return visible_uploads(visible_docs) | Q(item_id__in=project_items(visible_docs))
 
 
 def library_items(kb, visible_docs):

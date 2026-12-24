@@ -21,7 +21,9 @@ def compact_field_sources(row, saved):
     result = {label: None for label, refs in saved.items() if refs is None}
     if row.item_id and len(saved) > len(result):
         from .models import Document
-        members = {str(pk) for pk in Document.objects.filter(tracker_item_id=row.item_id).values_list("pk", flat=True)}
+        docs = (Document.objects.filter(archive_record__projects=row.item.project_id) if row.item.project_id
+                else Document.objects.filter(tracker_item_id=row.item_id))
+        members = {str(pk) for pk in docs.values_list("pk", flat=True)}
         for label, doc_id in _attachments(saved, members):
             result[label] = [{"doc_id": doc_id}]
     return result

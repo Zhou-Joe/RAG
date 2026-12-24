@@ -304,7 +304,8 @@ class TrackerQuery:
             raise ValueError('kb_slug 格式无效。')
         items = TrackerItem.objects.filter(tracker_id=OuterRef('pk'))
         designed = TrackerSheet.objects.filter(tracker_id=OuterRef('pk'), tracker__enabled=True)
-        tables = KbTracker.objects.filter(~Q(fields=[]) | Exists(items) | Exists(designed)).select_related('kb__parent').order_by('pk')
+        tables = KbTracker.objects.filter(~Q(fields=[]) | Exists(items) | Exists(designed)).select_related(
+            'kb__parent', 'kb__archive_policy').order_by('pk')
         if kb_slug:
             kb = KnowledgeBase.objects.select_related('parent').filter(slug=kb_slug).first()
             if kb is None or not self.allowed(kb):
@@ -323,18 +324,19 @@ class TrackerQuery:
     def _rows(self, tables, joined=True):
         from .models import Document
         from .tracker_items import active_record_rows
-        rows = active_record_rows(TrackerRow.objects.filter(tracker__in=tables), joined=joined)
+        rows = TrackerRow.objects.filter(tracker__in=tables)
         if self.row_scope is not None:
-            return rows.filter(self.row_scope)
+            return active_record_rows(rows.filter(self.row_scope), joined=joined)
         if self.source_libraries is not None:
             from .tracker_items import rows_in_libraries
             return rows_in_libraries(rows, self.source_libraries, joined=joined)
         members = Document.objects.filter(tracker_item__tracker__in=tables)
-        libraries = KnowledgeBase.objects.filter(pk__in=members.values("kb_id")).select_related("parent")
+        libraries = KnowledgeBase.objects.filter(Q(pk__in=members.values("kb_id")) |
+            Q(parent__tracker__in=tables, parent__archive_policy__registry=True)).select_related("parent")
         hidden = [kb.pk for kb in libraries if not self.allowed(kb)]
         if hidden:
             rows = rows.exclude(item_id__in=members.filter(kb_id__in=hidden).values("tracker_item_id"))
-        return rows
+        return active_record_rows(rows, joined=joined, project_docs=Document.objects.exclude(kb_id__in=hidden))
 
     def _counting_rows(self, tables):
         """The rows of _rows() as they are counted and searched for ids.
@@ -354,6 +356,9 @@ class TrackerQuery:
         from django.db import DatabaseError, connection
         from . import tracker_counters
         from .publication import digest
+        if any(getattr(getattr(t.kb, "archive_policy", None), "registry", False) for t in tables):
+            # Membership and durable contributors can change independently of row counters.
+            return None
         try:
             if self.source_libraries is not None:
                 question['libraries'] = sorted(int(pk) for pk in self.source_libraries.values_list('pk', flat=True))
@@ -413,6 +418,8 @@ class TrackerQuery:
             if sheet is None or not self.allowed(sheet.tracker.kb):
                 raise ValueError('这张自定义表不可用。')
             return sheet
+        if any(getattr(getattr(t.kb, "archive_policy", None), "registry", False) for t in tables):
+            return None  # Explicit sheet IDs still resolve above.
         sheet = next(readable_sheets(TrackerSheet.objects.filter(tracker__in=tables)), None)
         if sheet:
             owner = sheet.tracker.kb

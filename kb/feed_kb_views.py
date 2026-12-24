@@ -21,7 +21,7 @@ from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
-from .tracker_items import item_name_expression, visible_items
+from .tracker_items import item_name_expression, project_items, visible_uploads
 from . import access
 from .active_fields import extraction_fields, shows_all_fields, visible_fields
 from .tracker_subtables import inherited_fields
@@ -215,7 +215,10 @@ def tracker_data(request, slug, *, include_feed_rows=False):
     if not (tracker and (tracker.enabled or access.can_manage_kb(request.user, kb)) and tracker.has_fields_or_items):
         raise Http404("追踪表不存在")
     docs = _scope_docs(kb, request.user)
-    scope = Q(tracker=tracker, feed__isnull=True) & (Q(document__in=docs) | visible_items(docs))
+    if getattr(getattr(kb, "archive_policy", None), "registry", False):
+        scope = Q(tracker=tracker, item_id__in=project_items(docs))
+    else:
+        scope = Q(tracker=tracker, feed__isnull=True) & (Q(document__in=docs) | visible_uploads(docs))
     if include_feed_rows:
         scope |= Q(tracker=tracker, feed__kb=kb, document__isnull=True, item__isnull=True)
         scope |= Q(tracker=tracker, feed__isnull=True, document__isnull=True, item__isnull=True,
@@ -434,8 +437,11 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
                                 status__in=status_filters[common.get("record_status", "done")])
         from django.urls import reverse
         from .tracker_evidence import field_links
-        members = ({str(d.pk): d for d in row.item.documents.only("pk", "original_name").order_by("created_at", "pk")}
-                   if row.item_id else {})
+        members = {}
+        if row.item_id:
+            docs = (Document.objects.filter(archive_record__projects=row.item.project_id)
+                    if row.item.project_id else row.item.documents)
+            members = {str(d.pk): d for d in docs.only("pk", "original_name").order_by("created_at", "pk")}
         sources = [{"name": d.original_name, "url": reverse("kb:document_html", args=[d.pk])} for d in members.values()]
         if row.report_source:
             from .pdf_reports import source_link

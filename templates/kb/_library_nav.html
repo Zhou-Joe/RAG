@@ -9,4 +9,4 @@
   <a id="libraryNavAnalysis" href="{% url 'kb:kb_analysis' kb.slug %}"{% if current_tab == "analysis" %} aria-current="page"{% elif current_tab == "tracker" %} data-analysis-link data-library="{{ kb.slug }}"{% endif %}>数据分析</a>
   {% if sections.can_manage %}<a id="trackerDeliveryEntry" href="{% url 'kb:tracker_delivery' kb.slug %}"{% if current_tab == "delivery" %} aria-current="page"{% endif %}>投递计划</a>{% endif %}
 </nav>
-<script src="{% static 'js/library_nav.js' %}?v=2"></script>
+<script src="{% static 'js/library_nav.js' %}?v=3"></script>

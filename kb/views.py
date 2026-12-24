@@ -1982,7 +1982,10 @@ def tracker_view(request, slug):
                 tr.refresh_from_db()
                 return _tracker_page(request, kb, tr, docs_qs, scoped_rows, displayed_fields,
                                      can_manage, config_error=str(exc))
-            if tr.enabled and labels and labels != old_labels:
+            from . import archive_tracker
+            if tr.enabled and archive_tracker.enabled(kb.pk):
+                archive_tracker.sync(kb)
+            elif tr.enabled and labels and labels != old_labels:
                 transaction.on_commit(lambda: tracker_svc.backfill_async(tr, reports_only=True), robust=True)
             ok, msg = True, "追踪表配置已保存。"
             if invalid:
@@ -2055,7 +2058,12 @@ def tracker_view(request, slug):
             row_id = request.POST.get("row_id")
             with transaction.atomic():
                 row = scoped_rows.select_for_update().filter(pk=row_id, source_row__isnull=True).first()
-                if row and row.item_id:
+                project_id = row.item.project_id if row and row.item_id else None
+                if project_id:
+                    from . import archive_tracker
+                    archive_tracker.sync(kb, {project_id}, retry=True)
+                    source_id = None
+                elif row and row.item_id:
                     docs = row.item.documents
                     ready = not docs.exclude(status=Document.Status.COMPLETED).exists()
                     source_id = docs.order_by("pk").values_list("pk", flat=True).first() if ready else None
@@ -2064,7 +2072,9 @@ def tracker_view(request, slug):
                 n = scoped_rows.filter(pk=row_id, status__in=[TrackerRow.Status.FAILED, TrackerRow.Status.DONE,
                                       TrackerRow.Status.PROPOSED]).update(status=TrackerRow.Status.PENDING,
                                       error="", updated_at=_tz.now()) if source_id else 0
-            if n:
+            if project_id:
+                ok, msg = True, "已更新项目追踪记录。"
+            elif n:
                 tracker_svc.run_extraction_async(source_id, tr.id)
                 ok, msg = True, "已重新排队抽取。"
             else:
@@ -2158,6 +2168,8 @@ def tracker_view(request, slug):
                             .select_for_update().filter(pk__in=raw_ids))
                     if rows.count() != len(raw_ids):
                         ok, msg, error_status = False, "部分记录不存在或无权删除，请刷新后重试。", 404
+                    elif rows.filter(item__project__isnull=False).exists():
+                        ok, msg, error_status = False, "请在智能归档中管理项目关联。", 409
                     elif rows.filter(status__in=[TrackerRow.Status.PENDING,
                                                  TrackerRow.Status.RUNNING]).exists():
                         ok, msg, error_status = False, "部分记录仍在抽取中，请处理完成后再删除。", 409
@@ -2186,6 +2198,8 @@ def tracker_view(request, slug):
                            .select_for_update().filter(pk=row_id).first())
                     if row is None:
                         ok, msg, error_status = False, "记录不存在或已被删除。", 404
+                    elif row.item_id and row.item.project_id:
+                        ok, msg, error_status = False, "请在智能归档中管理项目关联。", 409
                     elif row.status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING):
                         ok, msg, error_status = False, "记录仍在抽取中，请处理完成后再删除。", 409
                     else:
@@ -2284,8 +2298,17 @@ def _tracker_row_data(records, kb, tracker, field_labels):
     from .tracker_subtables import specs, display_detail
     details = {f["label"]: f for f in specs(tracker.fields)}
     rows = []
+    project_docs = {}
+    project_ids = {r.item.project_id for r in records if r.item_id and r.item.project_id}
+    if project_ids:
+        docs = Document.objects.filter(archive_record__projects__in=project_ids).only(
+            "pk", "original_name", "status").annotate(project_key=F("archive_record__projects")).order_by("created_at", "pk")
+        for doc in docs:
+            project_docs.setdefault(doc.project_key, []).append(doc)
     for r in records:
-        members = {str(d.pk): d for d in r.item.documents.all()} if r.item_id else {}
+        project_id = r.item.project_id if r.item_id else None
+        materials = project_docs.get(project_id, []) if project_id else r.item.documents.all() if r.item_id else []
+        members = {str(d.pk): d for d in materials}
         old_links = field_links(r.field_sources, members, field_labels)
         new_links = field_links(r.proposed_sources, members, field_labels)
         cells = [r.values.get(k, "") for k in field_labels]
@@ -2308,7 +2331,7 @@ def _tracker_row_data(records, kb, tracker, field_labels):
             "id": r.id, 'record_time': formatted_time,
             "stamp": _tracker_stamp(r.status, r.updated_at, formatted_time),
             "doc_name": r.record_name,
-            "sources": r.item.documents.all() if r.item_id else [],
+            "sources": materials, "project_id": project_id,
             "report_link": source_link(r.document_id, r.report_source) if r.report_source else None,
             "is_feed": bool(r.feed_id),
             "is_digest_result": r.is_digest_result,
@@ -2425,7 +2448,8 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     rows = _tracker_row_data(records, kb, tracker, fields)
     done = scoped_rows.filter(status=TrackerRow.Status.DONE)
     completed = docs.filter(status=Document.Status.COMPLETED)
-    done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)).values("id")
+    done_doc_ids = completed.filter(Q(tracker_rows__in=done) | Q(tracker_item__row__in=done)
+                                    | Q(archive_record__projects__tracker_items__row__in=done)).values("id")
     missing = completed.exclude(id__in=done_doc_ids).count()
     context = {"kb": kb, "tracker": tracker, "displayed_fields": fields, "rows": rows,
                "maintenance": bool(can_manage and has_feeds and kb.category == "business" and request.GET.get("manage") == "1"),

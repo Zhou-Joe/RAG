@@ -693,7 +693,9 @@ class RegisterTests(RegisterCase):
         html = self.client.get(self.url).content.decode()
         self.assertIn('<th>项目</th><th>编号</th><th translate="no">施工地点</th><th translate="no">工期</th><th>文件数</th>', html)
         self.assertIn('<td translate="no">BOH</td><td translate="no">2012</td>', html)
-        self.assertIn("施工地点 = BOH\n工期 = 2012", html)
+        payload = html.split('<script id="arc-editor-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+        data = json.loads(payload)[str(self.project(doc.archive_record).pk)]
+        self.assertEqual(data["fields"], "施工地点 = BOH\n工期 = 2012")
         self.assertIn(cue, html)
         self.assertIn('<small translate="no">施工地点：BOH</small>', html)
         page = self.client.get(self.url, {"project": self.project(doc.archive_record).pk}).content.decode()

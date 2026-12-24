@@ -61,7 +61,7 @@ class ArchiveBrowserTests(StaticLiveServerTestCase):
             finally:
                 browser.close()
 
-    def test_lock_choice_appears_while_typing_and_survives_reload(self):
+    def test_lock_choice_appears_while_typing_and_saves_in_place(self):
         owner = get_user_model().objects.create_user("archive-owner")
         self.client.force_login(owner)
         kb = KnowledgeBase.objects.create(name="Manuals", slug="manuals", visibility="individual", created_by=owner)
@@ -81,8 +81,11 @@ class ArchiveBrowserTests(StaticLiveServerTestCase):
                 page.context.add_cookies([{"name": settings.SESSION_COOKIE_NAME, "url": self.live_server_url,
                                            "value": self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
                 page.goto(url)
-                editor = page.locator(".arc-form")
-                editor.locator("summary").click()
+                page.evaluate("window.archiveRoot = document.querySelector('[data-archive]')")
+                editor = page.locator("#arc-editor")
+                edit = page.locator("[data-edit-register]")
+                expect(edit).to_have_count(1)
+                edit.click()
                 site = editor.locator('input[name=locked][value="地点"]')
                 new = editor.locator('input[name=locked][value="材料"]')
                 expect(site).to_be_checked()
@@ -103,12 +106,19 @@ class ArchiveBrowserTests(StaticLiveServerTestCase):
 
                 with ThreadPoolExecutor(max_workers=1) as worker:
                     worker.submit(background_update).result()
-                with page.expect_navigation():
-                    editor.locator('button[value="project"]').click()
-                editor.locator("summary").click()
+                editor.locator('button[type="submit"]').click()
+                expect(editor).not_to_be_visible()
+                self.assertTrue(page.evaluate("window.archiveRoot === document.querySelector('[data-archive]')"))
+                expect(page.locator('.library-nav #trkEntry')).to_have_count(1)
+                edit.click()
                 expect(site).not_to_be_checked()
                 expect(new).to_be_checked()
                 expect(editor.locator('input[name=locked][value="版本"]')).to_be_checked()
+                page.keyboard.press("Escape")
+                page.evaluate("window.originalShell = document.querySelector('#pageContent')")
+                page.locator('.library-nav #trkEntry').click()
+                expect(page.locator('#trkRecords')).to_contain_text('Rail East')
+                self.assertTrue(page.evaluate("window.originalShell === document.querySelector('#pageContent')"))
             finally:
                 browser.close()
         row.refresh_from_db()
@@ -139,7 +149,63 @@ class ArchiveBrowserTests(StaticLiveServerTestCase):
                     page.locator('dialog[open] button[value="ok"]').click()
                 response = sent.value
                 names = sorted(parse_qs(response.request.post_data or ""))
-                self.assertEqual(response.status, 302, f"HTTP {response.status}, form keys {names}")
+                expect(page.locator("[data-edit-register]")).to_have_count(0)
+                self.assertEqual(response.status, 200, f"HTTP {response.status}, form keys {names}")
             finally:
                 browser.close()
         self.assertFalse(ArchiveProject.objects.filter(kb=kb).exists())
+
+    def test_project_filter_paging_history_and_mobile_editor_keep_the_shell(self):
+        owner = get_user_model().objects.create_user("archive-owner")
+        self.client.force_login(owner)
+        kb = KnowledgeBase.objects.create(name="工程资料", slug="manuals", visibility="individual", created_by=owner)
+        ArchivePolicy.objects.create(kb=kb, enabled=True, registry=True)
+        projects = [archive.project_for(kb, name, code) for name, code in (
+            ("轨道改造", "GP-33"), ("设备安装", "GP-34"))]
+        for i in range(42):
+            doc = Document.objects.create(kb=kb, status="completed", original_name=f"项目报审 {i}.txt", file_type="txt")
+            record = ArchiveRecord.objects.create(document=doc, status="ready", kind="manual")
+            record.projects.add(projects[int(i == 0)])
+        url = self.live_server_url + reverse("kb:archive", args=[kb.slug])
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(**launch_options())
+            try:
+                page = browser.new_page(viewport={"width":1280, "height":850})
+                page.set_default_timeout(5000)
+                page.context.add_cookies([{"name": settings.SESSION_COOKIE_NAME, "url": self.live_server_url,
+                                           "value": self.client.cookies[settings.SESSION_COOKIE_NAME].value}])
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(url)
+                page.evaluate("window.archiveRoot = document.querySelector('[data-archive]')")
+                expect(page.locator(".arc-table tbody tr")).to_have_count(2)
+                expect(page.locator("[data-edit-register]")).to_have_count(1)
+                page.locator('[data-settings] summary').click()
+                page.locator('textarea[name="instructions"]').fill("施工方")
+                page.locator('.arc-table a', has_text="轨道改造").click()
+                expect(page.locator('[data-live="selected"] h3')).to_have_text("轨道改造")
+                page.locator('[data-live="pages"] a').last.click()
+                expect(page.locator('[data-document]')).to_have_count(1)
+                page.go_back()
+                expect(page.locator('[data-document]')).to_have_count(40)
+                page.locator('.arc-search input[name="q"]').fill("项目报审 31")
+                page.locator('.arc-search button').click()
+                expect(page.locator('[data-document]')).to_have_count(1)
+                expect(page.locator('textarea[name="instructions"]')).to_have_value("施工方")
+                page.set_viewport_size({"width":390, "height":844})
+                page.locator('[data-edit-register]').click()
+                editor = page.locator('#arc-editor')
+                expect(editor.locator('[name="name"]')).to_have_value("轨道改造")
+                editor.locator("select").select_option(str(projects[1].pk))
+                expect(editor.locator('[name="name"]')).to_have_value("设备安装")
+                self.assertTrue(editor.evaluate("d => d.scrollWidth <= d.clientWidth"))
+                editor.locator('textarea').fill("Bad field")
+                editor.locator('[type=submit]').click()
+                expect(editor.locator('[role=alert]')).to_be_visible()
+                expect(editor.locator('textarea')).to_have_value("Bad field")
+                page.keyboard.press("Escape")
+                expect(editor).not_to_be_visible()
+                self.assertTrue(page.evaluate("window.archiveRoot === document.querySelector('[data-archive]')"))
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()

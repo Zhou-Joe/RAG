@@ -10,8 +10,10 @@ class KbConfig(AppConfig):
         connection_created.connect(_register_tracker_aggregate, dispatch_uid="kb_tracker_sheet_last")
         from .chat_attachments import register_cleanup_signals
         register_cleanup_signals()
-        from django.db.models.signals import post_delete, post_save, post_migrate, pre_migrate
-        from .models import Document, KnowledgeBase
+        from django.db.models.signals import post_delete, post_save, post_migrate, pre_delete, pre_migrate
+        from .models import ArchiveRecord, Document, KnowledgeBase
+        from .archive_tracker import source_deleting
+        pre_delete.connect(source_deleting, sender=ArchiveRecord, dispatch_uid="archive_project_source_deleting")
         from .search_trigrams import configure_trigrams
         pre_migrate.connect(configure_trigrams, sender=self, dispatch_uid="prepare_original_line_search")
         post_migrate.connect(configure_trigrams, sender=self, dispatch_uid="configure_original_line_search")

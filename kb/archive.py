@@ -68,7 +68,7 @@ def _readable_ids(docs):
     return docs.filter(kb__active_fields__isnull=True).exclude(row_documents_q()).order_by().values("pk")
 
 
-def visible_projects(kb, docs):
+def readable_projects(docs):
     """A project is a merged record. Every contributor must still be readable.
 
     Check both the current links and the durable sources. A file can be moved
@@ -77,7 +77,11 @@ def visible_projects(kb, docs):
     readable = _readable_ids(docs)
     absent = ArchiveProjectSource.objects.filter(project_id=OuterRef("pk")).exclude(document_id__in=readable)
     hidden = ArchiveRecord.objects.filter(projects=OuterRef("pk")).exclude(document_id__in=readable)
-    return ArchiveProject.objects.filter(~Exists(absent), ~Exists(hidden), kb=kb)
+    return ArchiveProject.objects.filter(~Exists(absent), ~Exists(hidden))
+
+
+def visible_projects(kb, docs):
+    return readable_projects(docs).filter(kb=kb)
 
 
 def projects_for_reader(kb, allowed, libraries=None):
@@ -162,7 +166,7 @@ def project_hints(kb, docs, project_ids):
 
 
 def queue(docs, *, deep=False):
-    """Invalidate outstanding work. Reanalysis never edits the document or its tracker row."""
+    """Invalidate outstanding work without changing original documents or upload groups."""
     total = 0
     with transaction.atomic():
         ids = docs.order_by("pk").values_list("pk", flat=True).iterator(chunk_size=300)
@@ -239,7 +243,7 @@ def reset_register(kb, user):
     scope.filter(status="pending", result__has_key="kind").update(status="ready", attempt=uuid.uuid4())
     scope.filter(status="pending").update(status="waiting", attempt=uuid.uuid4())
     scope.filter(status="running").update(status="reading")
-    scope.update(project_locked=False, updated_at=now)
+    scope.update(project_locked=False, tracker_state=None, tracker_data=None, updated_at=now)
     records = scope.filter(result__has_key="registry").only("pk", "result").order_by("pk").iterator(chunk_size=200)
     while batch := list(islice(records, 200)):
         for record in batch:
@@ -652,6 +656,7 @@ def _publish(record, doc, policy, result, drawings=None):
                 if result["registry"].get("filed_by_kind"):
                     result["registry"]["filed_by_kind"] = result["kind"]
         item.kind = result["kind"]
+        previous = set(item.projects.values_list("pk", flat=True)) if policy.registry else set()
         compared = not reading_only and policy.registry and policy.suggest and result.get("registry")
         # A comparison that did not finish teaches nothing: the filing stays as it was.
         undecided = bool(compared and result["registry"].get("error"))
@@ -702,6 +707,9 @@ def _publish(record, doc, policy, result, drawings=None):
                 sheet_ids.append(sheet.pk)
             item.sheets.set(sheet_ids)
         item.save()
+        if policy.registry:
+            from .archive_tracker import sync
+            sync(policy.kb, previous.union(item.projects.values_list("pk", flat=True)))
         if (filed_now and current_policy.registry and current_policy.auto_deep
                 and result.get("deep") != digest(doc.md_content)):
             # The library reads every page in detail once a document is filed. The reading takes its turn
@@ -715,13 +723,16 @@ def recover():
     ArchiveRecord.objects.filter(status="reading").update(status="waiting")
     for queued, running in CLAIM.items():
         ArchiveRecord.objects.filter(status=running).update(status=queued)
+    from . import archive_tracker
+    archive_tracker.recover()
 
 
 def run_next():
     pending = ArchiveRecord.objects.filter(status__in=tuple(CLAIM), document__status="completed")
     record = pending.select_related("document__kb__parent").order_by("updated_at", "document__created_at", "pk").first()
     if not record:
-        return False
+        from . import archive_tracker
+        return archive_tracker.run_next()
     active = ArchiveRecord.objects.filter(pk=record.pk, attempt=record.attempt)
     register_only = record.status == "matching"
     if not active.filter(status=record.status).update(status=CLAIM[record.status], updated_at=timezone.now()):

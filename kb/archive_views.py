@@ -7,12 +7,12 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Max, Q
-from django.http import Http404, HttpResponse, HttpResponseBadRequest
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from . import access, archive, register_text
+from . import access, archive, archive_tracker, register_text
 from .archive_reader import parse_pages
 from .models import ArchivePolicy, ArchiveProject, ArchiveRecord, KnowledgeBase
 from .pdf_pages import PdfError, PdfPages
@@ -109,6 +109,7 @@ def _change(request, kb, docs):
         if "notes" in post and not archive.notes_visible(policy, readable, archive.complete_register(kb, accessible)):
             raise Http404
         _settings(post, kb)
+        archive_tracker.sync(kb)
         return "设置已保存。"
     if not policy:
         raise Http404
@@ -130,6 +131,8 @@ def _change(request, kb, docs):
                 raise ValueError("请先开启「维护项目信息表」。")
             # Seeding comes first so every comparison is queued with the same stamp and runs in upload order.
             filed = archive.seed_register(kb, docs)[1] if "seed" in post else 0
+            if filed:
+                archive_tracker.sync(kb)
             if post.get("scope") == "incremental":
                 full, compare = archive.queue_incremental(docs, policy)
                 return f"增量归档 · 分析 {full} 份 · 仅匹配项目 {compare} 份"
@@ -147,6 +150,7 @@ def _change(request, kb, docs):
         if action == "unlock":
             row.locked = []
             row.save(update_fields=["locked"])
+            archive_tracker.sync(kb, {row.pk})
             return "已解除锁定，归档分析可以继续补充这个项目。"
         name = " ".join(post.get("name", row.name).split())[:archive.NAME]
         if not name:
@@ -179,6 +183,7 @@ def _change(request, kb, docs):
         row.locked = sorted({"name", "code", *row.fields}.intersection(locks or []))
         row.save()
         archive.retry_related(row)
+        archive_tracker.sync(kb, {row.pk})
         return "项目信息已保存。"
     hints = _hints(kb, readable, policy, docs, accessible,
                    archive.complete_register(kb, accessible)) if action == "accept" else {}
@@ -217,8 +222,10 @@ def _change(request, kb, docs):
             if not target.isdecimal() or len(target) > 18:
                 raise ValueError("请选择已有项目或填写新项目名称。")
             project = get_object_or_404(accessible.distinct(), pk=target, records__document__in=readable)
+    affected = set()
     for doc in docs.order_by("pk"):
         item, _ = ArchiveRecord.objects.select_for_update().get_or_create(document=doc, defaults={"status": "waiting"})
+        affected.update(item.projects.values_list("pk", flat=True))
         if action == "accept":
             candidate = hints.get(item.pk) or item.result.get("suggestion", {})
             if (item.status != "ready" or not candidate.get("name") or item.project_locked
@@ -240,6 +247,8 @@ def _change(request, kb, docs):
             item.projects.set([project])
         item.project_locked = action != "release"
         item.save(update_fields=["project_locked", "updated_at"])
+        affected.update(item.projects.values_list("pk", flat=True))
+    archive_tracker.sync(kb, affected)
     return "项目关联已更新。"
 
 
@@ -265,6 +274,8 @@ def home(request, slug):
             if not isinstance(exc, ValueError):
                 return HttpResponseBadRequest("无法读取原 PDF。")
             return HttpResponseBadRequest(str(exc), content_type="text/plain; charset=utf-8")
+        if request.headers.get("X-Archive-Action"):
+            return JsonResponse({"ok": True, "message": message})
         messages.success(request, message)
         return redirect("kb:archive", slug=slug)
     policy = ArchivePolicy.objects.filter(kb=kb).first()
@@ -356,13 +367,14 @@ def home(request, slug):
                         "facts": [(label, archive.shown(value)) for label, value in (
                             ((result.get("registry") or {}).get("facts") or {}).get("fields") or {}).items()] if ready else [],
                         "editable": manager and access.can_manage_kb(request.user, doc.kb)})
+    editor_data = {}
     for p in projects:
         p.count = project_counts[p.pk]
         p.locks = archive.lock_labels(p)
         p.pairs = archive.shown_fields(p)
-        p.lock_choices = [("name", "项目名"), ("code", "编号")]
-        p.lock_choices.extend((label, label) for label, _ in p.pairs if label not in ("name", "code"))
-        p.field_lines = "\n".join(f"{label} = {text}" for label, text in p.pairs)
+        if manager:
+            editor_data[p.pk] = {"name": p.name, "code": p.code, "locked": p.locked,
+                                 "fields": "\n".join(f"{label} = {text}" for label, text in p.pairs)}
     # The table shows the fields the projects share, in the order they first appeared.
     columns = list(dict.fromkeys(label for p in projects for label, _ in p.pairs))[:12]
     for p in projects:
@@ -383,7 +395,7 @@ def home(request, slug):
     params = request.GET.copy()
     params.pop("page", None)
     return render(request, "kb/archive.html#archive_body" if poll else "kb/archive.html", {
-        "revision": revision,
+        "revision": revision, "editor_data": editor_data,
         "kb": kb, "can_manage": manager, "policy": policy, "configured": configured, "show_notes": show_notes,
         "can_reset": manager and policy.registry and bool(projects) and archive.can_reset_register(kb, request.user),
         "columns": columns, "projects": projects, "filters": [(k, label, counts[k]) for k, label in filters.items()],

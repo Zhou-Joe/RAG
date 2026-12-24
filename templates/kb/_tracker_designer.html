@@ -1,6 +1,6 @@
 {% load static %}
 <link rel="stylesheet" href="{% static 'css/tracker_designer.css' %}?v=4">
-<section id="trackerDesigner" class="ts" data-url="{% url 'kb:tracker_sheets' kb.slug %}" {% if tracker_designs.sheets %}data-has-current{% endif %} aria-label="自定义追踪表">
+<section id="trackerDesigner" class="ts" data-url="{% url 'kb:tracker_sheets' kb.slug %}" {% if kb.archive_policy.registry %}data-projects{% elif tracker_designs.sheets %}data-has-current{% endif %} aria-label="自定义追踪表">
   {{ tracker_designs|json_script:"trackerDesigns" }}
   {% csrf_token %}
   {% include "kb/_tracker_toolbar.html" with designer=True %}
@@ -58,4 +58,4 @@
       <span data-col-controls><button type="button" class="btn sm outline" data-col-prev>上一组列</button><span data-col-page></span><button type="button" class="btn sm outline" data-col-next>下一组列</button></span></div>
   </section>
 </section>
-<script data-library-script src="{% static 'js/tracker_designer.js' %}?v=fields-1" defer></script>
+<script data-library-script src="{% static 'js/tracker_designer.js' %}?v=fields-2" defer></script>

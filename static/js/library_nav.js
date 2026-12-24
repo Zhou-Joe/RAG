@@ -124,7 +124,7 @@
   }
 
   main.addEventListener('click', event => {
-    const link = event.target.closest('.library-nav a[href]');
+    const link = event.target.closest('.library-nav a[href], a[data-library-link][href]');
     if (!link || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey ||
         event.shiftKey || event.altKey || link.target || link.hasAttribute('download')) return;
     const url = new URL(link.href);

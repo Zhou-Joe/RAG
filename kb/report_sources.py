@@ -6,7 +6,7 @@ from django.urls import reverse
 
 from . import access
 from .models import Document, FeedReportPlan, KnowledgeBase, KnowledgeFeed
-from .tracker_items import visible_items
+from .tracker_items import active_record_rows, visible_items
 
 
 class TrackerReportSource:
@@ -37,8 +37,8 @@ def readable_tracker_rows(tracker, user):
     docs = _scope_docs(tracker.kb, user)
     manual = (Q(document__in=docs, item__isnull=True) | visible_items(docs)
               | Q(document__isnull=True, item__isnull=True))
-    return tracker.rows.filter(Q(feed__kb=tracker.kb, document__isnull=True, item__isnull=True)
-                               | (Q(feed__isnull=True) & manual))
+    return active_record_rows(tracker.rows.filter(Q(feed__kb=tracker.kb, document__isnull=True, item__isnull=True)
+                               | (Q(feed__isnull=True) & manual)))
 
 
 def report_detail(source, spec):
@@ -107,7 +107,11 @@ class TrackerReportScope:
             return {"libraries": sorted(map(str, self.library_ids)), "fields": [],
                     "documents": sorted(self.document_ids)}
         if self.item_ids:
-            self.library_ids.update(Document.objects.filter(tracker_item_id__in=self.item_ids)
+            from .models import ArchiveProjectSource
+            sources = ArchiveProjectSource.objects.filter(project__tracker_items__in=self.item_ids)
+            self.library_ids.update(Document.objects.filter(
+                Q(tracker_item_id__in=self.item_ids) | Q(archive_record__projects__tracker_items__in=self.item_ids)
+                | Q(pk__in=sources.values("document_id")))
                                     .order_by().values_list("kb_id", flat=True).distinct())
         from .active_fields import visible_fields
         if 'subtable' in spec:

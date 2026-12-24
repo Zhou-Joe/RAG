@@ -6,6 +6,13 @@
   const boxes = () => [...root.querySelectorAll('input[type=checkbox][name=document]')];
 
   function sync() {
+    // First filing can create the tracker after the library tabs were mounted.
+    const tab = root.querySelector('template[data-tracker-tab]');
+    if (tab && !document.getElementById('trkEntry')) {
+      const link = tab.content.firstElementChild.cloneNode(true);
+      document.getElementById('libraryNavAnalysis')?.before(link);
+      window.FOSI18n?.render(link);
+    }
     const all = root.querySelector('[data-select-page]');
     if (!all) return;
     const checkboxes = boxes();
@@ -47,9 +54,7 @@
     if (!button) return;
     for (const box of button.form.querySelectorAll('input[name=locked]')) box.checked = false;
   }, options);
-  root.addEventListener('input', event => {
-    const editor = event.target;
-    if (!editor.matches('textarea[name=fields]')) return;
+  function updateLocks(editor) {
     const group = editor.form.querySelector('[data-lock-choices]');
     const labels = fieldLocks.get(editor) || new Map(
       [...group.querySelectorAll('input')].map(box => [box.value, box.parentElement])
@@ -73,17 +78,43 @@
       }
     }
     group.replaceChildren(...[...keys].map(key => labels.get(key)));
+  }
+  function loadEditor(dialog) {
+    const form = dialog.querySelector('form');
+    const project = JSON.parse(dialog.querySelector('#arc-editor-data').textContent)[form.elements.project.value];
+    for (const key of ['name', 'code', 'fields']) {
+      const input = form.elements.namedItem(key);
+      input.defaultValue = input.value = project[key];
+    }
+    const editor = form.elements.fields;
+    fieldLocks.delete(editor);
+    updateLocks(editor);
+    for (const box of form.querySelectorAll('input[name=locked]')) {
+      box.defaultChecked = box.checked = project.locked.includes(box.value);
+    }
+    form.querySelector('[role=alert]').hidden = true;
+  }
+  root.addEventListener('change', event => {
+    if (event.target.matches('[data-project-choice]')) loadEditor(event.target.closest('dialog'));
+  }, options);
+  root.addEventListener('click', event => {
+    if (event.target.closest('[data-edit-register]')) {
+      const dialog = root.querySelector('#arc-editor');
+      loadEditor(dialog);
+      dialog.showModal();
+    }
+    if (event.target.closest('[data-cancel]')) event.target.closest('dialog').close();
   }, options);
   sync();
-  if (!root.hasAttribute('data-busy')) return;
 
   // Only replace server-owned pieces. Search, settings, the batch form and
   // active editors keep their original DOM, including focus and selection.
   let deferred, timer, running = false, delay = 4000;
-  const url = location.href;
-  const mounted = () => root.isConnected && !signal?.aborted && location.href === url;
+  const path = location.pathname;
+  let generation = 0, saving = false, navigating = false;
+  const mounted = () => root.isConnected && !signal?.aborted && location.pathname === path;
   const editing = node => node.contains(document.activeElement) ||
-    node.querySelector('details[open], [data-draft]') || node.hasAttribute('data-draft');
+    node.querySelector('details[open], dialog[open], [data-draft]') || node.hasAttribute('data-draft');
   const fresh = node => {
     const clone = document.importNode(node, true);
     window.FOSI18n?.render(clone);
@@ -107,11 +138,9 @@
       if (editing(section)) { deferred = next; continue; }
       if (!updated) { section.remove(); continue; }
       const replacement = fresh(updated);
-      const left = section.querySelector('.arc-table-wrap')?.scrollLeft;
-      const top = section.scrollTop;
+      keepScroll(section, replacement);
       section.replaceWith(replacement);
-      replacement.scrollTop = top;
-      if (left && replacement.querySelector('.arc-table-wrap')) replacement.querySelector('.arc-table-wrap').scrollLeft = left;
+      restoreScroll(replacement);
     }
 
     for (const [id, card] of previous) {
@@ -166,16 +195,148 @@
     }
   }
 
+  const positions = new WeakMap();
+  function keepScroll(from, to) {
+    for (const selector of ['.arc-table-wrap', '.arc-projects']) {
+      const node = from.matches(selector) ? from : from.querySelector(selector);
+      const next = to.matches(selector) ? to : to.querySelector(selector);
+      if (node && next) positions.set(next, [node.scrollLeft, node.scrollTop]);
+    }
+  }
+  function restoreScroll(parent) {
+    for (const node of [parent, ...parent.querySelectorAll('.arc-table-wrap,.arc-projects')]) {
+      const point = positions.get(node);
+      if (point) node.scrollTo(...point);
+    }
+  }
+  function replaceArchive(next, action) {
+    const fragment = fresh(next);
+    keepScroll(root, fragment);
+    // Retain settings drafts and document selections during unrelated saves.
+    for (const key of ['settings', 'history']) {
+      const selector = '[data-' + key + ']';
+      const current = root.querySelector(selector);
+      const updated = fragment.querySelector(selector);
+      if (!current || !updated) continue;
+      if (action !== 'settings' && action !== key && current.querySelector('[data-draft]')) {
+        updated.replaceWith(current);
+      } else updated.open = current.open && action !== key;
+    }
+    if (action === 'project') {
+      const selected = new Set(boxes().filter(b => b.checked).map(b => b.value));
+      fragment.querySelectorAll('input[name=document][type=checkbox]').forEach(b => {
+        b.checked = selected.has(b.value);
+      });
+    }
+    root.querySelector('dialog[open]')?.close();
+    root.replaceChildren(...fragment.childNodes);
+    root.dataset.revision = next.dataset.revision;
+    root.toggleAttribute('data-busy', next.hasAttribute('data-busy'));
+    restoreScroll(root);
+    sync();
+    if (action === 'project') root.querySelector('[data-edit-register]')?.focus({preventScroll:true});
+  }
+  async function navigate(url, mode, action) {
+    const id = ++generation;
+    navigating = true;
+    deferred = null;
+    clearTimeout(timer);
+    root.setAttribute('aria-busy', 'true');
+    try {
+      const response = await fetch(url, {signal, cache:'no-store', headers:{'X-Archive-Revision':'navigate'}});
+      if (!response.ok || response.redirected) throw new Error();
+      const next = new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('[data-archive]');
+      if (id !== generation || !mounted()) return;
+      if (!next || next.dataset.user !== root.dataset.user || next.dataset.archive !== root.dataset.archive) throw new Error();
+      if (mode === 'push' && url.href !== location.href) history.pushState({...history.state}, '', url);
+      if (mode === 'replace') history.replaceState({...history.state}, '', url);
+      replaceArchive(next, action);
+      if (mode === 'push' && (url.searchParams.has('project') || url.searchParams.has('page'))) {
+        const main = root.querySelector('.arc-main');
+        const top = main.getBoundingClientRect().top;
+        if (top < 0 || top > innerHeight * 0.75) main.scrollIntoView({block:'start'});
+      }
+    } catch {
+      if (mounted() && id === generation) window.fosToast('无法更新归档列表，请重试。', 'err');
+    } finally {
+      if (id === generation) {
+        navigating = false;
+        root.removeAttribute('aria-busy');
+        schedule();
+      }
+    }
+  }
+  root.addEventListener('click', event => {
+    const link = event.target.closest('a[href]');
+    if (!link || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.altKey || link.target || link.hasAttribute('download')) return;
+    const url = new URL(link.href);
+    if (url.origin !== location.origin || url.pathname !== path || url.hash) return;
+    event.preventDefault();
+    if (!saving) navigate(url, 'push');
+  }, options);
+  window.addEventListener('popstate', () => {
+    if (mounted()) navigate(new URL(location.href), 'pop');
+  }, options);
+  root.addEventListener('submit', async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (saving) return;
+    const form = event.target;
+    const url = new URL(location.href);
+    const data = new URLSearchParams(new FormData(form, event.submitter));
+    if (form.method === 'get') {
+      url.search = data;
+      return navigate(url, 'push');
+    }
+    if (form.dataset.confirm && !await window.fosConfirm({
+      title:form.dataset.confirmTitle, message:form.dataset.confirm, confirmText:form.dataset.confirmOk
+    })) return;
+    if (saving || navigating || !mounted() || !form.isConnected) return;
+    saving = true;
+    ++generation;
+    deferred = null;
+    clearTimeout(timer);
+    if (event.submitter) event.submitter.disabled = true;
+    try {
+      const response = await fetch(url, {method:'POST', signal, body:data, headers:{'X-Archive-Action':'1'}});
+      if (!response.ok || response.redirected) {
+        const reason = response.status === 400 && response.headers.get('content-type')?.startsWith('text/plain');
+        throw new Error(reason ? await response.text() : '保存失败，请重试。');
+      }
+      const result = await response.json();
+      if (!mounted()) return;
+      window.fosToast(result.message);
+      const action = data.get('action');
+      const destination = new URL(location.href);
+      if (action === 'reset' || action === 'settings') destination.search = '';
+      await navigate(destination, 'replace', action);
+    } catch (error) {
+      if (!mounted()) return;
+      const alert = form.querySelector('[role=alert]');
+      if (alert) {
+        alert.textContent = error.message;
+        alert.hidden = false;
+      } else window.fosToast(error.message, 'err');
+    } finally {
+      saving = false;
+      if (event.submitter) event.submitter.disabled = false;
+      schedule();
+    }
+  }, options);
+
   function schedule() {
     clearTimeout(timer);
     if (mounted() && !document.hidden && root.hasAttribute('data-busy')) timer = setTimeout(poll, delay);
   }
   async function poll() {
-    if (running || !mounted() || document.hidden) return;
+    if (saving || navigating || running || !mounted() || document.hidden) return;
     running = true;
+    const id = generation;
     try {
-      const response = await fetch(url, {signal, cache:'no-store',
+      const response = await fetch(location.href, {signal, cache:'no-store',
         headers:{'X-Archive-Revision':root.dataset.revision}});
+      if (id !== generation) return;
       if (response.redirected || [401,403,404].includes(response.status)) {
         root.removeAttribute('data-busy');
         return;
@@ -188,7 +349,7 @@
         root.removeAttribute('data-busy');
         return;
       }
-      apply(next);
+      if (id === generation) apply(next);
     } catch {
       delay = Math.min(delay * 2, 30000);
     } finally {
@@ -198,11 +359,15 @@
   }
 
   root.addEventListener('input', event => {
-    if (!event.target.matches('input[type=checkbox]')) event.target.dataset.draft = '';
+    if (event.target.matches('textarea[name=fields]')) updateLocks(event.target);
+    if (!event.target.closest('dialog') && !event.target.matches('[name=document],[data-select-page]')) {
+      event.target.dataset.draft = '';
+    }
   }, options);
   function resume() {
     if (deferred) requestAnimationFrame(() => { if (deferred) apply(deferred); });
   }
+  root.addEventListener('close', resume, {signal, capture:true});
   root.addEventListener('toggle', resume, {signal, capture:true});
   root.addEventListener('focusout', resume, options);
   root.addEventListener('change', resume, options);

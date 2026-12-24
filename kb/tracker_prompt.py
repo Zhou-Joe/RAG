@@ -28,7 +28,7 @@ def tracker_headers(kb, scope, budget=HEADER_CHARS):
     """Use the same current design as tracker_lookup. Never query a row or include an extraction prompt."""
     designs = TrackerSheet.objects.filter(tracker_id=OuterRef("pk"))
     trackers = (KbTracker.objects.filter(~Q(fields=[]) | Exists(designs), enabled=True, kb__in=scope)
-                .select_related("kb__parent").order_by("pk"))
+                .select_related("kb__parent", "kb__archive_policy").order_by("pk"))
     own = trackers.filter(kb=kb).first()
     if own:
         tables = [own]
@@ -44,7 +44,8 @@ def tracker_headers(kb, scope, budget=HEADER_CHARS):
         inherited = kb.parent_id == owner.pk
         # A restricted child can have a narrower whitelist than its parent.
         child_labels = set(visible_fields(kb, table)) if inherited and not shows_all_fields(kb) else None
-        sheet = next(readable_sheets(TrackerSheet.objects.filter(tracker=table)), None)
+        by_project = getattr(getattr(owner, "archive_policy", None), "registry", False)
+        sheet = None if by_project else next(readable_sheets(TrackerSheet.objects.filter(tracker=table)), None)
         if sheet and child_labels is not None:
             if (sheet.definition["source"] != "records" or
                     any(f["label"] not in child_labels for f in sheet.definition["fields"])):
@@ -61,6 +62,8 @@ def tracker_headers(kb, scope, budget=HEADER_CHARS):
                      and isinstance(f.get("label"), str) and f.get("type") in FIELD_TYPES}
             columns = {k:types.get(k) for k in labels if child_labels is None or k in child_labels}
             entry = {"kb_slug":owner.slug, "source":"tracker"}
+            if by_project:
+                entry["grain"] = "每行一个归档项目，子表列出项目下的明细"
         from .tracker_subtables import available_details, inherited_fields, specs
         details = [f for f in available_details(table) if child_labels is None or f["label"] in child_labels]
         if not sheet:

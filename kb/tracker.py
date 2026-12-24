@@ -317,6 +317,7 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
     record = FeedRecord.objects.select_related("feed").filter(kb_id=doc.kb_id).first()
     if not _extraction_allowed(doc, record):
         return False
+    from . import archive_tracker
     if not doc.tracker_item_id:
         if tracker_id is not None:
             tracker = KbTracker.objects.filter(id=tracker_id).first()
@@ -324,12 +325,16 @@ def _run_extraction(doc_id, tracker_id=None) -> bool:
             # Individual documents use the nearest enabled tracker with extraction fields.
             candidates = (getattr(doc.kb, "tracker", None), getattr(doc.kb.parent, "tracker", None))
             tracker = next((t for t in candidates if t and t.enabled and (t.fields or doc.split_pdf_reports)), None)
+        if tracker and archive_tracker.enabled(tracker.kb_id):
+            return False  # Project filing owns this tracksheet.
         if tracker and doc.file_type == "pdf" and doc.split_pdf_reports:
             return _extract_pdf_collection(doc, tracker)
         if tracker is None or not any(not field.get("spreadsheet") for field in tracker.fields):
             return False
     else:
         tracker = None
+        if KbTracker.objects.filter(items=doc.tracker_item_id, kb__archive_policy__registry=True).exists():
+            return False
     return _extract_row(doc, tracker, tracker_id)
 
 
@@ -602,6 +607,10 @@ def _queue_backfill(tracker_id, *, reports_only=False):
     tracker = KbTracker.objects.select_for_update().filter(pk=tracker_id, enabled=True).first()
     if not tracker:
         return []
+    from . import archive_tracker
+    if archive_tracker.enabled(tracker.kb_id):
+        archive_tracker.sync(tracker.kb)
+        return []
     has_fields = any(not field.get("spreadsheet") for field in tracker.fields)
     reports_only = reports_only or not has_fields
     if has_fields:
@@ -683,6 +692,15 @@ def backfill_async(tracker: "KbTracker", *, reports_only=False) -> int:
     import django
     django.setup()
     from django.db import connection
+    from . import archive_tracker
+    if archive_tracker.enabled(tracker.kb_id):
+        from .ingestion import start
+        archive_tracker.sync(tracker.kb)
+        from .models import ArchiveRecord
+        queued = ArchiveRecord.objects.filter(projects__kb=tracker.kb, tracker_state="pending").distinct().count()
+        if queued:
+            start()
+        return queued
     doc_ids = _queue_backfill(tracker.pk, reports_only=reports_only)
 
     def _worker():

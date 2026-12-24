@@ -649,13 +649,18 @@ class TrackerItem(models.Model):
     """A named set of original documents registered together on one tracksheet."""
     tracker = models.ForeignKey(KbTracker, on_delete=models.CASCADE, related_name="items")
     name = models.CharField(max_length=200)
+    # Archive membership is many-to-many. Leave the original upload groups intact.
+    project = models.ForeignKey("ArchiveProject", null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="tracker_items")
     # The hash survives row deletion and file-revision replacement. Manual groups leave it null.
     outlook_key = models.CharField(max_length=64, null=True, editable=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(
             fields=["tracker", "outlook_key"], condition=models.Q(outlook_key__isnull=False),
-            name="unique_outlook_tracker_item")]
+            name="unique_outlook_tracker_item"),
+            models.UniqueConstraint(fields=["project"], condition=models.Q(project__isnull=False),
+                                    name="unique_archive_tracker_item")]
 
 
 class TrackerRow(models.Model):
@@ -1615,6 +1620,9 @@ class ArchiveRecord(models.Model):
     drawing_pages = models.CharField(max_length=300, blank=True, default="")
     kind = models.CharField(max_length=24, blank=True, default="")
     result = models.JSONField(default=dict, blank=True)
+    # Only additional, owner-configured extraction fields. Keyed by source and schema.
+    tracker_data = models.JSONField(null=True, blank=True)
+    tracker_state = models.CharField(max_length=12, null=True, blank=True, db_index=True)
     source_digest = models.CharField(max_length=64, blank=True, default="")
     status = models.CharField(max_length=16, default="pending", db_index=True)
     attempt = models.UUIDField(default=uuid.uuid4)

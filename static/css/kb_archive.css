@@ -32,7 +32,7 @@
 .arc-actions input:not([type=checkbox]){flex:1 1 180px}
 .arc-search{margin-block-end:14px}
 .arc-batch{padding:10px 14px;background:var(--brand-soft)}
-.arc-batch summary,.arc-row summary,.arc-form summary{font-size:13px;color:var(--brand);margin-block-start:6px}
+.arc-batch summary,.arc-row summary{font-size:13px;color:var(--brand);margin-block-start:6px}
 .arc-batch label{margin-inline-end:auto}
 .arc-row{padding:16px 18px}
 .arc-line{margin-bottom:6px;align-items:baseline}
@@ -40,16 +40,32 @@
 .arc-name small{display:block;font-weight:400}
 .arc-tag{background:var(--brand-soft);color:var(--brand);font-size:13px;padding:2px 9px;border-radius:6px}
 .arc-alert{border-inline-start:3px solid #da932a;padding-inline-start:8px}
-.arc-table-wrap{overflow-x:auto}
+.arc-tools{display:flex;flex-wrap:wrap;gap:0 10px}
+.arc-tools details{flex:1;padding-block:10px}
+.arc-tools details[open]{flex-basis:100%}
+.arc-box .arc-register-head{margin:0 0 12px}
+.arc-register-head h3,.arc-editor h3{padding:0;font-size:16px}
+.arc-register-head form{margin:0}
+.arc-table-wrap{overflow:auto;max-block-size:min(46vh,460px);border:1px solid var(--rule);border-radius:8px}
+.arc-table th{position:sticky;inset-block-start:0;background:var(--surface);box-shadow:0 1px var(--rule)}
+.arc-table td{min-inline-size:110px;max-inline-size:330px}
+.arc-table td:last-child{min-inline-size:64px;font-variant-numeric:tabular-nums}
+.arc-table tr:last-child td{border-bottom:0}
+.arc-current,.arc-table tbody tr:hover{background:var(--brand-soft)}
+.arc-main{scroll-margin-top:16px}
+.arc-editor{margin:auto;inline-size:min(620px,94vw);max-inline-size:94vw;max-block-size:90dvh;overflow:auto;border:1px solid var(--rule);border-radius:14px;padding:22px;color:var(--text);background:var(--surface)}
+.arc-editor::backdrop{background:rgb(10 20 35 / .4)}
+.arc-editor .arc-stack{margin-top:14px}
+.arc-editor .arc-actions{border-top:1px solid var(--rule);padding-top:14px}
+.arc-editor [data-unlock-all]{margin-inline-end:auto}
+.arc-identity{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.arc-editor .arc-alert{color:var(--danger,var(--text))}
+.arc-editor .arc-options{gap:6px 16px}
 .arc-table{width:100%;border-collapse:collapse;font-size:13px}
 .arc-table th,.arc-table td{text-align:start;vertical-align:top;padding:8px 10px;border-block-end:1px solid var(--rule)}
 .arc-table th{color:var(--dim);font-weight:600;white-space:nowrap}
 .arc-table td:first-child{min-inline-size:180px;font-weight:600}
 .arc-table small{display:block;font-weight:400}
-.arc-form summary{min-block-size:22px}
-.arc-form td{padding-block:0 8px;border-block-end:1px solid var(--rule)}
-.arc-form form{margin-block-start:4px}
-.arc-form form p{flex-basis:100%}
 .arc h4{margin-block:12px 5px}
 .arc dl{display:grid;grid-template-columns:minmax(90px,22%) 1fr;border-block-start:1px solid var(--rule)}
 .arc dt,.arc dd{padding:8px;margin:0;border-block-end:1px solid var(--rule);white-space:pre-wrap}
@@ -61,6 +77,10 @@
   .arc input:not([type=checkbox]),.arc select,.arc textarea{font-size:16px}
 }
 @media(max-width:560px){
+  .arc-tools{display:block}
+  .arc-identity{grid-template-columns:1fr;gap:0}
+  .arc-editor{padding:14px}
+  .arc-editor .arc-options label{width:auto}
   .arc-box,.arc-row,.arc-batch{padding:12px}
   .arc-search input:not([type=checkbox]){flex-basis:100%}
   .arc-actions label,.arc-options label{width:100%}

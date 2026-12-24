@@ -72,16 +72,19 @@ def analysis_sources(kb, user, selected="", *, menu=False):
         Q(document__in=docs) | visible_items(docs) |
         Q(feed__kb_id=OuterRef("kb_id"), document__isnull=True, item__isnull=True) |
         Q(feed__isnull=True, document__isnull=True, item__isnull=True, external_id__startswith="digest:"))
+    from .tracker_items import active_record_rows
+    records = active_record_rows(records)
     tables = list(tables.annotate(has_items=Exists(items), has_designs=Exists(designs),
                                  has_records=Value(False) if selected and not selected.startswith("raw:") else Exists(records))
                   .filter(~Q(fields=[]) | Q(has_items=True) | Q(has_designs=True))
-                  .select_related("kb__parent").order_by("kb__name", "pk"))
+                  .select_related("kb__parent", "kb__archive_policy").order_by("kb__name", "pk"))
     sheets = {}
     designed = [t.pk for t in tables if t.has_designs]
+    registers = {t.pk for t in tables if getattr(getattr(t.kb, "archive_policy", None), "registry", False)}
     archives = []
     include_archives = menu or selected.startswith("sheet:")
     for sheet in readable_sheets(TrackerSheet.objects.filter(tracker_id__in=designed)):
-        if sheet.tracker_id in sheets:
+        if sheet.tracker_id in sheets or sheet.tracker_id in registers:
             if include_archives:
                 archives.append(AnalysisSource(sheet.tracker.kb, sheet.tracker, sheet, archived=True))
         else:
