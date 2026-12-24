@@ -14,6 +14,7 @@ urlpatterns = [
     path("services/", services.services, name="services"),
     path("profile/", views.profile, name="profile"),
     path("profile/mcp/", mcp.update, name="mcp_connections"),
+    path("profile/mcp/callback/", mcp.oauth_callback, name="mcp_oauth_callback"),
     path("profile/entra/", entra.connection, name="entra_connection"),
     path("profile/wechat/", wechat.page, name="wechat"),
     path("profile/wechat/api/", wechat.api, name="wechat_api"),

@@ -1,9 +1,11 @@
 """Owner-bound, read-only MCP queries shared by the authoring preview and the scheduler."""
 import json
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import mcp_plaud
 from .connector_context import fingerprint
 from .connector_runtime import lookup
 from .connector_tools import SENSITIVE, redact
@@ -195,12 +197,29 @@ def _catalog(client, connection):
     return catalog
 
 
+@contextmanager
+def _session(connection, checkpoint):
+    from .mcp_oauth import attach_refresh
+    headers = connection_headers(connection)
+    secrets = dict(headers)
+    client = MCPClient(connection.url, headers=headers, allow_private=connection.allow_private, checkpoint=checkpoint)
+    grant = getattr(connection, "oauth", None)
+    if grant:
+        old = headers["Authorization"].removeprefix("Bearer ")
+
+        def renewed(token):
+            secrets["refreshed"] = "Bearer " + token
+
+        attach_refresh(client, grant, connection.url, old, renewed)
+    with client as active:
+        yield active, secrets
+
+
 def discover(job, checkpoint, offset=0):
     if type(offset) is not int or offset < 0:
         raise ValueError("MCP 工具列表偏移量无效。")
     conn = connection_for(job.user, job.mcp_connection_id)
-    headers = connection_headers(conn)
-    with MCPClient(conn.url, headers=headers, allow_private=conn.allow_private, checkpoint=checkpoint) as client:
+    with _session(conn, checkpoint) as (client, headers):
         tools = list(_catalog(client, conn).values())
     selected = []
     for entry in tools[offset:offset+12]:
@@ -218,8 +237,10 @@ def discover(job, checkpoint, offset=0):
             break
         selected.append(tool)
     following = offset + len(selected)
-    return _clean({"tools": selected, "total": len(tools), "next_offset": following if following < len(tools) else None},
-                  headers)
+    result = {"tools": selected, "total": len(tools), "next_offset": following if following < len(tools) else None}
+    if mcp_plaud.official(conn.url) and mcp_plaud.TOOLS.issubset({tool["name"] for tool in tools}):
+        result["collection_example"] = mcp_plaud.GUIDE
+    return _clean(result, headers)
 
 
 def _validate_input(schema, args):
@@ -244,9 +265,8 @@ def execute_steps(user, connection, steps, *, zone="Asia/Shanghai", cursor="", c
         now = datetime.now(ZoneInfo(zone))
     except (ValueError, TypeError, ZoneInfoNotFoundError):
         raise ValueError("MCP 任务时区无效。") from None
-    headers = connection_headers(connection)
     results = []
-    calls = size = 0
+    calls = received = stored = 0
 
     def check():
         if checkpoint:
@@ -257,10 +277,26 @@ def execute_steps(user, connection, steps, *, zone="Asia/Shanghai", cursor="", c
         _authorized(live, steps)
 
     check()
-    with MCPClient(connection.url, headers=headers, allow_private=connection.allow_private, checkpoint=checkpoint) as client:
+    plaud = mcp_plaud.official(connection.url)
+    with _session(connection, checkpoint) as (client, headers):
         catalog = _catalog(client, connection)
         if any(step["tool"] not in catalog for step in steps):
             raise ValueError(TOOL_DENIED)
+
+        def fetch(args):
+            nonlocal calls, received
+            if calls >= MAX_CALLS:
+                raise ValueError("MCP 采集超过 100 次调用，请缩小会议范围。")
+            _validate_input(catalog[step["tool"]].get("inputSchema", {}), args)
+            check()
+            result = _clean(client.call_tool(step["tool"], args), headers)
+            calls += 1
+            if plaud:
+                received += _size(result)
+            if received > MAX_BYTES:
+                raise ValueError("MCP 响应累计超过 32 MB，请缩小查询范围。")
+            return result
+
         for index, step in enumerate(steps):
             loop = step.get("for_each")
             items = lookup(results[loop["step"]-1], loop.get("path", "")) if loop else [None]
@@ -271,14 +307,11 @@ def execute_steps(user, connection, steps, *, zone="Asia/Shanghai", cursor="", c
                 args = _arguments(step.get("arguments", {}), index, results=results, each=bool(loop), item=item, now=now)
                 if cursor and cursor_param and index == len(steps)-1:
                     args[cursor_param] = cursor
-                _validate_input(catalog[step["tool"]].get("inputSchema", {}), args)
-                check()
-                result = _clean(client.call_tool(step["tool"], args), headers)
-                calls += 1
+                result = _clean(mcp_plaud.read(step["tool"], args, fetch), headers) if plaud else fetch(args)
                 if loop:
                     result = {"item": item, "result": result}
-                size += _size(result)
-                if size > MAX_BYTES:
+                stored += _size(result)
+                if stored > MAX_BYTES:
                     raise ValueError("MCP 响应累计超过 32 MB，请缩小查询范围。")
                 batch.append(result)
             results.append(batch if loop else batch[0])

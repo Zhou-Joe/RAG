@@ -36,10 +36,11 @@ def _cipher(*, create: bool = False) -> Fernet:
     path = Path(settings.DATA_DIR)/'secrets'/'feed-credentials.key'
     if create and not path.exists():
         from accounts.models import PersonalTeamsWorkflow, WeChatConnection
-        from .models import FeedReportPlan, PersonalEntraConnection, PersonalMCPConnection, SharePointSource
+        from .models import FeedReportPlan, MCPOAuthGrant, PersonalEntraConnection, PersonalMCPConnection, SharePointSource
         if (FeedCredential.objects.exists() or PersonalService.objects.exclude(encrypted_key="").exists()
                 or SharePointSource.objects.exclude(connection="").exists() or PersonalEntraConnection.objects.exists()
                 or PersonalMCPConnection.objects.exclude(encrypted_token="").exists()
+                or MCPOAuthGrant.objects.exclude(encrypted="").exists()
                 or WeChatConnection.objects.exclude(encrypted_config="").exists()
                 or PersonalTeamsWorkflow.objects.exists() or FeedReportPlan.objects.exclude(destination="").exists()):
             raise ValueError('凭据加密密钥不可用，请恢复部署备份中的密钥文件。')

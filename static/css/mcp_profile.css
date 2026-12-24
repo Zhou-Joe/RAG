@@ -1,5 +1,9 @@
 .profile-mcp{grid-column:1/-1;min-width:0;scroll-margin-top:1rem}
-.profile-mcp [hidden]{display:none!important}
+.profile-mcp [hidden],.mcp-form [hidden]{display:none!important}
+.mcp-form .mcp-plaud,.mcp-form [data-oauth]{margin-bottom:14px}
+.mcp-form [data-oauth] summary{cursor:pointer;color:var(--brand);font-size:13px;margin-bottom:10px}
+.mcp-form [data-oauth] code{overflow-wrap:anywhere}
+.mcp-form .field select{width:100%;min-height:40px}
 .profile-mcp .profile-hint{margin-bottom:14px}
 .mcp-entry{border-top:1px solid var(--rule-soft)}
 .mcp-entry>summary{display:flex;align-items:center;gap:10px;padding:16px 0;cursor:pointer;color:var(--brand);font-size:14px}

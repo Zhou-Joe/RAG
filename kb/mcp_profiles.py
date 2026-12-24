@@ -43,10 +43,10 @@ def _identifier(pk):
 
 
 def connection_for(user, pk):
-    row = connections_for(user).filter(pk=_identifier(pk)).select_related("user").first()
+    row = connections_for(user).filter(pk=_identifier(pk)).select_related("user", "oauth").first()
     if not row or (row.allow_private and not access.is_global_admin(row.user)):
         raise ValueError(UNAVAILABLE)
-    _validate_url(row.url, bool(row.encrypted_token))
+    _validate_url(row.url, bool(row.encrypted_token) or hasattr(row, "oauth"))
     return row
 
 
@@ -65,7 +65,10 @@ def _validate_url(url, authenticated):
 
 @sensitive_variables()
 def connection_headers(connection):
-    _validate_url(connection.url, bool(connection.encrypted_token))
+    _validate_url(connection.url, bool(connection.encrypted_token) or hasattr(connection, "oauth"))
+    if getattr(connection, "oauth", None):
+        from .mcp_oauth import access_token
+        return {"Authorization": "Bearer " + access_token(connection.oauth, connection.url)}
     if not connection.encrypted_token:
         return {}
     try:
@@ -85,15 +88,21 @@ def tool_allowed(tool):
 
 
 @sensitive_variables()
-def _discover(url, token, allow_private):
+def _discover(url, token, allow_private, grant=None):
     from .mcp_client import MCPClient
+    from .mcp_oauth import EXPIRED, attach_refresh
 
     headers = {"Authorization": "Bearer " + token} if token else {}
+    redact = [token] if token else []
     try:
-        with MCPClient(url, headers=headers, allow_private=allow_private) as client:
-            tools = client.list_tools()
-    except (OSError, ValueError):
+        client = MCPClient(url, headers=headers, allow_private=allow_private)
+        attach_refresh(client, grant, url, token, redact.append)
+        with client as active:
+            tools = active.list_tools()
+    except (OSError, ValueError) as exc:
         # Never reflect arbitrary server error text or response data back to the profile.
+        if grant and str(exc) == EXPIRED:
+            raise ValueError(EXPIRED) from None
         raise ValueError("无法读取 MCP 工具列表，请检查服务地址、令牌和网络权限。") from None
     approved = {}
     for tool in tools:
@@ -103,9 +112,9 @@ def _discover(url, token, allow_private):
         description = tool.get("description")
         if not isinstance(description, str):
             description = ""
-        if token:
-            if token == name or (len(token) >= 8 and token in name):
-                continue
+        if any(token == name or (len(token) >= 8 and token in name) for token in redact):
+            continue
+        for token in redact:
             description = description.replace(token, "[REDACTED]")
         if name in approved:
             raise ValueError("MCP 服务返回了重复的工具名称。")
@@ -117,7 +126,7 @@ def _discover(url, token, allow_private):
 
 
 @sensitive_variables()
-def manage(user, post):
+def manage(user, post, *, session=None):
     """Discover on the chosen host and validate the allowlist again on save."""
     if not access.can_use_kbs(user):
         raise ValueError(UNAVAILABLE)
@@ -143,13 +152,27 @@ def manage(user, post):
     if token and not re.fullmatch(r"[!-~]{1,8000}", token):
         raise ValueError("请填写有效的 Bearer 令牌。")
     keep = current and current.encrypted_token and not token and not clear
+    grant = getattr(current, "oauth", None)
+    pending = post.get("oauth_grant")
+    if post.get("mcp_auth") == "oauth" and not (grant or pending):
+        raise ValueError("请先登录并授权。")
+    if pending or grant:
+        from . import mcp_oauth
+        if token or clear:
+            raise ValueError("OAuth 授权不能同时使用手动令牌。")
+        if pending:
+            grant = mcp_oauth.verified(user, session, pending, url, private, current)
+        elif current.allow_private != private:
+            raise ValueError("更改内网访问权限后，请重新授权。")
+        token = mcp_oauth.access_token(grant, url)
+        keep = False
     _validate_url(url, bool(token or keep))
     if keep:
         token = connection_headers(current)["Authorization"].removeprefix("Bearer ")
     name = post.get("name", "").strip()
     if action == "save" and (not name or not name.isprintable() or len(name) > 80):
         raise ValueError("请填写不超过 80 个字符的连接名称。")
-    tools = _discover(url, token, private)
+    tools = _discover(url, token, private, grant)
     if action == "discover":
         return {"tools": list(tools.values())}
 
@@ -159,7 +182,7 @@ def manage(user, post):
     if any(not tools[key]["read_only"] for key in allowed) and post.get("confirm_readonly") != "on":
         raise ValueError("请确认所选工具只读取数据。")
     encrypted = current.encrypted_token if keep else ""
-    if token and not keep:
+    if token and not keep and not grant:
         encrypted = _cipher(create=True).encrypt(token.encode()).decode()
     fields = dict(name=name, encrypted_token=encrypted, allow_private=private, allowed_tools=allowed)
     try:
@@ -173,6 +196,8 @@ def manage(user, post):
                 row.save(update_fields=[*fields, "updated_at"])
             else:
                 row = PersonalMCPConnection.objects.create(user=user, url=url, **fields)
+            if pending:
+                mcp_oauth.link(grant, row)
     except IntegrityError:
         raise ValueError("该连接名称已存在，请换一个名称。") from None
     return {"message": "MCP 连接已保存。",

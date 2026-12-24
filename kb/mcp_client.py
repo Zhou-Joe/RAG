@@ -157,6 +157,7 @@ class MCPClient:
         self._mirrored = {}
         self._remaining = _MAX_SESSION
         self._client = None
+        self.reauthorize = None
 
     def __enter__(self):
         self._deadline = time.monotonic() + _MAX_SECONDS
@@ -291,6 +292,11 @@ class MCPClient:
                 code = response.status_code
                 if method == "initialize" and code in (400, 404, 405):
                     raise _StatelessOnly()
+                if code == 401 and self.reauthorize:
+                    refresh, self.reauthorize = self.reauthorize, None
+                    response.close()
+                    self._headers["Authorization"] = refresh()
+                    return self._request(method, body["params"], notification=notification)
                 if code in (401, 403):
                     raise ValueError(f"MCP 认证失败或权限不足（HTTP {code}）。")
                 if code == 404 and self._session:

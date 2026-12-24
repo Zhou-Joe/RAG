@@ -1,5 +1,9 @@
-<form method="post" action="{% url 'accounts:mcp_connections' %}" class="mcp-form">
+<form method="post" action="{% url 'accounts:mcp_connections' %}" class="mcp-form" {% if entry.oauth %}data-linked-oauth{% endif %}>
   {% csrf_token %}
+  <input type="hidden" name="oauth_grant" autocomplete="off">
+  {% if not entry %}
+    <button type="button" class="btn sm outline mcp-plaud" data-plaud>使用 PLAUD</button>
+  {% endif %}
   {% if entry %}
     <input type="hidden" name="connection_id" value="{{ entry.id }}">
     <ul class="mcp-saved" aria-label="已授权工具" translate="no">{% for tool in entry.allowed_tools %}<li>{{ tool }}</li>{% endfor %}</ul>
@@ -15,17 +19,49 @@
       <input id="mcp-url-{{ suffix }}" type="url" name="url" value="{{ entry.url }}" maxlength="2000" autocomplete="off" spellcheck="false" required {% if entry %}readonly{% else %}placeholder="https://example.com/mcp"{% endif %}>
     </div>
   </div>
-  <div class="field">
-    <label for="mcp-token-{{ suffix }}">Bearer 令牌（可选）</label>
-    <input id="mcp-token-{{ suffix }}" type="password" name="mcp_token" autocomplete="new-password" spellcheck="false" maxlength="8000" {% if entry.has_token %}placeholder="已保存，留空保留"{% endif %}>
+  {% if entry.oauth %}
+    <input type="hidden" name="mcp_auth" value="oauth">
+    <p class="profile-hint">已通过 OAuth 连接。重新授权并保存会更新关联任务使用的账号。</p>
+  {% else %}
+    <div class="field">
+      <label for="mcp-auth-{{ suffix }}">认证方式</label>
+      <select name="mcp_auth" id="mcp-auth-{{ suffix }}">
+        <option value="manual">免认证或 Bearer 令牌</option>
+        <option value="oauth">OAuth 浏览器授权</option>
+      </select>
+    </div>
+  {% endif %}
+  <div data-manual {% if entry.oauth %}hidden{% endif %}>
+    <div class="field">
+      <label for="mcp-token-{{ suffix }}">Bearer 令牌（可选）</label>
+      <input id="mcp-token-{{ suffix }}" type="password" name="mcp_token" autocomplete="new-password" spellcheck="false" maxlength="8000" {% if entry.has_token %}placeholder="已保存，留空保留"{% endif %}>
+    </div>
+    {% if entry.has_token %}<label class="mcp-check"><input type="checkbox" name="clear_token">移除已保存的令牌</label>{% endif %}
+  </div>
+  <div data-oauth hidden>
+    <p class="profile-hint">在服务商页面登录并授权，返回这里选择只读工具。请在 10 分钟内保存连接。</p>
+    <p class="profile-hint" data-plaud-hint hidden>同步个人会议时，请选择 list_files、get_note 和 get_transcript。仅在 PLAUD 已有纪要或逐字稿时才能读取对应内容。</p>
+    <details>
+      <summary>高级选项（可选）</summary>
+      <div class="field">
+        <label for="mcp-client-{{ suffix }}">公共客户端 ID</label>
+        <input id="mcp-client-{{ suffix }}" name="oauth_client_id" autocomplete="off" maxlength="1024" placeholder="留空自动注册">
+      </div>
+      <div class="field">
+        <label for="mcp-scope-{{ suffix }}">OAuth 权限（以空格分隔）</label>
+        <input id="mcp-scope-{{ suffix }}" name="oauth_scope" autocomplete="off" maxlength="1024">
+      </div>
+      <div class="profile-hint"><span>回调地址</span> · <code translate="no" data-callback="{% url 'accounts:mcp_oauth_callback' %}"></code></div>
+    </details>
   </div>
   {% endwith %}
-  {% if entry.has_token %}<label class="mcp-check"><input type="checkbox" name="clear_token">移除已保存的令牌</label>{% endif %}
   {% if user.is_staff or user.is_superuser %}
     <label class="mcp-check"><input type="checkbox" name="allow_private" {% if entry.allow_private %}checked{% endif %}>允许访问内网 MCP 服务</label>
   {% endif %}
   <div class="mcp-actions">
     <button type="submit" class="btn outline" name="action" value="discover">测试连接并读取工具</button>
+    <button type="submit" class="btn outline" name="action" value="oauth_start" hidden>{% if entry.oauth %}重新授权{% else %}登录并授权{% endif %}</button>
+    <button type="button" class="btn ghost" data-cancel-oauth hidden>取消授权</button>
     <output role="status" aria-live="polite"></output>
   </div>
   <fieldset hidden>

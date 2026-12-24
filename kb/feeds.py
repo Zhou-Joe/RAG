@@ -489,6 +489,8 @@ def start_async(run_id):
 
 def run_due(now=None, *, mcp_only=False):
     """One pool per source. The general scheduler covers MCP if the dedicated one goes offline."""
+    from .mcp_oauth import discard_expired
+    discard_expired()
     now=now or timezone.now();results=[]
     pool = KnowledgeFeed.objects.all()
     if mcp_only:

@@ -1557,6 +1557,21 @@ class PersonalMCPConnection(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["user", "name"], name="unique_personal_mcp_name")]
 
+
+class MCPOAuthGrant(models.Model):
+    """A short-lived browser grant until the owner saves the tool allowlist."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    connection = models.OneToOneField(PersonalMCPConnection, null=True, related_name="oauth",
+                                      on_delete=models.CASCADE)
+    session_digest = models.CharField(max_length=64, blank=True)
+    state_digest = models.CharField(max_length=64, blank=True)
+    status = models.CharField(max_length=16, default="waiting")
+    encrypted = models.TextField()
+    expires_at = models.DateTimeField(null=True, db_index=True)
+    refresh_until = models.DateTimeField(null=True)
+
+
 class ArchivePolicy(models.Model):
     """Opt-in enrichment for a top-level reference library."""
     kb = models.OneToOneField(KnowledgeBase, on_delete=models.CASCADE, related_name="archive_policy")
