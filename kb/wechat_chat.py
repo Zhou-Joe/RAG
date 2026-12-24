@@ -10,7 +10,9 @@ from .wechat_connection import active_connections
 from .wechat_mail import original_reply
 from .teams_chat import GREETING, Question, TextChat, _uuid, access_scope
 
-HELP = "直接发送文字即可提问，也可以用「Hi EnGenie」开头。发送 /new 开始新对话，发送 /help 查看帮助。"
+HELP = ("直接发送文字即可提问，也可以用「Hi EnGenie」开头。发送 /new 开始新对话，发送 /help 查看帮助。"
+        "\n也可以说「每周五下午五点用 Digest 汇总本周 Outlook 邮件发给我」「库存低于 100 时通知我」"
+        "或「列出我的投递任务」，然后按任务编号修改、暂停或恢复。")
 
 
 class WeChatQuestion(Question):

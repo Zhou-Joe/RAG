@@ -34,7 +34,7 @@
     } catch { return date.toISOString(); }
   }
   function rangeText(scope) {
-    const labels = {all:'全部历史', latest:'最近一次登记', today:'今天', yesterday:'昨天', last_week:'上周', last_month:'上月'};
+    const labels = {all:'全部历史', latest:'最近一次登记', today:'今天', yesterday:'昨天', this_week:'本周', this_month:'本月', last_week:'上周', last_month:'上月'};
     if (scope.mode === 'latest' && overview.uses_documents) return t('按入库时间取最新匹配文档');
     if (scope.mode === 'dates') return scope.start + ' – ' + scope.end;
     if (scope.mode === 'days') return t('最近天数') + ' · ' + scope.days + ' · ' + t(scope.include_today === false ? '不含今天' : '含今天');

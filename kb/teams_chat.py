@@ -214,6 +214,11 @@ def _prepare(q, previous):
         "published_history": [message for ask, reply, _ in kept
                               for message in (("human", ask), ("ai", reply))],
     }
+    if q.channel == "wechat":
+        # Recheck the binding before saving a plan. The child needs neither
+        # the peer ID nor the raw session key to identify this turn.
+        cfg["wechat_binding"] = _key(q.identity[0])
+        cfg["wechat_turn"] = _key(q.identity[0], q.activity)
     if q.channel == "wechat" and kept:
         # Preserve the last reply's validated document identity for requests
         # such as "show the original of [1]". Never send these references to the model.

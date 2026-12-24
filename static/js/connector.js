@@ -269,7 +269,7 @@
       if(job.preview.warning)card.append(el('p','cx-note',job.preview.warning));
       const reportSchedule=job.spec.schedule||{mode:'after_collection'};
       card.append(el('p','cx-meta',(job.spec.trigger?'条件检查计划：':'发送计划：')+(reportSchedule.mode==='cron'?schedule(reportSchedule):reportSchedule.mode==='manual'?'仅按需发送':'每次采集成功后发送（原有设置）')));
-      const scope=job.spec.range||{mode:'latest'},ranges={all:'全部已保存历史',latest:'最新一次',today:'当天',yesterday:'昨天',last_week:'上一个完整自然周',last_month:'上一个完整自然月'};
+      const scope=job.spec.range||{mode:'latest'},ranges={all:'全部已保存历史',latest:'最新一次',today:'当天',yesterday:'昨天',this_week:'本周',this_month:'本月',last_week:'上一个完整自然周',last_month:'上一个完整自然月'};
       const windowText=scope.mode==='latest'&&job.spec.documents?'按入库时间取最新匹配文档':scope.mode==='latest'&&trackerPlan?'最近一次登记':ranges[scope.mode]||(scope.mode==='days'?'最近'+scope.days+'天'+(scope.include_today===false?'（不含当天）':''):scope.start+' 至 '+scope.end);
       card.append(el('p','cx-meta','数据范围：'+windowText+(scope.field&&scope.field!=='_collected_at'?' · '+scope.field:'')+' · '+(job.spec.aggregates?.length?'汇总计算':'原始明细/所选字段')));
       const actions=el('div','cx-actions'),download=el('a','btn outline','下载 Excel 预览');download.href=job.report_download_url;download.setAttribute('download','');actions.append(download);

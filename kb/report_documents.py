@@ -36,7 +36,10 @@ def readable(source):
     return text_documents(_scope_docs(source.kb, source.plan.created_by))
 
 
-def period(value):
+def period(value, *, source=None):
+    if (source and isinstance(value, dict) and value.get('field') == '_record_time'
+            and getattr(getattr(source.kb, 'sharepoint_source', None), 'provider', '') == 'outlook'):
+        return {**period({**value, 'field': '_collected_at'}), 'field': '_record_time'}
     if not isinstance(value, dict) or value.get('field', '_collected_at') != '_collected_at':
         raise ValueError('请按文档入库时间指定检索范围。')
     mode = value.get('mode')
@@ -48,7 +51,7 @@ def period(value):
                 return {'mode': 'dates', 'start': first.isoformat(), 'end': last.isoformat()}
         except (ValueError, KeyError, TypeError):
             pass
-    if mode in ('latest', 'today', 'yesterday', 'last_week', 'last_month'):
+    if mode in ('latest', 'today', 'yesterday', 'this_week', 'this_month', 'last_week', 'last_month'):
         return {'mode': mode}
     if mode == 'days' and type(value.get('days')) is int and 1 <= value['days'] <= 366:
         include = value.get('include_today', True)
@@ -187,17 +190,45 @@ def evidence(body, rule, on_progress=None, *, extractor=None):
     return '\n\n'.join(body[start:end] for start, end in spans)
 
 
+def _outlook_parts(source, spec, at, zone):
+    from .feed_reports import date_window
+    from .outlook_search import received_messages
+    at = at or timezone.now()
+    window = date_window(spec['range'], at, zone)
+    start = datetime.combine(window[0], time.min, zone) if window else None
+    end = at + timedelta(microseconds=1)
+    if window:
+        end = min(end, datetime.combine(window[1] + timedelta(days=1), time.min, zone))
+    rule = spec['documents']
+    docs = readable(source).filter(file_type='txt')
+    if rule['ids']:
+        docs = docs.filter(pk__in=rule['ids'])
+    terms = rule['query']
+    for term in ([terms] if isinstance(terms, str) else terms):
+        if term:
+            docs = docs.filter(Q(original_name__icontains=term) | Q(description__icontains=term))
+    current = source.kb.sharepoint_source.files.filter(current_id__in=docs)
+    parts = {}
+    for received, pk, _, _, _, offset, length in received_messages(current, start, end):
+        parts.setdefault(pk, []).append((received, offset, length))
+    return docs.filter(pk__in=current.values('current_id')), parts
+
+
 def records(source, spec, at, zone, scope, on_progress=None, *, pinned=False):
     rule = spec['documents']
     extractor = invoke
     if spec.get('digest', {}).get('enabled') or getattr(source.plan, 'spec', {}).get('kind') == 'kb_digest':
         extractor = partial(invoke, max_tokens=settings.DIGEST_MAX_OUTPUT_TOKENS, timeout=ANSWER_REQUEST_TIMEOUT)
+    parts = None
     if pinned:
         # Digest already snapshotted these exact IDs. Recheck each file against
         # the live permission scope without repeating a large IN clause per file.
         from . import access
         ids = rule['ids']
         docs = readable(source).filter(access.kb_q(source.plan.created_by, 'kb__'))
+    elif spec['range'].get('field') == '_record_time':
+        docs, parts = _outlook_parts(source, spec, at, zone)
+        ids = list(parts)
     else:
         docs = select(source, spec['range'], rule['query'], at, zone, ids=rule['ids'])
         # Snapshot only IDs. Each inference sees one file, regardless of library size.
@@ -218,6 +249,11 @@ def records(source, spec, at, zone, scope, on_progress=None, *, pinned=False):
             body = doc['body']
             if len(body) > MAX_DOCUMENT_TEXT:
                 raise ValueError(f'文档「{doc["original_name"]}」超过单次提取的 {MAX_DOCUMENT_TEXT} 字符上限。')
+            record_time = doc['created_at']
+            if parts is not None:
+                record_time = parts[pk][0][0]
+                body = '\n\n'.join(body[start:start+length] if length is not None else body
+                                   for _, start, length in reversed(parts[pk]))
             if scope is not None:
                 scope.document_ids.add(str(pk))
                 scope.library_ids.add(doc['kb_id'])
@@ -249,4 +285,4 @@ def records(source, spec, at, zone, scope, on_progress=None, *, pinned=False):
                     raise ValueError('提取结果缺少有效字段或原文依据，本次未投递。')
                 stamp = doc['created_at'].astimezone(zone).isoformat()
                 yield {**values, '_record': doc['original_name'], '_source_id': str(pk),
-                       '_collected_at': stamp, '_record_time': stamp}
+                       '_collected_at': stamp, '_record_time': record_time.astimezone(zone).isoformat()}

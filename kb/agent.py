@@ -1410,6 +1410,28 @@ async def run_agent_stream(
                             else convert_to_messages((config or {}).get('published_history', []) if history_allowed else []))
         from .history import remove_legacy_kb_defaults, remove_retired_chat_tools
         history_messages = remove_retired_chat_tools(remove_legacy_kb_defaults(history_messages))
+        from . import chat_delivery
+        delivery_request = chat_delivery.request_context(config, history_messages)
+        delivery_usage = {}
+        if delivery_request:
+            yield SSE_STEP, {"stage": "query_plan", "status": "start"}
+            receipt = await chat_delivery.reply(config, delivery_request, delivery_usage)
+            yield SSE_STEP, {"stage": "query_plan", "status": "done" if receipt else "skip",
+                             "detail": "投递任务" if receipt else "继续问答"}
+            if receipt:
+                transcript = history_messages + [HumanMessage(content=message), AIMessage(content=receipt)]
+                config["next_context"] = {**context, "version": 1, "messages": messages_to_dict(transcript),
+                                          "field_visibility": field_scope}
+                # The receipt comes from the report service, not a model's
+                # claim of success. It requires no RAG citations or verifier.
+                if cfg.get("qa_enhance"):
+                    yield SSE_VERIFY, {"ok": True, "issues": []}
+                yield SSE_TOKEN, {"text": receipt}
+                yield SSE_CITATIONS, {"citations": [], "replace": True}
+                inp, out = delivery_usage.get("input_tokens", 0), delivery_usage.get("output_tokens", 0)
+                yield SSE_USAGE, {"input_tokens": inp, "output_tokens": out, "total_tokens": inp + out,
+                                  "max_input_tokens": inp, "max_output_tokens": out}
+                return
         recent_notes = context.get('recent_personal_memories', []) + (config or {}).get('recent_memory_ids', [])
         from .memory_address import declines_storage
         memory_tools = ()
@@ -1454,11 +1476,11 @@ async def run_agent_stream(
             return list(annotate_citations(citations,
                 registry=guide.registry if guide else None, kb_names=guide.kb_names if guide else None))
         # 本轮 token 用量累计（每次 LLM 调用的 usage_metadata 相加）
-        usage_in = 0
-        usage_out = 0
+        usage_in = delivery_usage.get("input_tokens", 0)
+        usage_out = delivery_usage.get("output_tokens", 0)
         # 本轮单次 LLM 调用的最大 input/output token（用于估测模型所需上下文窗口）
-        max_in = 0
-        max_out = 0
+        max_in = usage_in
+        max_out = usage_out
 
         # ---- 管线增强 · 问题规划（query_plan）----
         # 改写/拆解问题注入 agent 输入；闲聊或规划失败 → 跳过，不影响主流程

@@ -19,17 +19,24 @@ _PAGE = 16  # kb_read_chunks accepts up to 16 candidate ids per call.
 def _received_headers(source, slugs, day):
     start = timezone.make_aware(datetime.combine(day, time.min))
     end = start + timedelta(days=1)
-    first = start.astimezone(dt_timezone.utc).date()
-    last = (end - timedelta(microseconds=1)).astimezone(dt_timezone.utc).date()
-    days = Q(current__original_name__startswith=str(first)) | Q(current__original_name__startswith=str(last))
     published = SharePointFile.objects.filter(
         source=source, current__kb__parent_id=source.kb_id, current__kb__slug__in=slugs,
         current__status=Document.Status.COMPLETED, current__file_type="txt",
     )
+    return [item[:5] for item in received_messages(published, start, end)]
+
+
+def received_messages(published, start, end):
+    """Published, authorized Outlook bodies in [start, end), including old one-message TXT files."""
+    last = (end - timedelta(microseconds=1)).astimezone(dt_timezone.utc).date()
+    days = Q(current__original_name__lt=str(last + timedelta(days=1)))
+    if start:
+        days &= Q(current__original_name__gte=str(start.astimezone(dt_timezone.utc).date()))
     messages = OutlookThreadMessage.objects.filter(
-        document_id__in=published.values("current_id"), received__gte=start, received__lt=end,
-    ).select_related("document__kb").only("received", "document__kb__slug", "document__original_name")
-    matches = [(m.received, str(m.document_id), m.document.kb.slug, m.document.original_name, m.section)
+        document_id__in=published.values("current_id"), received__lt=end,
+    ).select_related("document__kb").only("received", "start", "length", "document__kb__slug", "document__original_name")
+    messages = messages.filter(received__gte=start) if start else messages.order_by("-received")[:1]
+    matches = [(m.received, str(m.document_id), m.document.kb.slug, m.document.original_name, m.section, m.start, m.length)
                for m in messages.iterator()]
     # Per-email files start with the UTC date. Verify the header, never a quoted date.
     docs = published.filter(days, current__thread_messages__isnull=True).annotate(
@@ -43,9 +50,10 @@ def _received_headers(source, slugs, day):
             received = datetime.fromisoformat(match[1])
         except ValueError:
             continue
-        if received.tzinfo is not None and start <= received < end:
-            matches.append((received, str(pk), slug, filename, ""))
-    return sorted(matches, reverse=True)
+        if received.tzinfo is not None and (not start or start <= received) and received < end:
+            matches.append((received, str(pk), slug, filename, "", 0, None))
+    matches.sort(reverse=True)
+    return matches if start else matches[:1]
 
 
 def day_tool(mailboxes, allowed, child_slugs, selection):

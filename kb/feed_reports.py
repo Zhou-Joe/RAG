@@ -618,7 +618,7 @@ def normalize(spec,feed,*,legacy=False):
             raise ValueError('文档来源只适用于知识库投递。')
         documents = report_documents.definition(spec['documents'])
         fields = set(documents['fields']) | report_documents.META_FIELDS
-        spec = {**spec, 'range': report_documents.period(spec.get('range'))}
+        spec = {**spec, 'range': report_documents.period(spec.get('range'), source=feed)}
     elif isinstance(feed, TrackerReportSource) and not feed.tracker.enabled:
         raise ValueError('当前追踪表已关闭，请在报告中提供 documents 提取规则。')
     if not isinstance(columns,list) or not 1<=len(columns)<=30:raise ValueError('请选择1至30个报告字段。')
@@ -634,7 +634,7 @@ def normalize(spec,feed,*,legacy=False):
             if field not in fields:raise ValueError('报告引用了未知字段：'+str(field))
             clean.append({'label':label,'field':field})
     scope=spec.get('range',{'mode':'latest'} if legacy else None)
-    if not isinstance(scope,dict) or scope.get('mode') not in ('latest','today','yesterday','days','dates','last_week','last_month','all'):
+    if not isinstance(scope,dict) or scope.get('mode') not in ('latest','today','yesterday','days','dates','this_week','this_month','last_week','last_month','all'):
         raise ValueError('请确认报告数据范围：全部历史、指定日期、最近若干天、上周、上月或最新一次。')
     default_time = detail['date_field'] if detail and detail.get('date_field') in fields else '_collected_at'
     if not legacy and not documents and not scope.get('field') and default_time == '_collected_at':
@@ -705,6 +705,8 @@ def date_window(scope,at,zone):
     if mode in ('all','latest'):return None
     if mode=='dates':return date.fromisoformat(scope['start']),date.fromisoformat(scope['end'])
     if mode=='yesterday':return today-timedelta(days=1),today-timedelta(days=1)
+    if mode=='this_week':return today-timedelta(days=today.weekday()),today
+    if mode=='this_month':return today.replace(day=1),today
     if mode=='last_week':
         end=today-timedelta(days=today.weekday()+1);return end-timedelta(days=6),end
     if mode=='last_month':
@@ -957,6 +959,21 @@ def preview(job,spec):
         'digest':spec.get('digest',{'enabled':False}),'digest_preview':digest_preview,
         'next_send_at':None if trigger else next_at,'warning':'目标日期范围目前暂无数据；可确认规则，发送时将重新读取已保存的数据。' if not rows else '预览使用当前已有数据；发送时会重新计算选定日期范围。','schedule':spec['schedule'],'range':spec['range'],'processing':'aggregate' if spec['aggregates'] else 'raw','note':'报告使用已保存的数据，按自己的发送计划运行；不触发或修改采集任务。'}
 
+def save_report_plan(plan, user, spec, *, enable=True):
+    """Install a normalized report under the caller's plan lock."""
+    schedule = spec['schedule']
+    plan.spec = spec
+    plan.document_based = 'documents' in spec
+    plan.schedule_mode = schedule['mode']
+    plan.cron = schedule.get('cron', '')
+    plan.timezone = schedule['timezone']
+    plan.enabled = enable and plan.schedule_mode != 'manual'
+    plan.next_run_at = (CronSchedule(plan.cron, plan.timezone).next_after(timezone.now())
+                        if plan.enabled and plan.schedule_mode == 'cron' else None)
+    plan.created_by = user
+    plan.save()
+
+
 def approve(job,user):
     from .models import ConnectorDraft
     from .connector_storage import retain_chain
@@ -982,15 +999,10 @@ def approve(job,user):
         if 'html_attachment_mapping' in missing:raise ValueError(html_attachment_hint(config))
         if 'wechat_connection' in missing:raise ValueError(workflow_setup_hint(config))
         if missing:raise ValueError('请先补充发送设置：'+'、'.join({'workflow_url':'工作流链接','kind':'投递方式','public_base':'本站公开地址','recipient':'收件邮箱'}[key] for key in missing))
-        plan.spec=normalize(current.spec,feed)
-        plan.document_based = 'documents' in plan.spec
+        spec=normalize(current.spec,feed)
         plan.trigger_state={}
-        if selection:plan.spec['delivery']=selection
-        schedule=plan.spec['schedule']
-        plan.schedule_mode=schedule['mode'];plan.cron=schedule.get('cron','');plan.timezone=schedule['timezone']
-        from .feed_cron import CronSchedule
-        plan.next_run_at=CronSchedule(plan.cron,plan.timezone).next_after(timezone.now()) if plan.schedule_mode=='cron' else None
-        plan.enabled=plan.schedule_mode!='manual';plan.created_by=user;plan.save()
+        if selection:spec['delivery']=selection
+        save_report_plan(plan,user,spec)
         if not current.tracker_plan_id:
             current.feed=feed
         current.status='enabled';current.save(update_fields=['feed','status','updated_at']);retain_chain(current)

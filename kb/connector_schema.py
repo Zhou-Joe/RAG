@@ -158,7 +158,7 @@ def model_tools(tools):
                         'label': {'type': 'string'}, 'field': {'type': 'string', 'description': 'Visible source field.'},
                         'computed': calculation_schema()}}},
                 'range': {'type': 'object', 'required': ['mode'], 'properties': {
-                    'mode': {'type': 'string', 'enum': ['all','latest','today','yesterday','days','dates','last_week','last_month']},
+                    'mode': {'type': 'string', 'enum': ['all','latest','today','yesterday','days','dates','this_week','this_month','last_week','last_month']},
                     'field': {'type': 'string'}, 'days': {'type': 'integer'}, 'start': {'type': 'string'},
                     'end': {'type': 'string'}, 'include_today': {'type': 'boolean'}}},
                 'schedule': {'type': 'object', 'required': ['mode'], 'properties': {

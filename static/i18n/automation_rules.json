@@ -43,6 +43,8 @@
     "数据范围": "Data range",
     "上月": "Last month",
     "上周": "Last week",
+    "本周": "This week",
+    "本月": "This month",
     "投递条件或重复通知设置不一致，请只提交一个明确的触发规则。": "The supplied conditions or repeat policies conflict. Provide one send rule.",
     "用 EnGenie 调整时间戳": "Edit timestamps with EnGenie",
     "新数据和已有记录": "New and existing records",

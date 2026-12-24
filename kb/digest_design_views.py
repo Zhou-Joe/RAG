@@ -19,7 +19,7 @@ from django.views.decorators.http import require_http_methods
 from . import access, digest_design as design, digest_design_activity as activity, digest_documents
 from .db_retry import retry_on_db_lock
 from .digest_library_views import CreateForm, _plans, _schedule_initial
-from .feed_cron import CronSchedule
+from .feed_cron import CronSchedule, cadence as _cadence
 from .models import DigestDesignDraft, KnowledgeBase, KnowledgeBaseLink
 
 
@@ -133,22 +133,6 @@ def _graph_preview(plan, choices, allowed):
         'trackers': [str(pk) for pk in choices.filter(tracker__enabled=True).values_list('pk', flat=True)],
         'missing': bool(plan and not set(plan.spec['sources']) <= allowed),
     }
-
-
-def _cadence(schedule):
-    if len(schedule.hours) != 1 or len(schedule.minutes) != 1:
-        return '自定义周期', ''
-    clock = f'{min(schedule.hours):02}:{min(schedule.minutes):02}'
-    if schedule.fields[2:4] == ['*', '*']:
-        if schedule.dow == set(range(7)):
-            return '每天', clock
-        if schedule.dow == {1, 2, 3, 4, 5}:
-            return '每个工作日', clock
-        if len(schedule.dow) == 1:
-            return ('每周日', '每周一', '每周二', '每周三', '每周四', '每周五', '每周六')[min(schedule.dow)], clock
-    if schedule.fields[2:] == ['1', '*', '*']:
-        return '每月一日', clock
-    return '自定义周期', ''
 
 
 @login_required

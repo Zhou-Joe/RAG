@@ -72,3 +72,19 @@ class CronSchedule:
                         if utc>at:candidates.add(utc)
             if candidates:return min(candidates)
         raise ValueError('Cron 在未来五年没有可运行时间。')
+
+
+def cadence(schedule):
+    if len(schedule.hours) != 1 or len(schedule.minutes) != 1:
+        return '自定义周期', ''
+    clock = f'{min(schedule.hours):02}:{min(schedule.minutes):02}'
+    if schedule.fields[2:4] == ['*', '*']:
+        if schedule.dow == set(range(7)):
+            return '每天', clock
+        if schedule.dow == {1, 2, 3, 4, 5}:
+            return '每个工作日', clock
+        if len(schedule.dow) == 1:
+            return ('每周日', '每周一', '每周二', '每周三', '每周四', '每周五', '每周六')[min(schedule.dow)], clock
+    if schedule.fields[2:] == ['1', '*', '*']:
+        return '每月一日', clock
+    return '自定义周期', ''
