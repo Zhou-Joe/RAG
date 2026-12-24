@@ -102,7 +102,9 @@ class ProjectTrackerTests(RegisterCase):
         row = _editable_tracker_rows(table, self.kb, self.owner).get()
         self.assertEqual((row.item.name, row.values["施工方"]), ("Renamed", "Baker"))
         self.assertEqual(self.client.post(self.tracker_url, {"action": "row_delete", "row_id": row.pk},
-                         HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code, 409)
+                         HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code, 200)
+        self.assertFalse(TrackerRow.objects.filter(pk=row.pk).exists())
+        self.assertTrue(project.records.filter(document=first).exists())
         self.assertEqual(self.client.post(self.url, {"action": "reset"}).status_code, 302)
         self.assertFalse(table.rows.filter(item__project__isnull=False).exists())
         self.assertTrue(ArchiveRecord.objects.filter(document=first).exists())
@@ -173,3 +175,185 @@ class ProjectTrackerTests(RegisterCase):
             self.assertTrue(archive.run_next())
         row.refresh_from_db()
         self.assertEqual((row.status, row.values["合同号"]), ("done", "C-1"))
+
+    columns = ["文档名", "文档类型", "所属文件", "供应商", "摘要"]
+    instruction = ("文档名，文档类型，所属文件，供应商，摘要\n"
+                   "文档类型包含工程图纸，供应商资料，供货信息等，摘要只需要说明图纸的大概内容，"
+                   "或者该供应商为这个项目提供了什么物料或者服务就行，30字以内")
+
+    def configure(self, hint):
+        request = {"action":"config_save", "fields_text":"项目名称\n项目编号\n文档数\n归档文档",
+                   "subtable_specs": json.dumps([{"label":"归档文档", "auto": True, "instruction": hint}])}
+        result = self.client.post(self.tracker_url, request, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertTrue(result.json()["ok"], result.content)
+
+    def test_catalog_uses_new_instructions_exact_columns_and_stable_file_ids(self):
+        first = self.file("A.pdf.txt")
+        project = ArchiveProject.objects.get()
+        second = self.file("B.pdf.txt", project)
+        row = TrackerRow.objects.get()
+        before = row.pk
+        self.configure(self.instruction)
+        row.refresh_from_db()
+        self.assertEqual(row.status, "pending")
+        expected = [{"_id": str(second.archive_record.pk), "文档名":"厂家介绍", "文档类型":"供应商资料",
+                     "供应商":"Acme", "摘要":"供应螺栓", "所属文件":"wrong.pdf", "关键词":"多余列"},
+                    {"_id": str(first.archive_record.pk), "文档名":"施工平面图", "文档类型":"工程图纸",
+                     "摘要":"图纸" * 20}]
+        with patch("kb.tracker._llm_invoke", return_value=json.dumps({"归档文档": expected})) as llm:
+            self.assertTrue(archive.run_next())
+            self.assertFalse(archive.run_next())
+            llm.assert_called_once()
+            self.assertIn(self.instruction, llm.call_args.args[0])
+            self.assertNotIn("历史列名", llm.call_args.args[0])
+        row = TrackerRow.objects.get(pk=before)
+        actual = json.loads(row.values["归档文档"])
+        self.assertEqual(row.status, "done")
+        self.assertEqual([c["label"] for c in row.tracker.fields[-1]["fields"]], self.columns)
+        self.assertEqual([list(v) for v in actual], [self.columns]*2)
+        self.assertEqual([v["所属文件"] for v in actual], ["A.pdf.txt", "B.pdf.txt"])
+        self.assertEqual(actual[0]["文档类型"], "工程图纸")
+        self.assertEqual(len(actual[0]["摘要"]), 30)
+        self.assertEqual(actual[1]["供应商"], "Acme")
+        self.assertEqual(row.details.count(), 2)
+        self.assertEqual(self.query.lookup(kb_slug="ref", subtable="归档文档", query="螺栓")["total_matched"], 1)
+        self.configure(self.instruction.replace("30字", "10字"))
+        with patch("kb.tracker._llm_invoke", return_value=json.dumps({"归档文档": expected})) as llm:
+            self.assertTrue(archive.run_next())
+            self.assertIn("10字以内", llm.call_args.args[0])
+        row.refresh_from_db()
+        self.assertEqual(len(json.loads(row.values["归档文档"])[0]["摘要"]), 10)
+        result = self.client.post(self.tracker_url, {"action":"rows_retry","row_ids":json.dumps([before])},
+                                  HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(result.json()["retried"], 1)
+        expected[1]["摘要"] = "最新图纸摘要"
+        with patch("kb.tracker._llm_invoke", return_value=json.dumps({"归档文档":expected})):
+            self.assertTrue(archive.run_next())
+        row.refresh_from_db()
+        self.assertEqual(json.loads(row.values["归档文档"])[0]["摘要"], "最新图纸摘要")
+
+    def test_existing_hint_upgrades_even_without_resaving_and_bulk_delete_stays_deleted(self):
+        first = self.file("one.txt")
+        other = self.upload("two.txt")
+        ArchiveRecord.objects.filter(document=other).update(status="ready", kind="manual")
+        self.client.post(self.url, {"action":"move", "document":other.pk, "name":"Other"})
+        table = KbTracker.objects.get()
+        old = table.fields[-1]
+        old.pop("archive_default")
+        old["instruction"] = self.instruction
+        old["fields"].append({"label":"关键词", "type":"text"})
+        table.save()
+        row = table.rows.get(item__name="Phase one")
+        second = table.rows.exclude(pk=row.pk).get()
+        result = self.client.post(self.tracker_url, {"action":"rows_retry", "row_ids":json.dumps([row.pk])},
+                                  HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertTrue(result.json()["ok"])
+        table.refresh_from_db()
+        self.assertEqual([c["label"] for c in table.fields[-1]["fields"]], self.columns)
+        second.refresh_from_db()
+        self.assertEqual(second.status, "done")
+        with patch("kb.tracker._llm_invoke", return_value='{"归档文档":[{"文档名":"资料","摘要":"设备"}]}'):
+            self.assertTrue(archive.run_next())
+        response = self.client.post(self.tracker_url, {"action":"rows_delete","row_ids":json.dumps([row.pk, second.pk])},
+                                    HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(response.json()["deleted"], 2)
+        archive.recover()
+        self.assertFalse(table.rows.exists())
+        self.assertEqual(ArchiveProject.objects.count(), 2)
+        self.assertEqual(Document.objects.filter(pk__in=[first.pk, other.pk]).count(), 2)
+        self.assertTrue(ArchiveRecord.objects.get(document=first).projects.exists())
+        self.client.post(self.tracker_url, {"action":"backfill"})
+        self.assertEqual(table.rows.count(), 2)
+
+    def test_large_catalog_matches_each_file_and_retries_only_missing_results(self):
+        project = archive.project_for(self.kb, "PAB 项目行政楼")
+        docs = Document.objects.bulk_create([
+            Document(kb=self.kb, original_name=f"图纸{i}.pdf", file_type="pdf", status="completed",
+                     md_content="图纸内容" * 2000) for i in range(200)])
+        records = ArchiveRecord.objects.bulk_create([
+            ArchiveRecord(document=doc, status="ready", kind="manual") for doc in docs])
+        project.records.add(*records)
+        archive_tracker.sync(self.kb)
+        self.configure(self.instruction)
+        calls = []
+
+        def reply(prompt):
+            files = json.loads(prompt.splitlines()[-1])
+            calls.append(len(files))
+            self.assertLessEqual(max(len(f["正文节选"]) for f in files), 1700)
+            if len(calls) == 1:
+                files = files[1:]  # One omitted file in the first response.
+            return json.dumps({"归档文档": [{"_id": f["_id"], "明细": {"文档名": f["原文件名"][:-4],
+                                         "文档类型": "工程图纸"}} for f in reversed(files)]})
+
+        with patch("kb.tracker._llm_invoke", side_effect=reply):
+            for _ in range(25):
+                self.assertTrue(archive_tracker.run_next())
+            self.assertFalse(archive_tracker.run_next())
+        self.assertEqual(calls.count(8), 25)
+        self.assertEqual(calls.count(1), 1)
+        row = TrackerRow.objects.get()
+        self.assertEqual(row.status, "done")
+        self.assertEqual(row.details.count(), 200)
+        entries = json.loads(row.values["归档文档"])
+        self.assertCountEqual([e["所属文件"] for e in entries], [doc.original_name for doc in docs])
+        for entry in entries:
+            self.assertEqual(list(entry), self.columns)
+            self.assertEqual(entry["文档名"] + ".pdf", entry["所属文件"])
+
+    def test_in_flight_read_cannot_recreate_a_removed_tracker_row(self):
+        doc = self.file("source.txt")
+        project = ArchiveProject.objects.get()
+        self.configure(self.instruction)
+        row = TrackerRow.objects.get()
+
+        def delete_during_read(prompt):
+            response = self.client.post(self.tracker_url, {"action":"rows_delete","row_ids":json.dumps([row.pk])},
+                                        HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+            self.assertEqual(response.json()["deleted"], 1)
+            return '{"归档文档":[{"摘要":"已抽取"}]}'
+
+        with patch("kb.tracker._llm_invoke", side_effect=delete_during_read):
+            self.assertTrue(archive_tracker.run_next())
+        archive_tracker.sync(self.kb)
+        self.assertFalse(TrackerRow.objects.exists())
+        self.assertFalse(row.details.exists())
+        project.refresh_from_db()
+        self.assertEqual(project.fields["施工方"], "Acme")
+        self.assertEqual(project.records.get().document, doc)
+        self.assertTrue(doc.file.storage.exists(doc.file.name))
+
+    def test_changing_instructions_during_extraction_invalidates_old_result(self):
+        self.file("source.txt")
+        self.configure(self.instruction)
+
+        def update_during_read(prompt):
+            self.configure(self.instruction.replace("30字", "15字"))
+            return '{"归档文档":[{"摘要":"过期"}]}'
+
+        with patch("kb.tracker._llm_invoke", side_effect=update_during_read):
+            self.assertTrue(archive_tracker.run_next())
+        row = TrackerRow.objects.get()
+        self.assertEqual(row.status, "pending")
+        self.assertNotIn("过期", row.values["归档文档"])
+        with patch("kb.tracker._llm_invoke", return_value='{"归档文档":[{"摘要":"最新"}]}') as llm:
+            self.assertTrue(archive_tracker.run_next())
+            self.assertIn("15字", llm.call_args.args[0])
+        row.refresh_from_db()
+        self.assertEqual(row.status, "done")
+        self.assertIn("最新", row.values["归档文档"])
+
+    def test_bom_instructions_override_pre_read_but_use_it_as_evidence(self):
+        table = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[
+            {"label": "BOM", "type": "subtable", "auto": True, "fields": [],
+             "instruction": "项号、描述\n仅列出螺栓"}])
+        doc = self.file("A.txt")
+        sheet = DrawingSheet.objects.create(document=doc, page=1, data={
+            "bom": [{"item": "1", "description": "bolt"}, {"item": "2", "description": "plate"}]})
+        doc.archive_record.sheets.add(sheet)
+        archive_tracker.sync(self.kb)
+        with patch("kb.tracker._llm_invoke", return_value='{"BOM":[{"项号":"1","描述":"螺栓"}]}') as llm:
+            self.assertTrue(archive.run_next())
+            self.assertIn("仅列出螺栓", llm.call_args.args[0])
+            self.assertIn("bolt", llm.call_args.args[0])
+        self.assertEqual(json.loads(table.rows.get().values["BOM"]), [{"项号":"1","描述":"螺栓"}])

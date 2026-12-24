@@ -97,14 +97,16 @@
       value.focus();
       return new Promise(resolve => { resolveEdit = resolve; });
     },
-    async remove(rowIds, recordName = '') {
+    async remove(rowIds, recordName = '', projectTable = false) {
       const ids = [...new Set((rowIds || []).map(Number))].filter(id => Number.isSafeInteger(id) && id > 0);
       if (!ids.length) return null;
       if (ids.length > 500) {
         if (window.fosToast) window.fosToast(t('一次最多删除 500 条，请缩小选择范围。'), 'err');
         return null;
       }
-      const message = ids.length === 1
+      const message = projectTable
+        ? '仅删除选中的追踪记录和明细。项目信息、归档关联和原文档都会保留。'
+        : ids.length === 1
         ? `删除「${recordName || '此记录'}」的追踪表记录？原始文档或采集源不会删除；后续采集可能再次生成这条记录。`
         : `删除选中的 ${ids.length} 条追踪表记录？原始文档或采集源不会删除；后续采集可能再次生成记录。`;
       const accepted = window.fosConfirm

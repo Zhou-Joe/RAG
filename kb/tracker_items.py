@@ -92,6 +92,48 @@ def visible_items(visible_docs):
     return visible_uploads(visible_docs) | Q(item_id__in=project_items(visible_docs))
 
 
+def selected_ids(post):
+    ids = json.loads(post.get("row_ids", ""))
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 500 or
+            any(type(pk) is not int or not 0 < pk < 2**63 for pk in ids) or len(set(ids)) != len(ids)):
+        raise ValueError
+    return ids
+
+
+@transaction.atomic
+def queue_retries(tracker, scoped_rows, ids):
+    """Validate the entire selection under the same lock as individual retries."""
+    from . import archive_tracker
+
+    if not tracker.enabled:
+        raise ValueError("请先启用追踪表。")
+    rows = scoped_rows.filter(pk__in=ids, source_row__isnull=True, feed__isnull=True,
+                              status__in=("done", "failed", "proposed"))
+    selection = list(rows.select_for_update().values_list("document_id", "item_id", "item__project_id"))
+    if len(selection) != len(ids):
+        raise ValueError("请先确认记录存在、材料均已入库且记录未在抽取中。")
+    projects = {project for _, _, project in selection if project}
+    if projects:
+        if len(projects) != len(ids):
+            raise ValueError("请选择同一追踪表中的项目记录。")
+        archive_tracker.sync(tracker.kb, projects, retry=True)
+        return []
+    groups = {item for _, item, _ in selection if item}
+    sources = {doc for doc, item, _ in selection if not item}
+    members = Document.objects.filter(tracker_item_id__in=groups).order_by("pk")
+    first = {}
+    for item_id, doc_id, status in members.values_list("tracker_item_id", "pk", "status"):
+        if status != Document.Status.COMPLETED:
+            raise ValueError("请先确认记录存在、材料均已入库且记录未在抽取中。")
+        first.setdefault(item_id, doc_id)
+    if (len(first) != len(groups) or Document.objects.filter(
+            pk__in=sources, status=Document.Status.COMPLETED).count() != len(sources)):
+        raise ValueError("请先确认记录存在、材料均已入库且记录未在抽取中。")
+    if rows.update(status=TrackerRow.Status.PENDING, error="", updated_at=timezone.now()) != len(ids):
+        raise ValueError("记录状态已变化，请刷新后重试。")
+    return list(sources.union(first.values()))
+
+
 def library_items(kb, visible_docs):
     return TrackerItem.objects.filter(tracker__kb=kb).filter(_visible_members(visible_docs, "pk"))
 

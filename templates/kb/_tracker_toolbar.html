@@ -34,7 +34,7 @@
           {% endif %}
           {% if raw_tracker and tracker.enabled %}<a href="#trkConfigForm">抽取配置</a>{% endif %}
           {% if tracker.enabled %}<button type="button" data-open-references>登记参考资料与 PDF 原页</button>{% endif %}
-          {% if raw_tracker and tracker.enabled %}<button type="button" id="trkBackfill">补录已有文档</button>{% endif %}
+          {% if raw_tracker and tracker.enabled %}<button type="button" id="trkBackfill"{% if kb.archive_policy.registry %} title="恢复已从追踪表删除的项目记录"{% endif %}>补录已有文档</button>{% endif %}
           {% if tracker %}<a id="trkMonitorBtn" href="{% url 'kb:tracker_history' kb.slug %}">AI 调用历史</a>{% endif %}
           {% if raw_tracker and tracker.enabled %}<button type="button" id="trkDisable">停用</button>{% endif %}
         </div>

@@ -1,6 +1,7 @@
 """Tracksheet cell edits and record deletion are scoped to one managed KB."""
 
 import json
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -93,6 +94,22 @@ class TrackerRowEditTests(TestCase):
         self.assertEqual(stale.status_code, 409)
         self.manual.refresh_from_db()
         self.assertEqual(len(self.manual.values["时长"]), 2000)
+
+    @patch("kb.tracker.run_many_async")
+    def test_bulk_retry_validates_whole_selection_and_queues_only_selected_sources(self, worker):
+        doc = Document.objects.create(kb=self.child, original_name="second.txt", status="completed")
+        second = self.tracker.rows.create(document=doc, status="failed", error="old")
+        for ids in ([self.manual.pk, self.collected.pk], [self.manual.pk, 999999], [self.manual.pk]*2, []):
+            response = self.client.post(self.url, {"action":"rows_retry", "row_ids":json.dumps(ids)}, **self.ajax)
+            self.assertFalse(response.json()["ok"])
+        worker.assert_not_called()
+        self.assertFalse(self.tracker.rows.filter(status="pending").exists())
+        response = self.client.post(self.url, {"action":"rows_retry",
+                                    "row_ids": json.dumps([self.manual.pk, second.pk])}, **self.ajax)
+        self.assertEqual(response.json()["retried"], 2)
+        self.assertEqual(self.tracker.rows.filter(status="pending", error="").count(), 2)
+        worker.assert_called_once()
+        self.assertCountEqual(worker.call_args.args[0], [self.document.pk, doc.pk])
 
     def test_bulk_delete_is_atomic_and_leaves_source_documents_and_feeds(self):
         response = self.client.post(self.url, {

@@ -44,6 +44,15 @@ The first linked project creates a tracker if the library has none. An explicitl
 
 Save a custom tracker schema to choose fields and subtables. Matching register fields take priority over document readings. Other fields use the newest non-empty reading. A **BOM** or **物料表** subtable can reuse parts from detailed drawing readings. Other missing custom fields are extracted in the background using the tracker instructions. These additional calls are separate from the two-call filing budget. Source and schema changes invalidate cached readings. Rebuilding a project replaces the generated details, preserving genuine repeated items and manual tracker cell corrections.
 
+To set the exact columns and order in a subtable, list them on the first line of its instructions. Put the extraction rules on subsequent lines. For example,
+
+    文档名，文档类型，所属文件，供应商，摘要
+    文档类型包含工程图纸、供应商资料、供货信息等。摘要说明图纸内容或供应商提供的物料或服务，30字以内。
+
+Saving updates the existing project rows. When only **归档文档** needs extraction, EnGenie sends previews and text excerpts in batches of up to eight files from the same project and uploader. It matches results by file ID and uses the original filename for **所属文件**. To repeat extraction for specific projects, select their records and choose **重新抽取选中记录**.
+
+Deleting a tracker record removes its row and details from the tracker. The project register, archive links and original documents remain intact. Automatic updates skip deleted records. **补录已有文档** restores missing project records from the archive. It cannot recover manual edits made only in deleted tracker cells.
+
 Chat, reports and exports use the same project rows. A reader must have access to all current files and all contributors to the project register. Ask about a single record to limit document search to its current files. Search, paging and project edits update the archive in place. Original files and drawings open separately.
 
 ## Pre-reading and evidence

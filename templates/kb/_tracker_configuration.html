@@ -1,7 +1,7 @@
 <details id="trackerConfiguration"{% if config_error or maintenance and is_document_feed %} open{% endif %}>
   <summary>抽取配置</summary>
   <div class="trk-config">
-  <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm">
+  <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm"{% if kb.archive_policy.registry %} data-projects{% endif %}>
     {% csrf_token %}
     <input type="hidden" name="action" value="config_save">
     <div class="trk-grid">
@@ -16,6 +16,7 @@
       </div>
     </div>
     {% include "kb/_tracker_subtables.html" %}
+    {% if kb.archive_policy.registry %}<p class="page-desc">保存后将按新要求更新追踪表中的项目。仅重试部分项目时，可直接勾选记录重新抽取。</p>{% endif %}
     <div style="display:flex;justify-content:flex-end">
       <button type="submit" class="btn primary">保存配置</button>
     </div>

@@ -75,7 +75,7 @@ def build_extraction_prompt(kb_name: str, fields: list[dict], md_content: str,
 """
     if prior_values:
         import json as _json
-        shown = {k: (prior_values.get(k) or "") for k in (f["label"] for f in fields)}
+        shown = {k: prior_values[k] for k in (f["label"] for f in fields) if k in prior_values}
         tpl += ("4. 该文档此前已登记过（旧值）：" +
                 _json.dumps(shown, ensure_ascii=False) +
                 "\n   除非文档内容明确表明旧值有误，否则保持旧值原样输出；只有文档确实"
@@ -464,20 +464,26 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
     # Only an explicit append can publish changed values without a review.
     appending = row.append_requested_at is not None
     prior = dict(row.values) if row.values else None
+    # Never tell the model to preserve yesterday's detail rows when the user
+    # supplied new instructions. Keep the original for change detection.
+    model_prior = prior
+    if prior and not appending:
+        model_prior = {f["label"]: prior[f["label"]] for f in tracker.fields
+                       if f["label"] in prior and f.get("type") != "subtable"}
 
     try:
         field_sources, before_save = {}, []
         if doc.tracker_item_id or tracker.reference_config:
             from .tracker_record_research import extract_record
-            data, field_sources = extract_record(tracker,row,doc,tracker.fields,prior,
+            data, field_sources = extract_record(tracker,row,doc,tracker.fields,model_prior,
                 name=row.record_name,instruction=tracker.instruction,started=started,
                 report=report.report_source if report else None,lines=lines,shared_pages=shared_pages,
                 before_save=before_save,keep_alive=keep_alive)
         elif report is not None:
             from .pdf_reports import extract_report
-            data = extract_report(lines,tracker.fields,tracker.instruction,prior,progress=keep_alive)["values"]
+            data = extract_report(lines,tracker.fields,tracker.instruction,model_prior,progress=keep_alive)["values"]
         else:
-            data = _extract_document(doc, tracker, prior, keep_alive)
+            data = _extract_document(doc, tracker, model_prior, keep_alive)
         values = {}
         retained = set()
         parents = {f["label"] for f in tracker.fields}
@@ -494,7 +500,7 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
                 from .tracker_subtables import normalize_detail
                 if v in (None, ""):
                     v = [] if appending else (prior or {}).get(label, [])
-                values[label] = normalize_detail(v, f, parents)
+                values[label] = normalize_detail(v, f, parents, extracted=True)
             elif isinstance(v,(dict,list)):
                 text=json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
                 if len(text)>_MAX_CELL_CHARS:
@@ -691,7 +697,6 @@ def backfill_async(tracker: "KbTracker", *, reports_only=False) -> int:
     """
     import django
     django.setup()
-    from django.db import connection
     from . import archive_tracker
     if archive_tracker.enabled(tracker.kb_id):
         from .ingestion import start
@@ -702,12 +707,19 @@ def backfill_async(tracker: "KbTracker", *, reports_only=False) -> int:
             start()
         return queued
     doc_ids = _queue_backfill(tracker.pk, reports_only=reports_only)
+    run_many_async(doc_ids, tracker.id)
+    return len(doc_ids)
+
+
+def run_many_async(doc_ids, tracker_id):
+    """Use one worker for a selection, including multiple reports from the same PDF."""
+    from django.db import connection
 
     def _worker():
         try:
             for did in doc_ids:
                 try:
-                    run_extraction(did, tracker.id)
+                    run_extraction(did, tracker_id)
                 except Exception:
                     # 单份失败不拖垮整个队列（database is locked 等）
                     log.exception("补录单份失败，跳过 doc=%s", did)
@@ -717,4 +729,3 @@ def backfill_async(tracker: "KbTracker", *, reports_only=False) -> int:
     if doc_ids:
         from .personal_services import scoped_worker
         threading.Thread(target=scoped_worker(_worker), daemon=True).start()
-    return len(doc_ids)

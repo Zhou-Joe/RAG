@@ -107,9 +107,9 @@
   </div>
 </dialog>
 
-<script data-library-script src="{% static 'js/tracker_subtables.js' %}?v=2" defer></script>
-<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=details-1" defer></script>
-<script data-library-script src="{% static 'js/tracker_live.js' %}?v=fields-2" defer></script>
+<script data-library-script src="{% static 'js/tracker_subtables.js' %}?v=3" defer></script>
+<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=details-2" defer></script>
+<script data-library-script src="{% static 'js/tracker_live.js' %}?v=fields-3" defer></script>
 <script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>
 
 <script data-library-script>
@@ -147,6 +147,32 @@ async function trkPost(params){
   fosToast(data.message || (data.ok ? '已提交' : '操作失败'), data.ok ? 'ok' : 'err');
   return data;
 }
+const configForm = main.querySelector('#trkConfigForm[data-projects]');
+let configRevision = 0, savedRevision = 0;
+configForm?.addEventListener('input', () => configRevision++);
+configForm?.addEventListener('click', event => {
+  if (event.target.closest('[data-sub-add], [data-sub-remove]')) configRevision++;
+});
+configForm?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const save = configForm.querySelector('[type=submit]');
+  if (save.disabled) return;
+  save.disabled = true;
+  const revision = configRevision;
+  const data = await trkPost(new FormData(configForm));
+  save.disabled = false;
+  if (data.ok) {
+    savedRevision = revision;
+    window.trackerLive.refresh();
+  }
+});
+function retryReady() {
+  if (savedRevision === configRevision) return true;
+  fosToast('抽取要求尚未保存，请先保存配置。', 'err');
+  configForm.closest('details').open = true;
+  configForm.querySelector('[type=submit]').focus();
+  return false;
+}
 main.addEventListener('click', async (e) => {
   const config = e.target.closest('.tracker-manage a[href="#trkConfigForm"]');
   if (config) {
@@ -170,7 +196,7 @@ main.addEventListener('click', async (e) => {
   const remove = e.target.closest('.trk-delete');
   if (remove) {
     remove.disabled = true;
-    const data = await window.trackerRecordEditor.remove([remove.dataset.row], remove.dataset.name);
+    const data = await window.trackerRecordEditor.remove([remove.dataset.row], remove.dataset.name, projectTable());
     if (data && !tabSignal?.aborted) window.trackerLive.refresh();
     else remove.disabled = false;
     return;
@@ -193,6 +219,7 @@ main.addEventListener('click', async (e) => {
   }
   const rt = e.target.closest('.trk-retry');
   if (rt) {
+    if (!retryReady()) return;
     rt.disabled = true;
     const d = await trkPost({action: 'row_retry', row_id: rt.dataset.row});
     if (!d.ok) { rt.disabled = false; return; }
@@ -201,11 +228,16 @@ main.addEventListener('click', async (e) => {
   }
 }, {signal:tabSignal});
 document.addEventListener('tracker:reviewed', event => window.trackerLive.refresh(event.detail), {signal:tabSignal});
+const projectTable = () => document.getElementById('trkBulkActions')?.hasAttribute('data-projects');
 function trkUpdateSelection(){
   const selectPage = document.getElementById('trkSelectPage');
   if (!selectPage) return;
   const items = document.querySelectorAll('.trk-row-select');
-  const count = [...items].filter(item => item.checked).length;
+  const checked = [...items].filter(item => item.checked);
+  const count = checked.length;
+  selectPage.disabled = !items.length;
+  const retry = document.getElementById('trkRetrySelected');
+  retry.hidden = retry.disabled = !count || !checked.every(item => item.hasAttribute('data-retryable'));
   document.getElementById('trkSelectedCount').textContent = window.FOSI18n?.t(`已选 ${count} 条`) || `已选 ${count} 条`;
   document.getElementById('trkSelectedCount').hidden = !count;
   const remove = document.getElementById('trkDeleteSelected');
@@ -220,15 +252,25 @@ main.addEventListener('change', event => {
   trkUpdateSelection();
 }, {signal:tabSignal});
 main.addEventListener('click', async event => {
-  const button = event.target.closest('#trkDeleteSelected');
+  const button = event.target.closest('#trkDeleteSelected, #trkRetrySelected');
   if (!button) return;
-  const ids = [...document.querySelectorAll('.trk-row-select:checked')].map(item => item.value);
+  const retry = button.id === 'trkRetrySelected';
+  if (retry && !retryReady()) return;
+  const boxes = [...main.querySelectorAll('.trk-row-select:checked')];
+  const ids = boxes.map(item => Number(item.value));
   button.disabled = true;
-  const data = await window.trackerRecordEditor.remove(ids);
-  if (data && !tabSignal?.aborted) window.trackerLive.refresh();
-  else trkUpdateSelection();
+  const data = retry
+    ? await trkPost({action:'rows_retry', row_ids:JSON.stringify(ids)})
+    : await window.trackerRecordEditor.remove(ids, '', projectTable());
+  if (tabSignal?.aborted) return;
+  if (data?.ok) {
+    boxes.forEach(box => { box.checked = false; });
+    window.trackerLive.refresh();
+  }
+  trkUpdateSelection();
 }, {signal:tabSignal});
 window.trkUpdateSelection = trkUpdateSelection;
+trkUpdateSelection();
 tabSignal?.addEventListener('abort', () => { delete window.trkUpdateSelection; });
 })();
 </script>

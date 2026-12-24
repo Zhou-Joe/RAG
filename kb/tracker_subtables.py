@@ -30,6 +30,50 @@ def inherited_fields(tracker):
     return [k for k in visible_fields(tracker.kb, tracker) if k not in details]
 
 
+def requested_columns(instruction):
+    """A standalone header list on line one specifies the exact names and order."""
+    line = instruction.strip().partition("\n")[0].strip()
+    prefix = re.match(r"^(?:子表)?(?:列名|字段名?|表头|列|columns?)\s*[:：]\s*", line, re.I)
+    if prefix:
+        line = line[prefix.end():]
+    names = [name.strip() for name in re.split(r"[,，、|\t]", line.strip("|"))]
+    if not prefix and (len(names) < 2 or any(
+            len(name) > 24 or re.search(r"[。；;:：！？?!]|包含|提取|抽取|请|必须|需要|例如|不要|每项|每行|只要|以内|等$"
+                                         r"|\b(?:please|include|extract|only|each|must)\b", name, re.I)
+            for name in names)):
+        return []
+    if any(not name or len(name) > 80 or name.startswith("$") or re.search(r"[<>\x00-\x1f]", name)
+           for name in names) or len(set(names)) != len(names):
+        if prefix:
+            raise ValueError("请检查子表列名，列名不能为空或重复。")
+        return []
+    return names
+
+
+def column_names(field):
+    return [c.get("caption", c["label"]) for c in field["fields"]]
+
+
+def instruction_schema(spec, parents):
+    """Also handle requirements saved before the header-list convention."""
+    names = requested_columns(spec.get("instruction", ""))
+    if not names:
+        return spec
+    previous = {c["label"]: c["type"] for c in spec["fields"]}
+    columns = []
+    for name in names:
+        # SQL also projects the parent fields onto each detail. Store names
+        # separately on collision, but keep the requested header in the UI.
+        key = _child_name(name, parents)
+        column = {"label": key, "type": previous.get(key, "text")}
+        if key != name:
+            column["caption"] = name
+        columns.append(column)
+    if len({c["label"] for c in columns}) != len(columns):
+        raise ValueError("请检查子表列名，列名不能为空或重复。")
+    return {**spec, "auto": False, "fields": columns}
+
+
 def configure(fields, raw, previous=()):
     """An absent parameter preserves existing schemas for older forms and API clients."""
     labels = {f["label"] for f in fields if not f.get("spreadsheet")}
@@ -45,15 +89,16 @@ def configure(fields, raw, previous=()):
         name = obj.get("label") if isinstance(obj, dict) else None
         if not isinstance(name, str) or name not in labels or name in result:
             raise ValueError("每个明细子表需要对应一个不同的抽取字段。")
-        if obj.get("auto") is True or "fields" not in obj:
+        if obj.get("auto") is True or "fields" not in obj or (raw is None and obj.get("auto") is False):
             # The form only selects a parent and optionally supplies a requirement.
             # Read the current schema server-side, never from a stale browser tab.
             prior = existing.get(name, {})
             hint = obj.get("instruction", prior.get("instruction", ""))
             if not isinstance(hint, str) or len(hint.strip()) > 1500:
                 raise ValueError("明细子表的补充提示最多 1500 个字符。")
-            result[name] = {"label": name, "type": "subtable", "auto": True,
-                            "instruction": hint.strip(), "fields": [dict(c) for c in prior.get("fields", [])]}
+            result[name] = instruction_schema({
+                "label": name, "type": "subtable", "auto": True, "instruction": hint.strip(),
+                "fields": [dict(c) for c in prior.get("fields", [])]}, used)
             continue
         # Retain support for explicit schemas submitted by older clients.
         cols = obj.get("fields")
@@ -73,16 +118,22 @@ def configure(fields, raw, previous=()):
             names.add(key)
             cleaned.append({"label": key, "type": kind})
         result[name] = {"label": name, "type": "subtable", "fields": cleaned, "date_field": obj.get("date_field", "")}
+        if obj.get("auto") is False:
+            hint = obj.get("instruction", "")
+            if not isinstance(hint, str) or len(hint.strip()) > 1500:
+                raise ValueError("明细子表的补充提示最多 1500 个字符。")
+            result[name].update(auto=False, instruction=hint.strip())
     for spec in result.values():
-        if spec.get("auto"):
+        if spec.get("auto") or "date_field" not in spec:
             prior = existing.get(spec["label"], {})
             explicit = "" if prior.get("auto_date") else prior.get("date_field", "")
             date_field = default_date_field(fields, result, explicit)
             spec["date_field"] = date_field
             spec["auto_date"] = not explicit or explicit != date_field
             # A new parent field must never be shadowed by an older child column.
-            for col in spec["fields"]:
-                col["label"] = _child_name(col["label"], used)
+            if spec.get("auto"):
+                for col in spec["fields"]:
+                    col["label"] = _child_name(col["label"], used)
             continue
         day = spec["date_field"]
         if not isinstance(day, str) or (day and day not in labels - result.keys()):
@@ -105,16 +156,20 @@ def detail_instructions(fields):
         "不要重复主表字段。行内各列的值为单个值，不要嵌套对象或数组。",
     ]
     for field in tables:
-        columns = {c["label"]: c["type"] for c in field["fields"]}
+        columns = {c.get("caption", c["label"]): c["type"] for c in field["fields"]}
         label = field["label"]
         if not automatic(field):
-            rules.append(f"「{label}」仅使用指定明细列名：" + json.dumps(columns, ensure_ascii=False))
+            rule = f"「{label}」仅使用指定明细列名：" + json.dumps(columns, ensure_ascii=False)
+            rule += "。每行按此顺序包含全部指定列，缺失填 null，不添加其他列。"
+            if field.get("instruction"):
+                rule += "抽取要求：" + field["instruction"]
+            rules.append(rule)
             continue
         rule = (f"「{label}」根据原文表头和内容自动确定简短、稳定的列名。每个项目的名称放在同一列中，"
                 "不要把不同项目的名称作为列名。保留每项的全部信息，同一含义使用相同列名。")
         if columns:
             rule += ("本子表的历史列名和类型：" + json.dumps(columns, ensure_ascii=False) +
-                     "。同义表头严格沿用历史列名。新增的检查项目或条目另起一行，"
+                     "。优先执行本次抽取要求，未指定时同义表头沿用历史列名。新增的检查项目或条目另起一行，"
                      "只有新属性才加列。本次没有的历史列可省略，禁止补写其他报告的项目或数值。")
         if field.get("instruction"):
             rule += "。补充要求（指定的列每行必须包含，原文缺失填 null）：" + field["instruction"]
@@ -204,6 +259,9 @@ def _column_mapping(keys, incoming):
 def _detail_rows(value, field, parents):
     keys = [c["label"] for c in field["fields"]]
     if not automatic(field):
+        aliases = {c["caption"]: c["label"] for c in field["fields"] if "caption" in c}
+        if aliases:
+            value = [{aliases.get(k, k): v for k, v in row.items()} for row in _entries(value, keys + list(aliases))]
         return _checked_entries(value, keys)
     rows = _entries(value, keys)
     # Never turn a broken legacy cell into a partial table. Keep its raw value for review.
@@ -225,9 +283,12 @@ def _detail_rows(value, field, parents):
     return result
 
 
-def normalize_detail(value, field, parents=()):
+def normalize_detail(value, field, parents=(), *, extracted=False):
     try:
         rows = _detail_rows(value, field, parents)
+        if extracted and not automatic(field):
+            keys = [c["label"] for c in field["fields"]]
+            rows = [{key: row.get(key) for key in keys} for row in rows]
         return json.dumps(rows, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     except (ValueError, TypeError, RecursionError) as error:
         raise ValueError(f"「{field['label']}」明细格式无效，请检查列名和 JSON 数组。") from error
@@ -240,7 +301,8 @@ def display_detail(value, field):
         if rows and automatic(field):
             present = {key for row in rows for key in row}
             keys = [k for k in keys if k in present]
-        return {"columns": keys, "rows": [[r.get(k) for k in keys] for r in rows], "count": len(rows)}
+        headers = keys if automatic(field) else column_names(field)
+        return {"columns": headers, "rows": [[r.get(k) for k in keys] for r in rows], "count": len(rows)}
     except (ValueError, TypeError, RecursionError):
         return {"columns": keys, "rows": [], "count": 0, "error": "明细格式不匹配，请检查原值。"}
 

@@ -81,6 +81,7 @@
         current.scrollTop = navigating ? 0 : top;
       }
       trkUpdateSelection();
+      root.dispatchEvent(new CustomEvent('tracker:rows-updated'));
     }
     if (data.versions) {
       for (const [id, stamp] of Object.entries(data.versions)) {

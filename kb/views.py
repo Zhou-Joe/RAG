@@ -1935,7 +1935,7 @@ def tracker_view(request, slug):
             messages.error(request, denied)
             return redirect("kb:tracker", slug=slug)
         action = request.POST.get("action", "")
-        if kb.table_query and action in {"enable", "disable", "config_save", "backfill", "row_retry", "row_confirm"}:
+        if kb.table_query and action in {"enable", "disable", "config_save", "backfill", "row_retry", "rows_retry", "row_confirm"}:
             message = "表格查询库的字段来自上传表头，记录按原始行导入，无需 AI 抽取。"
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
                 return JsonResponse({"ok": False, "message": message}, status=409)
@@ -1975,6 +1975,13 @@ def tracker_view(request, slug):
             try:
                 fields = configure([{"label": x} for x in labels] + sheet_fields,
                                    request.POST.get("subtable_specs"), tr.fields)
+                # Saving just the catalog hint must not turn blank register cells
+                # into extra full-document extraction requests.
+                if any(f["label"] == "归档文档" and f.get("type") == "subtable" for f in fields):
+                    defaults = {f["label"] for f in tr.fields if f.get("archive_default")}
+                    for field in fields:
+                        if field["label"] in defaults and not field.get("type"):
+                            field["archive_default"] = True
                 invalid = save_configuration(tr, fields, instruction, eligible_rows=scoped_rows)
             except ValueError as exc:
                 if request.headers.get("x-requested-with") == "XMLHttpRequest":
@@ -2047,38 +2054,37 @@ def tracker_view(request, slug):
         elif action == "backfill":
             if not tr.enabled or (not tr.fields and not docs_qs.filter(split_pdf_reports=True).exists()):
                 ok, msg = False, "请先启用追踪表并配置字段，再补录。"
+            elif getattr(getattr(kb, "archive_policy", None), "registry", False):
+                from . import archive, archive_tracker
+                projects = archive.visible_projects(kb, docs_qs.filter(status=Document.Status.COMPLETED))
+                archive_tracker.sync(kb, set(projects.values_list("pk", flat=True)), restore=True)
+                ok, msg = True, "已补录项目追踪记录。"
             else:
                 n = tracker_svc.backfill_async(tr)
                 ok, msg = True, (f"已排队补录 {n} 份文档，结果会逐行显示。"
                                  if n else "没有需要补录的文档（无已完成文档或均已登记）。")
-        elif action == "row_retry":
-            # 条件重置：抽取中（running）不允许重试——否则两个线程同时抽
-            # 同一文档，终态写入互相覆盖
-            from django.utils import timezone as _tz
-            row_id = request.POST.get("row_id")
-            with transaction.atomic():
-                row = scoped_rows.select_for_update().filter(pk=row_id, source_row__isnull=True).first()
-                project_id = row.item.project_id if row and row.item_id else None
-                if project_id:
-                    from . import archive_tracker
-                    archive_tracker.sync(kb, {project_id}, retry=True)
-                    source_id = None
-                elif row and row.item_id:
-                    docs = row.item.documents
-                    ready = not docs.exclude(status=Document.Status.COMPLETED).exists()
-                    source_id = docs.order_by("pk").values_list("pk", flat=True).first() if ready else None
-                else:
-                    source_id = row.document_id if row else None
-                n = scoped_rows.filter(pk=row_id, status__in=[TrackerRow.Status.FAILED, TrackerRow.Status.DONE,
-                                      TrackerRow.Status.PROPOSED]).update(status=TrackerRow.Status.PENDING,
-                                      error="", updated_at=_tz.now()) if source_id else 0
-            if project_id:
-                ok, msg = True, "已更新项目追踪记录。"
-            elif n:
-                tracker_svc.run_extraction_async(source_id, tr.id)
-                ok, msg = True, "已重新排队抽取。"
+        elif action in ("row_retry", "rows_retry"):
+            from .tracker_items import queue_retries, selected_ids
+            try:
+                ids = selected_ids(request.POST) if action == "rows_retry" else [int(request.POST.get("row_id", ""))]
+                if not 0 < ids[0] < 2**63:
+                    raise ValueError
+            except (TypeError, ValueError):
+                ok, msg, error_status = False, "请选择 1 至 500 条有效记录。", 400
             else:
-                ok, msg = False, "请先确认记录存在、材料均已入库且记录未在抽取中。"
+                try:
+                    sources = queue_retries(tr, scoped_rows, ids)
+                except ValueError as exc:
+                    ok, msg, error_status = False, str(exc), 409
+                else:
+                    if len(sources) == 1:
+                        tracker_svc.run_extraction_async(sources[0], tr.pk)
+                    elif sources:
+                        tracker_svc.run_many_async(sources, tr.pk)
+                    ok, msg = True, "已重新排队抽取。"
+                    if not sources and not scoped_rows.filter(pk__in=ids, status="pending").exists():
+                        msg = "已根据现有归档信息更新，无需额外抽取。"
+                    response_data = {"retried": len(ids)}
         elif action == "cell_edit":
             from .tracker_query import cell as tracker_cell
 
@@ -2155,11 +2161,8 @@ def tracker_view(request, slug):
                             ok, msg, error_status = False, "记录已被其他操作更新，请刷新后重试。", 409
         elif action == "rows_delete":
             try:
-                raw_ids = json.loads(request.POST.get("row_ids", ""))
-                if (not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 500
-                        or any(type(item) is not int or item <= 0 for item in raw_ids)
-                        or len(set(raw_ids)) != len(raw_ids)):
-                    raise ValueError
+                from .tracker_items import selected_ids
+                raw_ids = selected_ids(request.POST)
             except (TypeError, ValueError):
                 ok, msg, error_status = False, "请选择 1 至 500 条有效记录。", 400
             else:
@@ -2168,15 +2171,13 @@ def tracker_view(request, slug):
                             .select_for_update().filter(pk__in=raw_ids))
                     if rows.count() != len(raw_ids):
                         ok, msg, error_status = False, "部分记录不存在或无权删除，请刷新后重试。", 404
-                    elif rows.filter(item__project__isnull=False).exists():
-                        ok, msg, error_status = False, "请在智能归档中管理项目关联。", 409
-                    elif rows.filter(status__in=[TrackerRow.Status.PENDING,
+                    elif rows.filter(item__project__isnull=True, status__in=[TrackerRow.Status.PENDING,
                                                  TrackerRow.Status.RUNNING]).exists():
                         ok, msg, error_status = False, "部分记录仍在抽取中，请处理完成后再删除。", 409
                     else:
-                        _, details = rows.filter(status__in=[
+                        _, details = rows.filter(Q(item__project__isnull=False) | Q(status__in=[
                             TrackerRow.Status.DONE, TrackerRow.Status.PROPOSED,
-                            TrackerRow.Status.FAILED]).delete()
+                            TrackerRow.Status.FAILED])).delete()
                         count = details.get("kb.TrackerRow", len(raw_ids))
                         if count != len(raw_ids):
                             # Defensive for databases without row-level locks.
@@ -2198,15 +2199,13 @@ def tracker_view(request, slug):
                            .select_for_update().filter(pk=row_id).first())
                     if row is None:
                         ok, msg, error_status = False, "记录不存在或已被删除。", 404
-                    elif row.item_id and row.item.project_id:
-                        ok, msg, error_status = False, "请在智能归档中管理项目关联。", 409
-                    elif row.status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING):
+                    elif (row.status in (TrackerRow.Status.PENDING, TrackerRow.Status.RUNNING)
+                          and not (row.item_id and row.item.project_id)):
                         ok, msg, error_status = False, "记录仍在抽取中，请处理完成后再删除。", 409
                     else:
                         deleted, _ = _editable_tracker_rows(tr, kb, request.user).filter(
-                            pk=row_id, status__in=[TrackerRow.Status.DONE,
-                                                  TrackerRow.Status.PROPOSED,
-                                                  TrackerRow.Status.FAILED]).delete()
+                            Q(item__project__isnull=False) | Q(status__in=[TrackerRow.Status.DONE,
+                                TrackerRow.Status.PROPOSED, TrackerRow.Status.FAILED]), pk=row_id).delete()
                         ok, msg = (deleted > 0), ("记录已删除。" if deleted else "记录状态已变化，请刷新后重试。")
                         if not deleted:
                             error_status = 409
@@ -2332,6 +2331,9 @@ def _tracker_row_data(records, kb, tracker, field_labels):
             "stamp": _tracker_stamp(r.status, r.updated_at, formatted_time),
             "doc_name": r.record_name,
             "sources": materials, "project_id": project_id,
+            "selectable": bool(project_id or r.status not in ("running", "pending")),
+            "retryable": bool(tracker.enabled and (r.item_id or r.document_id) and r.source_row is None
+                              and r.status not in ("pending", "running") and not r.feed_id and not r.is_digest_result),
             "report_link": source_link(r.document_id, r.report_source) if r.report_source else None,
             "is_feed": bool(r.feed_id),
             "is_digest_result": r.is_digest_result,
@@ -2415,7 +2417,8 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     document_feed = kb.engine_mode == "documents" if has_feeds else False
     has_upload_form = kb.category != "business" or not has_feeds or document_feed
     can_submit = tracker.enabled and (can_manage or can_contribute) and has_upload_form
-    detail_layout = {f["label"]: [c["label"] for c in f["fields"]]
+    from .tracker_subtables import column_names
+    detail_layout = {f["label"]: column_names(f)
                      for f in tracker.fields if f.get("type") == "subtable" and f["label"] in fields}
     layout_fields = (ids, paginator.count, page.number, per_page, fields, sort, descending, tracker.schema_version, detail_layout,
                      tracker.enabled, can_manage, can_contribute, can_submit, show_analysis, selected, focus_id)

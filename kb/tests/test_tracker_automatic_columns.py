@@ -92,6 +92,33 @@ class AutomaticDetailTests(TestCase):
         values = self.tracker.rows.get(document=doc).details.get().values
         self.assertEqual((values["测定值"], values["检测结果"]), (5, "异常"))
 
+    def test_new_header_list_overrides_old_columns_and_keeps_inherited_fields_distinct(self):
+        from kb.tracker_subtables import display_detail, requested_columns
+        self.assertFalse(requested_columns("请提取报告中的所有项目，保留单位"))
+        self.assertFalse(requested_columns("Include units, extract each measurement"))
+        self.assertEqual(requested_columns("列名：名称、结果"), ["名称", "结果"])
+        doc = self.document()
+        row = self.tracker.rows.create(document=doc, status="pending",
+            values={"报告日期":"2026-12-01", "指标":'[{"旧项目":"旧值不应进入提示","结果":123}]'})
+        self.post(action="config_save", fields_text="报告日期\n指标",
+                  subtable_specs=json.dumps([{"label":"指标", "auto":True,
+                                               "instruction":"名称，报告日期，结果\n结果保留小数"}]))
+        with patch("kb.tracker._llm_invoke", return_value=json.dumps({
+                "报告日期":"2026-12-01", "指标":[{"名称":"A", "报告日期":"2026-11-30", "结果":0, "备注":"extra"}]})) as llm:
+            self.assertTrue(run_extraction(doc.pk))
+            self.assertNotIn("旧值不应进入提示", llm.call_args.args[0])
+            self.assertIn("结果保留小数", llm.call_args.args[0])
+        row.refresh_from_db()
+        self.assertEqual(row.status, "proposed")
+        value = row.proposed_values["指标"]
+        self.assertEqual(json.loads(value), [{"名称":"A", "明细·报告日期":"2026-11-30", "结果":0}])
+        self.tracker.refresh_from_db()
+        detail = display_detail(value, self.tracker.fields[-1])
+        self.assertEqual(detail["columns"], ["名称", "报告日期", "结果"])
+        self.post(action="row_confirm", row_id=row.pk, choices=json.dumps({"指标":"new"}))
+        self.assertEqual(row.details.get().values["报告日期"], "2026-12-01")
+        self.assertEqual(row.details.get().values["明细·报告日期"], "2026-11-30")
+
     def test_multi_document_extraction_receives_only_its_own_subtable_history(self):
         old = [{"指标名称": "上份报告项目", "结果": 456}]
         with patch("kb.tracker._llm_invoke", return_value=json.dumps({"指标": old})):

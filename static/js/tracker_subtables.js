@@ -12,7 +12,7 @@
     const cards = () => [...get('list').children];
     const initial = document.getElementById('trackerSubtableSpecs');
     const saved = new Map((initial ? JSON.parse(initial.textContent) : []).map(spec => [spec.label, spec]));
-    const detected = new Map([...saved].map(([label, spec]) => [label, spec.fields.map(f => f.label)]));
+    const detected = new Map([...saved].map(([label, spec]) => [label, spec.fields.map(f => f.caption || f.label)]));
     const labels = () => [...new Set(parent.value.split(create ? /[,，\r\n]+/ : /[\r\n]+/).map(text => {
       text = text.trim();
       return create ? text : text.replace(/^[:：]+|[:：]+$/g,'').trim().replace(/[<>]/g,'').slice(0,40);
@@ -145,14 +145,14 @@
     }
     search.oninput = filter;
     dialog.querySelector('[data-detail-close]').onclick = () => dialog.close();
-    dialog.onclose = () => body.replaceChildren();
-    document.getElementById('trkRecords').addEventListener('click', event => {
-      const button = event.target.closest('[data-detail-index]');
-      if (!button) return;
-      const tr = button.closest('tr');
-      const row = tr.matches('.trk-row') ? tr : tr.previousElementSibling;
-      const cell = row.querySelectorAll('.c-val')[Number(button.dataset.detailIndex)];
-      const detail = JSON.parse(cell.querySelector('script[type="application/json"]').textContent);
+    let active;
+    dialog.onclose = () => { active = null; body.replaceChildren(); };
+    function render(row, cell) {
+      const raw = cell?.querySelector('script[type="application/json"]')?.textContent;
+      if (!raw) return dialog.close();
+      if (active?.raw === raw) return;
+      active = {id:row.id, field:cell.dataset.detailField, raw};
+      const detail = JSON.parse(raw);
       dialog.querySelector('#trackerDetailName').textContent = cell.dataset.detailField;
       dialog.querySelector('[data-detail-parent]').textContent = row.querySelector('.trk-expand').textContent;
       header.replaceChildren(...detail.columns.map(name => {
@@ -168,8 +168,22 @@
         rows.append(tr);
       }
       body.replaceChildren(rows);
-      search.value = '';
       filter();
+    }
+    const records = document.getElementById('trkRecords');
+    records.addEventListener('tracker:rows-updated', () => {
+      if (!dialog.open || !active) return;
+      const row = document.getElementById(active.id);
+      if (!row) return dialog.close();
+      render(row, [...row.querySelectorAll('[data-detail-field]')].find(cell => cell.dataset.detailField === active.field));
+    }, {signal});
+    records.addEventListener('click', event => {
+      const button = event.target.closest('[data-detail-index]');
+      if (!button) return;
+      const tr = button.closest('tr');
+      const row = tr.matches('.trk-row') ? tr : tr.previousElementSibling;
+      search.value = '';
+      render(row, row.querySelectorAll('.c-val')[Number(button.dataset.detailIndex)]);
       dialog.showModal();
       dialog.querySelector('.trk-detail-data').scrollTo(0,0);
       search.focus();

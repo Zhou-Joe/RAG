@@ -3,7 +3,7 @@
   <input type="hidden" name="subtable_specs" disabled>
   <div class="trk-sub-head">
     <button type="button" class="btn sm outline" data-sub-add><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>添加明细子表</button>
-    <span>EnGenie 自动识别列名，每项明细单独一行。</span>
+    <span>默认自动识别列名。要固定列和顺序，请在补充提示首行用逗号分隔列名，其他要求另起一行。</span>
   </div>
   <div data-sub-list></div>
   <p role="alert" data-sub-error hidden></p>
@@ -16,7 +16,7 @@
       <div class="trk-sub-options">
         <label><span>对应字段</span><select data-sub-name></select></label>
         <label><span>补充提示（可选）</span>
-          <textarea data-sub-instruction maxlength="1500" rows="2" placeholder="例如，每项指标必须包含检测结果和单位"></textarea>
+          <textarea data-sub-instruction maxlength="1500" rows="3" placeholder="例如，每项指标必须包含检测结果和单位"></textarea>
         </label>
       </div>
       <div class="trk-sub-detected" data-sub-detected hidden>

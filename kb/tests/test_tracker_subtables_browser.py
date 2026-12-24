@@ -1,6 +1,7 @@
 """A repeated field stays searchable on the tracker, including after a saved schema change."""
 import json
 from contextlib import contextmanager
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 from django.conf import settings
@@ -92,6 +93,67 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
         tracker.refresh_from_db()
         self.assertEqual(tracker.fields[-1]['fields'], columns)
         self.assertEqual(tracker.fields[-1]['date_field'], 'Date')
+
+    def test_project_selection_retry_and_delete_only_remove_tracker_rows(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from django.db import connections
+        from kb import archive, archive_tracker
+        from kb.models import ArchivePolicy, ArchiveRecord
+
+        kb = KnowledgeBase.objects.create(name="Projects", slug="projects", visibility="individual",
+                                          created_by=self.owner)
+        ArchivePolicy.objects.create(kb=kb, enabled=True, registry=True)
+        for label in ("PAB", "Second"):
+            doc = Document.objects.create(kb=kb, original_name=label + ".pdf", file_type="pdf", status="completed")
+            record = ArchiveRecord.objects.create(document=doc, status="ready", kind="manual")
+            record.projects.add(archive.project_for(kb, label))
+        archive_tracker.sync(kb)
+        tracker = KbTracker.objects.get(kb=kb)
+
+        def complete_readings():
+            try:
+                return [archive_tracker.run_next() for _ in range(2)]
+            finally:
+                connections.close_all()
+
+        with patch("kb.ingestion.start"), self.browser_page(reverse("kb:tracker", args=[kb.slug])) as page:
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.evaluate("window.sameTracker = true")
+            page.locator(".trk-row-select").first.check()
+            expect(page.locator("#trkSelectedCount")).to_contain_text("1")
+            selected = int(page.locator(".trk-row-select:checked").input_value())
+            with page.expect_response(lambda resp: resp.request.method == "POST" and "/tracker/" in resp.url) as retry:
+                page.locator("#trkRetrySelected").click()
+            self.assertEqual(retry.value.json()["retried"], 1)
+            self.assertEqual(json.loads(parse_qs(retry.value.request.post_data)["row_ids"][0]), [selected])
+            expect(page.locator(".trk-row-select:checked")).to_have_count(0)
+            page.locator("#trkSelectPage").check()
+            expect(page.locator(".trk-row-select:checked")).to_have_count(2)
+            page.locator(".tracker-manage summary").click()
+            page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
+            columns = ["文档名", "文档类型", "所属文件", "供应商", "摘要"]
+            page.locator("[data-sub-instruction]").fill("，".join(columns) + "\n摘要30字以内")
+            page.locator("#trkConfigForm [type=submit]").click()
+            expect(page.locator("[data-sub-labels]")).to_have_text(" · ".join(columns))
+            expect(page.locator(".trk-row-select:checked")).to_have_count(2)
+            page.locator(".trk-row [data-detail-index]").first.click()
+            dialog = page.locator("#trackerDetailDialog")
+            expect(dialog.locator("th")).to_have_text(columns)
+            dialog.locator("input").fill(".pdf")
+            with (patch("kb.tracker._llm_invoke", return_value='{"归档文档":[{"摘要":"螺栓供货"}]}'),
+                  ThreadPoolExecutor(max_workers=1) as pool):
+                self.assertEqual(pool.submit(complete_readings).result(), [True, True])
+            expect(dialog.locator("tbody")).to_contain_text("螺栓供货")
+            expect(dialog.locator("input")).to_have_value(".pdf")
+            dialog.locator("[data-detail-close]").click()
+            page.locator("#trkDeleteSelected").click()
+            expect(page.locator("dialog[open]")).to_contain_text("原文档")
+            page.locator("dialog[open] button[value=ok]").click()
+            expect(page.locator(".trk-row")).to_have_count(0)
+            self.assertTrue(page.evaluate("window.sameTracker"))
+        archive_tracker.sync(kb)
+        self.assertFalse(tracker.rows.exists())
+        self.assertEqual(ArchiveRecord.objects.filter(document__kb=kb, projects__isnull=False).count(), 2)
 
     def test_create_multiple_automatic_detail_tables_with_optional_prompts(self):
         with self.browser_page(reverse('kb:manage_list')) as page:
