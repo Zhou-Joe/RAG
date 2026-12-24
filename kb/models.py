@@ -105,6 +105,15 @@ class KnowledgeBase(models.Model):
         return default_mode(self)
 
     @property
+    def purpose_label(self):
+        if self.purpose == self.Purpose.SHAREPOINT:
+            root = self.parent if self.parent_id else self
+            provider = getattr(getattr(root, "sharepoint_source", None), "provider", "")
+            return {"local": "本机文件夹", "outlook": "Outlook 邮箱", "share": "共享文件夹",
+                    "onedrive": "OneDrive 文件夹"}.get(provider, self.get_purpose_display())
+        return self.get_purpose_display()
+
+    @property
     def access_label(self):
         if self.access_level=='individual':return '个人（仅本人）'
         shared=self.shared_department_names

@@ -36,6 +36,7 @@
 <script src="{% static 'js/table_sort.js' %}" defer></script>
 {% if tracker or tracker_fields %}<script data-library-script src="{% static 'js/tracker_views.js' %}?v=sort1" defer></script>{% endif %}
 <script src="{% static 'js/workspace.js' %}?v=nav2" defer></script>
+{% if user.is_authenticated %}<script src="{% static 'js/local_folders.js' %}?v=1" data-local-sync="{% url 'kb:local_folder_sync' %}" data-user="{{ user.pk }}" defer></script>{% endif %}
 <script src="{% static 'js/fos_shell.js' %}?v=nav1" defer></script>
 <link rel="stylesheet" href="{% static 'css/genie_arrival.css' %}?v=3">
 <script src="{% static 'js/genie_arrival.js' %}?v=3" defer></script>

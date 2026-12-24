@@ -43,10 +43,15 @@ def available(now):
     return Q(lease__isnull=True) | Q(lease_until__lte=now)
 
 
-def _claim(source_id):
+def _claim(source_id, *, browser_connection=None):
     now, token = timezone.now(), uuid.uuid4()
     with transaction.atomic():
         due = SharePointSource.objects.filter(available(now), pk=source_id, next_run_at__lte=now)
+        # Only the browser that holds the granted directory can start this scan.
+        if browser_connection is None:
+            due = due.exclude(provider="local")
+        else:
+            due = due.filter(provider="local", connection=browser_connection)
         if not due.update(lease=token, lease_until=now + LEASE_TIME):
             return None
         source = SharePointSource.objects.select_related("kb__created_by").get(pk=source_id)
@@ -528,6 +533,7 @@ def execute(source_id):
 
 def run_due():
     due = (SharePointSource.objects.filter(available(timezone.now()), next_run_at__lte=timezone.now())
+           .exclude(provider="local")
            .exclude(entra_owner__isnull=False, entra_owner__personal_entra_connection__isnull=True))
     return [run for pk in list(due.order_by("next_run_at").values_list("pk", flat=True))
             if (run := execute(pk)) is not None]

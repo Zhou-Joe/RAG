@@ -14,7 +14,9 @@
   const sourceSlot = form.querySelector('[data-sp-container]');
   const folder = sourceSlot.firstElementChild;
   const outlook = byId('outlookSetup').content.firstElementChild;
-  const connected = purpose => purpose === 'sharepoint' || purpose === 'outlook';
+  const local = byId('localSetup').content.firstElementChild;
+  const localPicker = window.EnGenieLocal.picker(local);
+  const connected = purpose => ['sharepoint', 'outlook', 'local'].includes(purpose);
 
   function updateOptions() {
     const purpose = form.elements.purpose.value;
@@ -35,7 +37,7 @@
     if (on) {
       const purpose = form.elements.purpose.value;
       if (connected(purpose)) {
-        const fields = purpose === 'outlook' ? outlook : folder;
+        const fields = purpose === 'outlook' ? outlook : purpose === 'local' ? local : folder;
         if (fields !== sourceSlot.firstElementChild) {
           sourceSlot.replaceChildren(fields);
           window.FOSI18n?.render(fields);
@@ -56,10 +58,12 @@
   }
 
   byId('openKbCreate').addEventListener('click', () => {
-    // Reset both drafts, including the currently detached one.
-    sourceSlot.replaceChildren(folder, outlook);
+    // Reset all drafts, including detached sources.
+    sourceSlot.replaceChildren(folder, outlook, local);
     form.reset();
     outlook.remove();
+    local.remove();
+    localPicker.reset();
     lastPurpose = '';
     window.KBAccessFields?.sync(form);
     dialog.showModal();
@@ -88,12 +92,16 @@
     submit.disabled = back.disabled = byId('kbCreateCancel').disabled = true;
     error.hidden = true;
     try {
+      const body = new FormData(form);
+      const isLocal = body.get('purpose') === 'local';
+      if (isLocal) localPicker.prepare(body);
       const response = await fetch(location.href, {
-        method: 'POST', body: new FormData(form),
+        method: 'POST', body,
         headers: {'X-Requested-With':'XMLHttpRequest', 'X-CSRFToken':getCSRFToken()},
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(t(data.message || '创建失败'));
+      if (isLocal) await localPicker.remember(data.local_source);
       if (data.url) { location.assign(data.url); return; }
       dialog.close();
       if (!await refreshLibrarySections()) return;

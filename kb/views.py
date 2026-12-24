@@ -508,7 +508,7 @@ def queue_health(request):
         from .sharepoint_client import FolderError, folder_head
         from .sharepoint_entra import runtime_config
         source = sharepoint_sources.filter(kb__slug=slug).first()
-        if source is not None and source.provider in ("outlook", "share"):
+        if source is not None and source.provider in ("outlook", "share", "local"):
             # Never expose mailbox contents or message metadata in general diagnostics.
             body["sharepoint_test"] = {"ok": False, "error": "请由知识库所有者在同步设置中测试连接。"}
         elif source is None:
@@ -1020,6 +1020,8 @@ def _apply_shared_departments(request, kb):
 
 
 def _catalog_kind(kb):
+    if kb.folder_provider == "local":
+        return "folder-plus", "本机文件夹"
     if kb.folder_provider == "outlook":
         return "outlook", "Outlook 邮箱"
     if kb.folder_provider == "onedrive":
@@ -1041,7 +1043,7 @@ def _catalog_kind(kb):
 
 @_is_manager
 @login_required
-@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject")
+@sensitive_post_parameters("sp_secret", "sp_token", "sp_list_url", "sp_content_url", "ol_sender", "ol_subject", "local_binding")
 def manage_list(request):
     """统一资料上传中心 + 手册库管理。
 
@@ -1086,7 +1088,10 @@ def manage_list(request):
                     shared_error = _apply_shared_departments(request, kb_new)
                     if shared_error:
                         raise ValueError(shared_error)
-                    if kb_new.purpose == KnowledgeBase.Purpose.SHAREPOINT:
+                    if request.POST.get("purpose") == "local":
+                        from .local_folders import create
+                        local_source = create(kb_new, request.POST)
+                    elif kb_new.purpose == KnowledgeBase.Purpose.SHAREPOINT:
                         from .sharepoint_views import configure
                         configure(kb_new, request.POST, request.user)
                     if fields or kb_new.table_query or kb_new.purpose == KnowledgeBase.Purpose.RECORDS:
@@ -1106,7 +1111,10 @@ def manage_list(request):
                 from django.urls import reverse
                 url = reverse("kb:sharepoint_settings", args=[slug])
                 if request.headers.get("x-requested-with") == "XMLHttpRequest":
-                    return JsonResponse({"ok": True, "message": msg, "slug": slug, "url": url})
+                    result = {"ok": True, "message": msg, "slug": slug, "url": url}
+                    if request.POST.get("purpose") == "local":
+                        result["local_source"] = local_source.pk
+                    return JsonResponse(result)
                 return redirect(url)
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
                 return JsonResponse({"ok": ok, "message": msg, "slug": slug}, status=200 if ok else 400)
@@ -1238,7 +1246,8 @@ def manage_list(request):
     return render(request, "kb/manage_list.html", {
         "personal_entra": PersonalEntraConnection.objects.filter(user=request.user).exists(),
         "library_purposes": [(purpose.value, purpose.label, hint) for purpose, hint in PURPOSE_HINTS.items()] + [
-            ("outlook", "Outlook 邮箱", "通过 Power Automate 定时同步工作邮箱或共享邮箱的邮件正文和附件。")],
+            ("outlook", "Outlook 邮箱", "通过 Power Automate 定时同步工作邮箱或共享邮箱的邮件正文和附件。"),
+            ("local", "监控本机文件夹", "从这台电脑选择文件夹，自动同步新增和修改的文件，支持远程部署。")],
         "kb_shared": [],
         **context,
         "dataset_kinds": StructuredDataset.Kind.choices,

@@ -688,6 +688,122 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         self.assertFalse(tracker.rows.exists())
         self.assertEqual(Document.objects.filter(kb__parent=self.kb, tracker_item__isnull=True).count(), 2)
 
+    def test_local_monitor_keeps_permission_and_sends_only_changed_files(self):
+        # Chromium's origin-private filesystem supplies real, serializable
+        # FileSystemDirectoryHandles without automating the OS permission dialog.
+        from kb import sharepoint_sync
+        uploaded = self.enterContext(patch("kb.sharepoint_sync._stage", wraps=sharepoint_sync._stage))
+        with self.browser_page(url=self.live_server_url + reverse("kb:manage_list")) as page:
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.evaluate("""async () => {
+              const root = await navigator.storage.getDirectory();
+              const docs = await root.getDirectoryHandle('Drawings', {create:true});
+              window.showDirectoryPicker = async opts => {
+                if (opts.mode !== 'read') throw Error('expected read-only access');
+                return docs;
+              };
+              for (const folder of ['A', 'B']) {
+                const dir = await docs.getDirectoryHandle(folder, {create:true});
+                const file = await dir.getFileHandle('a.txt', {create:true});
+                const stream = await file.createWritable();
+                await stream.write('folder ' + folder);
+                await stream.close();
+              }
+            }""")
+            page.locator("#openKbCreate").click()
+            page.locator("[name=purpose][value=local]").check()
+            page.locator("#kbCreateNext").click()
+            expect(page.locator("#kbAccessLevel")).to_have_value("individual")
+            page.locator("#kbCreateName").fill("Local drawings")
+            page.locator("#kbCreateSubmit").click()
+            expect(page.locator("#kbCreateErr")).to_contain_text("请选择本机文件夹")
+            page.locator("[data-local-pick]").click()
+            expect(page.locator("[data-local-name]")).to_have_text("Drawings")
+            page.locator("#kbCreateBack").click()
+            page.locator("[name=purpose][value=sharepoint]").check()
+            page.locator("#kbCreateNext").click()
+            expect(page.locator("[name=sp_list_url]")).to_be_visible()
+            page.locator("#kbCreateBack").click()
+            page.locator("[name=purpose][value=local]").check()
+            page.locator("#kbCreateNext").click()
+            expect(page.locator("[data-local-name]")).to_have_text("Drawings")
+            page.locator("#kbCreateSubmit").click()
+            run = page.locator(".sp-run").first
+            expect(run).to_contain_text("同步完成", timeout=10000)
+            expect(run.locator(".sp-counts b").first).to_have_text("2")
+            self.assertEqual(uploaded.call_count, 2)
+            page.reload()
+            expect(page.locator("[data-local-state]")).to_have_text("已连接此浏览器")
+            page.locator("button[value=sync]").click()
+            expect(run.locator(".sp-counts b").nth(2)).to_have_text("2")
+            self.assertEqual(uploaded.call_count, 2)
+            page.locator("button[value=pause]").click()
+            expect(page.locator("button[value=resume]")).to_be_visible()
+            page.evaluate("""async () => {
+              const root = await navigator.storage.getDirectory();
+              const docs = await root.getDirectoryHandle('Drawings');
+              const file = await docs.getFileHandle('new.txt', {create:true});
+              const stream = await file.createWritable();
+              await stream.write('new text');
+              await stream.close();
+            }""")
+            page.locator("button[value=resume]").click()
+            expect(run.locator(".sp-counts b").first).to_have_text("1")
+            self.assertEqual(uploaded.call_count, 3)
+            # No settings tab is necessary. Simulate a scheduled scan becoming
+            # due while the site is closed, then open the library list.
+            from django.db import connections
+            from django.utils import timezone
+            from kb.models import SharePointSource
+
+            def make_due():
+                try:
+                    SharePointSource.objects.filter(provider="local").update(next_run_at=timezone.now())
+                finally:
+                    connections.close_all()
+
+            settings_url = page.url
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(make_due).result()
+            with page.expect_response(lambda res: "/local-folders/sync/" in res.url and
+                                      "counts" in res.json()) as scan:
+                page.goto(self.live_server_url + reverse("kb:manage_list"))
+            self.assertEqual(scan.value.json()["counts"]["unchanged"], 3)
+            self.assertEqual(uploaded.call_count, 3)
+            # A lost grant must require a click, even when the owner requested
+            # an immediate sync. A normal reload may never prompt on its own.
+            page.add_init_script("""{
+              window.grantRequests = 0;
+              FileSystemDirectoryHandle.prototype.queryPermission = async () => window.grantRequests ? 'granted' : 'prompt';
+              FileSystemDirectoryHandle.prototype.requestPermission = async () => {
+                window.grantRequests++;
+                return 'granted';
+              };
+            }""")
+            page.goto(settings_url)
+            expect(page.locator("[data-local-state]")).to_contain_text("读取权限已失效")
+            self.assertEqual(page.evaluate("window.grantRequests"), 0)
+            page.locator("[data-local-pick]").click()
+            expect(page.locator("[data-local-state]")).to_have_text("已连接此浏览器")
+            self.assertEqual(page.evaluate("window.grantRequests"), 1)
+            self.assertEqual(errors, [])
+
+    def test_unsupported_local_picker_does_not_block_manual_creation(self):
+        url = self.live_server_url + reverse("kb:manage_list")
+        with self.browser_page(url=url) as page:
+            page.add_init_script("window.showDirectoryPicker = undefined")
+            page.goto(url + "?template=local")
+            expect(page.locator("[data-local-state]")).to_contain_text("HTTPS")
+            expect(page.locator("[data-local-pick]")).to_be_disabled()
+            page.locator("#kbCreateName").fill("Manual")
+            page.locator("#kbCreateBack").click()
+            page.locator("[name=purpose][value=documents]").check()
+            page.locator("#kbCreateNext").click()
+            page.locator("#kbCreateSubmit").click()
+            expect(page.locator("#kbCreateDialog")).to_be_hidden()
+        self.assertTrue(KnowledgeBase.objects.filter(name="Manual", purpose="documents").exists())
+
     def test_folder_paths_distinguish_equal_size_files_and_show_skipped_paths(self):
         with TemporaryDirectory() as temp, self.browser_page() as page:
             page.set_viewport_size({"width":390, "height":844})

@@ -5,7 +5,7 @@ from django.urls.converters import SlugConverter
 
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
-from . import sharepoint_views, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
+from . import sharepoint_views, local_folders, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
 from . import catalog_groups, desktop_reports, original_table_views
 from . import chat_automation, digest_design_views, digest_library_views
 from . import tracker_layout, tracker_sheet_views, tracker_reference_views
@@ -23,6 +23,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/archive/", archive_views.home, name="archive"),
     path("tracker/subtable/suggest/", tracker_sheet_views.suggest_subtable, name="subtable_suggest"),
     path("sharepoint/preview/", sharepoint_views.preview, name="sharepoint_preview"),
+    path("local-folders/sync/", local_folders.sync, name="local_folder_sync"),
     path("manage/<kbslug:slug>/sharepoint/", sharepoint_views.settings, name="sharepoint_settings"),
     path("manage/<kbslug:slug>/sharepoint/preview/", sharepoint_views.preview, name="sharepoint_test"),
     path("manage/<kbslug:slug>/sharepoint/activity/", sharepoint_views.activity, name="sharepoint_activity"),

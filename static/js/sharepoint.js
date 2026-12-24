@@ -128,7 +128,11 @@
         headers: {'X-Requested-With': 'XMLHttpRequest'}});
       const data = await response.json();
       if (!response.ok) throw new Error(t(data.message));
-      location.reload();
+      if (settings.querySelector('[data-local-folder]')) {
+        window.fosToast?.(t('连接配置已保存。'), 'ok');
+        document.dispatchEvent(new Event('local-folder:check'));
+        document.dispatchEvent(new Event('local-folder:refresh'));
+      } else location.reload();
     } catch (exception) {
       error.textContent = exception.message;
       error.hidden = false;
@@ -139,6 +143,7 @@
   const activity = document.querySelector('[data-sp-activity]');
   if (activity) {
     const workspace = activity.closest('.sp-workspace');
+    document.addEventListener('local-folder:refresh', () => schedule(100));
     const save = settings.querySelector('[type=submit]');
     let timer, poll;
     function renderActivity(html, focusAction) {
@@ -197,6 +202,7 @@
           return;
         }
         renderActivity(data.activity_html, action === 'restore_file' ? null : focusAction);
+        if (action === 'sync' || action === 'resume') document.dispatchEvent(new Event('local-folder:check'));
         if (action === 'restore_file') {
           const panel = form.closest('[data-sp-excluded]');
           form.remove();

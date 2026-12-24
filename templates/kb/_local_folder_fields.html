@@ -1,0 +1,23 @@
+<div class="sp-fields local-folder" data-local-folder{% if source %} data-source="{{ source.pk }}" data-name="{{ source.folder }}"{% endif %}>
+  <div class="local-picker">
+    <svg class="ic" aria-hidden="true"><use href="#i-folder-plus"/></svg>
+    <div>
+      <strong data-local-name translate="no">{{ source.folder }}</strong>
+      <output data-local-state aria-live="polite"></output>
+    </div>
+    <button type="button" class="btn sm outline" data-local-pick aria-describedby="localFolderHelp">{% if source %}重新连接{% else %}选择文件夹{% endif %}</button>
+  </div>
+  <small id="localFolderHelp">只读访问所选文件夹及子文件夹。新增和修改的文件会上传到此知识库。本机删除文件后，库中保留副本。</small>
+  <small>请在这台电脑上保持至少一个 EnGenie 页面打开并登录。关闭后暂停扫描，重新打开会补同步。</small>
+  <small>支持常用文档和图片。单个文件上限为 50 MiB，PowerPoint 为 100 MiB。</small>
+  <label>同步频率<select name="sp_interval">
+    <option value="1"{% if source.interval_minutes == 1 %} selected{% endif %}>每分钟</option>
+    <option value="5"{% if not source or source.interval_minutes == 5 %} selected{% endif %}>每 5 分钟</option>
+    <option value="15"{% if source.interval_minutes == 15 %} selected{% endif %}>每 15 分钟</option>
+    <option value="30"{% if source.interval_minutes == 30 %} selected{% endif %}>每 30 分钟</option>
+    <option value="60"{% if source.interval_minutes == 60 %} selected{% endif %}>每小时</option>
+    <option value="360"{% if source.interval_minutes == 360 %} selected{% endif %}>每 6 小时</option>
+    <option value="1440"{% if source.interval_minutes == 1440 %} selected{% endif %}>每天</option>
+  </select></label>
+  <label class="sp-check"><input type="checkbox" name="sp_start"{% if not source or source.enabled %} checked{% endif %}>保存后开始定时同步</label>
+</div>

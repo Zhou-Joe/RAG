@@ -55,6 +55,8 @@ def preview(request, slug=None):
     if not access.can_use_kbs(request.user):
         raise Http404
     source = _source(request.user, slug) if slug is not None else None
+    if source and source.provider == "local":
+        raise Http404
     try:
         fields, _, config = connection_from_form(request.POST, request.user, source)
         if fields["provider"] == "outlook":
@@ -173,7 +175,11 @@ def settings(request, slug):
                 if retrying:
                     _retry_mail_index(source)
                 elif action == "save":
-                    configure(source.kb, request.POST, request.user, source)
+                    if source.provider == "local":
+                        from .local_folders import configure as configure_local
+                        configure_local(source, request.POST)
+                    else:
+                        configure(source.kb, request.POST, request.user, source)
                 elif action == "pause":
                     source.enabled, source.next_run_at, source.requested = False, None, ""
                     fields = ["enabled", "next_run_at", "requested"]
@@ -186,12 +192,14 @@ def settings(request, slug):
                         fields += ["lease", "lease_until"]
                     source.save(update_fields=fields)
                 elif action in ("sync", "resume"):
-                    check_config(runtime_config(source), source.auth_mode)
+                    if source.provider != "local":
+                        check_config(runtime_config(source), source.auth_mode)
                     if action == "resume":
                         source.enabled = True
                     source.next_run_at, source.requested = now, "manual"
                     source.save(update_fields=["enabled", "next_run_at", "requested"])
-                    transaction.on_commit(lambda: sharepoint_sync.wake(source.pk), robust=True)
+                    if source.provider != "local":
+                        transaction.on_commit(lambda: sharepoint_sync.wake(source.pk), robust=True)
                 elif action == "restore_file":
                     key = request.POST.get("remote_id", "")
                     if not source.files.filter(remote_id=key).exclude(excluded_name="").update(excluded_name=""):
