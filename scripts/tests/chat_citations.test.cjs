@@ -93,6 +93,33 @@ test('an exact value answer displays its top card and sources without a duplicat
   h.scope.renderChatCharts(m.ai,[]);h.api.render(m.ai,[]);assert.equal(m.answer.hidden,false);
 });
 
+test('drawing views use the image widget and locate the exact view under a shared sheet citation', () => {
+  const h = environment({visuals:true}), m = h.message('剖面与详图 [1]');
+  h.scope.APP_BASE = '/uc07';
+  const id = '12345678-1234-1234-1234-123456789abc', version = 'c'.repeat(64);
+  const path = (index, rev = version) => '/kb/doc/' + id + '/focus/?target=d.24.views.' + index + '&v=' + rev + '&image=' + 'a'.repeat(64);
+  const ref = {id:'d.24.page', value:'A-41', page:4, version, fields:[
+    {id:'d.24.views.0',label:'View SECTION A-A'}, {id:'d.24.views.1',label:'View · row 2'},
+  ]};
+  const cite = doc(1, {doc_id:id, source_focus:ref, images:[path(0), path(1), path(0), path(2), path(1, 'b'.repeat(64)),
+    path(0).replace(id, 'f'.repeat(36)), path(1).replace('views.1', 'dimensions.0'), path(0)+'&extra=1']});
+  assert.equal(h.api.render(m.ai, [cite], {language:'zh-hans'}), 1);
+  const cards = m.bubble.querySelectorAll('.chat-kb-image-card');
+  assert.equal(cards.length, 2);
+  assert.equal(m.bubble.querySelectorAll('.chat-source-chip').length, 1);
+  assert.match(cards[0].querySelector('img').alt, /SECTION A-A/);
+  assert.equal(cards[0].querySelector('img').src, '/uc07' + path(0));
+  assert.equal(cards[0].querySelector('.chat-kb-image-original').href, '/uc07' + path(0));
+  assert.match(cards[1].textContent, /无标签视图 2/);
+  cards[1].querySelector('.chat-kb-image-preview').emit('click');
+  assert.match(cards[1].className, /is-expanded/);
+  cards[1].querySelector('.chat-kb-image-source').emit('click');
+  assert.equal(h.evidence[0][1].drawingField, 'd.24.views.1');
+  assert.equal(h.evidence[0][1].citations.length, 1);
+  h.api.render(m.ai, [{...cite, show_visuals:false}]);
+  assert.equal(m.bubble.querySelectorAll('.chat-kb-image-card').length, 0);
+});
+
 test('same-KB tracker citations are grouped once, named and retain distinct query counts', () => {
   const h = environment(), m = h.message('Wait time [1].');
   const citations = [tracker(), tracker(1, {result_digest: 'query-b'}), tracker(), doc()];

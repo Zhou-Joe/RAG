@@ -129,7 +129,8 @@ class ArchiveTests(ArchiveCase):
         raw = build_pdf([{"text": [(10, 20, f"Page {p}", 15)]} for p in (1, 2, 3)])
         doc = self.upload("mixed.pdf", raw=raw)
         readings = [drawing_reader.normalise({"kind": "assembly", "title": {
-            "drawing": "X-14", "revision": "B", "sheet": f"{p}/2"}, "bom": [{"item": "2", "qty": "3"}]})
+            "drawing": "X-14", "revision": "B", "sheet": f"{p}/2"}, "bom": [{"item": "2", "qty": "3"}],
+            "views": [{"view": "FRONT", "box": [120, 250, 555, 570]}]})
                     for p in (1, 2)]
         with patch("kb.drawing_reader.recognise", side_effect=readings) as reader:
             archive.run_next()
@@ -149,10 +150,15 @@ class ArchiveTests(ArchiveCase):
         self.assertTrue(validate_sources(selection.evidence, self.owner.pk))
         self.assertTrue(visible_citations(selection.citations, self.owner))
         sheet = record.sheets.first()
+        views = direct_tools(KnowledgeBase.objects.all(), lambda k: [doc.kb.slug], lambda k: True, selection, "ref")[-1]
+        self.assertTrue(json.loads(views(sheet_id=sheet.pk))['views'][0]['image_available'])
+        image, = next(ref['images'] for ref in selection.citations if ref['images'])
+        self.assertEqual(self.client.get(image).status_code, 200)
         response = self.client.post(reverse("kb:drawing_review", args=["ref", sheet.pk]), {
             "action": "correct", "path": "title.drawing", "drawing": "X-15", "version": sheet.updated_at.isoformat()})
         self.assertEqual(response.status_code, 302)
         self.assertFalse(validate_sources(selection.evidence, self.owner.pk))
+        self.assertEqual(self.client.get(image).status_code, 404)
         self.assertFalse(visible_citations(selection.citations, self.owner))
         doc.refresh_from_db()
         self.assertIn("Operations", doc.md_content)

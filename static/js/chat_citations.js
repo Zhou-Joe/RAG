@@ -9,12 +9,14 @@
     source: '来源', pages: '页码', reference: '查看来源',
     images: '知识库图片', expand: '展开', collapse: '收起', expandImage: '展开图片',
     collapseImage: '收起图片', original: '查看原图', unavailable: '图片暂不可用',
+    locateView: '原图定位', openView: '打开视图', unnamedView: '无标签视图',
   } : {
     sources: 'Sources', tracker: 'Tracker', document: 'Document', graph: 'Knowledge Graph', drawing: 'Drawing',
     open: 'Open Source', evidence: 'View Evidence', image: 'Source Image', queries: 'queries',
     source: 'Source', pages: 'Pages', reference: 'View Source',
     images: 'Knowledge Base Images', expand: 'Expand', collapse: 'Collapse', expandImage: 'Expand Image',
     collapseImage: 'Collapse Image', original: 'Open Original', unavailable: 'Image Unavailable',
+    locateView: 'Locate on sheet', openView: 'Open view', unnamedView: 'Unlabelled view',
   };
   const string = value => typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value);
   const validNumber = value => Number.isSafeInteger(value) && value > 0 && value <= 9999;
@@ -86,6 +88,15 @@
     } catch (_error) { return ''; }
     return /^\/kb\/(?:doc\/[A-Za-z0-9_-]+\/img\/[^?#]+|evidence\/[A-Za-z0-9_-]+\/page\.png)(?:\?[^#]*)?$/.test(value) ? value : '';
   }
+  function drawingImage(value, item) {
+    // Crops are valid only for a view selected on this exact sheet and revision.
+    if (typeof value !== 'string') return null;
+    const match = /^\/kb\/doc\/([a-f0-9-]{36})\/focus\/\?target=(d\.\d{1,18}\.views\.\d{1,6})&v=([a-f0-9]{64})&image=[a-f0-9]{64}$/.exec(value);
+    const ref = item.source_focus;
+    if (!match || match[1] !== item.doc_id || match[3] !== ref?.version ||
+        drawingPage({id: match[2]}) !== ref.id || !Array.isArray(ref.fields)) return null;
+    return ref.fields.find(field => field.id === match[2]) || null;
+  }
   function element(document, tag, className, text) {
     const result = document.createElement(tag); result.className = className;
     if (text !== undefined) result.textContent = string(text);
@@ -130,11 +141,15 @@
       return string(chunks[0].page);
     return '';
   }
-  function imageCard(document, state, group, item, url, chip, id) {
-    const labels = words(state.language), page = imagePage(item, url);
+  function imageCard(document, state, group, item, url, chip, id, view) {
+    const labels = words(state.language), page = view ? 'P' + item.source_focus.page : imagePage(item, url);
+    const viewName = view && (/^View · row \d+$/.test(view.label)
+      ? labels.unnamedView + ' ' + (Number(view.id.split('.').pop()) + 1)
+      : string(view.label).replace(/^View /, ''));
+    const heading = view ? viewName + ' · ' + chip.title : chip.title;
     const card = element(document, 'figure', 'chat-table-card chat-image-card chat-kb-image-card');
     const header = element(document, 'div', 'chat-table-head');
-    const title = element(document, 'span', 'chat-table-title', chip.title); title.title = chip.title;
+    const title = element(document, 'span', 'chat-table-title', heading); title.title = heading;
     const toggle = element(document, 'button', 'chat-table-toggle'); toggle.type = 'button';
     const viewport = element(document, 'div', 'chat-table-viewport'); viewport.id = id;
     const preview = element(document, 'button', 'chat-kb-image-preview'); preview.type = 'button';
@@ -143,7 +158,7 @@
     // 不补前缀浏览器会按站点根去请求，落到代理的「No app is mounted at this path」
     const src = (globalThis.APP_BASE||'') + url;
     image.src = src; image.loading = 'lazy'; image.decoding = 'async';
-    image.alt = labels.image + ': ' + chip.title + (page ? ' (' + page + ')' : '');
+    image.alt = labels.image + ': ' + heading + (page ? ' (' + page + ')' : '');
     const unavailable = element(document, 'span', 'chat-kb-image-unavailable', labels.unavailable);
     unavailable.hidden = true; unavailable.setAttribute('role', 'status');
     image.addEventListener('error', () => { image.hidden = true; unavailable.hidden = false; });
@@ -153,7 +168,7 @@
       card.classList.toggle('is-expanded', expanded);
       for (const button of [toggle, preview]) {
         button.setAttribute('aria-expanded', String(expanded)); button.setAttribute('aria-controls', id);
-        button.setAttribute('aria-label', (expanded ? labels.collapseImage : labels.expandImage) + ': ' + chip.title);
+        button.setAttribute('aria-label', (expanded ? labels.collapseImage : labels.expandImage) + ': ' + heading);
       }
       toggle.textContent = expanded ? labels.collapse : labels.expand;
     }
@@ -162,12 +177,15 @@
     }
     toggle.addEventListener('click', resize); header.addEventListener('click', resize); preview.addEventListener('click', resize);
     const caption = element(document, 'figcaption', 'chat-kb-image-caption');
-    const source = element(document, 'button', 'chat-kb-image-source', '[' + group.number + '] ' + chip.title);
-    source.type = 'button'; source.title = labels.reference + ': ' + chip.title;
-    source.addEventListener('click', () => focusSource(state, chip));
+    const source = element(document, 'button', 'chat-kb-image-source', '[' + group.number + '] ' + (view ? labels.locateView : chip.title));
+    source.type = 'button'; source.title = labels.reference + ': ' + heading;
+    source.addEventListener('click', () => {
+      if (view && typeof root.fosEvidencePanel === 'function') chip.openEvidence(group.number, view.id);
+      else focusSource(state, chip);
+    });
     caption.appendChild(source);
     if (page) caption.appendChild(element(document, 'span', 'chat-kb-image-page', page));
-    const original = element(document, 'a', 'chat-kb-image-original', labels.original);
+    const original = element(document, 'a', 'chat-kb-image-original', view ? labels.openView : labels.original);
     original.href = src; original.target = '_blank'; original.rel = 'noopener'; caption.appendChild(original);
     header.appendChild(title); header.appendChild(toggle); preview.appendChild(image); preview.appendChild(unavailable);
     viewport.appendChild(preview); card.appendChild(header); card.appendChild(viewport); card.appendChild(caption);
@@ -218,9 +236,10 @@
       if (first.source_focus || chunks.length) {
         chip = element(document, 'button', 'cite-chip chat-source-chip has-ev'); chip.type = 'button';
         const target = first.source_focus ? group.key : chunks[0].chunk_id;
-        chip.openEvidence = number => {
+        chip.openEvidence = (number, field) => {
           const opts = {chunks, citations, chat: true};
-          if (group.drawing && group.explicit.length > 1 && number) {
+          if (field) opts.drawingField = field;
+          else if (group.drawing && group.explicit.length > 1 && number) {
             const original = group.items.find(item => item.citation_number === number);
             opts.drawingField = original?.source_focus.id;
           }
@@ -348,8 +367,11 @@
         if (!group.items.some(item => item.citation_inline === false))
           for (const number of group.aliases) state.references.set(number, chip);
         for (const item of group.items) for (const value of item.show_visuals !== false && Array.isArray(item.images) ? item.images : []) {
-          const url = protectedImage(value); if (!url || imageUrls.has(url)) continue; imageUrls.add(url);
-          images.appendChild(imageCard(document, state, group, item, url, chip, messageId + '-image-' + imageUrls.size));
+          const view = group.drawing && drawingImage(value, item);
+          const url = view ? value : protectedImage(value);
+          if (!url || imageUrls.has(url)) continue;
+          imageUrls.add(url);
+          images.appendChild(imageCard(document, state, group, item, url, chip, messageId + '-image-' + imageUrls.size, view));
         }
       }
       state.count = groups.length;

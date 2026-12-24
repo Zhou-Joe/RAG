@@ -56,6 +56,7 @@ class RagSelection:
         self.read_chars = 0
         self.images_read = 0
         self.value_cards = {}  # Cards explicitly requested in this turn, keyed by candidate.
+        self.view_images = {}  # Like value cards, never replay a crop just because the text is reused.
         self.lock = threading.RLock()
         saved = saved or {}
         self.candidates = saved.get('candidates', {})
@@ -486,6 +487,9 @@ class RagSelection:
                     if snap.get('record_excerpt'):
                         entry['record_excerpt'] = snap['record_excerpt']
                     entry['candidate_ids'].append(cid)
+                    for url in self.view_images.get(cid, ()):
+                        if url not in entry['images']:
+                            entry['images'].append(url)
                     if snap.get('value_cards'):
                         entry.setdefault('value_cards', []).extend(snap['value_cards'])
                     if snap['chunk_id']:

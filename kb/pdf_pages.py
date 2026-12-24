@@ -120,13 +120,24 @@ class PdfPages:
     @_pdfium_errors
     @_locked
     def render(self, number: int, *, image_format: str, max_side: float,
-               scale_cap: float = math.inf, draw_forms: bool = True) -> bytes:
-        """整页位图（PNG / JPEG）。长边缩进 max_side 像素，放大不超过 scale_cap 倍。"""
+               scale_cap: float = math.inf, draw_forms: bool = True, region=None) -> bytes:
+        """Render a page or a visible-page region in top-left 0–1000 coordinates."""
         page = self._page(number)
         try:
             width, height = page.get_size()
-            scale = min(scale_cap, max_side / max(width, height, 1))
-            bitmap = page.render(scale=scale, may_draw_forms=draw_forms)
+            crop = (0, 0, 0, 0)
+            side = max(width, height, 1)
+            if region is not None:
+                x0, y0, x1, y1 = region
+                if not (0 <= x0 < x1 <= 1000 and 0 <= y0 < y1 <= 1000):
+                    raise ValueError('Invalid page region')
+                # PDFium crops left, bottom, right, top after rotation. Allocate only
+                # the requested bitmap, with a bounded scale even for tiny details.
+                crop = (width*x0/1000, height*(1000-y1)/1000, width*(1000-x1)/1000, height*y0/1000)
+                scale_cap = min(scale_cap, 12000/side)
+                side = max(width*(x1-x0)/1000, height*(y1-y0)/1000, 1)
+            scale = min(scale_cap, max_side / side)
+            bitmap = page.render(scale=scale, may_draw_forms=draw_forms, crop=crop)
             try:
                 # 位图与 PIL 图共享内存：位图必须活到编码结束
                 image = bitmap.to_pil()

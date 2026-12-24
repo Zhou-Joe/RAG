@@ -489,6 +489,73 @@ class DrawingTests(TestCase):
             for i, c in enumerate(chunks)]
         return sheets
 
+    def test_show_view_images_only_for_requested_views_with_one_citation_per_sheet(self):
+        from kb.publication import validate_sources, visible_citations
+        first, second = self.drawing_pdf('views.pdf',
+            {'sheet': '2/2', 'views': [{'view': 'SECTION A-A', 'box': [10, 50, 380, 480]},
+                                      {'view': 'DETAIL B', 'box': [400, 70, 710, 440]}]},
+            {'sheet': '1/2', 'views': [{'view': 'FRONT', 'box': [20, 50, 910, 900]}]})
+        selection = RagSelection(lambda k: True, [], [])
+        from kb.drawing_tools import direct_tools
+        tools = {t.__name__: t for t in direct_tools(KnowledgeBase.objects.all(), None, lambda k: True, selection)}
+        with patch('kb.retriever.search', side_effect=AssertionError('no vector search')):
+            result = json.loads(tools['drawing_views']('M100', view='剖视图', revision='A', sheet_number=2))
+        self.assertFalse(result['needs_selection'])
+        self.assertEqual([v['view'] for v in result['views']], ['SECTION A-A'])
+        self.assertTrue(result['views'][0]['image_available'])
+        self.assertEqual(len(selection.citations), 1)
+        url, = selection.citations[0]['images']
+        self.assertIn(f'target=d.{first.pk}.views.0&', url)
+        image = self.client.get(url)
+        self.assertEqual(image['Content-Type'], 'image/png')
+        self.assertIn('no-store', image['Cache-Control'])
+        with Image.open(BytesIO(image.content)) as preview:
+            self.assertAlmostEqual(preview.width/preview.height, 595*.39/(842*.45), places=2)
+        self.assertTrue(visible_citations(selection.citations, self.user))
+        self.assertTrue(validate_sources(selection.evidence, self.user.pk))
+        json.loads(tools['drawing_views'](sheet_id=first.pk))
+        self.assertEqual(len(selection.citations), 1)
+        self.assertEqual(len(selection.citations[0]['images']), 2)
+        json.loads(tools['drawing_views'](sheet_id=second.pk))
+        self.assertEqual(len(selection.citations), 2)
+        self.assertEqual(len(selection.citations[1]['images']), 1)
+        # An ordinary text selection in a subsequent turn cannot replay the crops.
+        followup = RagSelection(lambda k: True, [], [], saved=selection.snapshot())
+        followup.select(result['selected_candidate_ids'])
+        self.assertEqual(followup.citations[0]['images'], [])
+        self.assertEqual(self.client.get(url.replace('views.0', 'title.drawing')).status_code, 404)
+        self.assertEqual(self.client.get(url.replace('views.0', 'views.99')).status_code, 404)
+        self.assertEqual(self.client.get(url.replace('image=', 'image=x')).status_code, 404)
+        self.client.force_login(get_user_model().objects.create_user('other-view'))
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.force_login(self.user)
+        first.data['views'][0]['box'][2] = 405
+        first.save()
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_view_fallback_does_not_crop_labels_and_can_select_unlabelled_views(self):
+        sheet, = self.drawing_pdf('other.pdf', {'sheet': '1/1', 'views': [
+            {'view': 'DETAIL B'}, {'box': [510, 500, 810, 890]}]})
+        sheet.data['positions'] = {'views.0': [110, 610, 140, 630]}
+        sheet.save()
+        citations = []
+        tools = self.drawing_tools(self.user, citations=citations)
+        views = tools['drawing_views']
+        missing = json.loads(views('M100', view='A'))
+        self.assertEqual(missing['views'], [])
+        self.assertEqual(len(missing['available_views']), 2)
+        self.assertFalse(citations)
+        self.assertFalse(json.loads(views('M100', view='DETAIL B'))['views'][0]['image_available'])
+        self.assertEqual(citations[0]['images'], [])
+        self.assertEqual(json.loads(views('M100', revision='D'))['views'], [])
+        result = json.loads(views(sheet_id=sheet.pk, view_number=2))
+        self.assertTrue(result['views'][0]['image_available'])
+        url, = citations[0]['images']
+        self.assertIn('views.1', url)
+        self.assertEqual(self.client.get(url.replace('views.1', 'views.0')).status_code, 404)
+        Path(sheet.document.file.path).write_bytes(build_pdf([{'text': [(40, 40, 'replacement', 14)]}]))
+        self.assertEqual(self.client.get(url).status_code, 404)
+
     def test_mixed_pdf_and_register_navigation(self):
         two, other, one = self.drawing_pdf('package.pdf',
             {'sheet': 'SHEET 02 OF 03', 'title': {'title': 'Detail'}, 'notes': [{'text': 'Tag x012'}]},

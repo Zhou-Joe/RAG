@@ -1,6 +1,7 @@
 """Browser coverage of the drawing layers, original image, and linked field rows."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -11,7 +12,7 @@ from django.urls import reverse
 from playwright.sync_api import expect, sync_playwright
 
 from kb.browser_runtime import launch_options
-from kb.drawing_reader import normalise
+from kb.drawing_reader import document_text, normalise
 from kb.models import Document, DrawingSheet, KnowledgeBase
 from kb.tests.pdf_samples import build_pdf
 
@@ -37,6 +38,11 @@ class DrawingViewerTests(StaticLiveServerTestCase):
         })
         data["positions"] = {"title.drawing": [800, 840, 950, 935], "notes.0": [-1, 2, 3, 4]}
         self.sheet = DrawingSheet.objects.create(document=doc, page=1, data=data)
+        doc.md_content, _ = document_text([self.sheet])
+        doc.save(update_fields=['md_content'])
+        from kb.pipeline import _document_text_chunks
+        chunks, _ = _document_text_chunks(doc, doc.md_content, doc.original_name)
+        self.rows = [dict(text=c.page_content, section=c.metadata['section'], chunk_id=str(i)) for i, c in enumerate(chunks)]
         self.url = self.live_server_url + reverse("kb:drawing_detail", args=[kb.slug, self.sheet.pk])
         self.client.force_login(user)
         cookie = self.client.cookies[settings.SESSION_COOKIE_NAME].value
@@ -58,6 +64,40 @@ class DrawingViewerTests(StaticLiveServerTestCase):
         for key, expected in {"x": sheet['x'] + .05 * sheet['width'], "y": sheet['y'] + .1 * sheet['height'],
                               "width": .48 * sheet['width'], "height": .4 * sheet['height']}.items():
             self.assertAlmostEqual(box[key], expected, delta=1)
+
+    def test_chat_displays_original_crop_and_opens_its_view_on_the_sheet(self):
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        from langchain_core.messages import AIMessage
+        from kb.tests.test_conversation_context import ConversationModel, call
+        model = ConversationModel(responses=[
+            call('drawing_views', {'drawing_no': 'S-1', 'view': 'FRONT'}, 'front'),
+            AIMessage(content='Front view [1].')])
+        # The live test server is WSGI. Consume the async chat stream on one
+        # event loop, then load that saved conversation in the real widget.
+        async def ask():
+            self.async_client.cookies = self.client.cookies
+            response = await self.async_client.post(reverse('kb:stream'), {
+                'message': 'Show the front view of drawing S-1.', 'thread_id': 'view-test'})
+            return b''.join([part async for part in response.streaming_content]).decode()
+
+        page = self.page
+        with patch('kb.config.llm_settings', return_value={'qa_enhance': False}), \
+             patch('kb.agent._get_llm', return_value=model), patch('kb.keyword_index.get_chunks', return_value=self.rows):
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                stream = worker.submit(asyncio.run, ask()).result(timeout=15)
+            self.assertIn('target=d.', stream)
+            page.goto(self.live_server_url + reverse('kb:ask') + '?embed=1&conv=view-test')
+            expect(page.locator('.answer').last).to_contain_text('Front view', timeout=12000)
+            expect(page.locator('.chat-source-chip')).to_have_count(1)
+            card = page.locator('.chat-kb-image-card')
+            expect(card).to_be_visible()
+            page.wait_for_function("document.querySelector('.chat-kb-image-card img')?.naturalWidth > 1000")
+            card.locator('.chat-kb-image-preview').click()
+            expect(page.locator('.chat-kb-image-card.is-expanded')).to_be_visible()
+            card.locator('.chat-kb-image-source').click()
+            expect(page.locator('.ev-drawing-select')).to_have_value(f'd.{self.sheet.pk}.views.0')
+            expect(page.locator('.ev-dialog .ev-box')).to_be_visible()
 
     def test_layers_group_shared_boxes_and_stay_registered(self):
         page = self.page

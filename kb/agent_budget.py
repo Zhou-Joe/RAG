@@ -6,7 +6,7 @@ DEFAULT_MAX_ROUNDS = 12
 PRESENTATION_RESERVE_ROUNDS = 3
 MAX_IDENTICAL_ROUNDS = 3
 PRESENTATION_TOOLS = frozenset({
-    'tracker_visualize', 'tracker_analyze', 'tracker_show_value', 'kb_show_value',
+    'tracker_visualize', 'tracker_analyze', 'tracker_show_value', 'kb_show_value', 'drawing_views',
     'write_analysis', 'check_analysis', 'request_verified_export',
 })
 GRAPH_RECURSION_LIMIT = DEFAULT_MAX_ROUNDS * 2 + 12

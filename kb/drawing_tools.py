@@ -10,6 +10,12 @@ from .drawing_reader import COLUMNS, identifier
 
 SHEET_LIMIT = 12
 ROW_LIMIT = 30
+VIEW_LIMIT = 8
+VIEW_NAMES = (
+    ('剖视图', '剖面图', 'SECTION'), ('详图', '局部放大图', 'DETAIL'),
+    ('主视图', '正视图', 'FRONT', 'MAINVIEW'), ('俯视图', 'TOP', 'PLAN'),
+    ('左视图', 'LEFT'), ('右视图', 'RIGHT'), ('等轴测图', '轴测图', 'ISOMETRIC'),
+)
 
 
 def _fields(group, values):
@@ -29,7 +35,7 @@ def _sheet_info(sheet):
     }
 
 
-def _evidence(selection, chunks, query):
+def _evidence(selection, chunks, query, *, view_files=None):
     """Bind results to current indexed chunks in the same call, preserving earlier selections."""
     if not chunks or len(chunks) > 16:
         return {'error': '请按 sheet_id、明细项号或零件号缩小范围，或用 drawing_lookup 分段查询。'}
@@ -45,6 +51,13 @@ def _evidence(selection, chunks, query):
             read = json.loads(selection.read(ids[start:start+4], include_images=False))
             if read.get('error') or read.get('not_loaded'):
                 return {'error': read.get('error') or '图纸来源未完整载入，请缩小查询范围。'}
+        if view_files:
+            for cid in ids:
+                row = selection.candidates[cid]['row']
+                # Chat adds its deployment prefix to the canonical KB path.
+                selection.view_images[cid] = [
+                    f"/kb/doc/{row['doc_id']}/focus/?target={ref['id']}&v={ref['version']}&image={view_files[ref['id']]}"
+                    for ref in row['source_regions'] if ref['id'] in view_files]
         combined = list(dict.fromkeys([*previous, *ids]))
         if pending or len(combined) > 16:
             return {'candidate_ids': ids, 'needs_selection': True}
@@ -125,14 +138,91 @@ def _parts(sheet, documents, mode, rows, changes):
     return evidence
 
 
+def _matches_view(row, query):
+    """Match a printed label first. Do not match a single letter inside words like DETAIL."""
+    if not query:
+        return True
+    label = row.get('view', '')
+    key = identifier(query)
+    if key == identifier(label):
+        return True
+    if len(key) == 1:
+        return bool(re.search(r'(?<![A-Z0-9])' + re.escape(key) + r'(?![A-Z0-9])', label.upper()))
+    text = identifier(label or row.get('description', ''))
+    terms = next((names for names in VIEW_NAMES if key in names), (key,))
+    return any(term in text for term in terms)
+
+
+def _views(sources, selection, number, query, view_number, offset):
+    from .active_fields import shows_all_fields
+    from .publication import digest
+    from .source_focus import bind_drawing, view_digest, view_region
+    query = query.strip()
+    if view_number < 0 or len(query) > 100 or (query and not identifier(query)):
+        return {'error': '请使用视图标签或图页中的视图序号。'}
+    matches, available_views = [], []
+    for sheet in sources:
+        doc = sheet.document
+        if not shows_all_fields(doc.kb) or doc.uses_spreadsheet_rows:
+            continue
+        if doc.kb.purpose != 'drawings' and doc.archive_record.source_digest != digest(doc.md_content):
+            continue
+        for i, row in enumerate(sheet.data['views']):
+            if len(available_views) < 30:
+                available_views.append({'sheet_id': sheet.pk, 'view_number': i+1, 'sheet': sheet.printed_number,
+                                        'revision': sheet.data['title'].get('revision', '')[:48],
+                                        'label': (row.get('view') or row.get('description', ''))[:100]})
+            if (not view_number or i+1 == view_number) and _matches_view(row, query):
+                matches.append((sheet, i))
+    batch = matches[offset:offset+VIEW_LIMIT]
+    if not batch:
+        return {'views': [], 'matching_views': len(matches), 'available_views': available_views,
+                'notice': '未展示图片。可按候选的 sheet_id 和 view_number 重新查询，找不到对应视图时不要猜测。'}
+    parts, files, output, documents = [], {}, [], {}
+    for sheet in dict.fromkeys(s for s, _ in batch):
+        indices = [i for s, i in batch if s == sheet]
+        rows = bind_drawing(sheet, indexed_parts(sheet, documents), 'views',
+                            paths=[f'views.{i}' for i in indices])
+        # Overlapping chunks can both contain the same view. Read it only once.
+        bound = set()
+        for part in rows:
+            ids = {ref['id'] for ref in part['source_regions']}
+            if ids - bound:
+                parts.append(part)
+                bound.update(ids)
+        fingerprint = view_digest(sheet)
+        for i in indices:
+            ref = f'd.{sheet.pk}.views.{i}'
+            if ref not in bound:
+                return {'error': '视图与当前索引不一致，请核对原图。'}
+            row = sheet.data['views'][i]
+            if fingerprint and view_region(row):
+                files[ref] = fingerprint
+            title = sheet.data['title']
+            output.append({'sheet_id': sheet.pk, 'page': sheet.page, 'view_number': i+1,
+                           'drawing': title.get('drawing', ''), 'revision': title.get('revision', ''),
+                           'sheet': title.get('sheet', ''), **_fields('views', row),
+                           'image_available': ref in files})
+    result = _evidence(selection, parts, number or query, view_files=files)
+    if 'error' in result:
+        return result
+    end = offset+len(batch)
+    return {**result, 'views': output, 'matching_views': len(matches),
+            'next_offset': end if end < len(matches) else None,
+            'notice': '选定来源后，image_available 为真时聊天自动展示原图裁片，否则只能查看图页。'
+                      '工具返回的是识别文字，未向模型传送像素。'}
+
+
 def direct_tools(libraries, children, allowed, selection, default_slug=''):
     from .source_focus import bind_drawing
 
     def fetch(mode, number, slug, revision='', sheet_id=0, sheet_offset=0, *, item='', part_no='',
-              offset=0, limit=ROW_LIMIT, before='', after='', sheet_number=0, fields=None):
+              offset=0, limit=ROW_LIMIT, before='', after='', sheet_number=0, fields=None, view='', view_number=0):
         number, slug, revision = number.strip(), slug.strip() or default_slug, revision.strip()
         key = identifier(number)
-        if (not key or len(number) > 160 or (revision and not canonical(revision)) or len(revision) > 80 or len(item) > 80 or len(part_no) > 160
+        by_sheet = mode == 'views' and not number and sheet_id > 0
+        if ((not key and not by_sheet) or len(number) > 160 or (revision and not canonical(revision))
+                or len(revision) > 80 or len(item) > 80 or len(part_no) > 160
                 or min(sheet_offset, sheet_id, sheet_number, offset) < 0 or not 1 <= limit <= ROW_LIMIT):
             return {'error': '请提供完整图号或编号，使用非负偏移量，明细数量为 1–30。'}
         scope = drawing_libraries(libraries)
@@ -142,13 +232,13 @@ def direct_tools(libraries, children, allowed, selection, default_slug=''):
                 return {'error': '请选择可读的工程图纸库。'}
             scope = scope.filter(slug__in=children(lib) if lib.is_folder else [lib.slug])
         sheets = available(scope.filter(is_folder=False))
-        ids = related_ids(sheets, number=number, revision=revision)
+        ids = related_ids(sheets, number=number, revision=revision, sheet_id=sheet_id if by_sheet else 0)
         items = list(sheets.filter(pk__in=ids).select_related('document__kb__parent'))
         if len(items) != len(ids) or any(not allowed(s.document.kb) for s in items):
             return {'error': '图纸权限或内容已变化，请重新查询。'}
         drawings = register(items)
         versions = [v for d in drawings.values() for v in d.versions]
-        if any(not any(key in drawing_ids(s) for v in d.versions for s in v.sources) for d in drawings.values()):
+        if not by_sheet and any(not any(key in drawing_ids(s) for v in d.versions for s in v.sources) for d in drawings.values()):
             return {'error': '图纸内容已变化，请重新查询。'}
         response = {'versions': [], 'sheets': [],
                     'notice': '按 versions 分版汇总。识别结果直接可查，无需人工确认。缺页只表示当前可见范围未收录。冲突值分别列出来源。'
@@ -169,6 +259,8 @@ def direct_tools(libraries, children, allowed, selection, default_slug=''):
                             comparison='仅对齐已收录的相同页次。缺页、页次不明和多个不同副本均不推断为设计变更。几何变化须核对原图。')
         sources = [s for v in versions for s in v.sources
                    if (not sheet_id or s.pk == sheet_id) and (not sheet_number or s.printed_number == sheet_number)]
+        if mode == 'views':
+            return _views(sources, selection, number, view, view_number, offset)
         if mode == 'compare' and (not sources or len(sources) > SHEET_LIMIT):
             return {'error': '请用 sheet_number 指定两版中至少一版已收录的图页。'}
         batch = sources[sheet_offset:sheet_offset+SHEET_LIMIT]
@@ -287,4 +379,12 @@ def direct_tools(libraries, children, allowed, selection, default_slug=''):
         return json.dumps(fetch('compare', drawing_no, kb_slug, before=from_revision, after=to_revision,
                                 sheet_number=sheet_number, offset=offset, limit=limit), ensure_ascii=False)
 
-    return [drawing_info, drawing_bom, drawing_sheets, drawing_revisions, drawing_compare]
+    def drawing_views(drawing_no: str = '', view: str = '', kb_slug: str = '', revision: str = '',
+                      sheet_id: int = 0, sheet_number: int = 0, view_number: int = 0, offset: int = 0) -> str:
+        """在聊天中直接展示图纸视图原图。提供完整 drawing_no 或已知 sheet_id，可指定 revision、图框页次 sheet_number。
+        view 可填视图标签或关键字，如 A-A、DETAIL B、剖视图。省略则展示各视图，包括无标签视图。
+        未匹配时按 available_views 中的 sheet_id 和 view_number（从 1 开始）重查，清空 view。用 next_offset 翻页。"""
+        return json.dumps(fetch('views', drawing_no, kb_slug, revision, sheet_id, sheet_number=sheet_number,
+                                view=view, view_number=view_number, offset=offset), ensure_ascii=False)
+
+    return [drawing_info, drawing_bom, drawing_sheets, drawing_revisions, drawing_compare, drawing_views]

@@ -162,25 +162,34 @@ def detail(request, slug, pk):
 @never_cache
 @require_GET
 def source(request, slug, pk):
-    from .pdf_pages import PdfPages, PdfError
-    from .pipeline import doc_image_dir, _DOC_IMG_NAME_RE
     _, sheets = scope(request.user, slug)
     sheet = get_object_or_404(sheets, pk=pk)
-    doc = sheet.document
     if 'v' in request.GET:
         from .source_focus import _drawing_version
         if request.GET['v'] != _drawing_version(sheet):
             raise Http404
+    return render_source(sheet)
+
+
+def render_source(sheet, region=None):
+    from .pdf_pages import PdfPages, PdfError
+    from .pipeline import doc_image_dir, _DOC_IMG_NAME_RE
+    doc = sheet.document
     try:
         if doc.file_type == 'pdf':
             with PdfPages(doc.file.path) as pdf:
-                image = pdf.render(sheet.page-1, image_format='PNG', max_side=3600)
+                image = pdf.render(sheet.page-1, image_format='PNG', max_side=2000 if region else 3600,
+                                   region=region)
         else:
             if not _DOC_IMG_NAME_RE.fullmatch(sheet.image):
                 raise Http404
             path = doc.file.path if doc.file_type == 'image' else doc_image_dir(doc.pk) / sheet.image
             stream = BytesIO()
-            open_image(path).save(stream, format='PNG')
+            original = open_image(path)
+            if region:
+                original = original.crop(tuple(value*size/1000 for value, size in zip(region, original.size*2)))
+                original.thumbnail((2000, 2000))
+            original.save(stream, format='PNG')
             image = stream.getvalue()
     except (OSError, IndexError, PdfError, ValueError) as exc:
         raise Http404 from exc

@@ -24,13 +24,14 @@ Missing references, partial sets, unreadable text and alternate configurations c
 
 ## Quick answers in EnGenie
 
-Ask for a full drawing number, article number, WDC number or vendor number. The agent can use five direct tools on completed sheets. They read stored values and select source passages without a new OCR, vision or embedding request.
+Ask for a full drawing number, article number, WDC number or vendor number. The agent can use direct tools on completed sheets. They read stored values and select source passages without a new OCR, vision or embedding request.
 
 - `drawing_info` returns the title block, material, finish, assembly references, review status and source sheet. Try “What are the material and next assembly for drawing A-104?”
 - `drawing_bom` returns the bill of materials including item numbers, quantities and recorded identifiers. Try “How many of part 0012 are used in drawing A-104?” Item and part number filters retain leading zeros.
 - `drawing_sheets` lists printed sheet numbers, missing pages, conflicts and source links.
 - `drawing_revisions` separates available revisions from entries in the revision table.
 - `drawing_compare` compares extracted fields for two revisions of one drawing. Use `sheet_number` to narrow the comparison.
+- In web chat, ask “Show section A-A on drawing A-104” or “Show all views on sheet 2.” The `drawing_views` tool shows up to eight original crops per batch. Select a picture to enlarge it or **Locate on sheet** to see its position on the original. Unlabelled views can be selected by their order on the sheet. When a view has no usable box, open the sheet citation to inspect the original. The crop uses the stored view boundary and can omit nearby callouts.
 
 Use the revision or sheet ID to distinguish copies. The tools return up to 12 sources at a time and up to 30 BOM rows per revision and batch. Follow `next_offset` for more rows and `next_sheet_offset` for more sources. When `partial_read` is true, the readings cover only the selected sources. A sheet with no recognized rows does not rule out a BOM elsewhere in the set.
 

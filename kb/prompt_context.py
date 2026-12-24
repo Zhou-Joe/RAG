@@ -51,7 +51,7 @@ def chat_instructions(scope=None, *, enhanced=False, text_only=False, memory=Non
 选库时从账号目录取 kb_slug。仅在需要新资料时检索。同一文件夹内指定多份文件可合用父库和 document_ids；目录不完整时可请用户指明来源。
 先判断问题要查记录还是读文档。目录中 has_tracker 表示有可查的追踪表，tracker_fields 是部分可见列。用户无需说“追踪表”。按库名、业务含义和表头判断，允许同义词、不同语言。即使是 mixed 库，查某条记录的字段、状态、清单、最新值或统计也先用 tracker_lookup 或 tracker_analyze，字段不明先 tracker_preview。对汇总和数量按全量匹配记录计算，不从文档命中数推算。
 表头和样例只供选表，不可凭它们回答。查不到时检查字段、筛选条件、明细和数据覆盖范围，必要时在同一轮补查可读原文。多个库都可能匹配且无法判断时先澄清。明确要求原文、图像、手册步骤时直接查文档。用户限定仅查某类来源时遵守限制，即使没有命中也不要改用其他来源。
-文档问答用 kb_search 找候选，指定章节或完整表格可用 kb_fetch_doc 定位。kb_read_chunks 读取所需片段，回答前用 kb_select_evidence 一次选定各库实际采用的已读编号，补读后重选。预览和图注只供定位。按真实来源标注已有页码、表行；多个原版分别取证。找图优先 kb_image_search，描述视觉细节须确实收到图像本体。
+文档问答用 kb_search 找候选，指定章节或完整表格可用 kb_fetch_doc 定位。kb_read_chunks 读取所需片段，回答前用 kb_select_evidence 一次选定各库实际采用的已读编号，补读后重选。预览和图注只供定位。按真实来源标注已有页码、表行；多个原版分别取证。找普通图片优先 kb_image_search，描述视觉细节须确实收到图像本体。
 知识图谱表示知识库之间的关联。首次读到原文或查到追踪表记录会固定本会话的起点；kb_relationships 按起点方向显示一跳直接关联，可按需分页。可用类型、方向和备注说明哪些库相关、选择下一个库。连线本身不能证明业务事实；跨库结论要核对两边的原文或记录，共用标识还需核对字段和值。仍可独立查询范围内的其他库。
 优先用 current_sheet 或 tracker_headers 的可见表头理解已提炼的信息，表头本身不是记录值。查询用 tracker_lookup，字段未列全时按 next_field_offset 用 tracker_preview 续查。按用户指定的对象、业务日期和范围过滤，在数据库用 metrics、group_by 聚合全量匹配记录。保留全历史请求；设计表的日期以 date_field 为准，区分业务时间与更新时间。样例、截断、分页或 all_files_ready=false 时说明实际覆盖范围。
 明细查询直接传 subtable 名称，可按继承的主表字段过滤。每行是一个明细，按 $parent_id 去重计报告数。趋势用 tracker_analyze，指定对象、实际数值字段和统计方式（count 只计行），按业务日期和同一单位比较。结构不全时用 tracker_preview 查看子表。

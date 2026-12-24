@@ -53,6 +53,22 @@ def drawing_page(sheet):
             'revision': title.get('revision', '')[:48], 'sheet': title.get('sheet', '')[:48]}
 
 
+def view_digest(sheet):
+    """Fingerprint the file used by the sheet viewer, including embedded slide images."""
+    from .publication import image_source_digest
+    name = f'page{sheet.page}' if sheet.document.file_type in ('pdf', 'image') else sheet.image
+    return image_source_digest(sheet.document, name)
+
+
+def view_region(view):
+    # Legacy positions may be the text label alone. Only crop a recognized view box.
+    box = valid_bbox(view.get('box'))
+    if not box:
+        return None
+    left, top, right, bottom = box
+    return [max(0, left-10), max(0, top-10), min(1000, right+10), min(1000, bottom+10)]
+
+
 def bind_drawing(sheet, parts, mode, *, paths=(), terms=()):
     """Bind only rows actually present in each candidate, including overlapping indexed chunks."""
     from .pipeline import _md_for_embedding
@@ -175,12 +191,12 @@ def drawing_box(sheet, path, fields, estimate):
             pass
     if box:
         return box, 'region'
-    if estimate and (estimate[2]-estimate[0])*(estimate[3]-estimate[1]) < 400000:
+    if estimate and (path.startswith('views.') or (estimate[2]-estimate[0])*(estimate[3]-estimate[1]) < 400000):
         return estimate, 'estimated'
     return None, 'page'
 
 
-def _drawing(doc, pk, path, version, user):
+def _drawing_sheet(doc, pk, version, user):
     from .drawing_views import scope
     slug = (doc.kb.parent or doc.kb).slug
     _, sheets = scope(user, slug)
@@ -190,6 +206,11 @@ def _drawing(doc, pk, path, version, user):
     if doc.kb.purpose != 'drawings' and not ArchiveRecord.objects.filter(
             document=doc, status='ready', sheets=sheet, source_digest=digest(doc.md_content)).exists():
         raise Http404
+    return slug, sheet
+
+
+def _drawing(doc, pk, path, version, user):
+    slug, sheet = _drawing_sheet(doc, pk, version, user)
     page = sheet.page-1
     data = {'source_pages': [page], 'image_url': reverse('kb:drawing_source', args=[slug, pk]) + '?v=' + version,
             'original_url': reverse('kb:drawing_detail', args=[slug, pk]) + ('' if path == 'page' else '#' + path),
@@ -329,6 +350,19 @@ def preview(request, doc_id):
     version = request.GET.get('v', '')
     if re.fullmatch(r'd\.\d{1,18}\.(?:page|[a-z]+\.[a-z_0-9]+)', target):
         _, pk, path = target.split('.', 2)
+        if 'image' in request.GET:
+            from .drawing_views import render_source
+            match = re.fullmatch(r'views\.(\d{1,6})', path)
+            if not match:
+                raise Http404
+            _, sheet = _drawing_sheet(doc, int(pk), version, request.user)
+            index = int(match[1])
+            views = sheet.data['views']
+            if index >= len(views) or not (region := view_region(views[index])):
+                raise Http404
+            if request.GET['image'] != view_digest(sheet):
+                raise Http404
+            return render_source(sheet, region)
         data = _drawing(doc, int(pk), path, version, request.user)
     elif re.fullmatch(r'p\.\d{1,9}', target):
         data = _passage(doc, request, int(target[2:]), version)

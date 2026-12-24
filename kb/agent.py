@@ -1291,8 +1291,16 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
             from .drawing_catalog import lookup_tool
             from .drawing_tools import direct_tools
             tools.append(lookup_tool(library_scope, _child_slugs, _document_allowed, rag_selection))
-            tools.extend(direct_tools(library_scope, _child_slugs, _document_allowed, rag_selection,
-                                      (search_scope or {}).get("kb") or (overview_kb_slug if overview else "")))
+            drawing_tools = direct_tools(library_scope, _child_slugs, _document_allowed, rag_selection,
+                                         (search_scope or {}).get("kb") or (overview_kb_slug if overview else ""))
+            tools.extend(tool for tool in drawing_tools if not text_only or tool.__name__ != 'drawing_views')
+            if not text_only:
+                system_prompt += (
+                    "\n用户要看、展示或获取工程图纸的视图图片（含剖面、详图、无标签视图）时，优先用 drawing_views。"
+                    "可沿用上文图号或 sheet_id。只展示所问视图，找不到时按 available_views 的序号重查。"
+                    "选定后由聊天自动展示可用图片，简短说明并引用图页，不拼接图片链接，不声称已目视核对。"
+                    "只问参数、BOM 或列举视图名称时不展示图片。"
+                )
             system_prompt += (
                 "\n工程图纸有完整编号时直接用 drawing_info 查图框、材料、涂层、上下级装配，"
                 "用 fields 仅指定提问涉及的字段，如 material、finish、next_assembly、final_assembly。"
@@ -1712,7 +1720,7 @@ async def run_agent_stream(
                             yield SSE_TOKEN, {"text": maintenance_receipt(artifact, config.get('memory_english')) + "\n\n",
                                               "memory_receipt": True}
                 if name in ('kb_read_chunks', 'kb_select_evidence', 'kb_show_value', 'tracker_show_value',
-                            'drawing_info', 'drawing_bom', 'drawing_sheets', 'drawing_revisions', 'drawing_compare', 'archive_lookup'):
+                            'drawing_info', 'drawing_bom', 'drawing_sheets', 'drawing_views', 'drawing_revisions', 'drawing_compare', 'archive_lookup'):
                     yield SSE_CITATIONS, {'citations':public_citations(),'replace':True}
                 # write_analysis 结束 → 发出 code_run，前端在 Pyodide 沙箱执行
                 if name == "write_analysis" and run_id in pending_code:
@@ -1878,7 +1886,7 @@ def _reason_from_tool_calls(tool_calls: list) -> str:
             parts.append("正在查找你以前提过的个人记忆。")
         elif name == "save_personal_memory":
             parts.append("正在更新你的个人记忆。")
-        elif name in ('drawing_info', 'drawing_bom', 'drawing_sheets', 'drawing_revisions', 'drawing_compare', 'drawing_lookup', 'archive_lookup'):
+        elif name in ('drawing_info', 'drawing_bom', 'drawing_sheets', 'drawing_views', 'drawing_revisions', 'drawing_compare', 'drawing_lookup', 'archive_lookup'):
             parts.append(_tool_label(name))
         elif name == 'kb_read_chunks':
             parts.append('正在读取所选文档的原文片段。')
@@ -1904,6 +1912,7 @@ def _tool_label(name: str) -> str:
         "kb_search": "检索知识库…",
         "drawing_info": "读取图框和材料信息…",
         "drawing_bom": "读取图纸物料清单…",
+        "drawing_views": "提取图纸视图…",
         "drawing_sheets": "核对图纸页次与来源…",
         "drawing_revisions": "读取图纸版本与修订记录…",
         "drawing_compare": "按页次对比图纸版本…",

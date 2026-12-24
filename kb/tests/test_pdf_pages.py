@@ -57,6 +57,22 @@ class RenderTests(SimpleTestCase):
         self.assertEqual((red, green, blue), (255, 0, 0))
         self.assertEqual(ink(png)[0], (140, 200, 340, 320))
 
+    def test_view_region_matches_displayed_coordinates_after_rotation_and_crop(self):
+        for angle in (0, 90, 180, 270):
+            data = build_pdf([{'size': (640, 480), 'rotate': angle, 'crop': (40, 40, 600, 440),
+                               'image': [(80, 300, 110, 100, (255, 0, 0))]}])
+            with PdfPages(data) as pdf:
+                full = pdf.render(0, image_format='PNG', max_side=560)
+                (x, y, right, bottom), (w, h) = ink(full)
+                region = [x*1000/w, y*1000/h, right*1000/w, bottom*1000/h]
+                png = pdf.render(0, image_format='PNG', max_side=700, region=region)
+                with Image.open(io.BytesIO(png)) as view:
+                    self.assertGreaterEqual(max(view.size), 698)
+                    self.assertLessEqual(max(view.size), 700)
+                    for dx, dy in ((.1, .1), (.9, .9)):
+                        self.assertEqual(view.convert('RGB').getpixel((int(dx*view.width), int(dy*view.height))),
+                                         (255, 0, 0))
+
     def test_text_layer_and_images(self):
         data = build_pdf([{'text': [(70, 70, 'Inspection complete. Pressure 42 kPa.', 11)]},
                          {'image': [(0, 0, 595, 842)]}, {}])
@@ -153,7 +169,7 @@ def _fake_pdfium(spy):
             spy.note('get_rotation')
             return 0
 
-        def render(self, scale=1, may_draw_forms=True):
+        def render(self, scale=1, may_draw_forms=True, crop=(0, 0, 0, 0)):
             spy.note('render')
             return Bitmap()
 
@@ -201,6 +217,7 @@ class ThreadSafetyTests(SimpleTestCase):
             with pdf_pages.PdfPages('sample.pdf') as pdf:
                 len(pdf)
                 pdf.render(0, image_format='JPEG', max_side=2000)
+                pdf.render(0, image_format='PNG', max_side=2000, region=[50, 100, 500, 700])
                 pdf.page_text(0)
                 pdf.page_has_images(1)
                 pdf.find_text(2, PATTERN, CODE)
