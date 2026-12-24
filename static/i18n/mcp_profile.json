@@ -1,8 +1,6 @@
 {
   "messages": {
     "MCP 连接": "MCP connections",
-    "使用 PLAUD": "Use PLAUD",
-    "同步个人会议时，请选择 list_files、get_note 和 get_transcript。仅在 PLAUD 已有纪要或逐字稿时才能读取对应内容。": "For personal meetings, select list_files, get_note and get_transcript. Notes and transcripts must already be available in PLAUD.",
     "更改内网访问权限后，请重新授权。": "Authorize again after changing internal network access.",
     "请用空格分隔 OAuth 权限。": "Separate OAuth scopes with spaces.",
     "该服务未声明支持 PKCE S256。": "This provider does not advertise PKCE S256.",

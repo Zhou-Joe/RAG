@@ -310,19 +310,23 @@ class MCPOAuthTests(TestCase):
 
 
 class MCPOAuthBrowserTests(StaticLiveServerTestCase):
-    def test_add_plaud_in_mobile_builder(self):
+    def test_add_custom_oauth_server_in_mobile_builder(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(override_settings(DATA_DIR=folder, MEDIA_ROOT=folder / "media"))
         self.client.force_login(get_user_model().objects.create_user("mcp-oauth-owner"))
         cookie = self.client.cookies[settings.SESSION_COOKIE_NAME].value
         request = self.enterContext(patch("kb.mcp_oauth._request"))
-        request.side_effect = [{"resource": mcp_plaud.URL, "authorization_servers": [ROOT]}, META,
+        issuer = "https://auth.example.test/"
+        resource = "https://inventory.example.test/mcp"
+        meta = {key: value.replace(ROOT, issuer) if isinstance(value, str) else value for key, value in META.items()}
+        request.side_effect = [{"resource": resource, "authorization_servers": [issuer]}, meta,
                                {"client_id": "registered"}, {"access_token": "never-return-to-browser"}]
         server = self.enterContext(patch("kb.mcp_client.MCPClient"))
-        server.return_value.__enter__.return_value.list_tools.return_value = TOOLS
+        server.return_value.__enter__.return_value.list_tools.return_value = [
+            {"name": "list_products", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}}]
 
         def route_request(route):
-            if route.request.url.startswith(ROOT + "authorize?"):
+            if route.request.url.startswith(issuer + "authorize?"):
                 route.fulfill(content_type="text/html", body="<p>Mock consent</p>")
             elif route.request.url.startswith(self.live_server_url + "/"):
                 route.continue_()
@@ -339,34 +343,38 @@ class MCPOAuthBrowserTests(StaticLiveServerTestCase):
                 page.set_default_timeout(6000)
                 page.goto(self.live_server_url + reverse("kb:connector_builder"))
                 prompt = page.locator("#connectorPrompt")
-                prompt.fill("每天同步会议纪要")
+                prompt.fill("每天同步库存")
                 page.locator("#connectorMcpAdd").click()
                 dialog = page.locator("#connectorMcpDialog")
                 form = dialog.locator(".mcp-form")
-                form.locator("[data-plaud]").click()
-                expect(form.locator("[name=url]")).to_have_value(mcp_plaud.URL)
+                self.assertNotIn("plaud", form.inner_html().lower())
+                expect(form.locator("[name=name]")).to_have_value("")
+                expect(form.locator("[name=url]")).to_have_value("")
+                form.locator("[name=name]").fill("Inventory")
+                form.locator("[name=url]").fill(resource)
+                form.locator("[name=mcp_auth]").select_option("oauth")
                 expect(form.locator("[name=mcp_token]")).to_be_hidden()
-                expect(form.locator("[name=name]")).to_have_value("PLAUD")
                 form.locator("[data-oauth] summary").click()
                 self.assertTrue(dialog.evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
                 with page.context.expect_page() as opened:
                     form.locator("[value=oauth_start]").click()
                 tab = opened.value
-                tab.wait_for_url(ROOT + "authorize?**")
+                tab.wait_for_url(issuer + "authorize?**")
                 self.assertTrue(tab.evaluate("window.opener === null"))
                 params = parse_qs(urlsplit(tab.url).query)
+                self.assertEqual(params["resource"], [resource])
                 callback = self.live_server_url + reverse("accounts:mcp_oauth_callback")
                 self.assertEqual(params["redirect_uri"], [callback])
                 tab.goto(callback + "?" + urlencode({"code": "accepted", "state": params["state"][0]}))
-                expect(form.locator("[name=tools]")).to_have_count(3)
+                expect(form.locator("[name=tools]")).to_have_count(1)
                 expect(form.locator("[value=save]")).to_be_disabled()
-                for name in mcp_plaud.TOOLS:
-                    form.locator(f'[name=tools][value="{name}"]').check()
+                form.locator('[name=tools][value="list_products"]').check()
                 form.locator("[value=save]").click()
                 expect(dialog).to_be_hidden()
-                expect(prompt).to_have_value("每天同步会议纪要")
-                expect(page.locator("#connectorSourceSelect option:checked")).to_contain_text("PLAUD")
+                expect(prompt).to_have_value("每天同步库存")
+                expect(page.locator("#connectorSourceSelect option:checked")).to_contain_text("Inventory")
                 self.assertNotIn("never-return-to-browser", page.content())
             finally:
                 browser.close()
         self.assertEqual(MCPOAuthGrant.objects.get().status, "linked")
+        self.assertEqual(PersonalMCPConnection.objects.get().url, resource)

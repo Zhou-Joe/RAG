@@ -197,6 +197,7 @@ class MCPProfileBrowserTests(StaticLiveServerTestCase):
                 page.set_default_timeout(5000)
                 section = page.locator("#mcp-connections")
                 expect(section.locator("h2")).to_have_text("MCP connections")
+                self.assertNotIn("plaud", section.locator(".mcp-form").inner_html().lower())
                 section.locator("input[name=name]").fill("Warehouse")
                 section.locator("input[name=url]").fill(ENDPOINT)
                 section.locator("input[name=mcp_token]").fill(TOKEN)

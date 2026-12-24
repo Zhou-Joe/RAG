@@ -1,9 +1,6 @@
 <form method="post" action="{% url 'accounts:mcp_connections' %}" class="mcp-form" {% if entry.oauth %}data-linked-oauth{% endif %}>
   {% csrf_token %}
   <input type="hidden" name="oauth_grant" autocomplete="off">
-  {% if not entry %}
-    <button type="button" class="btn sm outline mcp-plaud" data-plaud>使用 PLAUD</button>
-  {% endif %}
   {% if entry %}
     <input type="hidden" name="connection_id" value="{{ entry.id }}">
     <ul class="mcp-saved" aria-label="已授权工具" translate="no">{% for tool in entry.allowed_tools %}<li>{{ tool }}</li>{% endfor %}</ul>
@@ -40,7 +37,6 @@
   </div>
   <div data-oauth hidden>
     <p class="profile-hint">在服务商页面登录并授权，返回这里选择只读工具。请在 10 分钟内保存连接。</p>
-    <p class="profile-hint" data-plaud-hint hidden>同步个人会议时，请选择 list_files、get_note 和 get_transcript。仅在 PLAUD 已有纪要或逐字稿时才能读取对应内容。</p>
     <details>
       <summary>高级选项（可选）</summary>
       <div class="field">

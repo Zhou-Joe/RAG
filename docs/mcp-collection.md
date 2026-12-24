@@ -14,9 +14,9 @@
 
 令牌加密保存在个人连接中，仅用于向该服务认证。其他知识库成员不会获得你的连接或令牌。试采样例会交给模型处理，入库数据按知识库权限共享，请确认采集范围合适。
 
-## 从 PLAUD 同步会议
+## 示例：从 PLAUD 同步会议
 
-1. 在 **添加 MCP 连接** 中点击 **使用 PLAUD**。EnGenie 会填入 [PLAUD 的云端 MCP 地址](https://mcp.plaud.ai/mcp) 并选择 OAuth。使用这条路径无需安装 Node.js 或运行 npx。请先在 PLAUD 中确认目标录音已同步、逐字稿和纪要已生成，并确认可以将内容交给所配置的模型和知识库处理。有关云服务数据处理和工具的说明见 [PLAUD 官方文档](https://docs.plaud.ai/plaud-mcp-cli/mcp)。
+1. 在 **添加 MCP 连接** 中填写自定义名称和服务地址 `https://mcp.plaud.ai/mcp`，选择 **OAuth 浏览器授权**。使用这条路径无需安装 Node.js 或运行 npx。请先在 PLAUD 中确认目标录音已同步、逐字稿和纪要已生成，并确认可以将内容交给所配置的模型和知识库处理。有关云服务数据处理和工具的说明见 [PLAUD 官方文档](https://docs.plaud.ai/plaud-mcp-cli/mcp)。
 2. 点击 **登录并授权**，允许弹窗。登录成功后勾选 `list_files`、`get_note` 和 `get_transcript`，保存连接。无需勾选下载录音、生成或删除内容的工具。
 3. 在 **自主数据引擎** 中选择这个连接，发送类似下面的需求。
 

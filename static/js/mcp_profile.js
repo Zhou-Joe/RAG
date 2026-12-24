@@ -19,7 +19,6 @@
       manual.hidden = oauth;
       for (const input of manual.querySelectorAll('input')) input.disabled = oauth;
       form.querySelector('[data-oauth]').hidden = !oauth;
-      form.querySelector('[data-plaud-hint]').hidden = form.elements.url.value.trim() !== 'https://mcp.plaud.ai/mcp';
       login.hidden = !oauth;
       login.disabled = !!pending;
       discover.hidden = oauth && !grant.value && !form.hasAttribute('data-linked-oauth');
@@ -99,16 +98,6 @@
       confirm.checked = false;
       selectionChanged();
     }
-    form.querySelector('[data-plaud]')?.addEventListener('click', () => {
-      form.elements.url.value = 'https://mcp.plaud.ai/mcp';
-      if (!form.elements.name.value.trim()) form.elements.name.value = 'PLAUD';
-      auth.value = 'oauth';
-      form.elements.oauth_client_id.value = form.elements.oauth_scope.value = '';
-      form.elements.mcp_token.value = '';
-      if (form.elements.allow_private) form.elements.allow_private.checked = false;
-      resetTools();
-      login.focus();
-    });
     cancel.addEventListener('click', resetTools);
     form.addEventListener('input', event => {
       if (event.target.name === 'name') return;
@@ -178,7 +167,7 @@
       output.textContent = t(action === 'discover' ? '正在读取工具列表…' : '正在保存连接…');
       discover.disabled = save.disabled = login.disabled = true;
       const saving = action === 'save';
-      const fields = saving ? form.querySelectorAll('input:not(:disabled),select:not(:disabled),[data-plaud]') : [];
+      const fields = saving ? form.querySelectorAll('input:not(:disabled),select:not(:disabled)') : [];
       for (const field of fields) field.disabled = true;
       if (close) close.disabled = saving;
       try {
