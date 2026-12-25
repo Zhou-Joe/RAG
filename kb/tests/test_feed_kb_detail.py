@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -203,6 +204,51 @@ class FeedKnowledgeBaseDetailTests(TestCase):
         expanded = self.client.get(self.url, {"kind": "record", "row": row.pk}).json()
         self.assertEqual(expanded["values"]["字段12"], "展开后可见")
         self.assertEqual(self.client.get(self.url, {"column_offset": 1}).status_code, 400)
+
+    def test_feed_subtables_are_separate_from_scalar_column_pages(self):
+        from kb.tracker_analysis import parameters
+        from kb.tracker_subtables import configure, save_configuration
+
+        fields = self.tracker.fields + [{"label": "配件"}] + [{"label": f"字段{i}"} for i in range(10)]
+        self.tracker.fields = fields
+        self.tracker.save(update_fields=["fields"])
+        _, row = self.run_and_row("2026-11-10", "设备 A", "11")
+        parts = [{"名称": f"长螺栓 {i}", "数量": i} for i in range(100)]
+        row.values.update({"配件": json.dumps(parts), "字段9": "第二页"})
+        row.save(update_fields=["values"])
+        config = configure(fields, json.dumps([{"label": "配件", "auto": True, "instruction": "名称，数量"}]))
+        save_configuration(self.tracker, config, "")
+        self.assertNotIn("配件", parameters(self.tracker))
+        layout = self.client.get(reverse("kb:tracker_layout", args=[self.kb.slug])).json()
+        self.assertNotIn("配件", layout["fields"])
+        for offset in (0, 12):
+            response = self.client.get(self.url, {"column_offset": offset, "field": "景点", "value": "设备"})
+            self.assertEqual(response.status_code, 200, response.content)
+            data = response.json()
+            self.assertEqual(data["total_matched"], 1)
+            self.assertNotIn("配件", data["fields"])
+            self.assertEqual(data["subtables"], ["配件"])
+            self.assertIn("配件", data["extraction_fields"])
+            self.assertEqual(data["rows"][0]["detail_counts"], {"配件": 100})
+            self.assertNotIn("配件", data["rows"][0]["values"])
+        self.assertEqual(data["columns"], ["字段9"])
+        self.assertEqual(data["rows"][0]["values"]["字段9"], "第二页")
+        view = {"kind": "record", "row": row.pk, "detail": "配件"}
+        result = self.client.get(self.url, view).json()["detail"]
+        self.assertEqual(result["columns"], ["名称", "数量"])
+        self.assertEqual(result["rows"][-1], ["长螺栓 99", 99])
+        self.assertEqual(self.client.get(self.url, {**view, "detail": "景点"}).status_code, 400)
+        self.kb.active_fields = ["配件"]
+        self.kb.save(update_fields=["active_fields"])
+        only = self.client.get(self.url).json()
+        self.assertEqual(only["columns"], [])
+        self.assertEqual(only["rows"][0]["detail_counts"], {"配件": 100})
+        self.assertEqual(only["rows"][0]["values"], {})
+        self.kb.active_fields = ["景点"]
+        self.kb.save(update_fields=["active_fields"])
+        self.assertNotIn("配件", str(self.client.get(self.url).json()))
+        self.assertEqual(self.client.get(self.url, view).status_code, 400)
+        self.assertNotIn("配件", self.client.get(self.url, {"kind":"record","row":row.pk}).json()["values"])
 
     def test_feed_selector_is_scoped_to_this_knowledge_base(self):
         other = KnowledgeBase.objects.create(name="别的库", slug="other-feed-page", category="business")

@@ -70,6 +70,66 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             page.locator('#trackerCellField').select_option('Day')
             expect(page.locator('#trackerCellValue')).to_have_attribute('maxlength','2000')
 
+    def test_automated_library_opens_filters_and_edits_a_long_detail_without_reloading(self):
+        from kb.models import KnowledgeFeed
+        kb = KnowledgeBase.objects.create(name='Readings', slug='auto-readings', is_folder=True,
+                                          category='business', visibility='individual', created_by=self.owner)
+        child = KnowledgeBase.objects.create(name='Files', slug='readings-files', parent=kb)
+        doc = Document.objects.create(kb=child, original_name='Meter.pdf', file_type='pdf', status='completed')
+        KnowledgeFeed.objects.create(kb=kb, name=kb.name, created_by=self.owner,
+                                     adapter_spec={'ingest_mode':'documents'})
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[
+            {'label':'Day'}, {'label':'Readings', 'type':'subtable',
+                              'fields':[{'label':'Metric','type':'text'}, {'label':'Value','type':'number'}]}])
+        readings = [{'Metric':f'Pump #{i}', 'Value':i} for i in range(85)]
+        tracker.rows.create(document=doc, status='done', values={'Day':'2026-11-10', 'Readings':json.dumps(readings)})
+        with self.browser_page(reverse('kb:manage_detail', args=[kb.slug])) as page:
+            page.evaluate('window.sameTracker = true')
+            body = page.locator('#feedKbRowsBody')
+            expect(page.locator('#feedKbError')).to_be_hidden()
+            expect(page.locator('#feedKbFilterField option[value=Readings]')).to_have_count(0)
+            expect(body).not_to_contain_text('Pump #84')
+            body.locator('.trk-detail-open').click()
+            dialog = page.locator('#trackerDetailDialog')
+            expect(dialog.locator('th')).to_have_text(['Metric', 'Value'])
+            expect(dialog.locator('tbody tr')).to_have_count(85)
+            dialog.locator('input').fill('#84')
+            expect(dialog.locator('tbody tr:visible')).to_have_count(1)
+            expect(dialog.locator('tbody tr:visible td').last).to_have_text('84')
+            dialog.locator('[data-detail-close]').click()
+            body.locator('.fkd-expand').click()
+            body.locator('.fkd-detail dl > div').filter(has_text='Readings').locator('.fkd-field-edit').click()
+            editor = page.locator('#trackerCellValue')
+            self.assertEqual(json.loads(editor.input_value()), readings)
+            readings[-1]['Value'] = 400
+            editor.fill(json.dumps(readings))
+            with page.expect_response(lambda r: 'kind=rows' in r.url) as refreshed:
+                page.locator('#trackerCellSave').click()
+            self.assertEqual(refreshed.value.status, 200)
+            body.locator('.trk-detail-open:visible').first.click()
+            expect(dialog.locator('tbody tr').last.locator('td').last).to_have_text('400')
+            self.assertTrue(page.evaluate('window.sameTracker'))
+
+    def test_direct_feed_with_only_subtables_allows_switching_between_details(self):
+        from kb.models import FeedRun, KnowledgeFeed
+        kb = KnowledgeBase.objects.create(name='Parts', slug='auto-parts', is_folder=True,
+                                          category='business', visibility='individual', created_by=self.owner)
+        feed = KnowledgeFeed.objects.create(kb=kb, name=kb.name, created_by=self.owner, mode='push')
+        run = FeedRun.objects.create(feed=feed, status='completed', lease_token='test')
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[
+            {'label':label, 'type':'subtable', 'fields':[{'label':'Name','type':'text'}]}
+            for label in ('Parts','Suppliers')])
+        tracker.rows.create(feed=feed, feed_run=run, external_id='A1', status='done',
+                            values={'Parts':[{'Name':'Bolt'}], 'Suppliers':[{'Name':'Vendor'}]})
+        with self.browser_page(reverse('kb:manage_detail', args=[kb.slug])) as page:
+            dialog = page.locator('#trackerDetailDialog')
+            for label, expected in [('Parts','Bolt'),('Suppliers','Vendor')]:
+                page.locator('#feedKbRowsBody .trk-detail-open[title="' + label + '"]').click()
+                expect(dialog.locator('td')).to_have_text(expected)
+                expect(dialog.locator('h2')).to_have_text(label)
+                dialog.locator('[data-detail-close]').click()
+            expect(page.locator('#feedKbError')).to_be_hidden()
+
     def test_prompt_alone_updates_existing_table_without_resubmitting_schema(self):
         kb = KnowledgeBase.objects.create(name='Checks', slug='subtable-design', is_folder=True,
                                           visibility='individual', created_by=self.owner)

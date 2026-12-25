@@ -41,7 +41,7 @@
   if (!panel) return;
   const endpoint = panel.dataset.url;
   const trackerMode = panel.dataset.mode === 'tracker';
-  const state = {rowOffset: 0, rowToken: 0, fields: [], visibleRows: [], selectedRows: new Set()};
+  const state = {rowOffset: 0, rowToken: 0, fields: [], subtables: [], visibleRows: [], selectedRows: new Set()};
   const statusNav = panel.querySelector('.tracker-status-filters');
   let selectedStatus = statusNav?.querySelector('[aria-current]')?.dataset.statusFilter || 'all';
   let queueRevision = '', queueTimer, queueHasWork = false, queueDelay = 2200, rowQuery = '';
@@ -157,31 +157,72 @@
     return name;
   }
 
+  async function readRecord(rowId, label) {
+    const url = new URL(recordUrl(rowId), location.href);
+    if (label) url.searchParams.set('detail', label);
+    const response = await fetch(url, {signal: tabSignal});
+    const full = await response.json();
+    if (!response.ok || !full.ok) throw new Error(full.message || 'HTTP ' + response.status);
+    return full;
+  }
+
+  let detailRequest = 0;
+  function detailButton(record, label) {
+    const count = record.detail_counts?.[label];
+    if (!count) return document.createTextNode('—');
+    const button = element('button', 'trk-detail-open', uiText('查看 ' + count + ' 项'));
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('aria-controls', 'trackerDetailDialog');
+    button.addEventListener('click', async () => {
+      const request = ++detailRequest;
+      button.disabled = true;
+      try {
+        const {detail} = await readRecord(record.row_id, label);
+        if (request !== detailRequest || tabSignal?.aborted || !button.isConnected) return;
+        if (detail.error) throw new Error(detail.error);
+        $('trackerDetailDialog').dispatchEvent(new CustomEvent('tracker:show-detail', {
+          detail: {label, parent: valueText(recordName(record)), detail},
+        }));
+      } catch (error) {
+        if (request !== detailRequest || tabSignal?.aborted || !button.isConnected) return;
+        $('feedKbError').textContent = uiText(error.message);
+        $('feedKbError').hidden = false;
+      } finally { button.disabled = false; }
+    });
+    return button;
+  }
+
   function detailFields(record, values, list, fullRecord = false, sources = {}) {
     clear(list);
     Object.entries(values || {}).forEach(([label, value]) => {
       const pair = element('div');
+      const subtable = state.subtables.includes(label);
       const head = element('div', 'fkd-detail-field-head');
       head.append(element('dt', 'notranslate', label));
-      // The editor accepts 2,000 characters. A shortened preview must never
+      // Scalar fields accept 2,000 characters. A shortened preview must never
       // become the replacement for a longer value imported from a spreadsheet.
       const completeValue = !(value && typeof value === 'object' && value.truncated);
       const editText = value === null || value === undefined ? ''
         : typeof value === 'object' ? JSON.stringify(value) : String(value);
-      if (editable && record.status === 'done' && fullRecord && completeValue && editText.length <= 2000 && state.fields.includes(label)) {
+      if (editable && record.status === 'done' && fullRecord &&
+          (subtable || (completeValue && editText.length <= 2000 && state.fields.includes(label)))) {
         const edit = element('button', 'fkd-field-edit', '编辑');
         edit.type = 'button'; edit.setAttribute('aria-label', uiText(`编辑字段：${label}`));
         edit.addEventListener('click', async () => {
           const changed = await window.trackerRecordEditor.open({
             rowId: record.row_id, recordName: recordName(record),
-            fields: [{name: label, value}], selectedField: label,
+            fields: [{name: label, value, detail: subtable}], selectedField: label,
             expectedUpdatedAt: record.updated_at,
           });
           if (changed) loadRows();
         });
         head.append(edit);
       }
-      const description = element('dd', 'notranslate', valueText(value));
+      const description = element('dd', subtable ? '' : 'notranslate');
+      if (subtable) description.append(detailButton(record, label));
+      else description.textContent = valueText(value);
       for (const source of Array.isArray(sources[label]) ? sources[label] : []) {
         const link = element('a', 'trk-field-source', source.name);
         link.href = source.url; link.target = '_blank'; link.rel = 'noopener';
@@ -227,6 +268,7 @@
     [trackerMode ? '文档' : '采集对象', ...columns, '记录时间'].forEach((label, index) => {
       const field = index > 0 && index <= columns.length, key = field ? 'field:'+label : index === 0 ? 'title' : 'time';
       const th=element('th',field?'notranslate':'',label); th.scope='col'; line.append(th);
+      if (field && state.subtables.includes(label)) return;
       window.KBTableSort(th,field?label:(window.FOSI18n?.t(label)||label),state.sort===key,!!state.desc,()=>{
         state.desc=state.sort===key?!state.desc:false;state.sort=key;loadRows();
       });
@@ -287,7 +329,10 @@
       scheduleQueue();
     }
     const body = $('feedKbRowsBody');
-    if (!append) { clear(body); renderRowHead(data.columns || data.fields || []); state.selectedRows.clear(); }
+    const columns = data.columns || data.fields || [];
+    state.subtables = data.subtables || [];
+    const columnCount = columns.length + state.subtables.length + 2;
+    if (!append) { clear(body); renderRowHead([...columns, ...state.subtables]); state.selectedRows.clear(); }
     state.visibleRows = append ? [...state.visibleRows, ...(data.rows || [])] : (data.rows || []);
     for (const record of data.rows || []) {
       const line = element('tr');
@@ -339,18 +384,21 @@
         }
         nameCell.append(status);
       }
-      for (const field of data.columns || []) line.append(element('td', 'notranslate', valueText(record.values?.[field])));
+      for (const field of columns) line.append(element('td', 'notranslate', valueText(record.values?.[field])));
+      for (const label of state.subtables) {
+        const cell = element('td');
+        cell.append(detailButton(record, label));
+        line.append(cell);
+      }
       line.append(element('td', 'fkd-time', record.record_time == null ? formatTime(record.updated_at) : record.record_time || '—'));
-      const detail = rowDetail(record, (data.columns || []).length + 2);
+      const detail = rowDetail(record, columnCount);
       toggle.addEventListener('click', async () => {
         detail.hidden = !detail.hidden;
         toggle.setAttribute('aria-expanded', String(!detail.hidden));
         if (detail.hidden || detail.dataset.loaded) return;
         detail.dataset.loaded = 'loading';
         try {
-          const response = await fetch(recordUrl(record.row_id), {signal: tabSignal});
-          const full = await response.json();
-          if (!response.ok || !full.ok) throw new Error(full.message || `HTTP ${response.status}`);
+          const full = await readRecord(record.row_id);
           const list = detail.querySelector('dl');
           detailFields(record, full.values, list, true, full.field_sources);
           if (full.sources?.length) {
@@ -375,7 +423,7 @@
     }
     if (!body.children.length) {
       const line = element('tr'); const cell = element('td', 'fkd-empty', trackerMode ? '当前范围没有追踪记录。' : '当前范围没有采集记录。');
-      cell.colSpan = (data.columns || []).length + 2; line.append(cell); body.append(line);
+      cell.colSpan = columnCount; line.append(cell); body.append(line);
     }
     $('feedKbMatchCount').textContent = `${data.total_matched} 条匹配`;
     $('feedKbPageInfo').textContent = `已显示 ${Math.min(data.total_matched, data.next_offset ?? data.total_matched)} / ${data.total_matched} 条`;
@@ -457,7 +505,8 @@
   $('feedKbColumns').addEventListener('change', () => void loadRows());
   $('feedKbFeed').addEventListener('change', () => void loadRows());
   document.addEventListener('fos:activefieldschange', () => {
-    state.fields = [];
+    syncFields([]);
+    state.sort = '';
     $('feedKbFilterField').value = '';
     $('feedKbColumns').value = '0';
     void loadRows();

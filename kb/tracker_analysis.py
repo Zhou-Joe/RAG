@@ -17,7 +17,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .models import KbTracker, TrackerRow
-from .active_fields import visible_fields
+from .tracker_subtables import inherited_fields
 from .tracker_query import TrackerText
 
 PERIOD_LIMIT = 120
@@ -117,7 +117,7 @@ class Period:
 
 def parameters(tracker: KbTracker) -> list[str]:
     """仅列出业务参数，系统采集日期/来源等元信息不作为分析指标。"""
-    return [label for label in visible_fields(tracker.kb, tracker) if label not in METADATA_FIELDS]
+    return [label for label in inherited_fields(tracker) if label not in METADATA_FIELDS]
 
 
 def completed_rows(tracker: KbTracker):
@@ -211,7 +211,7 @@ def analyze(row: TrackerRow, parameter: str, start: str = '', end: str = '', gra
             stamp = legacy['updated_at']
         fallback = Value(stamp, output_field=DateTimeField())
     from .feed_timestamps import mapped_time, record_time
-    mapped = mapped_time(visible_fields(row.tracker.kb, row.tracker))
+    mapped = mapped_time(inherited_fields(row.tracker))
     rows = rows.annotate(sampled_at=record_time(mapped, Coalesce(F('feed_run__started_at'), fallback)),
                          analysis_value=Trim(TrackerText(parameter, 'values'))).filter(sampled_at__isnull=False)
     if since:

@@ -1115,7 +1115,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                        card_field: str = '', card_row_id: int | None = None, sheet_id: int | None = None,
                        subtable: str = '') -> str:
         """在指定库的完整匹配记录上查明细或做统计，默认 status=done，sheet_id 省略即使用当前表。仅显式查旧设计时传其 ID。
-        subtable 传明细子表名称，不能与 sheet_id 同用。可过滤主表字段及 $parent_id（父记录 ID），$row_id 是明细 ID。
+        subtable 传明细子表名称，不能与 sheet_id 同用。columns 仅选明细列和继承的主表字段。可过滤主表字段及 $parent_id（父记录 ID），$row_id 是明细 ID。
         columns 选最多 12 个可见字段。query 查关键词；filters 最多 12 个 AND 条件，按真实业务日期过滤。order_by 最多 3 项，求最新值按业务日期倒序。$row_id、$updated_at、$status、$document_name 可用于定位。
         metrics 支持 count、distinct_count、sum、avg、min、max，非 count 传 field，可用 as 命名。group_by 最多 3 层，可按日期分日/月/年。数值统计排除非数值；设计表日期/时间的 min/max 可取最早/最晚值。
         一页 1–100 项，继续取数用 next_offset。truncated 的长文本可按行、列缩小范围并调 cell_chars（80–8000）。

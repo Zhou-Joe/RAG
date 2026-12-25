@@ -80,6 +80,14 @@ class FirstToolTests(InspectionFixture, TestCase):
                 self.assertIn("kb_search", {t.__name__ for t in request.tools})
                 self.assertIsNone(request.tool_choice)
 
+    def test_named_subtable_with_document_words_routes_only_data_questions(self):
+        self.tracker.fields[-1]["label"] = "归档文档"
+        self.tracker.save(update_fields=["fields"])
+        for question in ("查看归档文档子表", "Show the 归档文档 subtable"):
+            self.assertEqual(self.first(question).tool_choice, "required")
+        for question in ("看归档文档子表里的原文", "解释归档文档子表", "查最新的归档文档截图"):
+            self.assertIsNone(self.first(question, search_scope={"kb": self.kb.slug}).tool_choice)
+
     def test_private_disabled_and_hidden_columns_cannot_win_or_confuse_routing(self):
         other = get_user_model().objects.create_user("other-owner")
         hidden = KnowledgeBase.objects.create(name="Someone else", slug="theirs", visibility="individual", created_by=other)

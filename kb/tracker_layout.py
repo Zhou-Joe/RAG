@@ -17,7 +17,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from . import access
-from .active_fields import visible_fields
+from .tracker_subtables import inherited_fields
 from .feed_timestamps import _parse, mapped_time, record_time
 from .models import KbTracker, TrackerLayoutPreference, TrackerRow
 from .tracker_query import TrackerText
@@ -72,7 +72,7 @@ def recommend(tracker, fields, instruction="", current=None):
 
 def recommend_initial(user, tracker):
     try:
-        layout = recommend(tracker, visible_fields(tracker.kb, tracker))
+        layout = recommend(tracker, inherited_fields(tracker))
         TrackerLayoutPreference.objects.get_or_create(user=user, tracker=tracker, defaults={"layout": layout})
         return True
     except Exception:
@@ -175,7 +175,7 @@ def preferences(request, slug):
             tracker.enabled or access.can_manage_kb(request.user, kb) or kb.table_query or
             (kb.category == "business" and kb.feeds.exists())):
         raise Http404
-    fields = visible_fields(kb, tracker)
+    fields = inherited_fields(tracker)
     if request.method == "GET":
         if request.GET.get("kind") == "projection":
             from .tracker_sheet_grid import project_records

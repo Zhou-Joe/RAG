@@ -319,7 +319,14 @@ def _publish_row(feed,tracker,record,item,run):
         legacy.feed=feed;legacy.external_id=record.external_id;legacy.document=None
         legacy.save(update_fields=['feed','external_id','document','updated_at'])
     from .feed_timestamps import time_values
+    from .tracker_subtables import prepare_details
     values = _tracker_values(item, run, feed)
+    # The feed publication transaction owns the write lock. The projection
+    # trigger must see new detail columns before the first row that uses them.
+    fields = prepare_details(tracker.fields, values)
+    if fields != tracker.fields:
+        tracker.fields = fields
+        tracker.save(update_fields=['fields', 'updated_at'])
     row,created=TrackerRow.objects.update_or_create(tracker=tracker,feed=feed,external_id=record.external_id,
         feed_run=run if feed.write_mode=='append' else None,defaults={'values':values, **time_values(values, feed.timestamp_rule),
         'proposed_values':{},'status':TrackerRow.Status.DONE,'error':'','schema_version':tracker.schema_version})

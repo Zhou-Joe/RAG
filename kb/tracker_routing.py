@@ -60,6 +60,7 @@ _OTHER_TASK = re.compile(
     r"\b(?:pdf|manuals?|documents?|files?|photos?|pictures?|images?|drawings?|bom|pages?|sections?|attachments?|"
     r"emails?|original|verbatim|quote|excerpt|explain|translate|rewrite|remember|why|how to|without|"
     r"do not use|don['’]t use|vector search|remind|schedule|create a tracker)\b")
+_SUBTABLE = re.compile(r"子表|明细表|\b(?:subtables?|detail tables?)\b")
 _RECORD = re.compile(
     r"追踪表|跟踪表|台账|明细|记录|多少|几条|几次|几份|哪些|列出|清单|统计|汇总|合计|平均|"
     r"最大|最小|最高|最低|最近|最新|上次|排名|趋势|对比|分组|筛选|逾期|到期|未完成|状态|哪天|什么时候|"
@@ -72,18 +73,32 @@ _GENERIC = {"name", "date", "time", "status", "title", "id", "count", "number", 
 
 def prefers_records(question):
     text = _normalize(question)
-    return not _OTHER_TASK.search(text) and bool(_RECORD.search(text))
+    return not _OTHER_TASK.search(text) and bool(_RECORD.search(text) or _SUBTABLE.search(text))
 
 
 def first_tracker(question, batch, schemas, selected_slug):
     """Only narrow the first call for an unambiguous data request. Otherwise let the model choose."""
     text = _normalize(question)
-    if not text or not schemas or _OTHER_TASK.search(text):
+    if not text or not schemas:
         return ""
+    explicit_detail = _SUBTABLE.search(text)
+    if _OTHER_TASK.search(text):
+        if not explicit_detail:
+            return ""
+        # A table named e.g. 归档文档 or BOM is not itself a request for the source file.
+        # Keep requests for the original, images, explanations, etc. outside the name intact.
+        remaining = text
+        for slug, schema in schemas.items():
+            if not selected_slug or slug == selected_slug:
+                for name in schema.details:
+                    if _mentions(text, name):
+                        remaining = remaining.replace(_normalize(name), " ")
+        if _OTHER_TASK.search(remaining):
+            return ""
     targeted = [selected_slug] if selected_slug else [
         kb.slug for kb in batch if _mentions(text, kb.name) or _mentions(text, kb.slug)
         or (kb.slug in schemas and schemas[kb.slug].sheet and _mentions(text, schemas[kb.slug].sheet["name"]))]
-    intent = _RECORD.search(text)
+    intent = explicit_detail or _RECORD.search(text)
     if targeted:
         if len(targeted) != 1 or targeted[0] not in schemas:
             return ""

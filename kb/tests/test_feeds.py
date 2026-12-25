@@ -419,6 +419,26 @@ class FeedExecutionTests(TestCase):
         self.assertFalse(KnowledgeBase.objects.filter(parent=self.folder).exists())
         self.assertFalse(list((self.tmp/'media'/'documents').glob('*.md')))
 
+    def test_feed_discovers_new_detail_columns_before_indexing_each_update(self):
+        from kb.tracker_query import TrackerQuery
+        from kb.tracker_subtables import configure
+        fields = configure([{"label": "配件"}, {"label": "检验"}, {"label": "标题"}], json.dumps([
+            {"label": "配件", "auto": True}, {"label": "检验", "auto": True, "instruction": "标题，结果"}]))
+        tracker = KbTracker.objects.create(kb=self.folder, enabled=True, fields=fields)
+        query = TrackerQuery(lambda kb: kb.pk == self.folder.pk)
+        for parts in ([{"物料": "M6"}], [{"物料": "M8", "数量": 8}]):
+            payload = batch()
+            payload["items"][0]["fields"] = {
+                "配件": json.dumps(parts), "检验": json.dumps([{"标题": "尺寸", "结果": "通过"}])}
+            run = self.run_batch(payload)
+            self.assertEqual(run.status, "completed", run.error)
+            data = query.lookup(kb_slug=self.folder.slug, subtable="配件", columns=list(parts[0]))
+            self.assertEqual([r["values"] for r in data["rows"]], parts)
+        tracker.refresh_from_db()
+        self.assertEqual([f["label"] for f in tracker.fields[0]["fields"]], ["物料", "数量"])
+        inspection = query.lookup(kb_slug=self.folder.slug, subtable="检验", columns=["标题", "明细·标题"])
+        self.assertEqual(inspection["rows"][0]["values"], {"标题": "Daily report", "明细·标题": "尺寸"})
+
     def test_publishes_tracker_rows_without_sublibraries_or_indexing(self):
         run=self.run_batch(batch())
         self.assertEqual(run.counts['created'],1)

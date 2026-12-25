@@ -24,8 +24,8 @@ from django.views.decorators.http import require_GET
 from .tracker_items import item_name_expression, project_items, visible_uploads
 from . import access
 from .active_fields import extraction_fields, shows_all_fields, visible_fields
-from .tracker_subtables import inherited_fields
-from .models import Document, FeedRun, KbTracker, KnowledgeBase, KnowledgeFeed, TrackerRow
+from .tracker_subtables import detail_parents, display_detail, inherited_fields, specs
+from .models import Document, FeedRun, KbTracker, KnowledgeBase, KnowledgeFeed, TrackerDetail, TrackerRow
 from .tracker_query import NUMERIC, TrackerQuery, TrackerText, cell
 
 
@@ -371,14 +371,18 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         first, last = _time_range(request, zone)
     except (TypeError, ValueError, OverflowError):
         return JsonResponse({"ok": False, "message": "日期范围无效。"}, status=400)
-    fields = visible_fields(kb, tracker)
+    # A repeating field is a separate table. Only scalar columns participate
+    # in the parent's paging, filters, dates and aggregates.
+    fields = inherited_fields(tracker)
     time_scope = time_range(mapped_time(fields), first=first, last=last)
     row_scope &= time_scope
     analysis_base_scope = trend_scope if trend_scope is not None else record_scope
 
     kind = request.GET.get("kind", "rows")
-    if kind in ("options", "trend", "summary"):
-        fields = inherited_fields(tracker)
+    details = {}
+    if kind in ("rows", "record") and tracker:
+        visible = set(visible_fields(kb, tracker))
+        details = {f["label"]: f for f in specs(tracker.fields) if f["label"] in visible}
     if kind == "matrix":
         from .tracker_layout import matrix
         return matrix(request, TrackerRow.objects.filter(analysis_base_scope, tracker=tracker), fields, zone)
@@ -435,6 +439,18 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         from .tracker_items import status_filters
         row = get_object_or_404(TrackerRow.objects.filter(record_scope), pk=row_id, tracker=tracker,
                                 status__in=status_filters[common.get("record_status", "done")])
+        if details and (row.document_id or row.item_id) and not detail_parents(tracker, tracker.rows.filter(pk=row.pk)).exists():
+            details = {}
+        if "detail" in request.GET:
+            label = request.GET["detail"]
+            if label not in details:
+                return JsonResponse({"ok": False, "message": "明细子表不可用。"}, status=400)
+            detail = display_detail(row.values.get(label), details[label])
+            return JsonResponse({"ok": True, "row_id": row.pk, "detail": detail},
+                                headers={"Cache-Control": "private, no-store"})
+        # The expanded row and review editor also need the repeating fields.
+        if details:
+            fields = visible_fields(kb, tracker)
         from django.urls import reverse
         from .tracker_evidence import field_links
         members = {}
@@ -454,10 +470,14 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
                       "new": [row.proposed_values.get(key, "") for key in fields], "updated_at": row.updated_at.isoformat(),
                       "old_sources": field_sources,
                       "new_sources": field_links(row.proposed_sources, members, fields)}
+        # Only the editor needs the unabridged JSON. Readers open formatted details by name.
+        editable_details = details and row.status == TrackerRow.Status.DONE and access.can_manage_kb(request.user, kb)
+        values = {key: cell(row.values[key], 2000) for key in fields if key in row.values and key not in details}
+        values.update({key: row.values.get(key) if editable_details else None for key in details})
         response = JsonResponse({"ok": True, "row_id": row.pk, "source_id": row.external_id, "review": review,
                                  "sources": sources, "field_sources": field_sources,
                                  "source_sheet": row.source_sheet, "source_row": row.source_row,
-                                 "values": {key: cell(row.values[key], 2000) for key in fields if key in row.values}})
+                                 "values": values})
         response["Cache-Control"] = "private, no-store"
         return response
     try:
@@ -477,7 +497,7 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         "range_from": first.isoformat() if first else None,
         "range_to": last.isoformat() if last else None,
     }
-    if not fields and not include_records_without_fields:
+    if not fields and not (include_records_without_fields or details):
         common.update({"kind": "tracker_summary" if kind == "summary" else kind,
                        "total_matched": 0, "total_groups": 0, "rows": [], "groups": [], "has_more": False})
         return _analysis_response(request, kb, common)
@@ -497,14 +517,20 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         if field and field not in fields:
             raise ValueError("筛选字段无效。")
         if kind == "rows":
-            # A row shows one value per column. A repeating subtable is read through its own detail
-            # query, so it is left out of the columns asked of the lookup.
-            plain = inherited_fields(tracker)
-            columns = [label for label in fields[column_offset:column_offset + 12] if label in plain] or plain[:12]
             result = query.lookup(kb_slug=slug, query=search, filters=filters,
-                                  columns=columns, limit=25, offset=offset,
+                                  columns=fields[column_offset:column_offset + 12], limit=25, offset=offset,
                                   cell_chars=2000, cap=250000, status=record_status,
                                   _view_order=(request.GET["sort"], request.GET.get("desc") == "1") if request.GET.get("sort") else None)
+            if details:
+                # Counts for the visible page only, without transferring large JSON cells.
+                result["subtables"] = list(details)
+                counts = {row["row_id"]: {} for row in result["rows"]}
+                parents = detail_parents(tracker, tracker.rows.filter(pk__in=counts))
+                for item in TrackerDetail.objects.filter(row_id__in=parents, label__in=details).values(
+                        "row_id", "label").annotate(total=Count("pk")):
+                    counts[item["row_id"]][item["label"]] = item["total"]
+                for row in result["rows"]:
+                    row["detail_counts"] = counts[row["row_id"]]
         else:
             group = request.GET.get("group", "")
             operation = request.GET.get("op", "count")

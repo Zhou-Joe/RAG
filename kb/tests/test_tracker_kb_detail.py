@@ -91,6 +91,33 @@ class TrackerKnowledgeBaseDetailTests(TestCase):
         expanded = self.client.get(self.data_url, {"kind": "record", "row": first.pk}).json()
         self.assertEqual(expanded["values"], {"设备": "A", "时长": "3"})
 
+    def test_document_feed_with_only_a_detail_field_keeps_status_filters_and_row_scope(self):
+        KnowledgeFeed.objects.create(kb=self.kb, name="报告", adapter_spec={"ingest_mode":"documents"})
+        self.tracker.fields = [{"label":"明细","type":"subtable","fields":[{"label":"名称","type":"text"}]}]
+        self.tracker.save(update_fields=["fields"])
+        row = self.row("部件.pdf", "设备", "0")
+        row.values = {"明细":[{"名称":"螺栓"}]}
+        row.save(update_fields=["values"])
+        self.row("待处理.pdf", "其它", "0", status="pending")
+        response = self.client.get(self.data_url, {"status":"all"})
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()
+        self.assertEqual(data["total_matched"], 2)
+        self.assertEqual(data["subtables"], ["明细"])
+        self.assertEqual(data["columns"], [])
+        done = self.client.get(self.data_url, {"status":"done","q":"部件"}).json()
+        self.assertEqual(done["rows"][0]["detail_counts"], {"明细":1})
+        params = {"kind":"record","detail":"明细","row":row.pk}
+        self.assertEqual(self.client.get(self.data_url, params).json()["detail"]["rows"], [["螺栓"]])
+        self.child.active_fields = ["设备"]
+        self.child.save(update_fields=["active_fields"])
+        self.assertEqual(self.client.get(self.data_url).json()["rows"][0]["detail_counts"], {})
+        self.assertEqual(self.client.get(self.data_url, params).status_code, 400)
+        self.assertNotIn("明细", self.client.get(self.data_url, {"kind":"record","row":row.pk}).json()["values"])
+        row.document.status = Document.Status.DISABLED
+        row.document.save(update_fields=["status"])
+        self.assertEqual(self.client.get(self.data_url, params).status_code, 404)
+
     def test_manual_trend_uses_visible_documents_and_numeric_values(self):
         first = self.row("报告A.pdf", "A", "3")
         second = self.row("报告B.pdf", "A", "4")

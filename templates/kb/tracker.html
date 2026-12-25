@@ -89,25 +89,7 @@
 </style>
 {% include "kb/_tracker_confirm.html" %}
 {% include "kb/_tracker_record_editor.html" %}
-<dialog class="fos-dialog" id="trackerDetailDialog" aria-labelledby="trackerDetailName">
-  <div class="trk-sub-head">
-    <h2 id="trackerDetailName" translate="no"></h2>
-    <button type="button" class="icon-btn" data-detail-close aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
-  </div>
-  <p data-detail-parent translate="no"></p>
-  <div class="trk-sub-head">
-    <input type="search" data-detail-filter placeholder="筛选明细" aria-label="筛选明细">
-    <span data-detail-count aria-live="polite"></span>
-  </div>
-  <div class="trk-detail-data" tabindex="0">
-    <table aria-labelledby="trackerDetailName" translate="no">
-      <thead><tr></tr></thead><tbody></tbody>
-    </table>
-    <p data-detail-empty hidden>没有匹配的明细</p>
-  </div>
-</dialog>
-
-<script data-library-script src="{% static 'js/tracker_subtables.js' %}?v=3" defer></script>
+{% include "kb/_tracker_detail_dialog.html" %}
 <script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=details-2" defer></script>
 <script data-library-script src="{% static 'js/tracker_live.js' %}?v=fields-3" defer></script>
 <script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>

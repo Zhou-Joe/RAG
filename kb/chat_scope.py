@@ -9,8 +9,8 @@ from django.shortcuts import get_object_or_404
 from . import access
 from .models import Document, KnowledgeBase, TrackerRow
 from .tracker_items import active_record_rows, visible_items
-from .tracker_tool_schema import TrackerFilter
-from .tracker_subtables import available_details, inherited_fields
+from .tracker_tool_schema import TrackerFilter, TrackerGroup, TrackerMetric
+from .tracker_subtables import available_details, detail_selection, inherited_fields
 
 
 def visible_record_rows(user):
@@ -113,15 +113,21 @@ def record_tools(scope, actor, tracker_query, selection, document_allowed):
             "next_offset": offset + 40 if len(batch) > 40 else None}, ensure_ascii=False)
 
     def read_record_fields(columns: list[str] | None = None, subtable: str = "",
-                           filters: list[TrackerFilter] | None = None, offset: int = 0) -> str:
-        """Read this record only. For detail rows select subtable from record_sources and filter by its columns."""
+                           filters: list[TrackerFilter] | None = None, offset: int = 0,
+                           metrics: list[TrackerMetric] | None = None, group_by: list[TrackerGroup] | None = None) -> str:
+        """Read this record only. Use subtable from record_sources and select its fields in columns.
+        For all matching details use metrics (count, sum, avg, min, max, distinct_count) and optional group_by."""
         bound = current()
+        try:
+            subtable, columns = detail_selection(bound.row.tracker, columns, subtable)
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
         if subtable:
             return tracker_query.call("lookup", kb_slug=bound.kb.slug, subtable=subtable, columns=columns,
                                       filters=[{"field": "$parent_id", "op": "eq", "value": str(bound.row.pk)},
-                                               *(filters or [])], offset=offset)
-        if filters or offset:
-            return "筛选和分页请指定 subtable。"
+                                               *(filters or [])], offset=offset, metrics=metrics, group_by=group_by)
+        if filters or offset or metrics or group_by:
+            return "筛选、分页和统计明细请指定 subtable。"
         return tracker_query.call("lookup", kb_slug=bound.kb.slug, sheet_id=None, status="all", columns=columns,
                                   filters=[{"field": "$row_id", "op": "eq", "value": str(bound.row.pk)}], limit=1)
 

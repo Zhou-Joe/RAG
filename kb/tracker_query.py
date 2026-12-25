@@ -216,6 +216,9 @@ class TrackerQuery:
                     source_id = result['applied_query'].get('sheet_id')
                     if source_id is not None:
                         params = {**params, 'sheet_id': source_id}
+                    if result['applied_query'].get('subtable') and params.get('columns'):
+                        # Replay the actual detail selection even if the current table design changes.
+                        params.update(subtable=result['applied_query']['subtable'], columns=result.get('columns'))
                     snapshot = {'kind': 'tracker', 'source': '追踪表数据库查询', 'text': text,
                                 'query': params, 'response_chars': cap, 'result_digest': digest(text)}
                     if result.get('chart'):
@@ -457,7 +460,7 @@ class TrackerQuery:
     def detail_data(self, kb_slug, subtable):
         """Only expose children of the same visible, approved records as a raw tracker query."""
         from .models import TrackerDetail
-        from .tracker_subtables import available_details, inherited_fields
+        from .tracker_subtables import available_details, detail_parents, inherited_fields
         table = next((t for t in self.tables(kb_slug) if t.kb.slug == kb_slug), None)
         spec = next((f for f in available_details(table) if f['label'] == subtable), None)
         if not spec:
@@ -465,12 +468,7 @@ class TrackerQuery:
         inherited = inherited_fields(table)
         labels = [f['label'] for f in spec['fields']] + inherited
         day = spec.get('date_field', '')
-        parents = self._rows([table]).filter(status='done')
-        # A narrower per-document whitelist must never be bypassed through the joined projection.
-        from .models import Document
-        restricted = Document.objects.filter(tracker_item__tracker=table, kb__active_fields__isnull=False).exclude(kb=table.kb)
-        parents = parents.exclude(item_id__in=restricted.values('tracker_item_id')).exclude(
-            document__kb__active_fields__isnull=False, document__kb__parent=table.kb)
+        parents = detail_parents(table, self._rows([table]).filter(status='done'))
         rows = (TrackerDetail.objects.filter(label=subtable, row_id__in=parents.order_by().values('pk'))
                 .annotate(tracker_id=F('row__tracker_id'), library_slug=Value(kb_slug),
                           record_title=Coalesce('row__item__name', 'row__document__original_name',
@@ -610,6 +608,18 @@ class TrackerQuery:
         if subtable and sheet_id is not CURRENT_SHEET and sheet_id is not None:
             raise ValueError('明细子表按所属库查询，不能同时指定 sheet_id。')
         sheet = None if subtable else self.resolve_sheet(kb_slug, sheet_id, tables)
+        if (sheet is None and sheet_id is CURRENT_SHEET and self.row_scope is None and _row_ids is None
+                and not _matching_ids and not _export and len(tables) == 1 and tables[0].kb.slug == kb_slug
+                and columns):
+            from .tracker_subtables import detail_selection
+            name, columns = detail_selection(tables[0], columns, subtable)
+            if name and not subtable:
+                # A parent id must never be reinterpreted as an unrelated detail id.
+                if any(isinstance(rule, dict) and rule.get('field') == '$row_id'
+                       for rules in (filters, order_by, metrics, group_by) if isinstance(rules, list) for rule in rules):
+                    raise ValueError(f'请用 subtable="{name}"，按 $parent_id 指定主记录，$row_id 表示明细行。')
+                subtable = name
+            selected_columns = columns
         # Tracker records name their tracker in a column; a designed sheet names it in a value.
         record_rows = not subtable and (sheet is None or sheet.definition['source'] == 'records')
 

@@ -25,6 +25,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 
 from .models import Conversation, DescriptionState, Document, KnowledgeBase, KnowledgeFeed, Message
 from .active_fields import extraction_fields, field_options, validate_selection, visible_fields
+from .tracker_subtables import inherited_fields
 from .feed_timestamps import display_time, mapped_time, record_time
 from .db_retry import BUSY_MESSAGE, is_lock_error, retry_on_db_lock
 
@@ -1388,7 +1389,7 @@ def manage_detail(request, slug):
             "is_document_feed": document_feed, "tracker": tracker, "total_rows": total_rows,
             "tracker_rows_count": counts.get("all", 0), "status_counts": counts,
             "selected_status": request.GET.get("status") if request.GET.get("status") in counts else "all",
-            "tracker_fields": visible_fields(kb, tracker), "extraction_fields": extraction_fields(kb, tracker),
+            "tracker_fields": inherited_fields(tracker), "extraction_fields": extraction_fields(kb, tracker),
             "has_tracker_rows": bool(tracker and (tracker.enabled or can_manage) and tracker.has_fields_or_items),
             "tracker_enabled": bool(tracker and tracker.enabled), "tracker_designs": sheet_catalog(tracker, can_manage),
             "can_manage": can_manage,
@@ -1921,7 +1922,7 @@ def tracker_view(request, slug):
     if kb.table_query and request.method == "GET" and not any(key in request.GET for key in ("xlsx", "record", "updates", "page", "per", "status")):
         from .tracker_sheets import sheet_catalog
         return render(request, "kb/spreadsheet_tracker.html", {
-            "kb": kb, "tracker": tr, "can_manage": can_manage, "tracker_fields": displayed_fields,
+            "kb": kb, "tracker": tr, "can_manage": can_manage, "tracker_fields": inherited_fields(tr),
             "tracker_designs": sheet_catalog(tr, can_manage), "has_tracker_rows": tr.has_fields_or_items,
             "can_manage_contributors": kb_access.can_manage_contributors(request.user, kb),
             **(_library_editor_fields(request.user, kb, tr) if can_manage else {}),

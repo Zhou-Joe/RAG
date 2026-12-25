@@ -152,9 +152,11 @@
       if (!raw) return dialog.close();
       if (active?.raw === raw) return;
       active = {id:row.id, field:cell.dataset.detailField, raw};
-      const detail = JSON.parse(raw);
-      dialog.querySelector('#trackerDetailName').textContent = cell.dataset.detailField;
-      dialog.querySelector('[data-detail-parent]').textContent = row.querySelector('.trk-expand').textContent;
+      draw(cell.dataset.detailField, row.querySelector('.trk-expand').textContent, JSON.parse(raw));
+    }
+    function draw(label, parent, detail) {
+      dialog.querySelector('#trackerDetailName').textContent = label;
+      dialog.querySelector('[data-detail-parent]').textContent = parent;
       header.replaceChildren(...detail.columns.map(name => {
         const th = document.createElement('th');
         th.scope = 'col';
@@ -170,7 +172,19 @@
       body.replaceChildren(rows);
       filter();
     }
+    function open() {
+      dialog.showModal();
+      dialog.querySelector('.trk-detail-data').scrollTo(0,0);
+      search.focus();
+    }
+    dialog.addEventListener('tracker:show-detail', event => {
+      const {label, parent, detail} = event.detail;
+      search.value = '';
+      draw(label, parent, detail);
+      open();
+    }, {signal});
     const records = document.getElementById('trkRecords');
+    if (!records) return;
     records.addEventListener('tracker:rows-updated', () => {
       if (!dialog.open || !active) return;
       const row = document.getElementById(active.id);
@@ -184,9 +198,7 @@
       const row = tr.matches('.trk-row') ? tr : tr.previousElementSibling;
       search.value = '';
       render(row, row.querySelectorAll('.c-val')[Number(button.dataset.detailIndex)]);
-      dialog.showModal();
-      dialog.querySelector('.trk-detail-data').scrollTo(0,0);
-      search.focus();
+      open();
     }, {signal});
   }
 

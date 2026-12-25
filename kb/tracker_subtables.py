@@ -30,6 +30,44 @@ def inherited_fields(tracker):
     return [k for k in visible_fields(tracker.kb, tracker) if k not in details]
 
 
+def detail_parents(tracker, rows):
+    """The parent projection cannot bypass a narrower source document field selection."""
+    from .models import Document
+    restricted = Document.objects.filter(tracker_item__tracker=tracker, kb__active_fields__isnull=False).exclude(kb=tracker.kb)
+    return rows.exclude(item_id__in=restricted.values("tracker_item_id")).exclude(
+        document__kb__active_fields__isnull=False, document__kb__parent=tracker.kb)
+
+
+def detail_selection(tracker, columns, subtable=""):
+    """Resolve a visible repeating field supplied as a column by a chat tool."""
+    if not columns or not isinstance(columns, list) or not all(isinstance(c, str) for c in columns):
+        return subtable, columns
+    details = available_details(tracker)
+    if not details:
+        return subtable, columns
+    named = [f for f in details if f["label"] in columns]
+    if not named:
+        if subtable:
+            return subtable, columns
+        # Only infer from fields absent from the parent and unique to one visible schema.
+        missing = set(columns).difference(inherited_fields(tracker))
+        if not missing:
+            return subtable, columns
+        candidates = [f["label"] for f in details if missing.issubset(c["label"] for c in f["fields"])]
+        if len(candidates) > 1:
+            raise ValueError("多个子表含有这些列，请用 subtable 指定其中一个。" + "、".join(candidates))
+        return (candidates[0] if candidates else subtable), columns
+    if len(named) > 1 or (subtable and subtable != named[0]["label"]):
+        raise ValueError("请分别用 subtable 指定一张明细子表，columns 只选其明细列或继承的主表字段。")
+    label = named[0]["label"]
+    children = [c["label"] for c in named[0]["fields"]]
+    selected = [c for c in columns if c != label]
+    if not any(c in children for c in selected):
+        # Preserve requested parent columns. lookup reports any unselected fields.
+        selected.extend(children[:max(0, 12 - len(selected))])
+    return label, selected or None
+
+
 def requested_columns(instruction):
     """A standalone header list on line one specifies the exact names and order."""
     line = instruction.strip().partition("\n")[0].strip()
@@ -364,6 +402,29 @@ def learn_columns(field, rows):
                 col["type"] = _kind(value)
 
 
+def prepare_details(fields, values, *, learn_labels=None):
+    """Normalize an incoming row in place and return the schema to publish before its SQL insert/update."""
+    if not any(f["label"] in values for f in specs(fields)):
+        return fields
+    fields = deepcopy(fields)
+    parents = {f["label"] for f in fields}
+    for f in specs(fields):
+        label = f["label"]
+        if learn_labels is not None and label not in learn_labels:
+            continue
+        if values.get(label) in (None, ""):
+            continue
+        try:
+            normalized = normalize_detail(values[label], f, parents)
+        except ValueError:
+            # Keep malformed source values intact without blocking unrelated cells.
+            continue
+        values[label] = normalized
+        if automatic(f):
+            learn_columns(f, json.loads(normalized))
+    return fields
+
+
 def write_approved(tracker, target, values, *, live=None, learn_labels=None, **updates):
     """Publish new columns together with their first approved row, before the SQL projection.
 
@@ -377,22 +438,8 @@ def write_approved(tracker, target, values, *, live=None, learn_labels=None, **u
         live = live or KbTracker.objects.select_for_update().get(pk=tracker.pk)
         if live.schema_version != tracker.schema_version:
             return 0
-        fields = deepcopy(live.fields)
-        parents = {f["label"] for f in fields}
         values = dict(values)
-        for f in specs(fields):
-            label = f["label"]
-            if learn_labels is not None and label not in learn_labels:
-                continue
-            if not automatic(f) or values.get(label) in (None, ""):
-                continue
-            try:
-                normalized = normalize_detail(values[label], f, parents)
-            except ValueError:
-                # A previously invalid legacy cell must not block edits to other fields.
-                continue
-            values[label] = normalized
-            learn_columns(f, json.loads(normalized))
+        fields = prepare_details(live.fields, values, learn_labels=learn_labels)
         if fields != live.fields:
             KbTracker.objects.filter(pk=live.pk).update(fields=fields, updated_at=timezone.now())
         count = target.update(values=values, **updates)

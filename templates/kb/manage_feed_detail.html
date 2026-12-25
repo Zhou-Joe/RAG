@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ kb.name }} · 自动采集知识库{% endblock %}
-{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261201"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261201"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">{% endblock %}
 {% block content %}
 <header class="page-head library-head">
   <div class="page-head-main">
@@ -66,11 +66,12 @@
 {% endif %}
 </div>
 
+{% include "kb/_tracker_detail_dialog.html" %}
 {% endblock %}
 {% block scripts %}
 {% if can_manage %}<script data-library-script src="{% static 'js/kb_descriptions.js' %}?v=1" defer></script>{% endif %}
 <script data-library-script src="{% static 'js/kb_access.js' %}?v=tabs-1" defer></script>
 {% if can_manage %}<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=tabs-1" defer></script>{% endif %}
 {% if is_document_feed and can_manage %}<script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>{% endif %}
-<script data-library-script src="{% static 'js/feed_kb_detail.js' %}?v=fields-1" defer></script>
+<script data-library-script src="{% static 'js/feed_kb_detail.js' %}?v=details-1" defer></script>
 {% endblock %}
