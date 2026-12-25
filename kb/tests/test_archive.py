@@ -78,6 +78,21 @@ class ArchiveTests(ArchiveCase):
         record.refresh_from_db()
         self.assertEqual(record.status, "pending")
 
+    def test_the_centre_opens_a_library_on_its_smart_archive_once_it_is_on(self):
+        centre = reverse("kb:manage_list")
+        documents = reverse("kb:manage_detail", args=["ref"])
+        self.assertContains(self.client.get(centre), f'class="kb-name-link" href="{documents}"')
+        self.enable()
+        page = self.client.get(centre)
+        self.assertContains(page, f'class="kb-name-link" href="{self.url}"')
+        self.assertContains(page, f'href="{self.url}">知识库主页</a>')
+        self.assertNotContains(page, f'class="kb-name-link" href="{documents}"')
+        panel = self.client.get(centre, {"_fragment": "catalog"})
+        self.assertContains(panel, f'class="kb-name-link" href="{self.url}"')
+        self.assertContains(panel, f'href="{self.url}">知识库主页</a>')
+        ArchivePolicy.objects.filter(kb=self.kb).update(enabled=False)
+        self.assertContains(self.client.get(centre), f'class="kb-name-link" href="{documents}"')
+
     def test_project_links_manual_lock_and_scope(self):
         self.enable(auto_file="on")
         doc = self.upload()

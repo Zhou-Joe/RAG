@@ -44,3 +44,20 @@ def library_navigation(context, kb, current_tab):
     return {"archive": archive and (can_manage or configured),
             "drawings": kb.purpose == "drawings" or configured,
             "documents": documents_url, "tracker": tracker_url, "can_manage": can_manage}
+
+
+@register.simple_tag
+def library_entry(kb):
+    """Where a knowledge base opens from a list: its drawings, a smart archive that is on, or its documents.
+
+    The list view marks each row with `opens_archive`; anywhere else the policy is read for that one library.
+    """
+    if kb.purpose == "drawings":
+        return reverse("kb:drawings", args=[kb.slug])
+    opens_archive = getattr(kb, "opens_archive", None)
+    if opens_archive is None:
+        from kb.archive import supported
+        opens_archive = supported(kb) and getattr(getattr(kb, "archive_policy", None), "enabled", False)
+    if opens_archive:
+        return reverse("kb:archive", args=[kb.slug])
+    return reverse("kb:manage_detail", args=[kb.slug])

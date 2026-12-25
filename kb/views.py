@@ -1200,9 +1200,14 @@ def manage_list(request):
     upload_targets = set(kb_access.file_upload_libraries().filter(pk__in=_uploadable).values_list('pk', flat=True))
     digest_roots = set(KnowledgeBase.objects.filter(pk__in=_visible_pks,
         tracker__report_plans__writes_tracker=True).values_list('pk', flat=True))
+    from .archive import supported as archive_supported
+    from .models import ArchivePolicy
+    # A library whose smart archive is on is opened on that tab.
+    _archive_on = set(ArchivePolicy.objects.filter(kb_id__in=_visible_pks, enabled=True).values_list('kb_id', flat=True))
     pinned_kbs, kbs, business_kbs, read_kbs = [], [], [], []
     for kb in catalog:
         kb.can_upload = kb.pk in _uploadable
+        kb.opens_archive = kb.pk in _archive_on and archive_supported(kb)
         kb.accepts_upload = kb.pk in upload_targets
         kb.business_row_count = _business_rows.get(kb.pk, 0)
         kb.list_doc_count = child_counts.get(kb.pk, 0) if kb.is_folder else kb.doc_count

@@ -1,6 +1,6 @@
 # Smart archive for reference libraries
 
-Open a **Manuals and documents** library and select **Smart archive**. A manager can enable automatic classification, project suggestions and type-specific extraction. Existing libraries start with automatic processing off. Save the settings before uploading new files. Existing records, source documents and their permissions remain in place. While analysis runs, the page updates the counts and document statuses in place. It keeps the current filters, scroll position, selections and unfinished edits.
+Open a **Manuals and documents** library and select **Smart archive**. A manager can enable automatic classification, project suggestions and type-specific extraction. Existing libraries start with automatic processing off. Once the archive is on, the knowledge base centre opens the library on this tab; its documents stay one click away on the documents tab. Save the settings before uploading new files. Existing records, source documents and their permissions remain in place. While analysis runs, the page updates the counts and document statuses in place. It keeps the current filters, scroll position, selections and unfinished edits.
 
 Select a few files and choose **Analyze selection** to test the settings. **Analyze existing documents** queues files the manager can manage. Analysis runs separately from normal indexing. Turning off classification pauses queued work and prevents running results from being published. Published results remain accessible.
 
