@@ -2,7 +2,7 @@
 import json
 from unittest.mock import patch
 
-from kb import archive, archive_reader
+from kb import archive, archive_reader, tracker
 from kb.models import ArchivePolicy, ArchiveProject, ArchiveRecord, Document
 from kb.provenance import persist_content_list
 from kb.tests import test_archive as a
@@ -72,6 +72,27 @@ class QuickFilingTests(a.RegisterCase):
         self.assertNotIn("Acme Shanghai", str(self.calls[0][1]))
         self.assertEqual(self.calls[1][1]["pages"][-1], {"page": 83, "text": "Acme Shanghai"})
         self.assertEqual([n for n, _ in self.ai.call_args.kwargs["images"]], ["83"])
+
+    def test_an_unreadable_reply_is_asked_again_and_two_leave_the_comparison_undone(self):
+        unreadable = tracker.ReplyUnreadable(tracker._INVALID_JSON)
+        self.compared(unreadable, self.reply("North Wing"))
+        with self.assertNoLogs("kb.archive_reader", level="WARNING"):
+            item = self.run_file(self.upload(), 2)
+        self.assertEqual(item.projects.get().name, "North Wing")
+        self.assertEqual(item.result["registry"]["calls"], 1)
+        self.assertNotIn(archive.UNMATCHED, item.result["warnings"])
+        row = item.projects.get()
+        self.ai.reset_mock()
+        self.compared(unreadable, unreadable)
+        doc = self.upload("addendum.txt", "Project No. GP-33\nAddendum")
+        with self.assertLogs("kb.archive_reader", level="WARNING") as logged:
+            archive.run_next()
+        self.assertEqual((self.ai.call_count, len(logged.output)), (2, 1))
+        current = ArchiveRecord.objects.get(document=doc)
+        self.assertEqual(current.status, "ready")
+        self.assertIn(archive.UNMATCHED, current.result["warnings"])
+        self.assertFalse(current.projects.exists())
+        self.assertEqual(list(ArchiveProject.objects.values_list("pk", flat=True)), [row.pk])
 
     def test_unlocked_fields_can_change_without_page_quote_or_approval(self):
         self.compared(self.reply("Rail", fields={"供应商": ["Acme", "Bid"], "地点": "Old", "旧字段": "Legacy",

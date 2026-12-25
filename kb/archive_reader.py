@@ -7,7 +7,7 @@ from itertools import groupby
 import logging
 import re
 
-from . import archive_matching, archive_pages, drawing_reader, pdf_reports, tracker_sheets
+from . import archive_matching, archive_pages, drawing_reader, pdf_reports, tracker, tracker_sheets
 from .archive import (AMBIGUOUS, KINDS, UNMATCHED, clean_facts, comparison_documents,
                       complete_register, notes_digest, notes_visible, root, usable_notes, visible_projects)
 from .config import llm_settings
@@ -215,7 +215,7 @@ def _read_drawing(doc, page, pdf, cached):
             name = match[1]
     data = drawing_reader.recognise(image, pdf, page-1)
     if data["kind"] == "not_drawing":
-        raise ValueError("No title block")
+        return None
     return page, name, data
 
 
@@ -469,7 +469,14 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
                 images = []
                 if prompt == PROJECT and llm_settings()["vision"]:
                     images = archive_pages.images(doc, originals, outline, requested=requested)
-                return archive_pages.invoke(prompt, data, images=images, label="项目信息表")
+                for last in (False, True):
+                    try:
+                        return archive_pages.invoke(prompt, data, images=images, label="项目信息表")
+                    except tracker.ReplyUnreadable:
+                        # A reply that is not one JSON object is no decision. The same question is asked once
+                        # more, outside the verification budget; a second one is reported like any other failure.
+                        if last:
+                            raise
 
         payload = {"filename": doc.original_name, "folder_hint": record.source_path,
                    "library_guidance": policy.instructions, "notes": notes, "register": rows,
@@ -591,6 +598,10 @@ def registry(record, doc, policy, drawings=None, result=None, *, pages=None, ind
             for p in payload["pages"] for m in archive_matching.CONTRACT_VALUE.finditer(p["text"])))[:12]
         decision["calls"] = calls
         return decision
+    except tracker.ReplyUnreadable as exc:
+        # Two replies without a readable decision: an ordinary outcome with its own notice, not a fault.
+        log.warning("Project register comparison for document %s got no readable reply: %s", doc.pk, exc)
+        return {"error": True}
     except Exception:
         log.exception("Project register comparison failed for document %s", doc.pk)
         return {"error": True}
@@ -714,13 +725,20 @@ def _read(record, doc, policy, texts):
             if kind == "drawing":
                 for page in positions:
                     try:
-                        drawings.append(_read_drawing(doc, page, pdf, cached))
-                        number = drawings[-1][2]["title"].get("drawing")
-                        if policy.suggest and number:
-                            result["signals"].append("DWG " + number.upper())
+                        sheet = _read_drawing(doc, page, pdf, cached)
                     except Exception:
                         log.exception("Drawing pre-read failed for document %s page %s", doc.pk, page)
                         warnings.append(f"图纸页 {page} 未能预读取，请核对原件和类型。")
+                        continue
+                    if sheet is None:
+                        # Sorted among the drawings, but the reader found no title block: nothing to read, not a failure.
+                        log.info("Drawing page %s of document %s has no title block", page, doc.pk)
+                        warnings.append(f"图纸页 {page} 未识别到图签，未读取图纸信息，请核对原件和类型。")
+                        continue
+                    drawings.append(sheet)
+                    number = sheet[2]["title"].get("drawing")
+                    if policy.suggest and number:
+                        result["signals"].append("DWG " + number.upper())
                 continue
             if kind == "photo":
                 for page in positions:

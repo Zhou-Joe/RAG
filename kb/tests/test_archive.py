@@ -122,6 +122,20 @@ class ArchiveTests(ArchiveCase):
         self.assertEqual(record.projects.get().name, "GP-33")
         self.assertEqual(self.client.post(self.url, data).status_code, 400)
 
+    def test_a_drawing_page_without_a_title_block_is_skipped_without_an_error(self):
+        self.enable()
+        self.ai.return_value = {"pages": [{"page": p, "kind": "manual" if p == 1 else "drawing"} for p in (1, 2, 3)]}
+        raw = build_pdf([{"text": [(10, 20, f"Page {p}", 15)]} for p in (1, 2, 3)])
+        doc = self.upload("mixed.pdf", raw=raw)
+        readings = [drawing_reader.normalise({"kind": "assembly", "title": {"drawing": "X-14", "sheet": "1/2"}}),
+                    drawing_reader.normalise({"kind": "not_drawing"})]
+        with patch("kb.drawing_reader.recognise", side_effect=readings), \
+                self.assertNoLogs("kb.archive_reader", level="WARNING"):
+            archive.run_next()
+        record = ArchiveRecord.objects.get(document=doc)
+        self.assertEqual(list(record.sheets.values_list("page", flat=True)), [2])
+        self.assertIn("图纸页 3 未识别到图签，未读取图纸信息，请核对原件和类型。", record.result["warnings"])
+
     def test_appendix_drawings_keep_ocr_and_corrected_values(self):
         self.enable()
         self.ai.return_value = {"pages": [{"page": p, "kind": "drawing" if p > 1 else "manual"}

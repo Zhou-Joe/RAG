@@ -98,6 +98,10 @@ _FENCED = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 _INVALID_JSON = "模型返回的 JSON 格式无效，请重试。"
 
 
+class ReplyUnreadable(ValueError):
+    """The model answered, but not with one JSON object. Asking again can still get a decision."""
+
+
 def _object_among_braces(text: str, last: int, failure: ValueError) -> dict:
     """Accept one complete object in prose. Multiple answers require a retry."""
     decoder = json.JSONDecoder()
@@ -112,16 +116,16 @@ def _object_among_braces(text: str, last: int, failure: ValueError) -> dict:
             # {{变量}} 这类花括号在紧挨大括号处就读不下去。出错前已有键或值的，是被截断的对象：
             # 改取它里面的子对象，等于把半截答案当成完整结果。
             if text[start + 1:exc.pos].strip():
-                raise ValueError(_INVALID_JSON) from failure
+                raise ReplyUnreadable(_INVALID_JSON) from failure
             continue
         # {{}} 里的空对象是模板，不是回答。
         if data or text[end:end + 1] != "}":
             if answer is not None:
-                raise ValueError(_INVALID_JSON) from failure
+                raise ReplyUnreadable(_INVALID_JSON) from failure
             answer = data
     if answer is not None:
         return answer
-    raise ValueError(_INVALID_JSON) from failure
+    raise ReplyUnreadable(_INVALID_JSON) from failure
 
 
 def parse_llm_json(text: str) -> dict:
@@ -140,13 +144,13 @@ def parse_llm_json(text: str) -> dict:
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t, flags=re.IGNORECASE)
     i, j = t.find("{"), t.rfind("}")
     if i < 0 or j <= i:
-        raise ValueError("输出中没有 JSON 对象")
+        raise ReplyUnreadable("输出中没有 JSON 对象")
     try:
         data = json.loads(t[i:j + 1])
     except json.JSONDecodeError as exc:
         data = _object_among_braces(t, j, exc)
     if not isinstance(data, dict):
-        raise ValueError("输出不是 JSON 对象")
+        raise ReplyUnreadable("输出不是 JSON 对象")
     return data
 
 
