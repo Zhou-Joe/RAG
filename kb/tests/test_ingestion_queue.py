@@ -20,6 +20,17 @@ class IngestionQueueTests(TestCase):
             self.assertTrue(run_next())
             self.assertFalse(run_next())
             self.assertEqual(process.call_count,2)
+    def test_a_ready_document_goes_ahead_of_an_older_pdf_waiting_for_its_text(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        pdf = Document.objects.create(kb=self.kb,original_name='older.pdf',file_type='pdf',md_content='')
+        Document.objects.filter(pk=pdf.pk).update(created_at=timezone.now()-timedelta(days=1))
+        with patch('kb.pipeline.process_document') as process:
+            self.assertTrue(run_next())
+            self.assertEqual(process.call_args.args,(str(self.doc.id),))
+            self.assertTrue(run_next())
+            self.assertEqual(process.call_args.args,(str(pdf.id),))
+            self.assertFalse(run_next())
     def test_transient_claim_lock_does_not_duplicate_processing(self):
         from django.db import OperationalError
         from django.db.models import QuerySet
@@ -367,9 +378,9 @@ class OcrOutageTests(TestCase):
         self.assertFalse(ocr_queue.waiting())
 
     def test_other_documents_go_on_while_pdfs_wait(self):
-        notes = Document.objects.create(kb=self.kb, original_name='notes.txt', file_type='txt')
         with patch('kb.pipeline.run_ocr_with_images', side_effect=self.down):
             self.assertTrue(run_next())
+        notes = Document.objects.create(kb=self.kb, original_name='notes.txt', file_type='txt')
         with patch('kb.pipeline.process_document') as process:
             self.assertTrue(run_next())
             process.assert_called_once_with(str(notes.pk))

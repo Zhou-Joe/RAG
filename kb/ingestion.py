@@ -144,21 +144,27 @@ def run_next(index_lane=None):
     from .models import Document, KnowledgeBase
     from .ocr_queue import new_round, tried, waiting
     from .pipeline import process_document
-    queued = (Document.objects.filter(status=Document.Status.PENDING)
-              .only("pk", "tracker_item_id", "updated_at", "file_type"))
     # A PDF still waiting for its text needs the OCR service; anything else goes on without it.
     needs_ocr = Q(file_type="pdf", md_content="") & ~Q(page_embed=True, kb__purpose=KnowledgeBase.Purpose.GALLERY)
+
+    def line():
+        # A document that is ready to index goes ahead of a PDF still waiting for its text, so a long
+        # OCR or vector pass never holds back a small text file.
+        return (Document.objects.filter(status=Document.Status.PENDING)
+                .only("pk", "tracker_item_id", "updated_at", "file_type")
+                .annotate(waiting_for_text=needs_ocr).order_by("waiting_for_text", "created_at"))
+
+    queued = line()
     seen, held = tried(), waiting()
     if seen:   # Had its attempt this round: the next PDF in line goes before it comes again.
         queued = queued.exclude(pk__in=seen)
     if held:   # The service is down: PDFs keep their place and their file until it answers.
         queued = queued.exclude(needs_ocr)
-    doc = queued.order_by("created_at").first()
+    doc = queued.first()
     if doc is None and seen and not held:
         # Every waiting PDF had its turn this round: the first in line goes again, now.
         new_round()
-        doc = Document.objects.filter(status=Document.Status.PENDING).only("pk", "tracker_item_id", "updated_at") \
-            .order_by("created_at").first()
+        doc = line().first()
     if doc is None:
         return False
     if index_lane is not None and not doc.tracker_item_id:
