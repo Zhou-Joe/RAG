@@ -165,6 +165,7 @@ def origin(url):
 
 
 def declared_urls(job):
+    from .connector_inputs import source_urls
     urls=[job.api_url] if job.api_url else []
     text=job.prompt+'\n'+getattr(job,'feedback','')
     parent=getattr(job,'parent',None)
@@ -172,8 +173,7 @@ def declared_urls(job):
         if parent is None:break
         text+='\n'+parent.feedback
         parent=parent.parent
-    urls.extend(re.findall(r'https?://[^\s<>"\]\)]+',text))
-    return [url.rstrip('.,，。；;') for url in urls]
+    return [*urls,*source_urls(text)]
 
 
 def api_origins(job):
@@ -191,19 +191,19 @@ def approved_header_env(job,spec):
     映射没写请求头时沿用已保存的引用，只取会发给该地址的那几组；写了已保存的请求头就用保存的引用，不管模型怎么拼写。
     用户没保存过的请求头仍然拒绝，并告知已保存的内容。
     """
-    saved={name.lower():(name,reference) for name,reference in (job.header_env or {}).items()}
-    given=spec.get('header_env') or {}
-    if any(name.lower() not in saved for name in given):
-        raise ValueError('不能新增或修改用户未授权的认证环境变量。'
-                         +('本任务已保存的认证引用：'+json.dumps(job.header_env,ensure_ascii=False) if saved else ''))
+    saved=job.header_env or {}
+    allowed={name.lower() for name in saved}
+    given={name.lower() for name in spec.get('header_env',{})}
+    if given-allowed:
+        raise ValueError('映射包含未授权的请求头。'+('本任务已保存的请求头为 '+', '.join(saved) if saved else '请先配置来源认证。'))
+    if saved and getattr(job,'credential_id',None):
+        from .credential_routing import scoped_headers
+        from .feed_credentials import credential_profiles
+        applies=scoped_headers(credential_profiles(job),spec['url'])
+        allowed.intersection_update(name.lower() for name in applies)
     if given:
-        return {saved[name.lower()][0]:saved[name.lower()][1] for name in given}
-    if not saved or not getattr(job,'credential_id',None):
-        return dict(job.header_env or {})
-    from .credential_routing import scoped_headers
-    from .feed_credentials import credential_profiles
-    applies=scoped_headers(credential_profiles(job),spec['url'])
-    return {name:reference for name,reference in job.header_env.items() if name in applies}
+        allowed.intersection_update(given)
+    return {name:reference for name,reference in saved.items() if name.lower() in allowed}
 
 
 def check_spec(job,spec):
@@ -217,6 +217,8 @@ def check_spec(job,spec):
         spec=bind_spec(job,spec)
     elif isinstance(spec,dict) and spec.get('source_type')=='mcp':
         raise ValueError('请先选择个人设置中已授权的 MCP 连接。')
+    elif isinstance(spec,dict) and spec.get('header_env') is None:
+        spec={**spec,'header_env':{}}
     validate_spec(spec)
     from .feed_protocol import validate_url
     validate_url(spec['url'],allow_fragment=spec.get('source_type')=='browser')

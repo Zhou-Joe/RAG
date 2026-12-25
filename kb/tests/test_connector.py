@@ -183,6 +183,21 @@ class RuntimeTests(SimpleTestCase):
         with self.assertRaises(ValueError) as refused:check_spec(job,spec(header_env={'X-Other':'FOS_FEED_OTHER'}))
         self.assertIn('Authorization',str(refused.exception))
 
+    def test_missing_bindings_inherit_the_task_but_stored_overrides_cannot_change_auth(self):
+        headers={'Authorization':'FOS_FEED_EXISTING','X-Client':'FOS_FEED_CLIENT'}
+        job=SimpleNamespace(api_url=spec()['url'],prompt='设备日报',header_env=headers)
+        omitted=spec()
+        omitted.pop('header_env')
+        for config in (omitted,spec(),spec(header_env=None),spec(header_env=headers)):
+            before=deepcopy(config)
+            self.assertEqual(check_spec(job,config)['header_env'],headers)
+            self.assertTrue(sample_preview(job,config,sample())['valid'])
+            self.assertEqual(config,before)
+        for config in (spec(header_env={**headers,'X-Extra':'FOS_FEED_OTHER'}),
+                       spec(url='https://other.example.test/')):
+            with self.assertRaises(ValueError):
+                check_spec(job,config)
+
     def test_redacts_known_secrets_and_auth_fields(self):
         clean=redact({'password':'private','nested':{'access_token':'token'},'text':'Bearer ABC123 hidden-value'},('hidden-value',))
         self.assertNotIn('ABC123',json.dumps(clean));self.assertNotIn('hidden-value',json.dumps(clean));self.assertEqual(clean['password'],'[REDACTED]')
@@ -267,6 +282,19 @@ class AgentTests(TestCase):
             child=refine_draft(user=self.user,job=self.job,requirement='改用新的实际接口',
                 api_url='https://api.example.test/other')
         self.assertIsNone(child.sample)
+
+    def test_mapping_retries_after_new_sample_but_blocks_unchanged_failures(self):
+        self.job.sample=None
+        self.job.save(update_fields=['sample'])
+        mapping={'spec':spec()}
+        with patch('kb.connector_agent.read_url',return_value=(200,{},json.dumps(sample()).encode())) as read:
+            result,_=self.run_model([call('show_data_preview',mapping,'no-sample'),
+                                     call('show_data_preview',mapping,'repeat'),
+                                     call('probe_api',{'url':spec()['url']},'probe'),
+                                     call('show_data_preview',mapping,'retry')])
+        self.assertEqual(result.status,'ready',result.error)
+        self.assertEqual(result.metrics['tool_cache_hits'],1)
+        self.assertEqual(read.call_count,1)
 
     def test_probe_returns_actionable_http_error_without_accepting_sample(self):
         self.job.sample=None;self.job.api_url=spec()['url'];self.job.save(update_fields=['sample','api_url'])

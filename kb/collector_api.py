@@ -25,8 +25,8 @@ from fos_rag.interface_language import normalize_response_language
 
 from . import access
 from .connector_agent import authorize, recover_stale, start_async
-from .connector_tools import check_spec, redact
-from .feed_credentials import api_origin, bindings, discard_if_unused, secret_values, store
+from .connector_tools import api_origins, check_spec, declared_urls, origin, redact
+from .feed_credentials import bindings, discard_if_unused, secret_values, store
 from .feed_cron import CronSchedule
 from .feed_http import validate_headers
 from .feed_protocol import validate_url
@@ -202,19 +202,28 @@ def refine_draft(*, user, job, requirement, api_url=_UNSET, credential=_UNSET, h
             url = _chain_url(job) if api_url is _UNSET else (api_url or "")
         if url:
             validate_url(url, allow_fragment=True)
-        if credential is _UNSET:
+        if credential is _UNSET and header_env is _UNSET:
             credential, headers = job.credential, job.header_env
-            if credential and url and api_origin(url) != credential.api_origin:
-                raise ValueError("API 主机已改变，请在认证表单重新填写凭据。")
+            if (credential or headers) and (not url or origin(url) not in api_origins(job)):
+                # A new endpoint cannot inherit another host's secrets.
+                credential, headers = None, {}
         else:
-            headers = job.header_env if header_env is _UNSET else header_env
+            credential, headers = resolve_auth(user, url, credential=credential, header_env=header_env)
         private = resolve_private(user, allow_private, inherited=job.allow_private)
         holder = type("Auth", (), {"credential": credential, "header_env": headers})()
-        from .connector_inputs import protect_inputs
+        from .connector_inputs import protect_inputs, source_urls
         from .connector_storage import save_input_secrets
-        from .connector_tools import declared_urls
+        # New inputs belong to the services named in this turn, falling back
+        # to the preceding context when the user only supplied credentials.
+        targets = [url] if api_url is not _UNSET else []
+        if not targets and not source_urls(feedback):
+            if job.status == 'needs_info':
+                targets = source_urls(job.feedback)
+            if not targets:
+                from .feed_credentials import credential_urls
+                targets = [url, *credential_urls(job)] if url else declared_urls(job)
         feedback, inputs = protect_inputs(feedback, fields=job.preview.get('question_fields',[]),
-            answers=question_answers, urls=[url, *declared_urls(job)])
+            answers=question_answers, urls=targets)
         feedback = redact(feedback, (*secret_values(job), *secret_values(holder)))
         if job.status == "enabled":
             if not job.feed_id and not job.tracker_plan_id:

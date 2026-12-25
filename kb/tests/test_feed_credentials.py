@@ -84,6 +84,72 @@ class CredentialTests(TestCase):
         with zipfile.ZipFile(io.BytesIO(b''.join(archive.streaming_content))) as package:
             self.assertFalse(any(TOKEN.encode() in package.read(name) for name in package.namelist()))
 
+    def test_mapping_tools_ignore_model_auth_and_use_the_saved_binding_through_scheduled_fetch(self):
+        job,_=self.draft()
+        omitted=spec()
+        omitted.pop('header_env')
+        wrong={'Authorization':'FOS_FEED_CREDENTIAL_'+'0'*32+'_0','X-Extra':'FOS_FEED_OTHER'}
+        model=FakeModel([call('inspect_connector_environment'),
+                         call('probe_api',{'url':job.api_url},'probe'),
+                         call('test_mapping',{'spec':omitted},'missing'),
+                         call('test_mapping',{'spec':spec()},'empty'),
+                         call('test_mapping',{'spec':spec(header_env=wrong)},'stale'),
+                         call('show_data_preview',{'spec':spec(header_env=wrong)},'preview')])
+        response=(200,{'content-type':'application/json'},json.dumps(sample()).encode())
+        with patch('kb.agent._get_llm',return_value=model),patch('kb.connector_agent.read_url',return_value=response) as probe:
+            result=run(job.pk)
+        outcomes=list(result.activity.filter(kind='tool_end').values_list('payload',flat=True))
+        self.assertEqual([row.get('ok') for row in outcomes],[True]*6,outcomes)
+        self.assertEqual(result.status,'ready',result.error)
+        self.assertEqual(result.spec['header_env'],job.header_env)
+        self.assertNotIn(job.header_env['Authorization'],str(model.messages))
+        self.assertNotIn('FOS_FEED_OTHER',str(result.events))
+        self.assertEqual(probe.call_count,1)
+        self.assertEqual(self.post('connector_enable',{},result).status_code,200)
+        feed=KnowledgeFeed.objects.get()
+        self.assertEqual(feed.adapter_spec['header_env'],job.header_env)
+        with patch('kb.feed_http.read_url',return_value=response) as scheduled:
+            fetch_batch(feed)
+        self.assertEqual(scheduled.call_args.kwargs['headers'],{'Authorization':'Bearer '+TOKEN})
+
+    def test_retry_same_probe_after_saving_access_then_finish_with_stale_model_binding(self):
+        url=spec()['url']
+        job=ConnectorDraft.objects.create(user=self.user,prompt='从 '+url+' 采集日报，token='+TOKEN,api_url=url)
+        model=FakeModel([call('probe_api',{'url':url},'before'),
+                         call('set_source_access',{'url':url,'authentication':{'type':'bearer','token':TOKEN}},'save'),
+                         call('probe_api',{'url':url},'after'),
+                         answer(spec(header_env={'Authorization':'FOS_FEED_OUTDATED'}))])
+        replies=[(401,{},b''),(200,{'content-type':'application/json'},json.dumps(sample()).encode())]
+        with patch('kb.agent._get_llm',return_value=model),patch('kb.connector_agent.read_url',side_effect=replies) as probe:
+            result=run(job.pk)
+        self.assertEqual(probe.call_count,2)
+        self.assertEqual(probe.call_args.kwargs['headers'],{'Authorization':'Bearer '+TOKEN})
+        self.assertEqual(result.status,'ready',result.error)
+        self.assertEqual(result.spec['header_env'],bindings(result.credential))
+        self.assertNotIn('FOS_FEED_OUTDATED',str(result.spec))
+        self.assertNotIn(result.header_env['Authorization'],str(model.messages))
+
+    def test_rotation_on_parent_cannot_reuse_an_old_live_response(self):
+        job,_=self.draft()
+        model=FakeModel([call('probe_api',{'url':job.api_url}),AIMessageChunk(content='已读取样例')])
+        response=(200,{},json.dumps(sample()).encode())
+        with patch('kb.agent._get_llm',return_value=model),patch('kb.connector_agent.read_url',return_value=response):
+            parent=run(job.pk)
+        self.assertEqual(parent.status,'answered')
+        replacement='updated-from-settings-456'
+        changed=self.post('connector_credentials',{'authentication':{'type':'bearer','token':replacement}},parent)
+        self.assertEqual(changed.status_code,200,changed.content)
+        reply=self.post('connector_refine',{'feedback':'用新凭据重新试采'},parent)
+        model=FakeModel([call('inspect_api_sample',{},'prior'),
+                         call('probe_api',{'url':job.api_url},'probe'),
+                         call('show_data_preview',{'spec':spec()},'preview')])
+        with patch('kb.agent._get_llm',return_value=model),patch('kb.connector_agent.read_url',return_value=response) as read:
+            child=run(reply.json()['job']['id'])
+        self.assertEqual(child.status,'ready',child.error)
+        self.assertFalse(child.activity.get(kind='tool_end',payload__call_id='prior').payload['ok'])
+        self.assertEqual(read.call_args.kwargs['headers'],{'Authorization':'Bearer '+replacement})
+        self.assertEqual(child.spec['header_env'],child.header_env)
+
     def test_department_manager_can_enter_own_credentials_without_server_env_access(self):
         from accounts.models import UserProfile
         user=get_user_model().objects.create_user('credential-department')
@@ -131,11 +197,13 @@ class CredentialTests(TestCase):
         self.assertEqual(revision.parent_id,job.pk);self.assertIn('只保留温度',revision.feedback)
         self.assertEqual(KnowledgeFeed.objects.count(),0);self.publish.assert_not_called()
         self.assertEqual(self.post('connector_enable',{},job).status_code,400)
-        config=spec(header_env=revision.header_env,body_fields=[{'label':'温度','path':'temperature','unit':'℃'}])
+        config=spec(body_fields=[{'label':'温度','path':'temperature','unit':'℃'}])
         model=FakeModel([call('probe_api',{'url':job.api_url}),call('show_data_preview',{'spec':config},'p'),answer(config)])
         with patch('kb.agent._get_llm',return_value=model),patch('kb.connector_agent.read_url',return_value=(200,{'content-type':'application/json'},json.dumps(sample()).encode())):
             revision=run(revision.pk)
         self.assertEqual(revision.status,'ready',revision.error);self.assertIn('只保留温度',str(model.messages));self.assertNotIn('报警',revision.preview['preview'][0]['content'])
+        self.assertEqual(revision.spec['header_env'],job.header_env)
+        self.assertNotIn(job.header_env['Authorization'],str(model.messages))
         self.assertEqual(KnowledgeFeed.objects.count(),0)
         self.assertEqual(self.post('connector_enable',{},revision).status_code,200);self.assertEqual(KnowledgeFeed.objects.count(),1);self.publish.assert_called_once()
 

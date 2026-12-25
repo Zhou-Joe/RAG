@@ -11,12 +11,17 @@ SECRET_REF = re.compile(r'\[SOURCE_SECRET:[0-9a-f]{32}\]')
 _LABEL = (r'username|user[_ -]?name|account|password|passwd|pwd|'
           r'api[_ -]?key|access[_ -]?token|api[_ -]?token|token|secret|账号|帐号|账户|用户名|密码|口令|密钥|令牌')
 _PAIRS = re.compile(
-    r'(?<![\w?&])(?:["\']?)(?P<label>' + _LABEL + r')(?:["\']?)\s*'
-    r'(?:[:=：]|\bis\b|为|是)\s*'
-    r'(?P<value>\[SOURCE_SECRET:[0-9a-f]{32}\]|\[(?:REDACTED|Access credentials provided|已提供访问凭据)\]|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|[^\s,，;；\}\]<>]+)', re.I,
+    r'(?<![A-Za-z0-9_?&])(?:["\']?)(?P<label>' + _LABEL + r')(?:["\']?)\s*'
+    r'(?:[:=：]|\bis\b|(?:改成|改为|换成|换为|更新为|为|是)[：:]?)\s*'
+    r'(?P<value>\[SOURCE_SECRET:[0-9a-f]{32}\]|\[(?:REDACTED|Access credentials provided|已提供访问凭据)\]|"(?:\\.|[^"\\\r\n])*"|\'(?:\\.|[^\'\\\r\n])*\'|[^\s,，。;；\}\]<>]+)', re.I,
 )
-_BEARER = re.compile(r'\bBearer[ \t]+(?P<value>[A-Za-z0-9._~+/=-]+)', re.I)
-_URL = re.compile(r'https?://[^\s<>"\]\)）]+')
+_BEARER = re.compile(r'(?<![A-Za-z0-9_])Bearer[ \t]+(?P<value>[A-Za-z0-9._~+/=-]+)', re.I)
+_URL = re.compile(r'https?://[^\s<>"\]\)），。；]+')
+
+
+def source_urls(text):
+    """Use the same URL boundaries for credential scope and tool authorization."""
+    return [url.rstrip('.,;') for url in _URL.findall(text)]
 
 
 def secret_field(field):
@@ -33,7 +38,7 @@ def secret_field(field):
 def protect_inputs(text, *, fields=(), answers=None, urls=()):
     """Replace explicit credential input with opaque references before redaction."""
     allowed = set()
-    for url in [*urls, *_URL.findall(text)]:
+    for url in [*urls, *source_urls(text)]:
         if not url:
             continue
         try:
@@ -111,7 +116,34 @@ def protect_inputs(text, *, fields=(), answers=None, urls=()):
     return text, inputs
 
 
-def resolve_authentication(job, url, authentication):
+_ACCESS_FIELDS = {
+    'token': r'(?:access|api|bearer)?[_ -]?token|令牌',
+    'value': r'api[_ -]?key|密钥',
+    'username': r'user[_ -]?name|account|账号|帐号|账户|用户名',
+    'password': r'password|passwd|pwd|密码|口令',
+}
+
+
+def _bind_current_inputs(job, target, authentication):
+    """Allow explicit auth types to omit a unique, newly supplied secret."""
+    from .connector_storage import current_input_secrets
+    fields = {'bearer': ('token',), 'api_key': ('value',),
+              'basic': ('username','password'), 'login': ('username','password')}
+    missing = [key for key in fields.get(authentication.get('type'), ())
+               if authentication.get(key) in (None, '', '[REDACTED]')]
+    if not missing:
+        return authentication
+    inputs = current_input_secrets(job)
+    bound = dict(authentication)
+    for key in missing:
+        matches = [ref for ref, entry in inputs.items()
+                   if entry['origins'] == [target] and re.fullmatch(_ACCESS_FIELDS[key], entry['field'], re.I)]
+        if len(matches) == 1:
+            bound[key] = matches[0]
+    return bound
+
+
+def resolve_authentication(job, url, authentication, *, implicit=True):
     """Resolve only references belonging to this conversation and target service."""
     from .connector_storage import input_secrets
 
@@ -142,8 +174,10 @@ def resolve_authentication(job, url, authentication):
     if authentication.get('type') == 'multiple':
         profiles = []
         for row in authentication.get('profiles', []):
-            auth, values = resolve_authentication(job, row['url'], row['authentication'])
+            auth, values = resolve_authentication(job, row['url'], row['authentication'], implicit=False)
             profiles.append({**row, 'authentication': auth})
             used.extend(values)
         return {**authentication, 'profiles': profiles}, used
+    if implicit:
+        authentication = _bind_current_inputs(job, target, authentication)
     return resolve(authentication), used

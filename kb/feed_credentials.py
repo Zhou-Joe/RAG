@@ -280,11 +280,14 @@ def supplied_values(auth):
     return [auth[key] for key in ('token','username','password','value') if auth.get(key)]
 
 
-def upsert_access(resource,user,url,auth,*,name=''):
+def upsert_access(resource,user,url,auth,*,name='',replace_source=False):
     """An additional service no longer replaces credentials already saved for another."""
     auth=normalize_auth(auth)
     previous=getattr(resource,'credential',None)
     if auth.get('type')=='multiple':return store(user,url,auth,previous=previous)
+    if replace_source and previous and api_origin(url)!=previous.api_origin:
+        # A new origin gets only its own explicitly supplied credentials.
+        previous=None
     parse_auth(auth)
     if not previous and auth.get('type')=='none':return None
     if not previous:return store(user,url,auth) if not name else store(user,url,{'type':'multiple','profiles':[{'name':name,'url':url,'authentication':auth}]})

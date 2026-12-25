@@ -160,6 +160,20 @@ class MultipleCredentialTests(TestCase):
         with self.assertRaises(ValueError):
             store(other, API, bundle(), previous=replacement)
 
+    def test_saved_mapping_only_keeps_headers_for_the_verified_service(self):
+        auth=bundle()
+        auth['profiles'][1]['authentication']={'type':'api_key','header_name':'X-Portal','value':PASSWORD}
+        job=self.resource(auth)
+        model=FakeModel([call('probe_api',{'url':API}),
+                         call('show_data_preview',{'spec':spec(header_env=job.header_env)},'preview')])
+        response=(200,{},json.dumps(sample()).encode())
+        with patch('kb.agent._get_llm',return_value=model),patch('kb.connector_agent.read_url',return_value=response) as read:
+            result=run(job.pk)
+        self.assertEqual(result.status,'ready',result.error)
+        self.assertEqual(read.call_args.kwargs['headers'],{'Authorization':'Bearer '+KEY})
+        self.assertEqual(result.spec['header_env'],{'Authorization':job.header_env['Authorization']})
+        self.assertEqual(request_headers(result,PORTAL),{'X-Portal':PASSWORD})
+
     def test_adding_a_service_preserves_legacy_credential_and_primary_url(self):
         job = self.resource({'type': 'bearer', 'token': KEY})
         job.credential = upsert_access(job, self.user, PORTAL, {'type': 'login', 'username': 'portal-user', 'password': PASSWORD}, name='portal')

@@ -9,6 +9,13 @@ import json
 from fos_rag.ai_clock import clock_context
 
 
+def model_mapping(spec):
+    """Header bindings are owned by the draft. Never ask the model to round-trip them."""
+    if not isinstance(spec,dict) or 'header_env' not in spec:
+        return spec
+    return {key:value for key,value in spec.items() if key!='header_env'}
+
+
 def conversation_context(job):
     """保留多轮修改及问题/回答，最近的非空方案不被一轮追问清空。"""
     history=[];candidate=job.parent if job.parent_id else None;seen=set();spec={};preview={};report={};report_approved=False
@@ -28,6 +35,7 @@ def conversation_context(job):
             plan=report_plan(feed)
             if plan and plan.spec.get('kind')=='report':report=plan.spec
         name=current_name(feed);spec=named_spec(spec,name);report=named_spec(report,name)
+    spec=model_mapping(spec)
     if spec.get('source_type') == 'mcp':
         spec = {k: v for k, v in spec.items() if k not in ('url', 'mcp_connection')}
         preview = {k: v for k, v in preview.items() if k != 'mcp_validation'}
@@ -48,6 +56,8 @@ def normalize_arguments(arguments):
             try:parsed=json.loads(value)
             except (ValueError,TypeError):continue
             if isinstance(parsed,dict) or key in ('json_body','steps') and isinstance(parsed,list):result[key]=parsed
+    if 'spec' in result:
+        result['spec']=model_mapping(result['spec'])
     return result
 
 

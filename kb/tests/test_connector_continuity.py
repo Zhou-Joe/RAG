@@ -145,3 +145,23 @@ class DialogueContinuityTests(TestCase):
             result=self.client.post(reverse('kb:connector_enable',args=[child.pk]),'{}',content_type='application/json')
         self.assertEqual(result.status_code,200,result.content);self.assertEqual(result.json()['feed_id'],feed_id)
         self.assertEqual(KnowledgeFeed.objects.count(),1);self.assertEqual(KnowledgeBase.objects.count(),1)
+
+    def test_browser_mapping_inherits_auth_before_matching_an_existing_capture(self):
+        headers={'Authorization':'FOS_FEED_BROWSER_ACCESS'}
+        parent=self.job(header_env=headers)
+        data={'records':[{'id':'ride','name':'Ride','start':'09:00','end':'21:00','source_url':web_spec()['url']}]}
+        with patch('kb.connector_browser.collect',return_value=data) as collect:
+            parent,_=self.execute(parent,[call('test_browser_connector',{'spec':web_spec()})])
+        self.assertEqual(parent.status,'ready',parent.error)
+        self.assertEqual(collect.call_args.args[0]['header_env'],headers)
+        child=self.job(parent=parent,feedback='只保留开始时间',header_env=headers)
+        revised=web_spec()
+        revised.pop('header_env')
+        revised['body_fields']=revised['body_fields'][:1]
+        with patch('kb.connector_browser.collect') as collect:
+            result,_=self.execute(child,[call('test_mapping',{'spec':revised}),
+                                         call('show_data_preview',{'spec':revised},'preview')])
+        self.assertEqual(result.status,'ready',result.error)
+        self.assertEqual(result.spec['header_env'],headers)
+        self.assertTrue(all(event['ok'] for event in result.events if event['kind']=='tool_end'))
+        collect.assert_not_called()

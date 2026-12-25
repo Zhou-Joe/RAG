@@ -106,7 +106,7 @@ def model_tools(tools):
             props['kind']['enum'] = ['desktop', 'email', 'teams', 'wechat']
         if 'spec' in props:
             props['spec']={'type':'object','required':['name','url','id_paths','body_fields'],
-                'description':'完整配置，保留已有正确字段。网页 source_type=browser，必须包含 browser.output；不能只提交动作。',
+                'description':'完整映射配置，认证由系统自动绑定，省略 header_env。网页 source_type=browser，必须包含 browser.output；不能只提交动作。',
                 'properties':{'name':{'type':'string'},'url':{'type':'string'},'source_type':{'enum':['api','browser'],'type':'string'},
                     'ingest_mode':{'type':'string','enum':['tracker','documents'],'description':'默认 tracker 直接写追踪表；documents 将每条采集记录作为文档入库，供后续追踪表 AI 抽取长文本。'},
                     'records_path':{'type':'string','description':'从 probe_api.record_arrays 选真实数组的 records_path；根数组为 ""，可用 JSON Pointer。'},
