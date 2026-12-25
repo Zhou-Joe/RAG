@@ -497,8 +497,12 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         if field and field not in fields:
             raise ValueError("筛选字段无效。")
         if kind == "rows":
+            # A row shows one value per column. A repeating subtable is read through its own detail
+            # query, so it is left out of the columns asked of the lookup.
+            plain = inherited_fields(tracker)
+            columns = [label for label in fields[column_offset:column_offset + 12] if label in plain] or plain[:12]
             result = query.lookup(kb_slug=slug, query=search, filters=filters,
-                                  columns=fields[column_offset:column_offset + 12], limit=25, offset=offset,
+                                  columns=columns, limit=25, offset=offset,
                                   cell_chars=2000, cap=250000, status=record_status,
                                   _view_order=(request.GET["sort"], request.GET.get("desc") == "1") if request.GET.get("sort") else None)
         else:

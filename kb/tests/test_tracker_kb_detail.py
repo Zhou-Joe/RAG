@@ -53,6 +53,15 @@ class TrackerKnowledgeBaseDetailTests(TestCase):
                                {"kind": "summary", "group": "设备", "op": "sum", "measure": "时长"})
         self.assertEqual(data.json()["groups"][0]["metrics"]["value"], 3)
 
+    def test_rows_show_plain_fields_and_leave_a_repeating_subtable_to_its_detail_view(self):
+        self.tracker.fields = [{"label": "设备"}, {"label": "检查项目", "type": "subtable",
+                                                 "fields": [{"label": "销轴间隙", "type": "number"}]}]
+        self.tracker.save(update_fields=["fields"])
+        self.row("报告A.pdf", "A", "3")
+        data = self.client.get(self.data_url, {"kind": "rows"})
+        self.assertEqual(data.status_code, 200, data.json())
+        self.assertEqual((data.json()["columns"], data.json()["total_matched"]), (["设备"], 1))
+
     def test_completed_manual_rows_search_filter_and_aggregate(self):
         first = self.row("报告A.pdf", "A", "3")
         self.row("报告B.pdf", "A", "4")
