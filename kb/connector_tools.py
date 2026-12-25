@@ -185,6 +185,27 @@ def api_origins(job):
     return {origin(url) for url in declared_urls(job)}
 
 
+def approved_header_env(job,spec):
+    """配置可用的认证引用：只限用户为本任务保存的，一个不多。
+
+    映射没写请求头时沿用已保存的引用，只取会发给该地址的那几组；写了已保存的请求头就用保存的引用，不管模型怎么拼写。
+    用户没保存过的请求头仍然拒绝，并告知已保存的内容。
+    """
+    saved={name.lower():(name,reference) for name,reference in (job.header_env or {}).items()}
+    given=spec.get('header_env') or {}
+    if any(name.lower() not in saved for name in given):
+        raise ValueError('不能新增或修改用户未授权的认证环境变量。'
+                         +('本任务已保存的认证引用：'+json.dumps(job.header_env,ensure_ascii=False) if saved else ''))
+    if given:
+        return {saved[name.lower()][0]:saved[name.lower()][1] for name in given}
+    if not saved or not getattr(job,'credential_id',None):
+        return dict(job.header_env or {})
+    from .credential_routing import scoped_headers
+    from .feed_credentials import credential_profiles
+    applies=scoped_headers(credential_profiles(job),spec['url'])
+    return {name:reference for name,reference in job.header_env.items() if name in applies}
+
+
 def check_spec(job,spec):
     # Existing tasks inherit the KB name even if an old model transcript
     # proposes a different source name. New KBs still receive their first name.
@@ -204,10 +225,10 @@ def check_spec(job,spec):
     if spec.get('source_type')=='browser' and not job.header_env and not getattr(job,'credential_id',None):
         approved.update(origin(url) for url in getattr(job,'browser_state',{}).get('observed_urls',[]))
     if origin(spec['url']) not in approved:raise ValueError('来源地址尚未确认，请先用浏览器打开用户提供或搜索到的真实网页。')
-    if spec.get('header_env',{})!=job.header_env:raise ValueError('不能新增或修改用户未授权的认证环境变量。')
+    spec={**spec,'header_env':approved_header_env(job,spec)}
     from .feed_http import validate_headers
     from .feed_cron import CronSchedule
-    validate_headers(spec.get('header_env',{}));CronSchedule(spec.get('cron','0 * * * *'),spec.get('timezone','Asia/Shanghai'))
+    validate_headers(spec['header_env']);CronSchedule(spec.get('cron','0 * * * *'),spec.get('timezone','Asia/Shanghai'))
     return validate_spec(with_collection_date(spec))
 
 

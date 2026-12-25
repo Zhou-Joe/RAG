@@ -174,6 +174,15 @@ class RuntimeTests(SimpleTestCase):
         with self.assertRaises(ValueError):sample_preview(job,spec(),None)
         self.assertTrue(sample_preview(job,spec(),sample())['valid'])
 
+    def test_mapping_keeps_the_saved_credential_references_without_the_model_repeating_them(self):
+        saved={'Authorization':'FOS_FEED_CREDENTIAL_0123456789ABCDEF0123456789ABCDEF_0'}
+        job=SimpleNamespace(api_url='https://api.example.test/reports',prompt='设备日报',header_env=saved)
+        self.assertEqual(check_spec(job,spec())['header_env'],saved)
+        self.assertEqual(check_spec(job,spec(header_env={'authorization':'FOS_FEED_MISSPELLED'}))['header_env'],saved)
+        self.assertEqual(check_spec(job,spec(header_env=saved))['header_env'],saved)
+        with self.assertRaises(ValueError) as refused:check_spec(job,spec(header_env={'X-Other':'FOS_FEED_OTHER'}))
+        self.assertIn('Authorization',str(refused.exception))
+
     def test_redacts_known_secrets_and_auth_fields(self):
         clean=redact({'password':'private','nested':{'access_token':'token'},'text':'Bearer ABC123 hidden-value'},('hidden-value',))
         self.assertNotIn('ABC123',json.dumps(clean));self.assertNotIn('hidden-value',json.dumps(clean));self.assertEqual(clean['password'],'[REDACTED]')
@@ -226,6 +235,13 @@ class AgentTests(TestCase):
             result,model=self.run_model([call('probe_api',{'url':config['url']}),answer(config)])
         self.assertEqual(result.status,'ready',str(result.events));self.assertEqual(read.call_args.kwargs['headers']['Authorization'],'Bearer hidden-secret')
         self.assertNotIn('hidden-secret',str(model.messages));self.assertNotIn('hidden-secret',json.dumps(result.events))
+
+    def test_mapping_without_header_references_keeps_the_saved_credential(self):
+        self.job.sample=None;self.job.api_url=spec()['url'];self.job.header_env={'Authorization':'FOS_FEED_TEST_AUTH'};self.job.save(update_fields=['sample','api_url','header_env'])
+        with patch.dict(os.environ,{'FOS_FEED_TEST_AUTH':'Bearer hidden-secret'}),patch('kb.connector_agent.read_url',return_value=(200,{'content-type':'application/json'},json.dumps(sample()).encode())):
+            result,model=self.run_model([call('probe_api',{'url':spec()['url']}),call('test_mapping',{'spec':spec()},'mapping'),answer()])
+        self.assertEqual(result.status,'ready',result.error);self.assertEqual(result.spec['header_env'],self.job.header_env)
+        self.assertNotIn('hidden-secret',str(model.messages))
 
     def test_probe_exposes_observed_shape_and_rejects_other_query_sample(self):
         self.job.sample=None;self.job.api_url=spec()['url'];self.job.save(update_fields=['sample','api_url'])
