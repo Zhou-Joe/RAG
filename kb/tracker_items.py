@@ -205,6 +205,11 @@ def _item_for_upload(kb, tracker, user, title, target_id, target_doc):
         item = TrackerItem.objects.create(tracker=tracker, name=row.record_name[:200])
         if not Document.objects.filter(pk=row.document_id, tracker_item__isnull=True).update(tracker_item=item):
             raise ValueError("找不到可以补充材料的记录。")
+        from .models import DocumentPlacement
+        # Keep the location when a standalone upload or synced file becomes a group.
+        DocumentPlacement.objects.filter(
+            Q(document_id=row.document_id) | Q(sync_file__current_id=row.document_id)
+        ).update(document=None, sync_file=None, item=item)
         row.item, row.document = item, None
     # Persist the user's request across indexing, restarts and retries. Ordinary
     # re-extraction of this same record must still go through change review.
@@ -275,6 +280,9 @@ def upload(kb, user, files, post, page_embed):
                     tracker = enabled_trackers.select_for_update().first()
                 if tracker is None or not supports_item_uploads(kb):
                     raise TrackerUnavailable("此知识库当前无法登记文档记录。")
+                from .document_folders import upload_folder
+                from .models import DocumentPlacement
+                folder = upload_folder(kb, post.get("document_folder")) if mode != "append" else None
                 for name, members, group_key in groups:
                     previous = Document.objects.select_related("tracker_item").filter(tracker_upload_key=group_key).first()
                     if previous:
@@ -286,6 +294,8 @@ def upload(kb, user, files, post, page_embed):
                         ids.append(previous.tracker_item_id)
                         continue
                     item = _item_for_upload(kb, tracker, user, name, target_id, target_doc)
+                    if folder:
+                        DocumentPlacement.objects.create(folder=folder, item=item)
                     ids.append(item.pk)
                     for i, file in enumerate(members):
                         doc = _create_manual_document(kb, file, user, page_embed=page_embed,

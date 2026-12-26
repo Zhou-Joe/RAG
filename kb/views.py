@@ -894,7 +894,8 @@ def doc_spreadsheet_mode(request, slug, doc_id):
 
 @retry_on_db_lock()
 def _create_manual_document(kb: KnowledgeBase, upload, user,
-                            page_embed: bool | None = None, *, child_slug=None, spreadsheet_mode="", split_pdf_reports=False) -> Document:
+                            page_embed: bool | None = None, *, child_slug=None, spreadsheet_mode="", split_pdf_reports=False,
+                            folder_id="") -> Document:
     """把文件上传到指定知识库；文件夹库自动创建隔离的子文档库。
 
     page_embed：视觉文档模式（图纸或图片型 PDF）——PDF 每页渲染成图入多模态
@@ -970,6 +971,10 @@ def _create_manual_document(kb: KnowledgeBase, upload, user,
                     created_by=user,
                 )
             doc.save()
+            if folder_id:
+                from .document_folders import upload_folder
+                from .models import DocumentPlacement
+                DocumentPlacement.objects.create(folder=upload_folder(kb, folder_id), document=doc)
     except Exception:
         try:
             doc.file.delete(save=False)
@@ -1332,6 +1337,7 @@ def manage_detail(request, slug):
                 kb, upload, request.user,
                 page_embed=request.POST["page_embed"] == "on" if "page_embed" in request.POST else None,
                 spreadsheet_mode=request.POST.get("spreadsheet_mode", ""),
+                folder_id=request.POST.get("document_folder", ""),
                 split_pdf_reports=request.POST.get("split_pdf_reports") == "1")
             if request.POST.get("relative_path"):
                 from .archive import remember_path
@@ -1413,6 +1419,7 @@ def manage_detail(request, slug):
     docs = _scope_docs(kb, request.user, include_disabled=can_manage)
     feed_owned_child_ids = _feed_owned_child_ids(kb, request.user)
     from .document_list import document_entries, entry_versions, list_needs_poll
+    from .document_folders import filing
     from .sharepoint_views import mailbox_retry_count
     entries = document_entries(kb, docs, manager=request.user if can_manage else None)
     poll_cursor = ""
@@ -1439,6 +1446,7 @@ def manage_detail(request, slug):
     return render(request, "kb/manage_detail.html", {
         "kb": kb,
         "document_entries": entries.values(),
+        "filing": filing(kb, entries) if not kb.parent_id else None,
         "document_poll_cursor": poll_cursor, "mail_retry_count": mailbox_retry_count(request.user, kb, entries),
         "feed_owned_child_ids": feed_owned_child_ids,
         "chunks_total": chunks_total,
@@ -2532,6 +2540,7 @@ def _document_poll_delta(request, kb, versions, kind):
 
 
 def _document_list_status(request, kb, docs, feed_owned_child_ids):
+    from .document_folders import filing
     from django.template.loader import render_to_string
     from . import access
     from .document_list import document_entries, entry_versions, list_needs_poll, load_updated_entries
@@ -2556,6 +2565,7 @@ def _document_list_status(request, kb, docs, feed_owned_child_ids):
     _, chunks = kb.aggregate_counts()
     return JsonResponse({
         **delta, "rows_html": rows, "mail_retry_count": mailbox_retry_count(request.user, kb, entries),
+        "filing": filing(kb, entries) if not kb.parent_id else None,
         "processing": needs_refresh or list_needs_poll(kb, entries), "kb_description": kb.description,
         "list_count": len(entries), "chunk_count": chunks,
     })

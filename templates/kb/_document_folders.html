@@ -1,0 +1,58 @@
+{{ filing|json_script:"documentFiling" }}
+<section id="docFolders" data-url="{% url 'kb:document_folders' kb.slug %}" aria-label="文档目录" hidden>
+  <div class="df-heading">
+    <nav id="docFolderPath" aria-label="文件夹路径"></nav>
+    {% if can_manage %}
+      <button type="button" class="btn sm outline" id="newDocFolder" aria-haspopup="dialog">
+        <svg class="kb-ui-icon" aria-hidden="true"><use href="#i-folder-plus"/></svg>
+        <span>新建文件夹</span>
+      </button>
+    {% endif %}
+  </div>
+  {% if can_manage %}
+  <div id="docFolderSelection" hidden>
+    <label><input type="checkbox" id="selectAllDocEntries"><span>全选当前目录</span></label>
+    <span id="docFolderCount" role="status"></span>
+    <button type="button" class="btn sm outline" id="renameDocFolder" hidden>重命名</button>
+    <button type="button" class="btn sm outline" id="moveDocSelection" hidden>移动到</button>
+    <button type="button" class="btn sm danger" id="deleteDocSelection" hidden>删除所选</button>
+    <small id="docFolderGroupHint" hidden>移动时请勾选整条记录。单独勾选的来源文件可以批量删除。</small>
+  </div>
+  {% endif %}
+  <div id="docFolderList"></div>
+  <template id="docFolderRow">
+    <div class="df-row">
+      {% if can_manage %}<input type="checkbox" class="doc-folder-select">{% endif %}
+      <button type="button" data-open-folder>
+        <svg class="kb-ui-icon" aria-hidden="true"><use href="#kb-i-folder"/></svg>
+        <span translate="no"></span>
+        <small></small>
+        <svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+      </button>
+    </div>
+  </template>
+  <div class="empty" id="docFolderEmpty" hidden>此文件夹为空。</div>
+  {% if can_manage %}
+  <dialog class="fos-dialog" id="docFolderDialog" aria-labelledby="docFolderTitle">
+    <form>
+      {% csrf_token %}
+      <h2 id="docFolderTitle"></h2>
+      <p id="docFolderContext" class="dialog-hint" translate="no"></p>
+      <div class="field" hidden>
+        <label for="docFolderName">文件夹名称</label>
+        <input type="text" autocomplete="off" id="docFolderName" required maxlength="160" disabled>
+      </div>
+      <div class="field" hidden>
+        <label for="docFolderDestination">目标文件夹</label>
+        <select id="docFolderDestination" disabled translate="no"></select>
+      </div>
+      <p class="dialog-msg" id="docFolderWarning" hidden></p>
+      <p class="dialog-err" id="docFolderError" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn outline" id="docFolderCancel">取消</button>
+        <button type="submit" class="btn primary" id="docFolderSave">保存</button>
+      </div>
+    </form>
+  </dialog>
+  {% endif %}
+</section>

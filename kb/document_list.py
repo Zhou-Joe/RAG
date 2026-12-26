@@ -104,7 +104,7 @@ def _add_tracker_descriptions(kb, scope, entries):
                 entry.tracker_description = short_sentence(value)
 
 
-def document_entries(kb, scope, *, metadata_only=False, manager=None):
+def document_entries(kb, scope, *, metadata_only=False, manager=None, grouping_only=False):
     files = (scope.only("pk", "tracker_item_id", "kb_id", "updated_at", "status", "description_state") if metadata_only
              else _listing_files(scope, kb))
     if manager is not None:
@@ -125,6 +125,8 @@ def document_entries(kb, scope, *, metadata_only=False, manager=None):
     # Entries follow the newest upload; the reader and its controls follow upload order.
     for entry in entries.values():
         entry.sources.reverse()
+    if grouping_only:
+        return entries
     if manager is not None and entries:
         from .tracker_items import appendable_documents, supports_item_uploads
         if supports_item_uploads(kb):

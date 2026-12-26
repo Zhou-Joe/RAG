@@ -247,6 +247,46 @@ class SourceVisitDay(models.Model):
         constraints = [models.UniqueConstraint(fields=["user", "day"], name="one_source_visit_per_day")]
 
 
+class DocumentFolder(models.Model):
+    """A display directory in a library. Moving it never changes the physical document KB."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    kb = models.ForeignKey(KnowledgeBase, related_name="document_folders", on_delete=models.CASCADE)
+    parent = models.ForeignKey("self", null=True, blank=True, related_name="children", on_delete=models.CASCADE)
+    name = models.CharField(max_length=160)
+    name_key = models.CharField(max_length=480, editable=False)
+
+    def save(self, *args, **kwargs):
+        self.name_key = self.name.casefold()
+        super().save(*args, **kwargs)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("kb", "parent", "name_key"), name="unique_nested_doc_folder"),
+            models.UniqueConstraint(fields=("kb", "name_key"), condition=models.Q(parent__isnull=True),
+                                    name="unique_root_doc_folder"),
+        ]
+
+
+class DocumentPlacement(models.Model):
+    """An entry has one home, independent of changing upload counts and synced document revisions."""
+    folder = models.ForeignKey(DocumentFolder, related_name="placements", on_delete=models.CASCADE)
+    document = models.OneToOneField("Document", null=True, on_delete=models.CASCADE, related_name="+")
+    item = models.OneToOneField("TrackerItem", null=True, on_delete=models.CASCADE, related_name="+")
+    sync_file = models.OneToOneField("SharePointFile", null=True, on_delete=models.CASCADE, related_name="+")
+    feed_record = models.OneToOneField("FeedRecord", null=True, on_delete=models.CASCADE, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(models.Q(document__isnull=False, item=None, sync_file=None, feed_record=None)
+                           | models.Q(document=None, item__isnull=False, sync_file=None, feed_record=None)
+                           | models.Q(document=None, item=None, sync_file__isnull=False, feed_record=None)
+                           | models.Q(document=None, item=None, sync_file=None, feed_record__isnull=False)),
+                name="one_document_placement_target",
+            )
+        ]
+
+
 class Document(models.Model):
     """用户上传到某个知识库的一份文档。"""
 

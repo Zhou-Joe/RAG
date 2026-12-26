@@ -6,7 +6,7 @@ from django.urls.converters import SlugConverter
 from . import team, restore, graph_views, hierarchy_views, feed_views, connector_views, tracker_analysis_views, feed_kb_views, kb_link_views, pin_views, views
 
 from . import sharepoint_views, local_folders, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
-from . import catalog_groups, desktop_reports, original_table_views
+from . import catalog_groups, desktop_reports, original_table_views, document_folders
 from . import chat_automation, digest_design_views, digest_library_views
 from . import tracker_layout, tracker_sheet_views, tracker_reference_views
 from . import teams_owner_views, drawing_views, archive_views, source_focus
@@ -89,6 +89,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/pin/", pin_views.kb_pin, name="kb_pin"),
     path("manage/connections/state/", kb_link_views.connections, name="kb_connections"),
     path("manage/<kbslug:slug>/", views.manage_detail, name="manage_detail"),
+    path("manage/<kbslug:slug>/document-folders/", document_folders.manage, name="document_folders"),
     path("manage/<kbslug:slug>/drawings/", drawing_views.register, name="drawings"),
     path("manage/<kbslug:slug>/drawings/<int:pk>/", drawing_views.detail, name="drawing_detail"),
     path("manage/<kbslug:slug>/drawings/<int:pk>/source/", drawing_views.source, name="drawing_source"),

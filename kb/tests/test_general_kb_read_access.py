@@ -132,6 +132,7 @@ class GeneralLibraryAccessTests(TestCase):
         # 探针用服务端渲染的具体 URL / data-doc-id：页面自带 JS 里也有
         # 'doc-actions'、'uploadForm' 等同名字串，只搜类名会误判。
         self.assertNotContains(page, 'id="uploadForm"')
+        self.assertNotContains(page, 'id="newDocFolder"')
         self.assertNotContains(page, 'id="descEditBtn"')
         self.assertNotContains(
             page, f'/kb/manage/{self.general.slug}/doc/{self.doc.pk}/retry/')
@@ -153,7 +154,13 @@ class GeneralLibraryAccessTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertTrue(page.context['can_manage'])
         self.assertContains(page, 'id="uploadForm"')
+        self.assertContains(page, 'id="newDocFolder"')
         self.assertContains(page, 'id="descEditBtn"')
+        self.assertNotContains(
+            page, f'/kb/manage/{self.general.slug}/doc/{self.doc.pk}/retry/')
+        self.doc.status = Document.Status.FAILED
+        self.doc.save(update_fields=['status'])
+        page = self.client.get(reverse('kb:manage_detail', args=[self.general.slug]))
         self.assertContains(
             page, f'/kb/manage/{self.general.slug}/doc/{self.doc.pk}/retry/')
         self.assertNotContains(page, 'class="readonly-note"')

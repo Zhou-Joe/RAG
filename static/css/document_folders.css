@@ -1,0 +1,39 @@
+#docFolders[hidden],#docFolders [hidden],#docList[hidden],#docList>.doc-item[hidden]{display:none!important}
+#docFolders{margin-bottom:10px;min-width:0}
+.df-heading,#docFolderPath,#docFolderSelection,#docFolderSelection label,.df-row,.df-row button{display:flex;align-items:center;gap:8px;min-width:0}
+.df-heading{justify-content:space-between;flex-wrap:wrap}
+#docFolderPath{flex:1;flex-wrap:wrap;gap:4px;min-width:min(160px,100%);font-size:13px}
+#docFolderPath button,.df-row button{font:inherit;background:none;border:none;color:var(--brand);cursor:pointer;text-align:left}
+#docFolderPath button{max-width:100%;padding:5px 0;overflow-wrap:anywhere}
+#docFolderPath [aria-current]{font-weight:600;color:var(--text);overflow-wrap:anywhere}
+#docFolderPath button:hover{text-decoration:underline}
+#docFolderPath .ic,.df-row .ic{width:14px;height:14px;flex-shrink:0;color:var(--mute)}
+#docFolderSelection{min-height:36px;flex-wrap:wrap;margin:5px 0;font-size:13px;color:var(--dim)}
+#docFolderSelection label{cursor:pointer;min-height:32px;padding:0 10px 0 18px;gap:12px}
+#docFolderCount{margin-right:auto;color:var(--brand)}
+#docFolderGroupHint{width:100%;font-size:12px;color:var(--dim)}
+#docFolders input[type=checkbox],#docList :is(.doc-entry-select,.doc-source-select){width:17px;height:17px;accent-color:var(--brand);flex:none;cursor:pointer;margin:0}
+#docFolderList:not(:empty){display:grid;grid-template-columns:minmax(0,1fr);border:1px solid var(--rule);border-radius:var(--radius-lg);background:var(--surface)}
+.df-row{gap:12px;padding:0 18px}
+.df-row+.df-row{border-top:1px solid var(--rule-soft)}
+.df-row button{flex:1;padding:12px 0;gap:10px;font:550 14px/1.4 var(--fb);color:var(--text)}
+.df-row button:hover{color:var(--brand)}
+.df-row .kb-ui-icon{color:var(--brand);width:22px;height:22px;fill:var(--brand-soft)}
+.df-row button span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.df-row small{color:var(--dim);white-space:nowrap;margin-left:auto;font-weight:400}
+#docFolders:has(~ #docList.grid) #docFolderList:not(:empty){grid-template-columns:repeat(auto-fill,minmax(min(235px,100%),1fr));gap:12px;border:0;background:none}
+#docFolders:has(~ #docList.grid) .df-row{padding:0 14px;border:1px solid var(--rule);border-radius:10px;background:var(--surface)}
+#docList.grid .doc-item:has(>.doc-entry-select){position:relative}
+#docList.grid .doc-entry-select{position:absolute;top:16px;left:14px;z-index:1;box-shadow:0 0 0 3px var(--surface)}
+#docList.grid .doc-item:has(>.doc-entry-select)>.doc-main>.doc-name{padding-left:27px}
+#docList.grid .doc-item:has(>.doc-entry-select:checked),#docFolders .df-row:has(:checked){border-color:var(--brand);background:var(--brand-soft)}
+#docFolderContext{overflow-wrap:anywhere;margin-bottom:14px}
+#docFolderDialog{max-width:min(460px,92vw)}
+#docFolderDestination{min-width:0;max-width:100%;text-overflow:ellipsis}
+@media(max-width:620px){
+  #docFolderSelection label,.df-row{padding-left:12px}
+  #docFolderSelection{gap:6px}
+  #docFolders .btn,#docFolderPath button{min-height:36px}
+  #docList:not(.grid) .doc-item:has(>.doc-entry-select){gap:8px;flex-wrap:wrap}
+  #docList:not(.grid) .doc-item:has(>.doc-entry-select)>.doc-main{min-width:min(140px,70%)}
+}
