@@ -2232,64 +2232,14 @@ def tracker_view(request, slug):
         return redirect("kb:tracker", slug=slug)
 
     if request.GET.get("xlsx") == "1":
-        # 真 .xlsx（openpyxl）：中文无编码坑，双击即开；带表头样式与自适应列宽
-        from openpyxl import Workbook
-        from openpyxl.styles import Alignment, Font, PatternFill
-        from openpyxl.utils import get_column_letter
-
-        includes_sheets = kb.table_query or scoped_rows.filter(source_row__isnull=False).exists()
-
-        def _safe_cell(v, *, native=False):
-            # 公式注入防护：以 = + - @ 开头的字符串强制为文本（openpyxl 默认
-            # 会把 = 开头当公式写入，=WEBSERVICE/HYPERLINK/DDE 可外泄数据）
-            if native and isinstance(v, (int, float, bool)):
-                return v
-            s2 = "" if v is None else str(v)
-            return "'" + s2 if s2[:1] in ("=", "+", "-", "@") else s2
-
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "追踪表"
-        # 表头同样过 _safe_cell：字段名可以以 = + - @ 开头（sanitize 只剥尖括号）
-        headers = (["文档名"] + (["工作表", "原始行号"] if includes_sheets else []) + [_safe_cell(label) for label in displayed_fields]
-                   + ["状态", "字段已变更", "记录时间", "错误"])
-        ws.append(headers)
-        head_fill = PatternFill("solid", fgColor="1F2937")
-        for c in range(1, len(headers) + 1):
-            cell = ws.cell(row=1, column=c)
-            cell.font = Font(bold=True, color="FFFFFF", size=11)
-            cell.fill = head_fill
-            cell.alignment = Alignment(vertical="center")
-        ws.row_dimensions[1].height = 22
-
-        smap = dict(TrackerRow.Status.choices)
-
-        for r in scoped_rows.select_related("document", "item").order_by(*_tracker_record_order(mapped_time(displayed_fields))):
-            formatted_time = display_time(r, displayed_fields)
-            if r.source_row is not None and any(isinstance(r.values.get(label), str) and len(r.values[label]) > 32767
-                                      for label in displayed_fields):
-                return JsonResponse({"ok": False, "message": "单元格超过 Excel 的 32767 字符上限，无法完整导出为 XLSX；完整原值已保留，请下载原始文件。"}, status=400)
-            ws.append([_safe_cell(r.record_name)]
-                      + ([_safe_cell(r.source_sheet), r.source_row] if includes_sheets else [])
-                      + [_safe_cell(r.values.get(label, ""), native=r.source_row is not None) for label in displayed_fields]
-                      + [smap.get(r.status, r.status),
-                         "是" if r.schema_version < tr.schema_version else "",
-                         _safe_cell(formatted_time) if formatted_time is not None else r.updated_at.strftime("%Y-%m-%d %H:%M"),
-                         _safe_cell(r.error)])
-        widths = {}
-        for row in ws.iter_rows(values_only=True):
-            for i, v in enumerate(row):
-                w = min(max(len(str(v or "")) * 1.9, 10), 46)
-                widths[i] = max(widths.get(i, 0), w)
-        for i, w in widths.items():
-            ws.column_dimensions[get_column_letter(i + 1)].width = w
-        ws.freeze_panes = "A2"
-
-        import io as _io
-        buf = _io.BytesIO()
-        wb.save(buf)
+        from .tracker_excel import ExportError, export
+        order = _tracker_record_order(mapped_time(inherited_fields(tr)))
+        try:
+            data = export(tr, scoped_rows.order_by(*order), displayed_fields)
+        except ExportError as exc:
+            return JsonResponse({"ok": False, "message": str(exc)}, status=400)
         resp = HttpResponse(
-            buf.getvalue(),
+            data,
             content_type="application/vnd.openxmlformats-officedocument"
                          ".spreadsheetml.sheet",
         )

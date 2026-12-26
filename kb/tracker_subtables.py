@@ -332,11 +332,12 @@ def normalize_detail(value, field, parents=(), *, extracted=False):
         raise ValueError(f"「{field['label']}」明细格式无效，请检查列名和 JSON 数组。") from error
 
 
-def display_detail(value, field):
+def display_detail(value, field, *, all_columns=False):
+    """A single-record popup can omit unused columns. A combined export needs a fixed schema."""
     keys = [c["label"] for c in field["fields"]]
     try:
         rows = _checked_entries(value, keys)
-        if rows and automatic(field):
+        if rows and automatic(field) and not all_columns:
             present = {key for row in rows for key in row}
             keys = [k for k in keys if k in present]
         headers = keys if automatic(field) else column_names(field)
