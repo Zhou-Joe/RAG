@@ -24,10 +24,10 @@ status_filters = {
 }
 
 
-def status_summary(rows):
+def status_summary(rows, *, state="status", stamp="updated_at"):
     from django.db.models import Count, Max
     from hashlib import blake2s
-    buckets = list(rows.values_list("status").annotate(count=Count("pk"), latest=Max("updated_at")).order_by("status"))
+    buckets = list(rows.values_list(state).annotate(count=Count("pk"), latest=Max(stamp)).order_by(state))
     by_status = {status: count for status, count, _ in buckets}
     counts = {key: sum(by_status.get(status, 0) for status in statuses)
               for key, statuses in status_filters.items()}
@@ -129,6 +129,9 @@ def queue_retries(tracker, scoped_rows, ids):
     if (len(first) != len(groups) or Document.objects.filter(
             pk__in=sources, status=Document.Status.COMPLETED).count() != len(sources)):
         raise ValueError("请先确认记录存在、材料均已入库且记录未在抽取中。")
+    if sources and not any(not f.get("spreadsheet") for f in tracker.fields) and Document.objects.filter(
+            pk__in=sources, split_pdf_reports=False).exists():
+        raise ValueError("请先配置抽取字段。")
     if rows.update(status=TrackerRow.Status.PENDING, error="", updated_at=timezone.now()) != len(ids):
         raise ValueError("记录状态已变化，请刷新后重试。")
     return list(sources.union(first.values()))

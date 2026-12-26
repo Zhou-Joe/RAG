@@ -104,20 +104,29 @@ class RecordSources:
         self.config = self.tracker.reference_config or {}
         self.routes = load_routes(self.tracker.reference_user_id) if self.config else snapshot()
         self.owner, target = self.tracker.reference_user, self.tracker.kb
-        if row is not None and (row.tracker_id!=tracker.pk or (not row.item_id and row.document_id!=doc.pk)):
+        if row is not None and row.tracker_id != tracker.pk:
             raise ValueError(UNAVAILABLE)
         self.item = row.item if row is not None and row.item_id else None
-        if self.item is not None and self.item.pk != doc.tracker_item_id: raise ValueError(UNAVAILABLE)
-        pool = LibrarySource(self.owner,target,access.root_kb(target),record_item=self.item,
-                             record_document=None if self.item else doc)
-        expected = self.item.documents.all() if self.item else Document.objects.filter(pk=doc.pk)
-        self.members = dict(expected.values_list("pk","updated_at"))
-        if not self.members or self.members!=dict(pool.documents.values_list("pk","updated_at")):
-            raise ValueError(UNAVAILABLE)
-        # Keep the SQL scope exact even if the record gains a member while the model is working.
-        pool.documents = pool.documents.filter(pk__in=self.members)
-        self.scopes = {"R":Scope("本条记录的附件","auto",pool,doc=None if self.item else doc)}
-        self.required = {"R"}
+        if doc is None:
+            # The saved collection snapshot is supplied as the record anchor. Never
+            # give a document-less record access to other files in this library.
+            if (row is None or not row.feed_id or row.feed.kb_id != target.pk
+                    or row.document_id or row.item_id or row.source_row is not None):
+                raise ValueError(UNAVAILABLE)
+            self.members, self.scopes = {}, {}
+        else:
+            if row is not None and not self.item and row.document_id != doc.pk: raise ValueError(UNAVAILABLE)
+            if self.item is not None and self.item.pk != doc.tracker_item_id: raise ValueError(UNAVAILABLE)
+            pool = LibrarySource(self.owner,target,access.root_kb(target),record_item=self.item,
+                                 record_document=None if self.item else doc)
+            expected = self.item.documents.all() if self.item else Document.objects.filter(pk=doc.pk)
+            self.members = dict(expected.values_list("pk","updated_at"))
+            if not self.members or self.members!=dict(pool.documents.values_list("pk","updated_at")):
+                raise ValueError(UNAVAILABLE)
+            # Keep the SQL scope exact even if the record gains a member while the model is working.
+            pool.documents = pool.documents.filter(pk__in=self.members)
+            self.scopes = {"R":Scope("本条记录的附件","auto",pool,doc=None if self.item else doc)}
+        self.required = set(self.scopes)
         documents, tables, libraries = resolved
 
         def register(key, kind, pk, scope):
@@ -179,10 +188,11 @@ class RecordSources:
         live,resolved = assert_current(self.tracker,include_sources=True)
         owner,target = live.reference_user,live.kb
         if self.config:
-            local = LibrarySource(owner,target,access.root_kb(target),record_item=self.item,
-                                  record_document=None if self.item else self.doc)
-            local.documents = local.documents.filter(pk__in=self.members)
-            self.scopes["R"].pool = local
+            if self.doc is not None:
+                local = LibrarySource(owner,target,access.root_kb(target),record_item=self.item,
+                                      record_document=None if self.item else self.doc)
+                local.documents = local.documents.filter(pk__in=self.members)
+                self.scopes["R"].pool = local
             docs,tables,libs = resolved
             for i,item in enumerate(docs,1):
                 s = self.scopes[f"D{i}"]
@@ -204,8 +214,13 @@ class RecordSources:
             raise ValueError("记录已更新，请重新登记。")
         if self.item and self.members!=dict(self.item.documents.values_list("pk","updated_at")):
             raise ValueError("这条记录的附件已更改，请重新登记。")
-        if self.members!=dict(self.scopes["R"].documents().values_list("pk","updated_at")):
+        if self.doc is not None and self.members!=dict(self.scopes["R"].documents().values_list("pk","updated_at")):
             raise ValueError(UNAVAILABLE)
+        if self.doc is None:
+            snapshot = TrackerRow.objects.filter(pk=self.row.pk, tracker=live, feed__kb=target, values=self.row.values,
+                                                 status="done", feed_extraction__status="running")
+            if target.active_fields != self.tracker.kb.active_fields or not snapshot.exists():
+                raise ValueError(UNAVAILABLE)
         for key,scope in self.scopes.items():
             if key!="R" and scope.consulted:
                 scope.track(scope.consulted)

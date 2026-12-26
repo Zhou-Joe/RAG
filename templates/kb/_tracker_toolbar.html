@@ -30,11 +30,18 @@
             <button type="button" data-new disabled>设计追踪表</button>
           {% endif %}
           {% if engine %}
-            <a href="{% url 'kb:tracker' kb.slug %}?manage=1{% if is_document_feed and tracker_enabled %}#trackerConfiguration{% endif %}">{% if is_document_feed %}配置 AI 提炼字段{% else %}维护记录{% endif %}</a>
+            {% if tracker.enabled and has_tracker_rows %}
+              <button type="button" data-open-extraction>配置 AI 提炼字段</button>
+            {% elif is_document_feed %}
+              <a href="{% url 'kb:tracker' kb.slug %}?manage=1#trackerConfiguration">配置 AI 提炼字段</a>
+            {% endif %}
+            <a href="{% url 'kb:tracker' kb.slug %}?manage=1">维护记录</a>
           {% endif %}
           {% if raw_tracker and tracker.enabled %}<a href="#trkConfigForm">抽取配置</a>{% endif %}
           {% if tracker.enabled %}<button type="button" data-open-references>登记参考资料与 PDF 原页</button>{% endif %}
-          {% if raw_tracker and tracker.enabled %}<button type="button" id="trkBackfill"{% if kb.archive_policy.registry %} title="恢复已从追踪表删除的项目记录"{% endif %}>补录已有文档</button>{% endif %}
+          {% if tracker.enabled and raw_tracker or engine and tracker.enabled and has_tracker_rows %}
+            <button type="button" id="trkBackfill"{% if kb.archive_policy.registry %} title="恢复已从追踪表删除的项目记录"{% endif %}>{% if is_record_feed %}补录已有采集记录{% else %}补录已有文档{% endif %}</button>
+          {% endif %}
           {% if tracker %}<a id="trkMonitorBtn" href="{% url 'kb:tracker_history' kb.slug %}">AI 调用历史</a>{% endif %}
           {% if raw_tracker and tracker.enabled %}<button type="button" id="trkDisable">停用</button>{% endif %}
         </div>
@@ -44,7 +51,7 @@
 </div>
 {% if tracker.enabled %}{% include "kb/_tracker_field_strip.html" %}{% endif %}
 {% if can_manage and tracker.enabled %}
-  {% if raw_tracker %}{% include "kb/_tracker_configuration.html" %}{% endif %}
+  {% if raw_tracker or engine and has_tracker_rows %}{% include "kb/_tracker_configuration.html" %}{% endif %}
   <div class="tracker-toolbar-panel">{% include "kb/_tracker_references.html" %}</div>
 {% endif %}
 <script src="{% static 'js/tracker_toolbar.js' %}?v=2" data-library-script defer></script>

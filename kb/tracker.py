@@ -189,18 +189,33 @@ def extract_parts(parts, fields, prior, read, *, progress=None):
 
 
 def _extract_document(doc, tracker, prior, progress):
-    body = doc.md_content or ""
-    if len(body) > _MAX_CONTENT_CHARS and any(f.get("type") == "subtable" for f in tracker.fields):
+    return extract_text(doc.kb.name, tracker.fields, tracker.instruction, doc.md_content or "", prior, progress)
+
+
+def extract_text(kb_name, fields, instruction, body, prior, progress):
+    if len(body) > _MAX_CONTENT_CHARS and any(f.get("type") == "subtable" for f in fields):
         from .tracker_sheet_ingestion import pieces
 
         def read(part, existing, previous, fields):
-            rules = tracker.instruction + "\n分段读取同一份文档。每张明细子表只输出本段中的行，保留重复出现的项目。"
-            prompt = build_extraction_prompt(doc.kb.name, fields, part, rules, {**existing, **previous})
+            rules = instruction + "\n分段读取同一份文档。每张明细子表只输出本段中的行，保留重复出现的项目。"
+            prompt = build_extraction_prompt(kb_name, fields, part, rules, {**existing, **previous})
             return parse_llm_json(_llm_invoke(prompt))
 
-        return extract_parts(pieces(body, size=_MAX_CONTENT_CHARS), tracker.fields, prior, read, progress=progress)
-    prompt = build_extraction_prompt(doc.kb.name, tracker.fields, body, tracker.instruction, prior)
+        return extract_parts(pieces(body, size=_MAX_CONTENT_CHARS), fields, prior, read, progress=progress)
+    prompt = build_extraction_prompt(kb_name, fields, body, instruction, prior)
     return parse_llm_json(_llm_invoke(prompt))
+
+
+def extracted_value(field, value, parents):
+    if field.get("type") == "subtable":
+        from .tracker_subtables import normalize_detail
+        return normalize_detail(value, field, parents, extracted=True)
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        if len(text) > _MAX_CELL_CHARS:
+            raise ValueError(f"字段「{field['label']}」的 JSON 超过 {_MAX_CELL_CHARS} 字符，请拆分字段后重试；未保存截断的 JSON。")
+        return text
+    return str(value).strip()[:_MAX_CELL_CHARS] if value is not None else ""
 
 
 def _llm_invoke(prompt: str) -> str:
@@ -500,18 +515,9 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
                 values[label] = row.values.get(label, "")
                 retained.add(label)
                 continue
-            if f.get("type") == "subtable":
-                from .tracker_subtables import normalize_detail
-                if v in (None, ""):
-                    v = [] if appending else (prior or {}).get(label, [])
-                values[label] = normalize_detail(v, f, parents, extracted=True)
-            elif isinstance(v,(dict,list)):
-                text=json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
-                if len(text)>_MAX_CELL_CHARS:
-                    raise ValueError(f"字段「{f['label']}」的 JSON 超过 {_MAX_CELL_CHARS} 字符，请拆分字段后重试；未保存截断的 JSON。")
-                values[label]=text
-            else:
-                values[label]=str(v).strip()[:_MAX_CELL_CHARS] if v is not None else ""
+            if f.get("type") == "subtable" and v in (None, ""):
+                v = [] if appending else (prior or {}).get(label, [])
+            values[label] = extracted_value(f, v, parents)
             if appending and prior and label in prior and values[label] in ("", "[]", "{}", "null"):
                 values[label] = prior[label]
                 retained.add(label)

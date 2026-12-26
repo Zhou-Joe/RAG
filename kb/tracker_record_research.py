@@ -175,7 +175,7 @@ class Research:
         self.session_id = uuid4().hex  # Routing hint for this extraction only, with no user or document identifiers.
         self.image_session_id = uuid4().hex
         self.search = RecordSearch()
-        self.local_doc = str(doc.pk)
+        self.local_doc = str(doc.pk) if doc is not None else None
         self.report_lines = lines
         self.anchor = None
         self.passage_hits = {}
@@ -463,6 +463,8 @@ class Research:
 
     def attachments(self):
         documents = []
+        if self.local_doc is None:
+            return documents
         scope = self.sources.scopes["R"]
         for pk, title, text, rows_only in record_documents(scope, self.local_doc, self.report_lines):
             entry = {"document": pk, "title": title}

@@ -36,8 +36,9 @@
     {% if tracker.enabled %}
     {% if r.is_feed %}
     <a class="btn sm outline" href="{% url 'kb:feeds' %}?kb={{ kb.slug }}">更新数据源</a>
-    {% elif r.retryable and r.status != 'running' and r.status != 'pending' and r.status != 'failed' %}
-    <button type="button" class="btn sm outline trk-retry" data-row="{{ r.id }}">重试</button>
+    {% endif %}
+    {% if r.retryable and r.status != 'failed' %}
+    <button type="button" class="btn sm outline trk-retry" data-row="{{ r.id }}">{% if is_record_feed or is_document_feed %}重新抽取{% else %}重试{% endif %}</button>
     {% endif %}
     {% endif %}
   </div></td>

@@ -756,6 +756,16 @@ class TrackerRow(models.Model):
         return not self.feed_id and not self.document_id and not self.item_id and self.external_id.startswith('digest:')
 
 
+class FeedRowExtraction(models.Model):
+    """Keep published collection snapshots available to Digest while deriving extra fields."""
+    row = models.OneToOneField(TrackerRow, on_delete=models.CASCADE, primary_key=True,
+                               related_name="feed_extraction")
+    derived_fields = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=12, choices=TrackerRow.Status.choices)
+    updated_at = models.DateTimeField(default=timezone.now)
+    error = models.CharField(max_length=300, blank=True)
+
+
 class TrackerDetail(models.Model):
     """Queryable projection of one entry in a repeating field of a tracker record."""
     row = models.ForeignKey(TrackerRow, related_name="details", on_delete=models.CASCADE)

@@ -110,6 +110,80 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             expect(dialog.locator('tbody tr').last.locator('td').last).to_have_text('400')
             self.assertTrue(page.evaluate('window.sameTracker'))
 
+    def test_document_engine_registers_missing_documents_and_retries_single_and_selected_rows(self):
+        from kb.models import FeedRecord, KnowledgeFeed
+        kb = KnowledgeBase.objects.create(name='Articles', slug='article-engine', is_folder=True,
+                                          category='business', visibility='individual', created_by=self.owner)
+        feed = KnowledgeFeed.objects.create(kb=kb, name=kb.name, created_by=self.owner,
+                                            adapter_spec={'ingest_mode':'documents'})
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{'label':'Topic'}])
+        docs = []
+        for key in ('A', 'B', 'C'):
+            child = KnowledgeBase.objects.create(name=key, slug='article-' + key.lower(), parent=kb)
+            doc = Document.objects.create(kb=child, original_name=key+'.md', file_type='md',
+                                          md_content='Article ' + key, status='completed')
+            FeedRecord.objects.create(feed=feed, kb=child, external_id=key, document=doc)
+            docs.append(doc)
+        for doc in docs[:2]:
+            tracker.rows.create(document=doc, status='done', values={'Topic':'Tech'})
+        with patch('kb.tracker.run_many_async') as batch, patch('kb.tracker.run_extraction_async') as single, \
+             self.browser_page(reverse('kb:manage_detail', args=[kb.slug])) as page:
+            page.evaluate('window.sameEngine = true')
+            page.locator('.tracker-manage summary').click()
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/tracker/' in r.url):
+                page.locator('#trkBackfill').click()
+            batch.assert_called_once_with([docs[2].pk], tracker.pk)
+            body = page.locator('#feedKbRowsBody')
+            expect(body.locator('.fkd-expand')).to_have_count(3)
+            body.locator('.fkd-expand').filter(has_text='A.md').click()
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/tracker/' in r.url):
+                body.locator('.fkd-detail:visible .trk-retry').click()
+            single.assert_called_once_with(docs[0].pk, tracker.pk)
+            expect(body.locator('.fkd-row-select')).to_have_count(1)
+            page.locator('#feedKbSelectLoaded').check()
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/tracker/' in r.url) as retry:
+                page.locator('#feedKbRetrySelected').click()
+            self.assertEqual(retry.value.json()['retried'], 1)
+            single.assert_called_with(docs[1].pk, tracker.pk)
+            expect(body.locator('.fkd-row-select')).to_have_count(0)
+            self.assertTrue(page.evaluate('window.sameEngine'))
+
+    def test_direct_feed_configure_backfill_and_retry_preserve_the_current_batch(self):
+        from kb.models import FeedRun, FeedReportPlan, FeedReportDelivery, KnowledgeFeed
+        kb = KnowledgeBase.objects.create(name='Alerts', slug='alert-engine', is_folder=True,
+                                          category='business', visibility='individual', created_by=self.owner)
+        feed = KnowledgeFeed.objects.create(kb=kb, name=kb.name, created_by=self.owner, mode='push',
+                                            report_fields=['Message'])
+        run = FeedRun.objects.create(feed=feed, status='completed', lease_token='test')
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{'label':'Message'}])
+        row = tracker.rows.create(feed=feed, feed_run=run, external_id='A1', status='done',
+                                  values={'Message':'Disabled motor'})
+        FeedReportPlan.objects.create(tracker=tracker, created_by=self.owner, enabled=True,
+                                      spec={'digest': {'enabled': True}})
+        home = reverse('kb:manage_detail', args=[kb.slug])
+        with patch('kb.tracker._llm_invoke', side_effect=['{"Summary":"Stopped"}', '{"Summary":"Offline"}']), \
+             self.browser_page(home) as page:
+            body = page.locator('#feedKbRowsBody')
+            expect(body).to_contain_text('Disabled motor')
+            page.evaluate('window.sameEngine = true')
+            page.locator('.tracker-manage summary').click()
+            page.locator('[data-open-extraction]').click()
+            page.locator('#trackerFields').fill('Message\nSummary')
+            with page.expect_response(lambda r: 'kind=rows' in r.url):
+                page.locator('#trkConfigForm [type=submit]').click()
+            expect(page.locator('#feedKbRowsHead')).to_contain_text('Summary')
+            page.locator('.tracker-manage summary').click()
+            page.locator('#trkBackfill').click()
+            expect(body).to_contain_text('Stopped', timeout=10000)
+            page.locator('#feedKbSelectLoaded').check()
+            page.locator('#feedKbRetrySelected').click()
+            expect(body).to_contain_text('Offline', timeout=10000)
+            expect(page.locator('#feedKbScope')).to_have_value('latest')
+            self.assertTrue(page.evaluate('window.sameEngine'))
+        row.refresh_from_db()
+        self.assertEqual(row.values, {'Message':'Disabled motor', 'Summary':'Offline'})
+        self.assertFalse(FeedReportDelivery.objects.exists())
+
     def test_direct_feed_with_only_subtables_allows_switching_between_details(self):
         from kb.models import FeedRun, KnowledgeFeed
         kb = KnowledgeBase.objects.create(name='Parts', slug='auto-parts', is_folder=True,

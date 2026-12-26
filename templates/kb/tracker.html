@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}
 {% load static %}{% block extra_head %}
-<link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3">
+<link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=4">
 <link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">
 {% endblock %}
 {% block title %}{{ kb.name }} · 追踪表{% endblock %}
@@ -30,9 +30,6 @@
 </div>
 
 <style>
-#trackerConfiguration{margin-block:18px}
-#trackerConfiguration>summary{width:fit-content;cursor:pointer;color:var(--brand);font-weight:600}
-#trackerConfiguration[open]>summary{margin-bottom:8px}
 /* 表格布局：fixed 列宽 + 省略号单元格，首列与表头冻结，横向滚动 */
 .trk-table-wrap{min-width:0;max-width:100%;overscroll-behavior-x:contain;background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius-lg);box-shadow:var(--shadow-sm);
   overflow:auto;max-height:calc(100vh - 240px);min-height:120px}
@@ -80,12 +77,6 @@
 .trk-detail dd{margin:2px 0 0;font:500 12px var(--fm);color:var(--text);word-break:break-all}
 .trk-err-full{font:500 12px var(--fm);color:var(--danger);margin-bottom:8px}
 .badge-stale{background:var(--warn-soft);color:#8a6300;border-color:var(--warn)}
-.trk-config{background:var(--surface);border:1px solid var(--rule);border-radius:var(--radius-lg);padding:18px 20px;box-shadow:var(--shadow-sm)}
-.trk-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}
-.trk-field label{display:block;font-size:12px;font-weight:500;color:var(--dim);margin-bottom:6px}
-.trk-field label input[type=checkbox]{margin-right:6px;vertical-align:-2px}
-.trk-field textarea{width:100%;resize:vertical}
-@media(max-width:780px){.trk-grid{grid-template-columns:1fr}}
 </style>
 {% include "kb/_tracker_confirm.html" %}
 {% include "kb/_tracker_record_editor.html" %}
@@ -129,13 +120,13 @@ async function trkPost(params){
   fosToast(data.message || (data.ok ? '已提交' : '操作失败'), data.ok ? 'ok' : 'err');
   return data;
 }
-const configForm = main.querySelector('#trkConfigForm[data-projects]');
+const configForm = main.querySelector('#trkConfigForm[data-projects], #trkConfigForm[data-engine]');
 let configRevision = 0, savedRevision = 0;
 configForm?.addEventListener('input', () => configRevision++);
 configForm?.addEventListener('click', event => {
   if (event.target.closest('[data-sub-add], [data-sub-remove]')) configRevision++;
 });
-configForm?.addEventListener('submit', async event => {
+main.querySelector('#trkConfigForm[data-projects]')?.addEventListener('submit', async event => {
   event.preventDefault();
   const save = configForm.querySelector('[type=submit]');
   if (save.disabled) return;
@@ -192,6 +183,7 @@ main.addEventListener('click', async (e) => {
     return;
   }
   if (e.target.closest('#trkBackfill')) {
+    if (!retryReady()) return;
     const bf = e.target.closest('#trkBackfill');
     bf.disabled = true;
     const d = await trkPost({action: 'backfill'});

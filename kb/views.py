@@ -1261,6 +1261,12 @@ def manage_list(request):
     })
 
 
+def _tracker_configuration(tracker):
+    from .tracker_subtables import specs
+    return {"fields_text": "\n".join(f["label"] for f in tracker.fields if not f.get("spreadsheet")),
+            "subtable_specs": specs(tracker.fields), "instruction_text": tracker.instruction}
+
+
 def _library_editor_fields(user, kb, tracker):
     from . import access as kb_access
     return {
@@ -1384,9 +1390,16 @@ def manage_detail(request, slug):
             total_rows = counts.get("done", 0)
         else:
             total_rows = TrackerRow.objects.filter(feed__kb=kb, status=TrackerRow.Status.DONE).count()
+            if can_manage and tracker and tracker.enabled:
+                from .feed_extraction import recover_stalled, with_progress
+                recover_stalled(tracker)
+                counts, _ = status_summary(with_progress(tracker.rows.filter(feed__kb=kb, status="done")),
+                                            state="extraction_state", stamp="extraction_stamp")
+                counts.pop("proposed")
         return render(request, "kb/manage_feed_detail.html", {
             "kb": kb, "feeds": kb.feeds.order_by("created_at"),
-            "is_document_feed": document_feed, "tracker": tracker, "total_rows": total_rows,
+            "is_document_feed": document_feed, "is_record_feed": not document_feed,
+            "tracker": tracker, "total_rows": total_rows,
             "tracker_rows_count": counts.get("all", 0), "status_counts": counts,
             "selected_status": request.GET.get("status") if request.GET.get("status") in counts else "all",
             "tracker_fields": inherited_fields(tracker), "extraction_fields": extraction_fields(kb, tracker),
@@ -1394,6 +1407,7 @@ def manage_detail(request, slug):
             "tracker_enabled": bool(tracker and tracker.enabled), "tracker_designs": sheet_catalog(tracker, can_manage),
             "can_manage": can_manage,
             "can_manage_contributors": can_manage_contributors and (document_feed or kb.contributors.exists()),
+            **(_tracker_configuration(tracker) if can_manage and tracker and tracker.enabled else {}),
             **_library_editor_fields(request.user, kb, tracker),
         })
     docs = _scope_docs(kb, request.user, include_disabled=can_manage)
@@ -2007,7 +2021,7 @@ def tracker_view(request, slug):
             from . import archive_tracker
             if tr.enabled and archive_tracker.enabled(kb.pk):
                 archive_tracker.sync(kb)
-            elif tr.enabled and labels and labels != old_labels:
+            elif tr.enabled and labels and labels != old_labels and kb.engine_mode != "records":
                 transaction.on_commit(lambda: tracker_svc.backfill_async(tr, reports_only=True), robust=True)
             ok, msg = True, "追踪表配置已保存。"
             if invalid:
@@ -2069,6 +2083,15 @@ def tracker_view(request, slug):
         elif action == "backfill":
             if not tr.enabled or (not tr.fields and not docs_qs.filter(split_pdf_reports=True).exists()):
                 ok, msg = False, "请先启用追踪表并配置字段，再补录。"
+            elif kb.engine_mode == "records":
+                from .feed_extraction import queue
+                try:
+                    n = queue(tr, scoped_rows)
+                except ValueError as exc:
+                    ok, msg, error_status = False, str(exc), 409
+                else:
+                    ok, msg = True, (f"已排队补录 {n} 条采集记录。" if n else
+                                     "没有待补录的字段。可在抽取配置中新增字段或明细子表。")
             elif getattr(getattr(kb, "archive_policy", None), "registry", False):
                 from . import archive, archive_tracker
                 projects = archive.visible_projects(kb, docs_qs.filter(status=Document.Status.COMPLETED))
@@ -2088,17 +2111,23 @@ def tracker_view(request, slug):
                 ok, msg, error_status = False, "请选择 1 至 500 条有效记录。", 400
             else:
                 try:
-                    sources = queue_retries(tr, scoped_rows, ids)
+                    if kb.engine_mode == "records" and scoped_rows.filter(pk__in=ids, feed__isnull=False).exists():
+                        from .feed_extraction import queue
+                        n = queue(tr, scoped_rows, ids)
+                        msg = f"已排队重新抽取 {n} 条采集记录。"
+                    else:
+                        sources = queue_retries(tr, scoped_rows, ids)
+                        msg = "已重新排队抽取。"
+                        if len(sources) == 1:
+                            tracker_svc.run_extraction_async(sources[0], tr.pk)
+                        elif sources:
+                            tracker_svc.run_many_async(sources, tr.pk)
+                        elif not scoped_rows.filter(pk__in=ids, status="pending").exists():
+                            msg = "已根据现有归档信息更新，无需额外抽取。"
                 except ValueError as exc:
                     ok, msg, error_status = False, str(exc), 409
                 else:
-                    if len(sources) == 1:
-                        tracker_svc.run_extraction_async(sources[0], tr.pk)
-                    elif sources:
-                        tracker_svc.run_many_async(sources, tr.pk)
-                    ok, msg = True, "已重新排队抽取。"
-                    if not sources and not scoped_rows.filter(pk__in=ids, status="pending").exists():
-                        msg = "已根据现有归档信息更新，无需额外抽取。"
+                    ok = True
                     response_data = {"retried": len(ids)}
         elif action == "cell_edit":
             from .tracker_query import cell as tracker_cell
@@ -2291,19 +2320,21 @@ def _tracker_row_data(records, kb, tracker, field_labels):
                 pair["links"] = links
             pairs.append(pair)
         formatted_time = display_time(r, field_labels)
+        status = getattr(r, "extraction_state", r.status)
         rows.append({
             "id": r.id, 'record_time': formatted_time,
-            "stamp": _tracker_stamp(r.status, r.updated_at, formatted_time),
+            "stamp": _tracker_stamp(status, getattr(r, "extraction_stamp", r.updated_at), formatted_time),
             "doc_name": r.record_name,
             "sources": materials, "project_id": project_id,
-            "selectable": bool(project_id or r.status not in ("running", "pending")),
-            "retryable": bool(tracker.enabled and (r.item_id or r.document_id) and r.source_row is None
-                              and r.status not in ("pending", "running") and not r.feed_id and not r.is_digest_result),
+            "selectable": bool(project_id or status not in ("running", "pending")),
+            "retryable": bool(tracker.enabled and r.source_row is None and status not in ("pending", "running")
+                              and ((r.feed_id and hasattr(r, "extraction_state"))
+                                   or (not r.feed_id and (r.item_id or r.document_id)))),
             "report_link": source_link(r.document_id, r.report_source) if r.report_source else None,
             "is_feed": bool(r.feed_id),
             "is_digest_result": r.is_digest_result,
-            "status": r.status,
-            "error": r.error,
+            "status": status,
+            "error": getattr(r, "extraction_error", None) or r.error,
             "updated_at": r.updated_at,
             "pairs": pairs,
             "stale": r.source_row is None and not kb.table_query and r.schema_version < tracker.schema_version,
@@ -2333,11 +2364,20 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
         per_page = _TRACKER_PER_PAGE
     from .tracker_items import status_summary, status_filters
 
-    counts, _ = status_summary(scoped_rows)
+    has_feeds = kb.feeds.exists()
+    engine = kb.engine_mode if has_feeds else None
+    state, stamp = "status", "updated_at"
+    if engine == "records" and can_manage:
+        from .feed_extraction import recover_stalled, with_progress
+        if not polling:
+            recover_stalled(tracker)
+        scoped_rows = with_progress(scoped_rows).annotate(extraction_error=F("feed_extraction__error"))
+        state, stamp = "extraction_state", "extraction_stamp"
+    counts, _ = status_summary(scoped_rows, state=state, stamp=stamp)
     selected = request.GET.get("status", "all")
     if selected not in status_filters:
         raise Http404("记录状态无效")
-    filtered = scoped_rows.filter(status__in=status_filters[selected]) if selected != "all" else scoped_rows
+    filtered = scoped_rows.filter(**{state + "__in": status_filters[selected]}) if selected != "all" else scoped_rows
     focus_id = request.GET.get("record", "")
     if focus_id:
         if not focus_id.isascii() or not focus_id.isdecimal() or len(focus_id) > 18:
@@ -2362,11 +2402,11 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     elif sort in ("title", "status", "time"):
         expr = (Coalesce(item_name_expression(), TrackerText("标题", "values") if "标题" in fields else Value(None),
                          F("external_id"), output_field=TextField()) if sort == "title" else
-                F("status") if sort == "status" else _tracker_record_order(mapped)[0].expression)
+                F(state) if sort == "status" else _tracker_record_order(mapped)[0].expression)
         ordered = ordered.order_by(expr.desc(nulls_last=True) if descending else expr.asc(nulls_last=True), "pk")
     elif sort:
         raise Http404("请选择有效的排序字段。")
-    paginator = Paginator(ordered.values_list('pk', 'status', 'updated_at', 'display'), per_page)
+    paginator = Paginator(ordered.values_list('pk', state, stamp, 'display'), per_page)
     page = paginator.get_page(request.GET.get("page"))
     states = list(page.object_list)
     versions = {str(pk): _tracker_stamp(status, stamp, display) for pk, status, stamp, display in states}
@@ -2376,10 +2416,9 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     if not processing and tracker.enabled and tracker.fields:
         processing = docs.filter(status__in=[Document.Status.PENDING, Document.Status.OCR, Document.Status.INDEXING]).exists()
 
-    has_feeds = kb.feeds.exists()
     show_analysis = not has_feeds and (kb.category == "business" or tracker.rows.filter(feed__isnull=False).exists())
     can_contribute = not can_manage and access.uploadable_kbs(request.user).filter(pk=kb.pk).exists()
-    document_feed = kb.engine_mode == "documents" if has_feeds else False
+    document_feed = engine == "documents"
     has_upload_form = kb.category != "business" or not has_feeds or document_feed
     can_submit = tracker.enabled and (can_manage or can_contribute) and has_upload_form
     from .tracker_subtables import column_names
@@ -2422,7 +2461,7 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
     context = {"kb": kb, "tracker": tracker, "displayed_fields": fields, "rows": rows,
                "maintenance": bool(can_manage and has_feeds and kb.category == "business" and request.GET.get("manage") == "1"),
                "can_contribute": can_contribute, "can_manage": can_manage, "show_analysis": show_analysis, "is_document_feed": document_feed,
-               "missing_n": missing, "total_rows": paginator.count, "can_submit": can_submit,
+               "is_record_feed": engine == "records", "missing_n": missing, "total_rows": paginator.count, "can_submit": can_submit,
                "status_counts": counts, "selected_status": selected, "focus_row": focus_id}
     if layout:
         context["extraction_fields"] = extraction_fields(kb, tracker)
@@ -2452,15 +2491,13 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
         return JsonResponse(update, headers={"Cache-Control": "private, no-store"})
     from .tracker_sheets import sheet_catalog
     context.update(tracker_cursor=cursor, processing=processing, tracker_designs=sheet_catalog(tracker, can_manage),
-                   fields_text="\n".join(f["label"] for f in tracker.fields if not f.get("spreadsheet")))
+                   **_tracker_configuration(tracker))
     if kb.category == 'business':
         context['digest_plan_id'] = tracker.report_plans.filter(writes_tracker=True, created_by=request.user).values_list('pk', flat=True).first()
     if can_manage and (not context['maintenance'] or context.get('digest_plan_id')):
         context.update(_library_editor_fields(request.user, kb, tracker))
         context["can_manage_contributors"] = access.can_manage_contributors(request.user, kb)
     from .tracker_subtables import specs
-    context["subtable_specs"] = specs(tracker.fields)
-    context["instruction_text"] = tracker.instruction
     if config_error:
         try:
             labels = [s.strip() for s in request.POST.get("fields_text", "").splitlines() if s.strip()]

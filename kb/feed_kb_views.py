@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET
 from .tracker_items import item_name_expression, project_items, visible_uploads
 from . import access
 from .active_fields import extraction_fields, shows_all_fields, visible_fields
-from .tracker_subtables import detail_parents, display_detail, inherited_fields, specs
+from .tracker_subtables import column_names, detail_parents, display_detail, inherited_fields, specs
 from .models import Document, FeedRun, KbTracker, KnowledgeBase, KnowledgeFeed, TrackerDetail, TrackerRow
 from .tracker_query import NUMERIC, TrackerQuery, TrackerText, cell
 
@@ -197,6 +197,23 @@ def feed_data(request, slug, *, analysis=False):
     trend_timezone = feeds.first().timezone if feed_id else settings.TIME_ZONE
     # Options, aggregates, charts and exports must see the same batch.
     records = row_scope if analysis else Q(feed__in=feeds)
+    kind = request.GET.get("kind", "rows")
+    if (not analysis and tracker and tracker.enabled and
+            (kind == "progress" or kind == "rows" and "status" in request.GET)
+            and access.can_manage_kb(request.user, kb)):
+        from .feed_extraction import with_progress
+        from .tracker_items import status_filters, status_summary
+        rows = with_progress(tracker.rows.filter(row_scope, status="done"))
+        counts, revision = status_summary(rows, state="extraction_state", stamp="extraction_stamp")
+        if kind == "progress":
+            return JsonResponse({"status_counts": counts, "status_revision": revision},
+                                headers={"Cache-Control": "private, no-store"})
+        selected = request.GET["status"]
+        if selected not in status_filters:
+            return JsonResponse({"ok": False, "message": "记录状态无效"}, status=400)
+        common.update(status_counts=counts, status_revision=revision, feed_progress=True)
+        if selected != "all":
+            row_scope &= Q(pk__in=rows.filter(extraction_state__in=status_filters[selected]).values("pk"))
     return _record_data(request, kb, tracker, row_scope, records, common,
                         trend_timezone=trend_timezone)
 
@@ -383,6 +400,8 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
     if kind in ("rows", "record") and tracker:
         visible = set(visible_fields(kb, tracker))
         details = {f["label"]: f for f in specs(tracker.fields) if f["label"] in visible}
+        if kind == "rows" and "status" in request.GET and access.can_manage_kb(request.user, kb):
+            common["detail_columns"] = {key: column_names(field) for key, field in details.items()}
     if kind == "matrix":
         from .tracker_layout import matrix
         return matrix(request, TrackerRow.objects.filter(analysis_base_scope, tracker=tracker), fields, zone)
@@ -521,6 +540,12 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
                                   columns=fields[column_offset:column_offset + 12], limit=25, offset=offset,
                                   cell_chars=2000, cap=250000, status=record_status,
                                   _view_order=(request.GET["sort"], request.GET.get("desc") == "1") if request.GET.get("sort") else None)
+            if common.get("feed_progress"):
+                from .models import FeedRowExtraction
+                jobs = FeedRowExtraction.objects.in_bulk([r["row_id"] for r in result["rows"]])
+                for record in result["rows"]:
+                    if job := jobs.get(record["row_id"]):
+                        record.update(status=job.status, error=job.error)
             if details:
                 # Counts for the visible page only, without transferring large JSON cells.
                 result["subtables"] = list(details)

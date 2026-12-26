@@ -330,6 +330,10 @@ def _publish_row(feed,tracker,record,item,run):
     row,created=TrackerRow.objects.update_or_create(tracker=tracker,feed=feed,external_id=record.external_id,
         feed_run=run if feed.write_mode=='append' else None,defaults={'values':values, **time_values(values, feed.timestamp_rule),
         'proposed_values':{},'status':TrackerRow.Status.DONE,'error':'','schema_version':tracker.schema_version})
+    if not created:
+        # A replacement snapshot invalidates any in-flight extraction of the previous one.
+        from .models import FeedRowExtraction
+        FeedRowExtraction.objects.filter(row=row).delete()
     if record.document_id:
         Document.objects.filter(pk=record.document_id).update(status=Document.Status.SUPERSEDED)
         record.document=None

@@ -50,6 +50,7 @@
     clearTimeout(queueTimer);
   });
   const editable = Boolean($('feedKbRecordActions') && window.trackerRecordEditor);
+  const retrySelected = $('feedKbRetrySelected');
   const uiText = source => window.FOSI18n?.t(source) || source;
   const formatTime = value => value ? new Date(value).toLocaleString(document.documentElement.lang || 'zh-CN') : '—';
   const valueText = value => {
@@ -143,9 +144,64 @@
     $('feedKbSelectedCount').textContent = uiText(`已选 ${count} 条`);
     $('feedKbSelectedCount').hidden = !count;
     $('feedKbDeleteSelected').hidden = $('feedKbDeleteSelected').disabled = !count;
+    if (retrySelected) {
+      retrySelected.hidden = retrySelected.disabled = !count || checks.some(c => c.checked && !c.hasAttribute('data-retryable'));
+    }
     $('feedKbRecordActions').hidden = !checks.length;
     $('feedKbSelectLoaded').checked = checks.length > 0 && count === checks.length;
     $('feedKbSelectLoaded').indeterminate = count > 0 && count < checks.length;
+  }
+
+  const config = $('trkConfigForm');
+  let configRevision = 0, savedRevision = 0;
+  const openConfig = () => {
+    config.closest('details').open = true;
+    $('trackerFields').focus();
+  };
+  document.querySelector('[data-open-extraction]')?.addEventListener('click', openConfig);
+  config?.addEventListener('input', () => configRevision++);
+  config?.addEventListener('click', event => {
+    if (event.target.closest('[data-sub-add], [data-sub-remove]')) configRevision++;
+  });
+  config?.addEventListener('submit', event => {
+    event.preventDefault();
+    const save = config.querySelector('[type=submit]');
+    if (!save.disabled) void postTracker(save, new FormData(config), configRevision);
+  });
+
+  async function postTracker(button, params, savingRevision = null) {
+    if (savingRevision === null && configRevision !== savedRevision) {
+      window.fosToast?.(uiText('抽取要求尚未保存，请先保存配置。'), 'err');
+      openConfig();
+      return;
+    }
+    const editor = $('trackerCellDialog');
+    button.disabled = true;
+    try {
+      const response = await fetch(editor.dataset.url, {
+        method: 'POST', signal: tabSignal, body: new URLSearchParams(params),
+        headers: {'X-CSRFToken': editor.querySelector('[name=csrfmiddlewaretoken]').value,
+                  'X-Requested-With': 'XMLHttpRequest'},
+      });
+      const data = await response.json();
+      if (tabSignal?.aborted) return;
+      if (!response.ok || !data.ok) throw new Error(data.message || uiText('操作失败'));
+      window.fosToast?.(data.message, 'ok');
+      if (savingRevision !== null) savedRevision = savingRevision;
+      await loadRows();
+    } catch (error) {
+      if (!tabSignal?.aborted) window.fosToast?.(error.message, 'err');
+    } finally {
+      button.disabled = false;
+      if (!tabSignal?.aborted) updateSelection();
+    }
+  }
+
+  function retryButton(record) {
+    const button = element('button', 'btn sm outline trk-retry', uiText(record.status === 'failed' ? '重试' : '重新抽取'));
+    button.type = 'button';
+    button.addEventListener('click', () => postTracker(button, {action: 'row_retry', row_id: record.row_id}));
+    return button;
   }
 
   function recordName(record) {
@@ -249,6 +305,7 @@
     }
     if (editable && !['running', 'pending'].includes(record.status)) {
       const actions = element('div', 'fkd-detail-actions');
+      if (retrySelected && record.source_row == null && record.status !== 'failed') actions.append(retryButton(record));
       const remove = element('button', 'btn sm danger', '删除记录');
       remove.type = 'button';
       remove.addEventListener('click', async () => {
@@ -296,7 +353,7 @@
   async function checkQueue() {
     const token = state.rowToken;
     try {
-      const response = await fetch(endpoint + '?kind=progress', {cache: 'no-store', signal: AbortSignal.timeout(10000)});
+      const response = await fetch(endpoint + '?' + params('progress', 0), {cache: 'no-store', signal: AbortSignal.timeout(10000)});
       if (token !== state.rowToken) return;
       if (response.redirected || [403, 404].includes(response.status)) { queueHasWork = false; return; }
       if (!response.ok) throw new Error();
@@ -341,6 +398,7 @@
       if (editable && !['running', 'pending'].includes(record.status)) {
         const select = element('input', 'fkd-row-select');
         select.type = 'checkbox'; select.value = String(record.row_id);
+        if (retrySelected && record.source_row == null) select.dataset.retryable = '';
         select.setAttribute('aria-label', uiText(`选择记录：${valueText(title)}`));
         select.addEventListener('change', () => {
           if (select.checked) state.selectedRows.add(record.row_id);
@@ -364,23 +422,9 @@
           review.type = 'button';
           review.dataset.reviewUrl = recordUrl(record.row_id);
           status.append(review);
-        } else if (dialog && record.status === 'failed') {
-          const retry = element('button', 'btn sm outline', uiText('重试'));
-          retry.type = 'button';
-          retry.addEventListener('click', async () => {
-            retry.disabled = true;
-            try {
-              const response = await fetch(dialog.dataset.endpoint, {method: 'POST',
-                headers: {'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value, 'X-Requested-With': 'XMLHttpRequest'},
-                body: new URLSearchParams({action: 'row_retry', row_id: record.row_id})});
-              const data = await response.json();
-              if (tabSignal?.aborted) return;
-              if (!response.ok || !data.ok) throw new Error(data.message || uiText('操作失败'));
-              window.fosToast?.(data.message, 'ok');
-              await loadRows();
-            } catch (error) { if (tabSignal?.aborted) return; window.fosToast?.(error.message, 'err'); retry.disabled = false; }
-          });
-          status.append(retry);
+        } else if (retrySelected && record.status === 'failed' && record.source_row == null) {
+          if (record.error) status.title = record.error;
+          status.append(retryButton(record));
         }
         nameCell.append(status);
       }
@@ -446,6 +490,7 @@
       if (Array.isArray(data.extraction_fields)) {
         document.dispatchEvent(new CustomEvent('tracker:extraction-fields', {detail:data.extraction_fields}));
       }
+      if (data.detail_columns) document.dispatchEvent(new CustomEvent('tracker:detail-columns', {detail:data.detail_columns}));
       showRun(data); renderRows(data, append);
       panel.querySelector('[data-tracker-filter-toggle]').classList.toggle('has-filters',
         ['field','value','from','to'].some(key => query.get(key)));
@@ -486,6 +531,10 @@
   $('feedKbRefresh')?.addEventListener('click', () => void loadRows());
   $('feedKbMore').addEventListener('click', () => void loadRows(true));
   if (editable) {
+    $('trkBackfill')?.addEventListener('click', event => postTracker(event.currentTarget, {action: 'backfill'}));
+    retrySelected?.addEventListener('click', () => postTracker(retrySelected, {
+      action: 'rows_retry', row_ids: JSON.stringify([...state.selectedRows]),
+    }));
     $('feedKbSelectLoaded').addEventListener('change', event => {
       document.querySelectorAll('.fkd-row-select').forEach(check => {
         check.checked = event.target.checked;

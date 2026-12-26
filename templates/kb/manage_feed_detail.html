@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}{% load static %}
 {% block title %}{{ kb.name }} · 自动采集知识库{% endblock %}
-{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261201"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=3"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">{% endblock %}
+{% block extra_head %}<link data-library-style rel="stylesheet" href="{% static 'css/feed_kb_detail.css' %}?v=20261201"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=4"><link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">{% endblock %}
 {% block content %}
 <header class="page-head library-head">
   <div class="page-head-main">
@@ -54,6 +54,10 @@
 
 <section class="fkd-panel" id="feedKbData" data-ask-url="{% url 'kb:ask' %}" data-kb="{{ kb.slug }}" data-url="{% url 'kb:feed_kb_data' kb.slug %}" aria-labelledby="feedKbRowsHeading">
   <div class="section-bar"><div><h2 id="feedKbRowsHeading">追踪记录</h2></div><span class="count-chip" id="feedKbMatchCount">—</span></div>
+  {% if can_manage and tracker.enabled %}
+    {% include "kb/_tracker_status_filters.html" with dashboard=True %}
+    <button type="button" class="btn sm outline" id="refreshTrackerRows" hidden>记录已更新，显示最新结果</button>
+  {% endif %}
   {% include "kb/_tracker_filters.html" with engine_rows=True %}
   <p class="fkd-message" id="feedKbError" role="alert" hidden></p>
   <p class="fkd-subnote" id="feedKbScopeNote"></p>
@@ -73,5 +77,5 @@
 <script data-library-script src="{% static 'js/kb_access.js' %}?v=tabs-1" defer></script>
 {% if can_manage %}<script data-library-script src="{% static 'js/tracker_record_editor.js' %}?v=tabs-1" defer></script>{% endif %}
 {% if is_document_feed and can_manage %}<script data-library-script src="{% static 'js/tracker_review.js' %}?v=tabs-1" defer></script>{% endif %}
-<script data-library-script src="{% static 'js/feed_kb_detail.js' %}?v=details-1" defer></script>
+<script data-library-script src="{% static 'js/feed_kb_detail.js' %}?v=extraction-1" defer></script>
 {% endblock %}

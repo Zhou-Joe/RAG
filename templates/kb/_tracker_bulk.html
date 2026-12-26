@@ -2,6 +2,7 @@
   <div class="fkd-record-actions" id="feedKbRecordActions">
     <label><input type="checkbox" id="feedKbSelectLoaded"> 选择已加载记录</label>
     <span id="feedKbSelectedCount" aria-live="polite" hidden></span>
+    {% if tracker.enabled and is_document_feed or tracker.enabled and is_record_feed %}<button type="button" class="btn sm outline" id="feedKbRetrySelected" disabled hidden>重新抽取选中记录</button>{% endif %}
     <button type="button" class="btn sm danger" id="feedKbDeleteSelected" disabled hidden>删除选中记录</button>
   </div>
 {% endif %}

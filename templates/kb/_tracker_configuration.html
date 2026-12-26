@@ -1,9 +1,10 @@
-<details id="trackerConfiguration"{% if config_error or maintenance and is_document_feed %} open{% endif %}>
+<details id="trackerConfiguration"{% if config_error or maintenance %} open{% endif %}>
   <summary>抽取配置</summary>
   <div class="trk-config">
-  <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm"{% if kb.archive_policy.registry %} data-projects{% endif %}>
+  <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm"{% if kb.archive_policy.registry %} data-projects{% elif is_record_feed or is_document_feed %} data-engine{% endif %}>
     {% csrf_token %}
     <input type="hidden" name="action" value="config_save">
+    {% if is_record_feed %}<p class="page-desc">在采集字段下方新增要提炼的字段或明细子表。补录会填补所有批次的缺项，重新抽取只更新所选记录的提炼结果。原始采集字段和手动修改的值会保留。</p>{% endif %}
     <div class="trk-grid">
       <div class="trk-field">
         <label for="trackerFields">追踪字段（每行一个字段名）</label>
