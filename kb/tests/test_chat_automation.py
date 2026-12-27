@@ -187,7 +187,8 @@ class TaskBrowserTests(StaticLiveServerTestCase):
                 page.goto(self.live_server_url + reverse("kb:ask") + "?scope_kb=daily-log")
                 chat = page.frame_locator("#ragChatFrame")
                 chat.locator("#input").fill("未发送的知识问题")
-                self.assertTrue(chat.locator("#chatTasks").evaluate(
+                expect(chat.locator(".composer #chatTasks, .qa-head #chatDigestLink")).to_have_count(0)
+                self.assertTrue(chat.locator(".qa-head #chatTasks").evaluate(
                     "b => b.scrollWidth <= b.clientWidth && b.querySelector('span').getClientRects().length === 1"))
                 self.assertGreater(chat.locator("#input").bounding_box()["width"], 150)
                 chat.locator("#chatTasks").click()
@@ -203,6 +204,7 @@ class TaskBrowserTests(StaticLiveServerTestCase):
                 expect(task.locator("#connectorPrompt")).to_be_editable()
                 expect(task.locator(".cx-turn")).to_have_count(0)
                 chat.locator("#chatTaskBack").click()
+                chat.locator("#chatTasks").click()
                 chat.locator("#chatDigestLink").click()
                 expect(task.locator("#connectorPage[data-tracker-plan]")).to_be_visible()
                 expect(task.locator('#reportMode [value="digest"]')).to_be_checked()

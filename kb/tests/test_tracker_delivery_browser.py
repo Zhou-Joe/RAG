@@ -134,9 +134,10 @@ class TrackerDeliveryBrowserTests(StaticLiveServerTestCase):
                     errors = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     page.goto(self.live_server_url + reverse("kb:ask", query={"embed": 1, "scope_kb": kb.slug}))
+                    page.locator("#input").fill("稍后继续这个问题")
+                    page.locator("#chatTasks").click()
                     chat_link = page.get_by_role("link", name="EnGenie Digest")
                     expect(chat_link).to_have_attribute("href", self.live_server_url + reverse("kb:digest_start", query={"kb": kb.slug}))
-                    page.locator("#input").fill("稍后继续这个问题")
                     chat_link.click()
                     digest_page = page.frame_locator("#chatTaskFrame iframe")
                     expect(digest_page.get_by_role("radio", name="EnGenie Digest")).to_be_checked()

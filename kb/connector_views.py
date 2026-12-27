@@ -31,7 +31,7 @@ from .feed_credentials import api_origin, authentication_headers, bindings, cred
 from .feed_http import validate_headers
 from .feed_protocol import validate_url, MAX_ITEMS, MAX_BYTES
 from .feed_views import _managed
-from .models import ConnectorDraft, KnowledgeBase, KnowledgeFeed
+from .models import ChatAutomation, ConnectorDraft, KnowledgeBase, KnowledgeFeed
 
 
 @login_required
@@ -109,7 +109,8 @@ def _json(job,*,after=None,before=None):
     latest=activity.order_by('-id').values_list('id',flat=True).first() or 0
     last=rows[-1].pk if rows else after or 0
     return {**metadata,'id':str(job.pk),'status':job.status,'response_language':job.response_language,'prompt':job.prompt,'spec':spec,'preview':preview,
-        'digest_requested': job.digest_requested,
+        'digest_requested': job.digest_requested, 'report_only': job.report_only,
+        'collect_then_deliver': job.collect_then_deliver,
         'report_delivery':delivery_context(job),
         'events':events,'event_cursor':last,'latest_event_id':latest,'has_more_events':last<latest,
         'older_event_cursor':rows[0].pk if rows else None,
@@ -389,7 +390,7 @@ def credentials(request,job_id):
         with transaction.atomic():
             job=_job(request,job_id)
             if job.mcp_connection_id:raise ValueError('MCP 认证请在个人设置中修改。')
-            if job.tracker_plan_id:raise ValueError('请在投递设置中编辑工作流。')
+            if job.tracker_plan_id or job.report_only:raise ValueError('请在投递设置中编辑工作流。')
             if job.status=='running':raise ValueError('生成中暂不能修改凭据，请先停止生成。')
             data=json.loads(request.body)
             url=data.get('api_url') or job.api_url
@@ -442,40 +443,78 @@ def cancel(request,job_id):
     return JsonResponse({'ok':True,'job':_json(job)})
 
 
+def _inline_revision(user, previous):
+    """Lock the same card as ordinary chat and the collection-to-delivery handoff."""
+    if previous.created_via != "chat" or previous.tracker_plan_id or not previous.retain_context:
+        return None
+    card = (ChatAutomation.objects.select_for_update(of=("self",)).select_related("answer__conversation")
+            .filter(draft=previous, inline=True).first())
+    # An enabled feed can accept multiple edits. Two tabs editing its same
+    # preview must not each advance the conversation to a different child.
+    if previous.revisions.exists():
+        raise ValueError("任务已有更新，请从最新一条任务消息继续。")
+    if card and (card.answer.role != "ai" or card.answer.completion_status != "complete"
+                 or not access.conversation_accessible(user, card.answer.conversation)):
+        raise Http404()
+    return card
+
+
 @login_required
 @require_POST
 def refine(request,job_id):
     """HTTP 外壳：页面可以先解析已存凭据（「saved」），其余规则在 `collector_api.refine_draft`。"""
     try:
-        previous=_job(request,job_id,editing=True)
         data=json.loads(request.body)
-        extra={}
-        if data.get('mcp_connection') and data['mcp_connection'] != str(previous.mcp_connection_id):
-            raise ValueError('更换 MCP 连接请新建采集任务。')
-        if previous.mcp_connection_id:
-            if data.get('api_url') or data.get('authentication') or data.get('header_env'):
-                raise ValueError('MCP 连接只能在个人设置中修改。')
-        elif 'api_url' in data or 'authentication' in data:
-            if previous.tracker_plan_id:raise ValueError('追踪表投递使用本库已保存的数据。')
-            url=data.get('api_url') or collector_api.source_url(previous) or previous.api_url
-            if url: validate_url(url,allow_fragment=True)
-            extra['api_url']=url
-            if 'authentication' in data:
-                extra['credential'],extra['header_env']=_credentials(request,{**data,'credential_job':str(previous.pk)},url)
-        from .feed_reports import source_feed,remember_request_site
-        feed=source_feed(previous,required=False)
-        if feed:remember_request_site(request.user,feed,request)
-        feedback=data.get('feedback','')
         chat = data.get("via_chat") is True
         with transaction.atomic() if chat else nullcontext():
+            previous=_job(request,job_id,editing=True)
             action = chat_automation.lock_action(request.user, data) if chat else None
+            if action and action.inline:
+                raise ValueError("请从原对话中的任务卡继续。")
+            if chat and not action:
+                action = _inline_revision(request.user, previous)
+            if previous.report_only and any(k in data for k in ("api_url", "authentication", "header_env")):
+                raise ValueError("投递只使用已采集的数据。请在采集任务中修改访问设置。")
+            extra={}
+            if data.get('mcp_connection') and data['mcp_connection'] != str(previous.mcp_connection_id):
+                raise ValueError('更换 MCP 连接请新建采集任务。')
+            if previous.mcp_connection_id:
+                if data.get('api_url') or data.get('authentication') or data.get('header_env'):
+                    raise ValueError('MCP 连接只能在个人设置中修改。')
+            elif 'api_url' in data or 'authentication' in data:
+                if previous.tracker_plan_id:raise ValueError('追踪表投递使用本库已保存的数据。')
+                url=data.get('api_url') or collector_api.source_url(previous) or previous.api_url
+                if url: validate_url(url,allow_fragment=True)
+                if action and action.inline and url:
+                    from .chat_collection import sensitive_url
+                    if sensitive_url(url):
+                        raise ValueError("请在认证表单填写密钥，来源地址中不能携带凭据。")
+                extra['api_url']=url
+                if 'authentication' in data:
+                    extra['credential'],extra['header_env']=_credentials(request,{**data,'credential_job':str(previous.pk)},url)
+            from .feed_reports import source_feed,remember_request_site
+            feed=source_feed(previous,required=False)
+            if feed:remember_request_site(request.user,feed,request)
+            feedback=data.get('feedback','')
+            if action and action.inline and feed:
+                access.require_feed_builder(request.user, feed)
+                previous.collect_then_deliver = False
             if chat:
                 previous.created_via = "chat"
                 previous.retain_context = True
             job=collector_api.refine_draft(user=request.user,job=previous,requirement=feedback,
-                allow_private=data.get('allow_private',True),question_answers=data.get('question_answers'),response_language=_response_language(request),
+                allow_private=data.get('allow_private',None if action and action.inline else True),
+                question_answers=data.get('question_answers'),response_language=_response_language(request),
                 digest_requested=data.get('digest_requested'),**extra)
-            chat_automation.bind(action, job)
+            if action and action.inline:
+                if feed and (previous.report_only or job.digest_requested):
+                    job.report_only = True
+                    job.save(update_fields=["report_only"])
+                action.draft = job
+                action.kind = "collect_deliver" if job.collect_then_deliver or job.report_only else "collect"
+                action.save(update_fields=["kind", "draft"])
+            else:
+                chat_automation.bind(action, job)
         return JsonResponse({'ok':True,'job':_json(job)},status=202)
     except (ValueError,TypeError,AttributeError) as exc:return JsonResponse({'ok':False,'error':str(exc)},status=400)
 

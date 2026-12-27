@@ -1466,6 +1466,7 @@ class ConnectorDraft(models.Model):
     parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='revisions')
     feedback = models.TextField('预览调整要求', blank=True)
     collect_then_deliver = models.BooleanField(default=False, db_default=False)
+    report_only = models.BooleanField(default=False, db_default=False)
     digest_requested = models.BooleanField('本轮选择 EnGenie Digest', default=False, db_default=False)
     response_language = models.CharField('回复语言',max_length=10,choices=[('zh-hans','简体中文'),('en','English')],default='zh-hans')
     prompt = models.TextField()
@@ -1497,6 +1498,7 @@ class ChatAutomation(models.Model):
     """A proposed action in a Q&A turn. The builder owns the actual task and its history."""
     answer = models.OneToOneField(Message, primary_key=True, on_delete=models.CASCADE)
     kind = models.CharField(max_length=16)
+    inline = models.BooleanField(default=False, db_default=False)
     draft = models.ForeignKey(ConnectorDraft, null=True, on_delete=models.SET_NULL, related_name="+")
     design = models.ForeignKey("DigestDesignDraft", null=True, on_delete=models.SET_NULL, related_name="+")
 

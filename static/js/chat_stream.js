@@ -28,12 +28,13 @@
         try {
           const response = await Promise.race([fetchImpl(url, {...options, signal: controller.signal}), aborted]);
           if (!response.ok) {
-            let message = '';
+            let message = '', code;
             try {
               const data = await Promise.race([response.json(), aborted]);
               if (typeof data?.message === 'string') message = data.message;
+              code = data?.code;
             } catch (_) { /* Non-JSON server errors keep the HTTP status fallback. */ }
-            throw new Error(message || '请求失败（HTTP ' + response.status + '），本次回答未完成。');
+            throw Object.assign(new Error(message || '请求失败（HTTP ' + response.status + '），本次回答未完成。'), {code});
           }
           if (!(response.headers.get('content-type') || '').includes('text/event-stream')) {
             throw new Error('未收到问答数据流，请确认登录状态后重试。');

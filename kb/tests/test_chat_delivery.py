@@ -210,7 +210,9 @@ class ChatDeliveryTests(TransactionTestCase):
 
     def test_no_side_effects_for_unrelated_qa_and_untrusted_destinations(self):
         for text in ("每天的库存是多少？", "如何设置定时投递？", "每天从官网采集时间，变化就提醒我", "总结本周邮件",
-                     "汇总每个项目的库存", "先不要创建每天发库存的投递计划"):
+                     "汇总每个项目的库存", "先不要创建每天发库存的投递计划", "不用提醒我每天检查仓库",
+                     "新建 scheduled/conditioned delivery 带 digest，能不能在普通的 chat 窗口完成啊",
+                     "用微信", "翻译这句：库存不足就告诉我", "Don't send me daily inventory reports"):
             self.assertIsNone(chat_delivery.request_context({"llm":{}, "question":text,"memory_input":text,
                 "user_id":self.user.pk, "conversation_id":"web", "user_message_id":2}, []))
         self.web("每天八点发库存给我", {**self.stock,"channel":"email","recipient":"other@example.test"})
@@ -218,6 +220,69 @@ class ChatDeliveryTests(TransactionTestCase):
         self.link.delete()
         self.assertIn("连接", self.web("每天八点微信发给我库存", {**self.stock,"channel":"wechat"}))
         self.assertFalse(FeedReportPlan.objects.exists())
+
+    def test_conversational_schedule_digest_and_channel_followups_keep_one_task(self):
+        question = "我想每天早上八点收到一份仓库库存简报"
+        self.assertIn("渠道", self.web(question, {"action":"ask", "question":"你想用哪个渠道？"}))
+        # The follow-up specifies delivery settings even if the model omits them.
+        created = self.web("用微信，带上摘要", self.stock)
+        self.assertIn("本人微信", created)
+        self.assertIn("Digest", created)
+        self.assertIn(question, self.model.ainvoke.await_args.args[0][1].content)
+        before = FeedReportPlan.objects.get()
+        self.assertIn("桌面收件箱", self.web("via desktop instead", {"action":"update", "channel":"desktop"}))
+        self.assertIn("本人微信", self.web("用微信发吧", {"action":"update"}))
+        updated = FeedReportPlan.objects.get()
+        self.assertEqual(updated.pk, before.pk)
+        self.assertEqual(updated.spec["digest"], before.spec["digest"])
+        self.assertEqual(updated.cron, "0 8 * * *")
+        self.web("不要带上Digest", {"action":"update", "id":updated.pk.hex[:8], "report":{"digest":{"enabled":True}}})
+        updated.refresh_from_db()
+        self.assertFalse(updated.spec["digest"]["enabled"])
+        self.send.assert_not_called()
+
+    def test_classified_delivery_for_an_existing_collector_still_needs_a_typed_command(self):
+        def request(text):
+            return chat_delivery.request_context({"llm":{}, "question":text,"memory_input":text,
+                "user_id":self.user.pk, "conversation_id":"web", "user_message_id":2, "classified_delivery":True}, [])
+        self.assertIsNotNone(request("每天 8 点把自动采集库的库存发给我"))
+        self.assertIsNone(request("自动采集库的当前库存是多少"))
+        self.assertIsNone(request("怎么新建从自动采集库每天推送的任务？"))
+        self.model.ainvoke.side_effect = [AIMessage(content='{"action":"delivery"}'),
+                                          AIMessage(content=json.dumps(self.stock))]
+        self.assertIn("已创建并启用投递任务", self.web("每天 8 点把自动采集库的库存发给我"))
+        self.assertEqual(FeedReportPlan.objects.get().tracker, self.tracker)
+
+    def test_spoken_threshold_condition_must_not_turn_into_unconditional_delivery(self):
+        for index, phrase in enumerate(("仓库库存少于十件就跟我说一声", "仓库库存 < 10 时发微信",
+                                        "Let me know if warehouse stock falls below ten",
+                                        "Create a conditioned delivery for low warehouse stock")):
+            with self.subTest(phrase=phrase):
+                self.assertIn("触发条件", self.web(phrase, self.stock, thread=f"threshold-{index}"))
+        self.assertFalse(FeedReportPlan.objects.exists())
+        self.stock["report"].pop("schedule")
+        self.stock["report"]["trigger"] = {"condition":{"field":"库存", "op":"lt", "value":10}}
+        self.stock["report"]["digest"] = {"enabled":True, "language":"en"}
+        reply = self.web("Ping me when warehouse stock falls below 10, with a digest", self.stock)
+        self.assertIn("库存 < 10", reply)
+        self.assertIn("Digest", reply)
+        self.assertIn("每小时", reply)
+
+    def test_do_not_guess_channel_or_followup_task_and_allow_abandoning_unfinished_request(self):
+        self.assertIn("渠道", self.web("每天八点给我一份库存清单，不要用微信", {**self.stock, "channel":"wechat"}, thread="no-wx"))
+        self.assertIn("渠道", self.web("每天八点给我一份库存清单", {**self.stock, "channel":"wechat"}))
+        self.model.ainvoke.reset_mock()
+        self.assertIn("取消", self.web("算了", self.stock))
+        self.model.ainvoke.assert_not_awaited()
+        self.assertFalse(FeedReportPlan.objects.exists())
+        self.web("每天八点给我一份库存清单", self.stock)
+        plan = FeedReportPlan.objects.get()
+        other = FeedReportPlan.objects.create(tracker=self.tracker, created_by=self.user, enabled=True, spec=plan.spec)
+        command = {"action":"update", "id":other.pk.hex[:8], "channel":"wechat"}
+        self.assertIn("编号", self.web("用微信", command))
+        other.refresh_from_db()
+        self.assertEqual(other.spec["delivery"], {"kind":"desktop"})
+        self.send.assert_not_called()
 
     def test_exact_commands_need_no_model_and_cannot_cross_accounts(self):
         self.web("每天早上八点发送库存", self.stock)

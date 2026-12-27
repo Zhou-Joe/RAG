@@ -19,6 +19,14 @@ from .tracker_subtables import available_details
 
 
 CHANNELS = {"desktop": "桌面收件箱", "wechat": "本人微信", "email": "邮件", "teams": "Teams"}
+CHANNEL_ALIASES = {"微信": "wechat", "wechat": "wechat", "桌面": "desktop", "桌面收件箱": "desktop",
+                   "desktop": "desktop", "邮件": "email", "邮箱": "email", "email": "email", "teams": "teams"}
+_CHANNEL = "|".join(sorted(CHANNEL_ALIASES, key=len, reverse=True))
+_VIA = re.compile(
+    rf"(?:(?:通过|改用|改成|换成|用|走|发送?到|推送到|发|投递到|\bvia |\buse |\bon |\bto )\s*(?:我的|本人)?"
+    rf"({_CHANNEL})(?=$|吧|发|提醒|通知|推送|投递|私聊|频道|[\s，。,.！!])|"
+    rf"^({_CHANNEL})(?=$|吧|[，。,.！!])|({_CHANNEL})\s*(?:发给我|提醒我|通知我|推给我))", re.I)
+_NOT_VIA = re.compile(r"(?:不|不要|不用|别|不想|not|don't|do not)\s*$", re.I)
 CHANGED = "任务或权限已变化，请重新查看我的投递任务。"
 RULE_KEYS = {"columns", "filters", "range", "trigger", "documents", "group_by", "aggregates", "subtable"}
 
@@ -177,14 +185,38 @@ def deletion_warning(plan, cfg):
             "知识库、原文档、追踪表和采集任务都会保留。\n请回复「确认删除」或「取消」。操作码 " + stamp)
 
 
+def _channel(typed, requested, current):
+    """Only use a named destination from the user's words, never a model guess."""
+    for turn in reversed(typed.splitlines()):
+        turn = turn.strip()
+        channels, excluded = set(), set()
+        for match in _VIA.finditer(turn):
+            channel = CHANNEL_ALIASES[match[match.lastindex].lower()]
+            (excluded if _NOT_VIA.search(turn[:match.start()]) else channels).add(channel)
+        if channels:
+            if len(channels) != 1 or channels & excluded or (requested and requested not in channels):
+                raise ValueError("请明确选择一个投递渠道。")
+            return channels.pop()
+        if excluded:
+            raise ValueError("请指定改用哪个投递渠道。")
+    # Ambiguous mentions (e.g. Outlook email as data) need model disambiguation.
+    # Email and Teams have additional recipient / workflow checks below.
+    if requested != current and requested in ("wechat", "desktop") and not any(
+            alias in typed.lower() for alias, channel in CHANNEL_ALIASES.items() if channel == requested):
+        raise ValueError("请明确选择一个投递渠道。")
+    return requested
+
+
 def _destination(plan, requested, cfg, typed):
     chosen = report_controls.selection(plan)
+    default = "wechat" if cfg["llm"].get("wechat_chat") else "desktop"
+    requested = _channel(typed, requested, chosen.get("kind") if plan.spec else default)
     if not requested:
         if chosen:
             return chosen
         if plan.spec:
             return {"kind": reports.select_destination(reports.destination(plan))["kind"]}
-        requested = "wechat" if cfg["llm"].get("wechat_chat") else "desktop"
+        requested = default
     if requested not in CHANNELS:
         raise ValueError("请选择微信、桌面收件箱、邮件或 Teams。")
     result = {"kind": requested}
@@ -225,7 +257,7 @@ def _save(plan, cmd, cfg, typed, *, new):
     patch = cmd.get("report", {})
     if not isinstance(patch, dict) or patch.keys() - (RULE_KEYS | {"title", "digest", "schedule"}):
         raise ValueError("请只设置报告字段、范围、条件、摘要和时间。")
-    if not new and not patch and not cmd.get("channel"):
+    if not new and not patch and not cmd.get("channel") and not _VIA.search(typed):
         raise ValueError("要调整这个任务的哪项设置？")
     # The chat format is strictly declarative. Existing calculated columns are
     # preserved on edits, but this path never installs model-written programs.
@@ -250,6 +282,12 @@ def _save(plan, cmd, cfg, typed, *, new):
         if not isinstance(digest, dict):
             raise ValueError("请说明是否启用 Digest。")
         spec["digest"] = {"language": "zh-hans", **plan.spec.get("digest", {}), **digest}
+    if new and not spec.get("trigger") and re.search(
+            r"(?:一旦|如果|当.{1,80}时|低于|少于|小于|高于|大于|超过|不足|跌破|[<>≤≥]\s*=?\s*\d).{0,48}"
+            r"(?:通知|提醒|推送|告诉我|说一声|发微信|预警|(?:就|才)(?:发|投递))|条件(?:触发|投递)|"
+            r"condition(?:ed|al) delivery|(?:notify|alert|remind|let me know|ping me).{0,50}(?:whenever|\bwhen\b|\bif\b|below|above)|"
+            r"\b(?:if|when|whenever)\b.{0,80}(?:notify|alert|remind|let me know|ping me|send)", typed, re.I):
+        raise ValueError("还没有可执行的触发条件。请说明达到什么条件才通知。")
     if "schedule" in patch:
         schedule = patch["schedule"]
         if not isinstance(schedule, dict) or not schedule.get("cron"):
@@ -259,10 +297,6 @@ def _save(plan, cmd, cfg, typed, *, new):
         if not spec.get("trigger"):
             raise ValueError("希望几点发送，按天还是按周？")
         spec["schedule"] = {"mode": "cron", "cron": "0 * * * *", "timezone": plan.timezone}
-    if new and not spec.get("trigger") and re.search(
-            r"(?:一旦|如果|当.{1,80}时|低于|高于|超过|不足|跌破).{0,24}(?:通知|提醒|推送)|条件触发|"
-            r"(?:notify|alert|remind).{0,50}(?:whenever|\bif\b|below|above)", typed, re.I):
-        raise ValueError("还没有可执行的触发条件。请说明达到什么条件才通知。")
     chosen = _destination(plan, cmd.get("channel"), cfg, typed)
     spec["delivery"] = chosen
     spec = reports.normalize(spec, source)

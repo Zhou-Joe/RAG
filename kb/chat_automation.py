@@ -5,11 +5,12 @@ from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 
 from . import access
 from .models import ChatAutomation, ConnectorDraft
@@ -72,6 +73,72 @@ def draft_url(job):
     if job.tracker_plan_id:
         return reverse("kb:tracker_delivery", args=[job.kb.slug], query={"plan": job.tracker_plan_id})
     return reverse("kb:connector_builder", query={"draft": job.pk})
+
+
+def card(action, *, pending_delivery=False, latest=True):
+    """Send the same task references over SSE and history. Never persist preview rows in chat."""
+    info = {"kind": action.kind, "answer": action.pk, "draft": str(action.design_id or action.draft_id or "")}
+    if action.inline:
+        info.update(inline=True, inline_latest=latest)
+        if action.draft_id:
+            info["status_url"] = reverse("kb:connector_status", args=[action.draft_id])
+            if pending_delivery and latest:
+                info["next_url"] = reverse("kb:chat_collection_delivery", args=[action.pk, action.draft_id])
+    return info
+
+
+@login_required
+@require_POST
+@never_cache
+def delivery_preview(request, answer_id, draft_id):
+    """The second half of an approved collection. A retry must return the same preview."""
+    from . import collector_api, feed_reports
+    from .chat_intent import wants_digest
+    try:
+        with transaction.atomic():
+            action = get_object_or_404(
+                ChatAutomation.objects.select_for_update(of=("self",)).select_related("answer__conversation"),
+                pk=answer_id, inline=True, kind="collect_deliver", answer__conversation__user=request.user,
+                answer__completion_status="complete", answer__role="ai")
+            if not access.conversation_accessible(request.user, action.answer.conversation):
+                raise Http404()
+            job = get_object_or_404(ConnectorDraft.objects.select_related("user", "feed__kb"),
+                                    pk=draft_id, user=request.user, created_via="chat", retain_context=True,
+                                    status="enabled", feed__isnull=False, collect_then_deliver=True)
+            access.require_feed_builder(request.user, job.feed)
+            if action.draft_id != job.pk:
+                if job.revisions.filter(pk=action.draft_id, user=request.user, report_only=True).exists():
+                    return JsonResponse({"ok": True, "automation": card(action)})
+                raise Http404()
+            if job.revisions.exists():
+                raise ValueError("采集设置已更新，请从最新一条任务继续。")
+            if not job.feed.runs.filter(status="completed").exists():
+                raise ValueError("首次采集尚未完成，请在成功入库后继续。")
+            feed_reports.remember_request_site(request.user, job.feed, request)
+            # Preserve the user's original scope and later corrections even if the
+            # connector model's context was compacted or cleared after the first run.
+            edits = []
+            step = job
+            while step and len(edits) < 12:
+                if step.user_id != request.user.pk:
+                    raise Http404()
+                edits.append(step.feedback)
+                step = step.parent
+            requirements = "\n".join(filter(None, [job.prompt, *reversed(edits)]))
+            request_text = "只用此任务已采集的数据预览投递计划。保留原要求和后续修改，缺少信息请追问。\n"
+            if len(requirements) > 3900:
+                requirements = requirements[:1900] + "\n…\n" + requirements[-1900:]
+            child = collector_api.refine_draft(
+                user=request.user, job=job, requirement=request_text + requirements,
+                digest_requested=wants_digest(requirements), response_language=job.response_language)
+            child.report_only = True
+            child.collect_then_deliver = False
+            child.save(update_fields=["report_only", "collect_then_deliver"])
+            action.draft = child
+            action.save(update_fields=["draft"])
+            return JsonResponse({"ok": True, "automation": card(action)})
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
 
 @login_required

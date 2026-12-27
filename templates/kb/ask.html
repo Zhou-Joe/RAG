@@ -18,8 +18,8 @@
 .chat-retry-draft{margin-inline-start:8px;padding:4px 8px;border:0;background:transparent;color:var(--brand);font:inherit;text-decoration:underline;cursor:pointer}
 .answer.thinking {animation:answerPulse 1.6s ease-in-out infinite}
 .conv-sidebar .conv-clear {flex-shrink:0;justify-content:center;margin-top:12px;width:100%}
-.qa-head .memory-link,.qa-head .digest-link{flex:none;font-size:12px;white-space:nowrap}
-.rag-chat-embedded .qa-head .digest-link{margin-inline-start:auto;color:var(--brand);background:var(--brand-soft)}
+.qa-head .memory-link{flex:none;font-size:12px;white-space:nowrap}
+.rag-chat-embedded .qa-head{flex-wrap:nowrap}
 .rag-chat-embedded .qa-head .qa-conv{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce) {.answer.thinking {animation:none}}
 </style>
@@ -28,15 +28,18 @@
 {% if chat_embedded %}
 <link rel="stylesheet" href="{% static 'css/assistant_embedded.css' %}?v=20261129-scope">
 <template id="ragChatWelcomeTemplate"><div class="rag-chat-welcome">
-  <div class="rag-chat-welcome-icon">{% include 'kb/_assistant_avatar.html' with avatar_pose='welcome' %}</div><h2>你好，我是 EnGenie<br>需要我帮您查阅资料吗</h2>
+  <div class="rag-chat-welcome-icon">{% include 'kb/_assistant_avatar.html' with avatar_pose='welcome' %}</div><h2>你好，我是 EnGenie<br>今天想做什么？</h2>
   <div class="rag-chat-prompts">
     <button type="button" data-rag-prompt="帮我查找资料中的判断条件，并给出原文依据"><span class="rag-prompt-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zm0 0v6h6M8 13h8M8 17h5"/></svg></span><span><strong>查找原文依据</strong><small>定位要求与判断条件</small></span><span class="rag-prompt-arrow" aria-hidden="true">↗</span></button>
     <button type="button" data-rag-prompt="帮我查看知识库中的追踪表，并分析其中的数据"><span class="rag-prompt-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-5M12 16V5M17 16V8"/></svg></span><span><strong>分析追踪表</strong><small>筛选历史、统计趋势与变化</small></span><span class="rag-prompt-arrow" aria-hidden="true">↗</span></button>
+    <button type="button" data-rag-prompt="每天早上 9 点汇总项目进度，有逾期时微信提醒我"><span class="rag-prompt-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span><strong>自动采集与提醒</strong><small>每天汇总进度，有逾期时提醒我</small></span><span class="rag-prompt-arrow" aria-hidden="true">↗</span></button>
   </div>
 </div></template>
 {% endif %}
-<link rel="stylesheet" href="{% static 'css/chat_automation.css' %}?v=1">
-<script src="{% static 'js/chat_automation.js' %}?v=20261212-graph" defer></script>
+<link rel="stylesheet" href="{% static 'css/chat_automation.css' %}?v=2">
+<script src="{% static 'js/report_trigger.js' %}?v=2-digest-condition" defer></script>
+<script src="{% static 'js/feed_auth.js' %}?v=2-credential-profiles" defer></script>
+<script src="{% static 'js/chat_automation.js' %}?v=3-inline" defer></script>
 <div class="qa-layout">
   <!-- 左侧：会话历史（手机上收进抽屉） -->
   <div class="conv-scrim" id="convScrim"></div>
@@ -69,13 +72,13 @@
         </button>
         <span class="qa-title">EnGenie · 知识检索</span>
         <span id="convTitle" class="qa-conv"></span>
-        <a class="btn outline sm digest-link" id="chatDigestLink" data-automation-open href="{% url 'kb:digest_start' %}" target="_blank" rel="noopener">EnGenie Digest</a>
+        <button id="chatTasks" type="button" aria-haspopup="dialog" aria-label="自动任务" title="自动任务"><svg class="ic" aria-hidden="true"><use href="#i-history"/></svg><span>自动任务</span></button>
         <a class="btn outline sm memory-link" href="{% url 'accounts:memory' %}" target="_blank" rel="noopener">我的记忆</a>
         <span id="sandboxStatus" class="sandbox-chip" title="代码分析沙箱状态">⬚ 沙箱准备中…</span>
       </div>
 
       <div id="messages">
-        <div class="msg ai"><div class="msg-who"><span class="who-ava">{% include 'kb/_assistant_avatar.html' %}</span><span class="who-name">EnGenie</span></div><div class="bubble"><div class="answer" data-i18n-ui>向 EnGenie 提问，查找工程知识与原文依据。</div></div></div>
+        <div class="msg ai"><div class="msg-who"><span class="who-ava">{% include 'kb/_assistant_avatar.html' %}</span><span class="who-name">EnGenie</span></div><div class="bubble"><div class="answer" data-i18n-ui>查资料、设置自动采集和投递，直接告诉我就行。</div></div></div>
       </div>
 
       <div class="chat-jump-wrap"><button class="btn outline sm" type="button" id="chatJumpLatest" aria-controls="messages" hidden>回到最新</button></div>
@@ -87,7 +90,6 @@
       </div>
       <div class="composer chat-composer-with-attachments">
         <div class="chat-attachment-tray" id="chatAttachmentPending" aria-label="待发送附件" aria-live="polite" hidden></div>
-        <button id="chatTasks" type="button" aria-haspopup="dialog" aria-label="自动任务" title="自动任务"><svg class="ic" aria-hidden="true"><use href="#i-workflow"/></svg><span>任务</span></button>
         <button class="chat-attach-button" id="chatAttachBtn" type="button" aria-label="添加照片或文件" title="附件仅用于本次对话。每条消息最多 5 个附件，合计最多 100 MB。PowerPoint 文件最大 100 MB，其他文件每个最大 10 MB、合计最多 25 MB。"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 12 5.8-5.8a3 3 0 0 1 4.2 4.2l-8.1 8.1a5 5 0 0 1-7.1-7.1L12 3.3a1 1 0 0 1 1.4 1.4L5.3 12.8a3 3 0 0 0 4.2 4.2l8.1-8.1a1 1 0 0 0-1.4-1.4L10.4 13a1 1 0 0 0 1.4 1.4l4.1-4.1"/></svg></button>
         <input type="file" id="chatAttachmentPicker" accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.ppt,.pptx,.txt,.md,.csv,.tsv,.xlsx,.xlsm" multiple hidden>
         <textarea id="input" rows="1" aria-label="向 EnGenie 提问"></textarea>
@@ -114,7 +116,7 @@
 <script src="{% static 'js/chat_citations.js' %}?v=20261224-views"></script>
 <script src="{% static 'js/chat_attachments.js' %}?v=4"></script>
 <script src="{% static 'js/chat_drafts.js' %}?v=20261207-2"></script>
-<script src="{% static 'js/chat_stream.js' %}?v=20261202-ack"></script>
+<script src="{% static 'js/chat_stream.js' %}?v=3-credentials"></script>
 <script src="{% static 'js/tool_disclosure.js' %}?v=20261129-memory-search"></script>
 <script src="{% static 'js/assistant_activity.js' %}?v=20261202-search-timing"></script>
 <script src="{% static 'js/chat_recovery.js' %}?v=20261117-basepath"></script>
@@ -371,6 +373,7 @@ except ImportError:
     jumpLatest.hidden = followAnswer;
   }, {passive:true});
   jumpLatest.addEventListener('click', jumpToLatest);
+  messages.addEventListener('automation:resize', () => { if (followAnswer) jumpToLatest(); });
 
 
   // Enter 发送：桌面快捷键。两个例外——中文输入法选词的 Enter（isComposing）
@@ -813,7 +816,7 @@ except ImportError:
     cancelCurrentTurn();
     setSearchScope(scope);
     drafts.select('new/' + (scope?.kb || '') + '/' + (scope?.row || ''), keepDraft);
-    window.FosAutomation?.back(false);
+    window.FosAutomation?.reset();
     window.EnGenieChatVisualizations?.destroy(messages);
     window.EnGenieChatTableCards?.destroy(messages);
     window.EnGenieChatCitations?.destroy(messages);
@@ -823,7 +826,7 @@ except ImportError:
     sessionTokens = { in: 0, out: 0 };
     sessionMax = { in: 0, out: 0 };
     if (convTitleEl) convTitleEl.textContent = '新对话';
-    messages.innerHTML = AI_WHO + '<div class="msg ai"><div class="bubble"><div class="answer" data-i18n-ui>输入问题。</div></div></div>';
+    messages.innerHTML = AI_WHO + '<div class="msg ai"><div class="bubble"><div class="answer" data-i18n-ui>查资料、设置自动采集和投递，直接告诉我就行。</div></div></div>';
     const welcome=document.getElementById('ragChatWelcomeTemplate');
     if(welcome)messages.replaceChildren(welcome.content.cloneNode(true));
     jumpToLatest();
@@ -859,7 +862,7 @@ except ImportError:
     submit();
     return true;
   }
-  window.FosAsk={newConversation,openConversation(thread){restoreConversation(thread);},focusInput(){input.focus();},ask:askFromOutside};
+  window.FosAsk={newConversation,getCSRFToken,openConversation(thread){restoreConversation(thread);},focusInput(){input.focus();},ask:askFromOutside};
 
   /* ---------- 删除会话历史 ---------- */
   // 从 cookie 取 CSRF token（Django 默认 csrftoken cookie 对 JS 可见）
@@ -967,7 +970,7 @@ except ImportError:
   bindConvDeleteButtons();
 
   function restoreConversation(thread) {
-    window.FosAutomation?.back(false);
+    window.FosAutomation?.reset();
     if (clearingChatHistory) return;
     cancelCurrentTurn();
     const switched = thread !== currentThreadId;
@@ -1374,10 +1377,11 @@ except ImportError:
     } catch(e) {
       if (activeTurn !== stream || currentThreadId !== submittedThread) return;
       if (!accepted) {
-        restoreDraft();
+        const sensitive = e.code === 'credential_in_chat';
+        if (!sensitive) restoreDraft();
         um.remove(); am.remove();
         if (welcome) messages.appendChild(welcome);
-        attachmentUI.showError(e.message || '发送失败，草稿已保留。', true);
+        attachmentUI.showError(e.message || '发送失败，草稿已保留。', !sensitive);
         return;
       }
       needsRecovery = true;

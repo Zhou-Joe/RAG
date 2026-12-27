@@ -168,6 +168,8 @@ urlpatterns = [
     # 问答页面（所有登录用户）
     path("ask/", views.ask, name="ask"),
     path("chat/automations/", chat_automation.recent, name="chat_automations"),
+    path("chat/automations/<int:answer_id>/<uuid:draft_id>/delivery/",
+         chat_automation.delivery_preview, name="chat_collection_delivery"),
     path("stream/", views.chat_stream, name="stream"),
     path("chat/attachments/<uuid:attachment_id>/", views.chat_attachment, name="chat_attachment"),
 

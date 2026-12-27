@@ -3168,6 +3168,11 @@ async def chat_stream(request):
         from .chat_scope import ChatScope, resolve
         requested_scope = resolve(request.user, request.POST.get("scope_kb"), request.POST.get("scope_row"))
         user_depts = kb_access.user_departments(request.user)
+        from . import chat_collection, chat_intent
+        # Reject access details before the first line can become a conversation title.
+        task_hint = chat_intent.COLLECT.search(message) or chat_intent.REMOTE.search(message)
+        if task_hint and chat_collection.contains_secrets(message):
+            return None, None, False, "credential_in_chat"
         # Retrieval scope comes from an explicit choice when the thread is created.
         from .manual_overview import is_manual_overview
         # 首条消息 → 创建会话；标题取消息前 30 字
@@ -3187,6 +3192,8 @@ async def chat_stream(request):
         # A legacy authorization-only KB never implicitly scopes retrieval.
         if not kb_access.conversation_accessible(request.user,conv):
             return None, None, False, "forbidden"
+        if not task_hint and (conv.agent_context or {}).get("collection_answer") and chat_collection.contains_secrets(message):
+            return None, None, False, "credential_in_chat"
         scope = ChatScope(conv.kb, conv.scope_row) if conv.scope_kind else None
         if requested_scope and (not scope or scope.kb.pk != requested_scope.kb.pk or
                                 conv.scope_row_id != (requested_scope.row.pk if requested_scope.row else None)):
@@ -3281,6 +3288,10 @@ async def chat_stream(request):
         cleanup_uploads()
         raise
     conv, agent_config, _created, prep_err = prepared
+    if prep_err == "credential_in_chat":
+        return JsonResponse({"code": prep_err, "message": (
+            "Use a URL without credentials. Enter credentials in the task's access settings."
+            if english else "请发送不含密钥的网址。账号、密码或令牌请在任务卡的访问设置里填写。")}, status=400)
     if prep_err == "answer active":
         return JsonResponse({"message": "该会话已有回答任务，请等待或停止后再提问。"}, status=409)
     if conv is None:
@@ -3333,7 +3344,7 @@ async def chat_stream(request):
                 if complete and agent_config.get("automation_kind"):
                     from .models import ChatAutomation
                     ChatAutomation.objects.get_or_create(answer_id=agent_config["answer_id"],
-                        defaults={"kind": agent_config["automation_kind"]})
+                        defaults={"kind": agent_config["automation_kind"], "inline": bool(agent_config.get("inline_question"))})
             await sync_to_async(persist)()
         try:
             yield "event: attachments\ndata: " + json.dumps({
@@ -3392,7 +3403,9 @@ async def chat_stream(request):
                     failure_reason = "模型结束了请求，但没有返回答案正文。"
             await save_snapshot()
             if complete and agent_config.get("automation_kind"):
-                action = {"kind": agent_config["automation_kind"], "answer": agent_config["answer_id"]}
+                action = agent_config.get("inline_card") or {"kind": agent_config["automation_kind"], "answer": agent_config["answer_id"]}
+                if agent_config.get("inline_question"):
+                    action.update(inline=True, inline_latest=True, draft="")
                 yield f"event: automation\ndata: {json.dumps(action)}\n\n"
             if not complete and not failed:
                 yield f"event: error\ndata: {json.dumps({'message': failure_reason}, ensure_ascii=False)}\n\n"
@@ -3438,10 +3451,16 @@ def conversation_messages(request, thread_id):
     reconcile(list(conv.messages.filter(completion_status__in=ACTIVE)))
     active = conv.messages.filter(completion_status__in=ACTIVE).first()
     from .chat_attachments import attachment_info
-    records = conv.messages.select_related("chatautomation").prefetch_related("attachments").order_by("created_at", "pk")
+    from django.db.models import Exists, OuterRef
+    from . import chat_automation
+    from .models import ConnectorDraft
+    records = (conv.messages.select_related("chatautomation")
+               .annotate(pending_delivery=F("chatautomation__draft__collect_then_deliver"),
+                         superseded=Exists(ConnectorDraft.objects.filter(parent_id=OuterRef("chatautomation__draft_id"))))
+               .prefetch_related("attachments").order_by("created_at", "pk"))
     msgs = [{"role": item.role, "content": item.content, "citations": item.citations,
-             **({"automation": {"answer": item.pk, "kind": item.chatautomation.kind,
-                                "draft": str(item.chatautomation.design_id or item.chatautomation.draft_id or "")}}
+             **({"automation": chat_automation.card(item.chatautomation, pending_delivery=item.pending_delivery,
+                                                     latest=not item.superseded)}
                 if hasattr(item, "chatautomation") and item.completion_status == "complete" else {}),
              "completion_status": item.completion_status, "failure_reason": item.failure_reason,
              "attachments": [attachment_info(attachment) for attachment in item.attachments.all()]}

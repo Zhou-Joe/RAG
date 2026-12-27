@@ -319,7 +319,7 @@ def run(job_id) -> ConnectorDraft:
     failed_operations={}
     sample_revision=0
     preview_ready=None
-    report_session = bool(job.tracker_plan_id or job.digest_requested)
+    report_session = bool(job.tracker_plan_id or job.digest_requested or job.report_only)
     retry_preview = False
     image_hash=resumed.get('image_hash','')
     pending_image=None
@@ -1017,7 +1017,7 @@ def run(job_id) -> ConnectorDraft:
     tools = {fn.name:fn for fn in (*report_tools, search_api_docs,read_api_documentation,probe_api,inspect_api_sample,set_source_access,inspect_connector_environment,test_mapping,show_data_preview,preview_calculation,
         browser_open,browser_snapshot,browser_action,browser_network,browser_read_response,browser_extract,test_browser_connector)}
     try:
-        if job.tracker_plan_id or job.digest_requested:
+        if report_session:
             tools = {fn.name: fn for fn in report_tools}
             if job.tracker_plan_id:
                 tools.update({fn.name: fn for fn in (list_delivery_documents, read_delivery_document)})
@@ -1048,7 +1048,7 @@ def run(job_id) -> ConnectorDraft:
         context=conversation_context(job) if job.parent_id or job.tracker_plan_id else {}
         from .feed_reports import source_feed,report_visible_fields,engenie_report_context
         context_feed = source_feed(job, required=False)
-        if job.digest_requested:
+        if job.digest_requested or job.report_only:
             if context_feed is None:
                 raise ValueError('请先选择用于 EnGenie Digest 的追踪表或已有自动任务。')
             access.require_feed_builder(job.user, context_feed)
@@ -1069,7 +1069,7 @@ def run(job_id) -> ConnectorDraft:
                                tracker_fields=labels,
                                previous_requests=previous_requests[-12:], tracker_name=context_feed.kb.name)
             messages = []; memory = WorkingMemory(); sample = None
-        elif job.digest_requested:
+        elif job.digest_requested or job.report_only:
             context = {**context, 'previous_connector': {}, 'previous_examples': {}}
             messages = []; memory = WorkingMemory(); sample = None
         timestamp_context = {}
@@ -1089,7 +1089,7 @@ def run(job_id) -> ConnectorDraft:
             system_instruction += '\n记录时间字段、格式或历史回填的修改使用 preview_feed_timestamp。字段见 record_timestamp，使用留存值，不重跑采集。未要求更新历史时默认仅应用于今后。用户说新老数据一起改时传 update_history=true。报告中 _record_time 是业务记录时间，_collected_at 是实际采集时间。'
         if job.collect_then_deliver and not context_feed:
             system_instruction += '\n用户选择了采集并投递。先完成采集预览。用户确认启用采集后，会在下一步单独设置投递。'
-        if job.tracker_plan_id or job.digest_requested:
+        if report_session:
             from django.urls import reverse
             report_instruction = TRACKER_REPORT_INSTRUCTION if job.tracker_plan_id else FEED_REPORT_INSTRUCTION
             system_instruction = report_instruction + RESPONSE_STYLE_INSTRUCTION + '\n' + language_instruction

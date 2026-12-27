@@ -3,9 +3,10 @@
     <strong id="chatTaskTitle">自动任务</strong>
     <form method="dialog"><button type="submit" class="btn ghost sm" aria-label="关闭"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></form>
   </div>
+  <p class="chat-task-tip">可以直接在聊天里说出采集和投递要求，也可以在这里手动设置。</p>
   <div class="chat-task-picks">
     <a href="{% url 'kb:connector_builder' %}" data-kind="collect"><svg class="ic" aria-hidden="true"><use href="#i-database-zap"/></svg>自动采集</a>
-    <a href="{% url 'kb:digest_start' %}?new=1" data-kind="delivery"><svg class="ic" aria-hidden="true"><use href="#i-inbox"/></svg>投递计划</a>
+    <a id="chatDigestLink" href="{% url 'kb:digest_start' %}" data-kind="delivery"><svg class="ic" aria-hidden="true"><use href="#i-inbox"/></svg>投递计划 · EnGenie Digest</a>
     <a href="{% url 'kb:connector_builder' %}" data-kind="collect_deliver"><svg class="ic" aria-hidden="true"><use href="#i-workflow"/></svg>采集并投递</a>
     <a href="{% url 'kb:digest_design_new' %}" data-kind="cross"><svg class="ic" aria-hidden="true"><use href="#i-network"/></svg>跨库分析追踪表</a>
   </div>
@@ -29,3 +30,20 @@
   <p id="chatTaskProgress" role="status" hidden></p>
   <div id="chatTaskFrame"></div>
 </section>
+<template id="chatTaskAccess">
+  <dialog class="fos-dialog chat-task-access" aria-labelledby="chatTaskAccessTitle">
+    <form autocomplete="off">
+      <h2 id="chatTaskAccessTitle">访问设置</h2>
+      <div class="field">
+        <label>数据源地址<input type="url" data-source-url required maxlength="2000" placeholder="https://example.com/data"></label>
+        <p class="chat-task-tip">请核对接收凭据的地址。密钥只填在下方认证栏，不要写入网址或聊天。</p>
+        {% include "kb/_feed_auth_fields.html" %}
+      </div>
+      <p class="dialog-err" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn outline" data-cancel>取消</button>
+        <button type="submit" class="btn primary">保存并重新验证</button>
+      </div>
+    </form>
+  </dialog>
+</template>

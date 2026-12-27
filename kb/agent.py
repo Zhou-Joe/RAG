@@ -1400,27 +1400,36 @@ async def run_agent_stream(
                             else convert_to_messages((config or {}).get('published_history', []) if history_allowed else []))
         from .history import remove_legacy_kb_defaults, remove_retired_chat_tools
         history_messages = remove_retired_chat_tools(remove_legacy_kb_defaults(history_messages))
-        from . import chat_delivery
+        from . import chat_delivery, chat_intent
+        collection_request = chat_intent.candidate(config, context)
         delivery_request = chat_delivery.request_context(config, history_messages)
         delivery_usage = {}
-        if delivery_request:
+        if collection_request or delivery_request:
             yield SSE_STEP, {"stage": "query_plan", "status": "start"}
-            receipt = await chat_delivery.reply(config, delivery_request, delivery_usage)
+            receipt = await chat_intent.reply(config, context, delivery_usage) if collection_request else None
+            if config.get("classified_delivery"):
+                delivery_request = chat_delivery.request_context(config, history_messages)
+            if not receipt and delivery_request and not config.get("classified_qa"):
+                receipt = await chat_delivery.reply(config, delivery_request, delivery_usage)
             yield SSE_STEP, {"stage": "query_plan", "status": "done" if receipt else "skip",
-                             "detail": "投递任务" if receipt else "继续问答"}
+                             "detail": "自动任务" if receipt else "继续问答"}
             if receipt:
                 transcript = history_messages + [HumanMessage(content=message), AIMessage(content=receipt)]
                 config["next_context"] = {**context, "version": 1, "messages": messages_to_dict(transcript),
                                           "field_visibility": field_scope}
-                # The receipt comes from the report service, not a model's
-                # claim of success. It requires no RAG citations or verifier.
+                if config.get("inline_card") or config.get("inline_question"):
+                    config["next_context"]["collection_answer"] = config["answer_id"]
+                elif not config.get("keep_collection"):
+                    config["next_context"].pop("collection_answer", None)
+                # Receipts are built by the task services and have no RAG citations.
                 if cfg.get("qa_enhance"):
                     yield SSE_VERIFY, {"ok": True, "issues": []}
                 yield SSE_TOKEN, {"text": receipt}
                 yield SSE_CITATIONS, {"citations": [], "replace": True}
                 inp, out = delivery_usage.get("input_tokens", 0), delivery_usage.get("output_tokens", 0)
                 yield SSE_USAGE, {"input_tokens": inp, "output_tokens": out, "total_tokens": inp + out,
-                                  "max_input_tokens": inp, "max_output_tokens": out}
+                                  "max_input_tokens": delivery_usage.get("max_input_tokens", inp),
+                                  "max_output_tokens": delivery_usage.get("max_output_tokens", out)}
                 return
         recent_notes = context.get('recent_personal_memories', []) + (config or {}).get('recent_memory_ids', [])
         from .memory_address import declines_storage
@@ -1476,8 +1485,8 @@ async def run_agent_stream(
         usage_in = delivery_usage.get("input_tokens", 0)
         usage_out = delivery_usage.get("output_tokens", 0)
         # 本轮单次 LLM 调用的最大 input/output token（用于估测模型所需上下文窗口）
-        max_in = usage_in
-        max_out = usage_out
+        max_in = delivery_usage.get("max_input_tokens", usage_in)
+        max_out = delivery_usage.get("max_output_tokens", usage_out)
 
         # ---- 管线增强 · 问题规划（query_plan）----
         # 改写/拆解问题注入 agent 输入；闲聊或规划失败 → 跳过，不影响主流程
