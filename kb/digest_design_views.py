@@ -1,5 +1,6 @@
 """Owner-scoped web interface for the Digest tracker designer."""
 import json
+import re
 import uuid
 
 from django import forms
@@ -16,7 +17,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from . import access, digest_design as design, digest_design_activity as activity, digest_documents
+from . import access, digest_design as design, digest_design_activity as activity, digest_documents, digest_sources
 from .db_retry import retry_on_db_lock
 from .digest_library_views import CreateForm, _plans, _schedule_initial
 from .feed_cron import CronSchedule, cadence as _cadence
@@ -58,6 +59,9 @@ def documents(request):
     kb = access.accessible_kbs(user).filter(pk=library).first()
     if not kb:
         return JsonResponse({'error': '无法访问此来源库。'}, status=404)
+    if request.GET.get('schema') == '1':
+        source = design.source_metadata(user, [kb], {})[0]
+        return JsonResponse({'fields':source.get('fields', []), 'details':digest_sources.paths(source)})
     docs = digest_documents.selectable(user, kb)
     query = request.GET.get('q', '').strip()
     if query:
@@ -71,6 +75,42 @@ def documents(request):
 
 def _drafts(user):
     return DigestDesignDraft.objects.filter(owner=user).select_related('owner', 'plan__tracker__kb')
+
+
+def _manual_rules(post, ids, selections, previous):
+    rules = {}
+    for key in ids:
+        if key in selections:
+            continue
+        prefix = 'source_' + key + '_'
+        old = previous.get(key, {})
+        if prefix + 'window' not in post:
+            if old:
+                rules[key] = old
+            continue
+        rule = {name:post[prefix+name].strip() for name in ('window','days','join_key')
+                if post.get(prefix+name, '').strip()}
+        if rule.get('window') == 'date':
+            rule['date_field'] = post.get(prefix+'date_field', '').strip()
+        if columns := post.get(prefix+'columns', '').strip():
+            rule['columns'] = [v.strip() for v in columns.splitlines() if v.strip()]
+        for flag in ('driver','batch_by_key'):
+            if post.get(prefix+flag):
+                rule[flag] = True
+        for condition in post.get(prefix+'filters', '').splitlines():
+            if condition.strip():
+                name, separator, value = condition.partition('=')
+                if not separator or not name.strip():
+                    raise ValueError('筛选条件请按每行一条“字段=值”填写。')
+                field = name.strip()
+                prior = old.get('filters', {}).get(field)
+                if field in rule.get('filters', {}):
+                    raise ValueError('同一来源的同一字段只能设置一个等值筛选条件。')
+                rendered = prior if isinstance(prior, str) else json.dumps(prior, ensure_ascii=False)
+                rule.setdefault('filters', {})[field] = prior if prior is not None and rendered == value else value.strip()
+        if rule:
+            rules[key] = rule
+    return rules
 
 
 @retry_on_db_lock(base_delay=0.04, message=activity.INTERRUPTED)
@@ -116,6 +156,24 @@ def _start(user, plan, token, chat_answer=None):
         card.design = draft
         card.save(update_fields=["kind", "design"])
     return draft
+
+
+def _join_probes(turns, proposal, ids, readable):
+    """Compare the two latest readable designs with the same driver and libraries."""
+    designs = (turn for turn in reversed(turns) if turn.get('proposal'))
+    current = next(designs, {})
+    if current.get('proposal') != proposal or set(current.get('sources', [])) != set(ids):
+        return {}
+    probe = current.get('join_probe', {})
+    if not probe:
+        return {}
+    previous = next(designs, {})
+    prior = previous.get('join_probe', {})
+    comparable = (set(previous.get('sources', [])) == set(ids)
+                  and prior.get('driver') == probe['driver'])
+    def labels(data):
+        return [{'name': readable[k].name, **v} for k, v in data.get('results', {}).items() if k in readable]
+    return {'current': labels(probe), 'previous': labels(prior) if comparable else []}
 
 
 def _graph_preview(plan, choices, allowed):
@@ -169,6 +227,10 @@ def designer(request, draft_id=None, plan_id=None):
     if manual:
         source_ids = request.POST.getlist('libraries')
     selections = design.selected_documents(draft, plan)
+    seed = (next((turn['proposal'] for turn in reversed(design.readable_turns(draft, allowed))
+                  if turn.get('proposal')), None) if draft and draft.revision > draft.applied_revision else None)
+    seed = seed or design.active_proposal(plan)
+    source_rules = {k:v for k,v in seed.get('source_rules', {}).items() if k in allowed}
     initial_turn = {'libraries': source_ids}
     if run and request.method == 'GET':
         initial_turn['libraries'] = run['sources']
@@ -227,6 +289,13 @@ def designer(request, draft_id=None, plan_id=None):
                     if not draft:
                         draft = _start(user, plan, data['token'].hex, request.POST.get("chat_answer"))
                     ids = [str(kb.pk) for kb in data['libraries']]
+                    source_rules = _manual_rules(request.POST, ids, selections, source_rules)
+                    data['source_rules'] = source_rules
+                    if 'required_fields' in request.POST:
+                        data['required_fields'] = [k.strip() for k in re.split(r'[,，、\n]',request.POST['required_fields'])
+                                                   if k.strip()]
+                    elif seed.get('required_fields'):
+                        data['required_fields'] = seed['required_fields']
                     design.manual(draft, revision, ids, data, request.POST.get('base_stamp', ''), document_ids=selections)
                     return redirect(design_url(draft.pk))
                 status = 400
@@ -270,6 +339,7 @@ def designer(request, draft_id=None, plan_id=None):
     readable = {str(kb.pk): kb for kb in choices.filter(pk__in=set(ids) | selections.keys())}
     for key, kb in readable.items():
         kb.pinned_count = len(proposal_docs.get(key, []))
+        kb.digest_rule = (proposal or {}).get('source_rules', {}).get(key)
     labels = {key: digest_documents.labels(user, readable[key], values)
               for key, values in selections.items() if key in readable}
     # Behind a prefix-stripping gateway the ASGI request path is internal.
@@ -284,16 +354,17 @@ def designer(request, draft_id=None, plan_id=None):
     if manual_form is None:
         initial = {}
         # A clarifying reply may have no proposal of its own. Keep the last readable draft.
-        seed = proposal
-        if not proposed and draft and draft.revision > draft.applied_revision:
-            seed = next((turn['proposal'] for turn in reversed(turns) if turn.get('proposal')), proposal)
+        seed = proposal if proposed else seed
         if seed:
             initial = {**_schedule_initial(seed, seed['cron'], seed['zone']),
                        'name': seed['name'], 'fields': '，'.join(seed['fields'])}
         manual_form = CreateForm(user=user, initial=initial)
     context = {'manual_form': manual_form, 'manual': manual, 'base_stamp': design.stamp(plan),
+               'source_rules': permitted_scopes(source_rules),
+               'required_fields': request.POST.get('required_fields', '，'.join(seed.get('required_fields', []))),
                'enough_sources': len(allowed) >= 2, 'form': form, 'plan': plan, 'draft': draft, 'turns': turns, 'proposal': proposal,
                'source_labels': [readable.get(key) for key in ids],
+               'join_probes': _join_probes(turns, proposal, ids, readable),
                'proposal_sources': [key for key in ids if key in allowed],
                'proposal_document_ids': proposal_docs, 'saved_document_ids': saved,
                'document_ids': selections, 'document_ids_json': json.dumps(selections, separators=(',', ':')),

@@ -188,6 +188,8 @@ def detail(request, plan_id):
         return render(request, 'kb/_digest_library_history.html', context)
     available = access.accessible_kbs(request.user).filter(pk__in=plan.spec['sources'])
     by_id = {str(kb.pk): kb for kb in available}
+    for key, kb in by_id.items():
+        kb.digest_rule = plan.spec.get('source_rules', {}).get(key)
     for key, ids in plan.spec.get('document_ids', {}).items():
         if key in by_id:
             kb = by_id[key]

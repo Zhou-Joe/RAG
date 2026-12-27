@@ -30,8 +30,8 @@ class TrackerDeliveryBrowserTests(StaticLiveServerTestCase):
         owner = get_user_model().objects.create_user("digest-analyst")
         for index, name in enumerate(("每日收入", "每日支出")):
             kb = KnowledgeBase.objects.create(name=name, slug=f"ledger-{index}", created_by=owner, visibility="individual")
-            tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{"label": "金额"}])
-            tracker.rows.create(status="done", values={"金额": 20 - index * 3})
+            tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{"label": "金额"}, {"label": "编号"}])
+            tracker.rows.create(status="done", values={"金额": 20 - index * 3, "编号": "P01"})
         self.client.force_login(owner)
         cookie = self.client.cookies[settings.SESSION_COOKIE_NAME].value
         with sync_playwright() as playwright:
@@ -48,8 +48,24 @@ class TrackerDeliveryBrowserTests(StaticLiveServerTestCase):
                 page.get_by_label("结果知识库名称").fill("经营日报")
                 page.get_by_label("结果列（用逗号分隔）").fill("净收入")
                 page.get_by_label("分析要求", exact=True).fill("计算总收入与总支出的差额。")
+                page.locator(".dg-source-options > summary").click()
+                page.get_by_label("哪些结果列不能为空").fill("净收入")
+                for name, driver in [("每日收入", True), ("每日支出", False)]:
+                    panel = page.locator(".dg-source-rule").filter(has_text=name)
+                    panel.locator("summary").click()
+                    panel.locator("[data-rule=window]").select_option("added" if driver else "all")
+                    panel.locator("[data-rule=join_key]").fill("编号")
+                    if driver:
+                        panel.locator("[data-rule=driver]").check()
+                    panel.locator("[data-picker]").select_option("金额")
+                    expect(panel.locator("[data-rule=columns]")).to_have_value("金额")
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
                 page.get_by_role("button", name="保存为待确认方案").click()
                 expect(page.locator("#dgReviewActions")).to_be_visible()
+                page.get_by_role("button", name="手动编辑方案").click()
+                expect(page.locator(".dg-source-rule [data-rule=driver]:checked")).to_have_count(1)
+                expect(page.get_by_label("哪些结果列不能为空")).to_have_value("净收入")
+                page.get_by_role("button", name="返回设计对话").click()
                 page.get_by_role("button", name="确认创建并启用").click()
                 expect(page.get_by_role("heading", name="经营日报")).to_be_visible()
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))

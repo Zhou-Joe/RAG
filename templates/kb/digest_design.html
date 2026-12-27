@@ -2,11 +2,12 @@
 {% block title %}跨库分析追踪表 · EnGenie Digest{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'css/connector_chat.css' %}?v=unified-2">
-<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261212-left">
+<link rel="stylesheet" href="{% static 'css/digest_libraries.css' %}?v=20261228-sources">
 {% endblock %}
 {% block content %}
 <section class="dg-page dg-designer">
   {{ proposal_sources|json_script:"dgSourceIds" }}
+  {{ source_rules|json_script:"dgSourceRules" }}
   {{ proposal_document_ids|json_script:"dgProposalFiles" }}
   {{ saved_document_ids|json_script:"dgSavedFiles" }}
   {{ document_labels|json_script:"dgFileLabels" }}
@@ -129,8 +130,20 @@
     <dl>
       <dt>每行代表</dt><dd translate="no">{{ proposal.row_grain }}</dd>
       <dt>结果列</dt><dd class="dg-chips">{% for col in proposal.fields %}<span translate="no">{{ col }}</span>{% endfor %}</dd>
+      {% if proposal.required_fields %}<dt>必填列</dt><dd translate="no">{{ proposal.required_fields|join:"、" }}</dd>{% endif %}
       <dt>分析要求</dt><dd class="dg-preserve" translate="no">{{ proposal.instructions }}</dd>
       <dt>数据范围</dt><dd><span>回看天数</span> {{ proposal.days }} · {{ window }}{% if proposal.totals_only %} · <span>仅使用追踪表汇总统计</span>{% endif %}</dd>
+      {% if proposal.source_rules %}<dt>分库设置优先</dt><dd>
+        {% for kb in source_labels %}{% if kb.digest_rule %}<strong translate="no">{{ kb.name }}</strong>{% include "kb/_digest_source_rule.html" %}{% endif %}{% endfor %}
+      </dd>{% endif %}
+      {% if join_probes.current %}
+      <dt>关联试算</dt><dd>
+        <small class="dg-note">每库最多读取 200 条候选记录，按方案范围抽取最多 3 条驱动表记录试算。正式运行会重新计算。</small>
+        {% include "kb/_digest_join_stats.html" with stats=join_probes.current %}
+        {% if join_probes.previous %}<small class="dg-note">上次方案试算</small>
+          {% include "kb/_digest_join_stats.html" with stats=join_probes.previous %}
+        {% endif %}
+      </dd>{% endif %}
       {% if proposal_document_ids %}<dt>指定文档</dt><dd>每次运行都读取这些文件，不受回看天数限制。</dd>{% endif %}
       <dt>运行周期</dt><dd><span>{{ cadence }}</span> <span translate="no">{{ clock }} · {{ proposal.zone }}</span></dd>
     </dl>
@@ -150,6 +163,7 @@
   </section>{% endwith %}{% endif %}
   {% if preview != None %}<section class="dg-panel" id="dgPreview" aria-labelledby="dgPreviewTitle"><h2 id="dgPreviewTitle" tabindex="-1">试运行预览</h2>
     <p><strong>{{ preview.count }}</strong> <span>条结果，本次未写入</span>{% if preview.count > 10 %} · <span>仅展示前 10 条</span>{% endif %}</p>
+    {% include "kb/_digest_join_stats.html" with stats=preview.join_stats %}
     {% if preview.rows %}<div class="dg-table-wrap" tabindex="0"><table><thead><tr>{% for field in proposal.fields %}<th scope="col" translate="no">{{ field }}</th>{% endfor %}</tr></thead><tbody>
       {% for row in preview.rows %}<tr>{% for cell in row %}<td translate="no">{{ cell|default_if_none:"—" }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
     {% else %}<p class="dg-note">当前来源和时间范围没有匹配结果。</p>{% endif %}
@@ -194,6 +208,32 @@
             <div class="field">{{ manual_form.name.label_tag }}{{ manual_form.name }}{{ manual_form.name.errors }}</div>
             <div class="field">{{ manual_form.fields.label_tag }}{{ manual_form.fields }}{{ manual_form.fields.errors }}</div>
             {% include "kb/_digest_schedule.html" with form=manual_form %}
+            <details class="dg-source-options">
+              <summary>各库范围、来源列与关联键</summary>
+              <p class="dg-note">留空沿用默认设置。用近期发票匹配历史项目时，选发票库为驱动表、项目库为全量，两库填写对应的项目编号列。</p>
+              <label class="field">哪些结果列不能为空（用逗号分隔）<input name="required_fields" value="{{ required_fields }}"></label>
+              <div id="dgRules"></div>
+              <template id="dgRuleTemplate">
+                <details class="dg-source-rule">
+                  <summary translate="no"></summary>
+                  <div class="dg-timing">
+                    <label class="field">时间范围<select data-rule="window">
+                      <option value="">沿用默认</option><option value="added">新增</option><option value="updated" data-tracker>更新</option>
+                      <option value="all">全量</option><option value="date" data-tracker>按日期列</option>
+                    </select></label>
+                    <label class="field">回看天数<input data-rule="days" type="number" min="1" max="366"></label>
+                    <label class="field" data-tracker>日期列<input data-rule="date_field"></label>
+                    <label class="field" data-tracker>关联键<input data-rule="join_key"></label>
+                    <label class="dg-check" data-tracker><input type="checkbox" data-rule="driver">作为驱动表</label>
+                    <label class="dg-check" data-tracker><input type="checkbox" data-rule="batch_by_key">按键独立计算并分批</label>
+                    <label class="field" data-tracker>来源列（每行一列）<textarea data-rule="columns" rows="3" placeholder="留空读取全部列"></textarea></label>
+                    <label class="field" data-tracker>筛选条件（每行一条）<textarea data-rule="filters" rows="3" placeholder="状态=已完成"></textarea></label>
+                  </div>
+                  <label class="field" data-tracker>添加来源列<select data-picker><option value="">选择可见列…</option></select></label>
+                  <datalist translate="no"></datalist>
+                </details>
+              </template>
+            </details>
             <button class="btn primary" type="submit">保存为待确认方案</button>
           </fieldset>
         </fieldset>
@@ -239,5 +279,5 @@
 {% block scripts %}
 <script src="{% static 'js/tool_disclosure.js' %}?v=6-digest-design" defer></script>
 <script src="{% static 'js/digest_documents.js' %}?v=20261212-compact" defer></script>
-<script src="{% static 'js/digest_design.js' %}?v=20261212-compact" defer></script>
+<script src="{% static 'js/digest_design.js' %}?v=20261229-scopes" defer></script>
 {% endblock %}

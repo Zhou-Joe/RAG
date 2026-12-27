@@ -1,0 +1,3 @@
+{% for item in stats %}
+  <small class="dg-note"><bdi translate="no">{{ item.name }}</bdi> · 驱动表 {{ item.driver_rows }} 行 · 未匹配 {{ item.unmatched }} 行 · 匹配多条 {{ item.multi_match }} 行</small>
+{% endfor %}

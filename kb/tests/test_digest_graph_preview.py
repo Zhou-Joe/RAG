@@ -96,6 +96,30 @@ class DigestGraphPreviewTests(StaticLiveServerTestCase):
         self.assertEqual(plan.spec['sources'], [str(self.income.pk), str(self.cost.pk)])
         self.assertFalse(plan.spec.get('document_ids'))
 
+    def test_source_rules_use_visible_labels_and_survive_manual_revisions(self):
+        for kb in (self.income, self.cost):
+            KbTracker.objects.create(kb=kb, enabled=True, fields=[{'label':'编号'}, {'label':'金额'}])
+        plan = create_plan(self.owner, [self.income, self.cost], '项目', '按项目汇总',
+                           ['编号', '净额'], 7, '0 8 * * *', 'Asia/Shanghai')
+        with self.designer(reverse('kb:digest_design_edit', args=[plan.pk])) as page:
+            page.locator('#dgMode').click()
+            page.locator('#dgManual .dg-source-options > summary').click()
+            for kb, period in ((self.income, 'added'), (self.cost, 'all')):
+                source = page.locator('#dgRules details').filter(has_text=kb.name)
+                source.locator('summary').click()
+                source.locator('[data-rule=window]').select_option(period)
+                source.locator('[data-rule=join_key]').fill('编号')
+                source.locator('[data-picker]').select_option('金额')
+                expect(source.locator('[data-rule=columns]')).to_have_value('金额')
+                if kb == self.income:
+                    source.locator('[data-rule=driver]').check()
+                source.locator('summary').click()
+            page.locator('#dgManual [type=submit]').click()
+            expect(page.locator('#dgProposal')).to_contain_text('驱动表')
+            expect(page.locator('#dgProposal')).to_contain_text('关联试算')
+            page.locator('#dgMode').click()
+            expect(page.locator(f'[name=source_{self.cost.pk}_window]')).to_have_value('all')
+
     def test_new_graph_is_local_and_follows_manual_draft(self):
         with self.designer(reverse('kb:digest_design_new') + '?kb=income') as page:
             graph = page.locator('#dgGraph')

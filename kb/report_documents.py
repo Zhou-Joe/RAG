@@ -2,6 +2,7 @@
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 from functools import partial
+import re
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -76,11 +77,11 @@ def keyword(query):
     raise ValueError('请提供文件名或描述关键词，可用数组同时匹配最多 8 个词。')
 
 
-def select(source, window, query='', at=None, zone=None, *, ids=()):
+def select(source, window, query='', at=None, zone=None, *, ids=(), all_time=False):
     from .feed_reports import date_window
     zone = zone or ZoneInfo(source.timezone)
     at = at or timezone.now()
-    window = period(window)
+    window = {'mode': 'all'} if all_time else period(window)
     docs = readable(source).filter(created_at__lte=at)
     dates = date_window(window, at, zone)
     if dates:
@@ -150,6 +151,18 @@ def definition(value):
             'ids': list(dict.fromkeys(document_id(pk) for pk in ids))}
 
 
+def _whitespace_index(text):
+    """Collapse whitespace runs and map every boundary back to the original text."""
+    chunks, offsets, end = [], [], 0
+    for match in re.finditer(r'\s+', text):
+        chunks.extend((text[end:match.start()], ' '))
+        offsets.extend(range(end, match.start() + 1))
+        end = match.end()
+    chunks.append(text[end:])
+    offsets.extend(range(end, len(text) + 1))
+    return ''.join(chunks), offsets
+
+
 def evidence(body, rule, on_progress=None, *, extractor=None):
     if len(body) <= MAX_TEXT:
         return body
@@ -167,18 +180,22 @@ def evidence(body, rule, on_progress=None, *, extractor=None):
         snippets = reply.get('passages') if isinstance(reply, dict) else None
         if not isinstance(snippets, list):
             raise ValueError('长文档原文提取失败，请重试。')
+        if not snippets:
+            continue
+        compact, offsets = _whitespace_index(chunk)
         for snippet in snippets:
-            if not isinstance(snippet, str) or not snippet.strip() or snippet not in chunk:
+            needle = ' '.join(snippet.split()) if isinstance(snippet, str) else ''
+            if not needle or needle not in compact:
                 raise ValueError('模型返回的段落与原文不一致。')
             # Merge overlapping passages by their position, preserving repeated records
             # with identical text at different positions in the same document.
-            pos = chunk.find(snippet)
+            pos = compact.find(needle)
             while pos >= 0:
-                absolute = max(0, start-500) + pos
+                base = max(0, start-500)
                 if len(passages) >= 10000:
                     raise ValueError('匹配的原文段落过多，请细化文档提取要求。')
-                passages.append((absolute, absolute + len(snippet)))
-                pos = chunk.find(snippet, pos + len(snippet))
+                passages.append((base + offsets[pos], base + offsets[pos + len(needle)]))
+                pos = compact.find(needle, pos + len(needle))
     spans = []
     for start, end in sorted(passages):
         if spans and start <= spans[-1][1]:
@@ -214,7 +231,7 @@ def _outlook_parts(source, spec, at, zone):
     return docs.filter(pk__in=current.values('current_id')), parts
 
 
-def records(source, spec, at, zone, scope, on_progress=None, *, pinned=False):
+def records(source, spec, at, zone, scope, on_progress=None, *, pinned=False, all_time=False):
     rule = spec['documents']
     extractor = invoke
     if spec.get('digest', {}).get('enabled') or getattr(source.plan, 'spec', {}).get('kind') == 'kb_digest':
@@ -230,7 +247,7 @@ def records(source, spec, at, zone, scope, on_progress=None, *, pinned=False):
         docs, parts = _outlook_parts(source, spec, at, zone)
         ids = list(parts)
     else:
-        docs = select(source, spec['range'], rule['query'], at, zone, ids=rule['ids'])
+        docs = select(source, spec['range'], rule['query'], at, zone, ids=rule['ids'], all_time=all_time)
         # Snapshot only IDs. Each inference sees one file, regardless of library size.
         ids = list(docs.values_list('pk', flat=True))
     prompt = ('从本份文档提取与任务相关的记录，按 instructions 指定的粒度和语言写摘要或数据。'
@@ -273,16 +290,19 @@ def records(source, spec, at, zone, scope, on_progress=None, *, pinned=False):
             rows = response.get('rows') if isinstance(response, dict) else None
             if not isinstance(rows, list):
                 raise ValueError('模型未返回完整的文档提取结果。')
-            for row in rows:
+            for index, row in enumerate(rows, 1):
                 values = row.get('values') if isinstance(row, dict) else None
                 quote = row.get('quote') if isinstance(row, dict) else None
                 line = row.get('source_line') if isinstance(row, dict) else None
+                if isinstance(line, str) and re.fullmatch(r'[0-9]{1,8}', line.strip()):
+                    line = int(line)
                 grounded = (type(line) is int and 1 <= line <= len(lines) if line is not None else
-                            isinstance(quote, str) and bool(quote.strip()) and quote in body)
+                            isinstance(quote, str) and bool(quote.strip()) and
+                            (quote in body or ' '.join(quote.split()) in ' '.join(body.split())))
                 if (not isinstance(values, dict) or set(values) != set(rule['fields'])
                         or any(v is not None and type(v) not in (str, int, float, bool) for v in values.values())
                         or not grounded):
-                    raise ValueError('提取结果缺少有效字段或原文依据，本次未投递。')
+                    raise ValueError(f'第 {index} 条提取结果缺少有效字段或原文依据，请检查字段和 source_line（1–{len(lines)}）。')
                 stamp = doc['created_at'].astimezone(zone).isoformat()
                 yield {**values, '_record': doc['original_name'], '_source_id': str(pk),
                        '_collected_at': stamp, '_record_time': record_time.astimezone(zone).isoformat()}

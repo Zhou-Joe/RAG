@@ -158,6 +158,72 @@
     return {showName, draw, controls};
   }
 
+  function bindSourceRules(page, checkboxes, documents) {
+    const initial = JSON.parse(page.querySelector('#dgSourceRules').textContent);
+    const trackers = new Set(JSON.parse(page.querySelector('#dgGraphData').textContent).trackers);
+    const slots = new Map();
+    const host = page.querySelector('#dgRules');
+    function create(box) {
+      const id = box.value, rule = initial[id] || {};
+      const node = page.querySelector('#dgRuleTemplate').content.firstElementChild.cloneNode(true);
+      node.querySelector('summary').textContent = box.closest('label').textContent.trim();
+      if (!trackers.has(id)) node.querySelectorAll('[data-tracker]').forEach(el => el.remove());
+      const choices = node.querySelector('datalist');
+      choices.id = 'dgFields' + id;
+      for (const control of node.querySelectorAll('[data-rule]')) {
+        const key = control.dataset.rule, value = rule[key];
+        control.name = 'source_' + id + '_' + key;
+        if (key === 'join_key' || key === 'date_field') control.setAttribute('list', choices.id);
+        if (control.type === 'checkbox') control.checked = !!value;
+        else if (key === 'columns') control.value = (value || []).join('\n');
+        else if (key === 'filters') control.value = Object.entries(value || {}).map(([k,v]) => k+'='+v).join('\n');
+        else control.value = value || '';
+      }
+      const picker = node.querySelector('[data-picker]');
+      if (!picker) return node;
+      const columns = node.querySelector('[data-rule=columns]');
+      picker.addEventListener('change', () => {
+        if (!picker.value) return;
+        columns.value = [...new Set([...columns.value.split('\n').filter(Boolean), picker.value])].join('\n');
+        picker.selectedIndex = 0;
+      });
+      let loaded = false;
+      node.addEventListener('toggle', async () => {
+        if (!node.open || loaded) return;
+        loaded = true;
+        const endpoint = new URL(page.querySelector('#dgDocuments').dataset.url, location.href);
+        endpoint.searchParams.set('library', id);
+        endpoint.searchParams.set('schema', '1');
+        try {
+          const response = await fetch(endpoint, {cache:'no-store'});
+          if (!response.ok) throw new Error();
+          const data = await response.json();
+          for (const label of data.fields) choices.append(new Option(label, label));
+          for (const label of [...data.fields, ...data.details]) {
+            const option = new Option(label, label);
+            option.setAttribute('translate', 'no');
+            picker.add(option);
+          }
+        } catch {
+          loaded = false;
+          window.fosToast?.(t('读取失败，请重试。'), 'err');
+        }
+      });
+      return node;
+    }
+    return () => {
+      for (const box of checkboxes) {
+        const id = box.value;
+        if (!box.checked || documents.count(id)) {
+          slots.get(id)?.remove();
+        } else if (!slots.get(id)?.isConnected) {
+          if (!slots.has(id)) slots.set(id, create(box));
+          host.append(slots.get(id));
+        }
+      }
+    };
+  }
+
   function bind(page) {
     draftRequest?.abort();
     draftRequest = null;
@@ -301,6 +367,7 @@
       changed();
     });
     const graph = bindGraph(page, checkboxes, manual, documents);
+    const syncRules = bindSourceRules(page, checkboxes, documents);
     function edit(open) {
       if (open) page.querySelector('.dg-source-picker').open = false;
       manual.hidden = manual.disabled = !open;
@@ -314,6 +381,7 @@
     }
     mode.addEventListener('click', () => edit(manual.hidden));
     function changed() {
+      if (!manual.hidden) syncRules();
       const selected = checkboxes.filter(input => input.checked);
       page.querySelector('#dgSelected').textContent = selected.length;
       const dirty = !manual.hidden || message.value.trim() || selected.length !== original.length ||

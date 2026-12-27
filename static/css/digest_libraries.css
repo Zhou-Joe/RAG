@@ -52,6 +52,12 @@ details .dg-form {margin-top: 18px}
 .dg-run-details {padding:10px 0 0;border-top:1px solid var(--rule-soft)}
 .dg-run-details>summary {font-size:13px;font-weight:550;color:var(--dim)}
 .dg-run-details>summary:hover {color:var(--brand)}
+.dg-source-options,.dg-source-rule {padding-block:8px;border-top:1px solid var(--rule-soft);min-width:0}
+.dg-source-options summary {cursor:pointer;font-size:14px;font-weight:550;overflow-wrap:anywhere}
+.dg-source-options summary:hover {color:var(--brand)}
+.dg-source-rule .dg-timing,.dg-source-options #dgRules {margin-top:10px}
+.dg-source-rule .field {min-width:0}
+.dg-source-rule textarea {resize:vertical}
 .dg-proposal .dg-note {margin:8px 0 0;font-size:12px}
 #dgReviewActions {position:sticky;bottom:-1px;justify-content:flex-end;gap:8px;background:var(--surface);padding:8px 0 2px;margin:0}
 #dgReviewActions a {margin-inline-end:auto}

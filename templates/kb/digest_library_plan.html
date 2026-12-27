@@ -17,6 +17,7 @@
     <ul class="dg-list">{% for kb in libraries %}
       <li>{% if kb %}<div>
         <a href="{% url 'kb:manage_detail' kb.slug %}" translate="no">{{ kb.name }}</a>
+        {% include "kb/_digest_source_rule.html" %}
         {% if kb.pinned_documents %}<details class="dg-pinned">
           <summary><span>指定文档</span> · {{ kb.pinned_documents|length }}</summary>
           <ul>{% for filename in kb.pinned_documents %}<li>{% if filename %}<span translate="no">{{ filename }}</span>{% else %}<span class="dg-error">文档已不可用，请重新选择。</span>{% endif %}</li>{% endfor %}</ul>

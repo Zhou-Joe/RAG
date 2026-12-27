@@ -1,0 +1,13 @@
+{% with r=kb.digest_rule %}{% if r %}
+<div class="dg-note">
+  {% if r.driver %}<strong>驱动表</strong> · {% endif %}
+  {% if r.window == 'all' %}全量{% else %}
+    {% if r.window == 'updated' %}按更新时间{% elif r.window == 'added' %}按新增时间{% elif r.date_field %}按 <bdi translate="no">{{ r.date_field }}</bdi>{% else %}默认时间字段{% endif %}
+    {% if r.days %} · 近 {{ r.days }} 天{% endif %}
+  {% endif %}
+  {% if r.join_key %} · 关联键 <bdi translate="no">{{ r.join_key }}</bdi>{% endif %}
+  {% if r.batch_by_key %} · 按键分批{% endif %}
+  {% if r.columns %}<div>来源列 <bdi translate="no">{{ r.columns|join:"、" }}</bdi></div>{% endif %}
+  {% for label,value in r.filters.items %}<div translate="no">{{ label }} = {{ value }}</div>{% endfor %}
+</div>
+{% endif %}{% endwith %}
