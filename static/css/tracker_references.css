@@ -95,6 +95,7 @@
 .tr-settings {justify-content:space-between;border-top:1px solid var(--rule-soft);padding-top:10px}
 .tr-body [data-ref-rule-warning] {color:var(--danger)}
 .tr-settings .tr-pdf {margin-inline-start:auto}
+.tr-pdf-fields {display:flex;flex-wrap:wrap;gap:0 16px;max-height:140px;overflow:auto;overflow-wrap:anywhere}
 .tr-settings .tr-rule-toggle {font-weight:550;min-height:32px}
 .tr-settings button.tr-rule-toggle:is(:hover,[aria-expanded=true],.has-value) {color:var(--brand)}
 .tr-rule-toggle.has-value span::after {content:"";display:inline-block;vertical-align:middle;margin-inline-start:6px;width:5px;height:5px;border-radius:50%;background:currentColor}

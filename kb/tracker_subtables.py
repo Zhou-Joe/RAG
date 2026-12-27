@@ -97,13 +97,13 @@ def instruction_schema(spec, parents):
     names = requested_columns(spec.get("instruction", ""))
     if not names:
         return spec
-    previous = {c["label"]: c["type"] for c in spec["fields"]}
+    previous = {c.get("caption", c["label"]): c["type"] for c in spec["fields"]}
     columns = []
     for name in names:
         # SQL also projects the parent fields onto each detail. Store names
         # separately on collision, but keep the requested header in the UI.
         key = _child_name(name, parents)
-        column = {"label": key, "type": previous.get(key, "text")}
+        column = {"label": key, "type": previous.get(name, "text")}
         if key != name:
             column["caption"] = name
         columns.append(column)
@@ -450,6 +450,22 @@ def write_approved(tracker, target, values, *, live=None, learn_labels=None, **u
 
 
 @transaction.atomic
+def _remap_detail(value, previous, current):
+    """Preserve the requested column when adding/removing a colliding parent."""
+    before = {c.get("caption", c["label"]): c["label"] for c in previous.get("fields", [])}
+    after = {c.get("caption", c["label"]): c["label"] for c in current["fields"]}
+    changes = {before[k]: v for k, v in after.items() if k in before and before[k] != v}
+    if not changes:
+        return value
+    rows = _entries(value, list(before.values()))
+    for row in rows:
+        moved = {new: row.pop(old) for old, new in changes.items() if old in row}
+        if any(k in row and row[k] != v for k, v in moved.items()):
+            raise ValueError("明细列名冲突。")
+        row.update(moved)
+    return rows
+
+
 def save_configuration(tracker, fields, instruction, *, eligible_rows=None):
     """Reindex legacy cells without OCR. Invalid historic values stay available for correction."""
     from .models import KbTracker
@@ -483,6 +499,7 @@ def save_configuration(tracker, fields, instruction, *, eligible_rows=None):
     if not changed or not (specs(old) or details):
         return 0
     invalid = 0
+    previous = {f["label"]: f for f in specs(old)}
     for row in tracker.rows.only("pk", "values", "proposed_values").iterator(chunk_size=100):
         for target in (row.values, row.proposed_values):
             for f in details:
@@ -490,7 +507,8 @@ def save_configuration(tracker, fields, instruction, *, eligible_rows=None):
                 if name not in target or target[name] in (None, ""):
                     continue
                 try:
-                    target[name] = normalize_detail(target[name], f, parents)
+                    restored = _remap_detail(target[name], previous.get(name, {}), f)
+                    target[name] = normalize_detail(restored, f, parents)
                 except ValueError:
                     invalid += 1
         # Writing approved values refreshes the projection, including inherited fields.

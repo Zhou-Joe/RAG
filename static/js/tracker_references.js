@@ -3,7 +3,7 @@
   const t = text => window.FOSI18n?.t(text) || text;
   const kinds = {libraries:['library','整库文档'], trackers:['tracker','追踪表'], documents:['document','指定文档']};
   const empty = () => ({documents:[], trackers:[], libraries:[], auto_documents:[], direct_documents:[], table_documents:[],
-    optional_sources:[], library_modes:{}, source_notes:{}, pdf_images:false, instruction:''});
+    optional_sources:[], library_modes:{}, source_notes:{}, pdf_images:false, pdf_fields:[], instruction:''});
   function node(tag, text, css='') {
     const n = document.createElement(tag); if (css) n.className=css;
     if (text !== undefined) n.textContent=text;
@@ -199,6 +199,8 @@
       el('rule-warning').hidden=!ruleToggle.hidden || !hasRule;
       ruleToggle.classList.toggle('has-value',hasRule);
       el('pdf-help').hidden=!config.pdf_images;
+      el('visual').hidden=!config.pdf_images||!el('pdf-fields').childElementCount;
+      for(const box of el('pdf-fields').querySelectorAll('input')) box.disabled=!ready||busy;
     }
     function setMember(list,id,on) {
       config[list]=config[list].filter(v=>v!==id); if(on) config[list].push(id);
@@ -413,6 +415,14 @@
       for(const id of config.libraries) config.library_modes[id] ||= 'auto';
       config.auto_documents=config.documents.filter(id=>!config.direct_documents.includes(id) && !config.table_documents.includes(id));
       info=data.sources||{};version=data.version;ready=true;baseline=JSON.stringify(config);
+      const choices=el('pdf-fields');
+      choices.replaceChildren();
+      for(const field of data.pdf_field_choices||[]){
+        const label=node('label',undefined,'tr-opt'), box=node('input');
+        box.type='checkbox';box.checked=config.pdf_fields.includes(field);
+        box.onchange=()=>{setMember('pdf_fields',field,box.checked);sync();};
+        label.append(box,node('span',field));choices.append(label);
+      }
       root.toggleAttribute('data-has-external',Object.keys(kinds).some(k=>config[k].length));
       el('pdf').checked=config.pdf_images;el('instruction').value=config.instruction;paint(true);markPicked();
     }

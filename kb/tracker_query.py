@@ -32,6 +32,16 @@ _HIGHEST = {}  # The largest counter of each table this process has read: a smal
 CHECKS = {'hit': 0, 'replayed': 0}
 
 
+def filter_type(rule):
+    """Infer only from JSON numbers. Never coerce identifier strings such as "0012"."""
+    if 'type' in rule:
+        return rule['type']
+    value = rule.get('value')
+    if rule.get('op') == 'between' and isinstance(value, list) and len(value) == 2:
+        return 'number' if all(type(bound) in (int, float) for bound in value) else 'text'
+    return 'number' if type(value) in (int, float) else 'text'
+
+
 def _reset_answers():
     _CHECKED.clear()
     _HIGHEST.clear()
@@ -741,7 +751,7 @@ class TrackerQuery:
             if not isinstance(rule, dict) or not rule.keys()<={'field','op','value','type'}:
                 raise ValueError('过滤条件使用 field/op/value/type。')
             op = rule.get('op', 'eq')
-            kind = rule.get('type', 'number' if isinstance(rule.get('value'), (int, float)) and not isinstance(rule.get('value'), bool) else 'text')
+            kind = filter_type(rule)
             alias = expression(rule.get('field'), kind)
             value = rule.get('value')
             if op in ('in', 'between'):

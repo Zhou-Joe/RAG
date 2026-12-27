@@ -1,5 +1,5 @@
 {% load static %}
-<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}?v=7-required">
+<link rel="stylesheet" href="{% static 'css/tracker_references.css' %}?v=8-pdf-fields">
 <details class="tracker-refs" data-tracker-references data-url="{% url 'kb:tracker_reference_options' %}" {% if creating %}data-create{% else %}data-target="{{ kb.slug }}"{% if tracker.reference_config.documents or tracker.reference_config.trackers or tracker.reference_config.libraries %} data-has-external{% endif %}{% endif %}>
   <summary>
     <svg class="ic" aria-hidden="true"><use href="#i-book-open-text"/></svg>
@@ -90,6 +90,11 @@
     <small data-ref-rule-warning hidden role="status">未选择参考资料，也未开启 PDF 核对。保存时将清除整体参考规则。</small>
     <textarea id="refInstructions" data-ref-instruction rows="2" hidden maxlength="1000" aria-label="整体参考规则" placeholder="例如，先匹配设备编号，再按维修日期汇总"></textarea>
     <small class="tr-pdf-help" data-ref-pdf-help hidden>核对印章、签字和勾选项。默认查看前两页和后两页，需模型支持图片。</small>
+    <div data-ref-visual hidden>
+      <div class="tr-caption"><span>必须核对原页的字段（可选）</span></div>
+      <div class="tr-pdf-fields" data-ref-pdf-fields translate="no"></div>
+      <small>勾选后仅依据核对过的本记录 PDF 原页填写，并保留页码。无法核实时跳过该字段。</small>
+    </div>
     <div class="tr-footer">
       {% if creating %}<input type="hidden" name="tracker_references" value="{}" data-ref-value>{% else %}
         <button type="button" data-ref-save class="btn primary" disabled>保存登记参考</button>
@@ -100,4 +105,4 @@
   </div>
   </div>
 </details>
-<script data-library-script src="{% static 'js/tracker_references.js' %}?v=7-required" defer></script>
+<script data-library-script src="{% static 'js/tracker_references.js' %}?v=8-pdf-fields" defer></script>

@@ -481,6 +481,8 @@ def _record_data(request, kb, tracker, row_scope, record_scope, common, *, trend
         if row.report_source:
             from .pdf_reports import source_link
             sources.append(source_link(row.document_id, row.report_source))
+        if not row.item_id and row.document_id and (row.field_sources or row.proposed_sources):
+            members = {str(row.document_id): row.document}
         field_sources = field_links(row.field_sources, members, fields)
         review = None
         if row.status == TrackerRow.Status.PROPOSED and access.can_manage_kb(request.user, kb):

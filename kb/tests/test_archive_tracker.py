@@ -357,3 +357,56 @@ class ProjectTrackerTests(RegisterCase):
             self.assertIn("仅列出螺栓", llm.call_args.args[0])
             self.assertIn("bolt", llm.call_args.args[0])
         self.assertEqual(json.loads(table.rows.get().values["BOM"]), [{"项号":"1","描述":"螺栓"}])
+
+    def test_required_reference_is_used_for_project_amount_and_catalog(self):
+        fields = [{"label":"项目编号"}, {"label":"合同额"}]
+        tracker_obj = KbTracker.objects.create(kb=self.kb, enabled=True, fields=fields)
+        lib = KnowledgeBase.objects.create(slug="contracts", name="Contracts", visibility="individual", created_by=self.owner)
+        ref = KbTracker.objects.create(kb=lib, enabled=True, fields=fields)
+        ref.rows.create(status="done", values={"项目编号":"GP-33", "合同额":"50000"})
+        config = {"trackers":[str(lib.pk)], "source_notes":{"tracker:"+str(lib.pk):"按项目编号读取合同额"},
+                  "instruction":"合同额仅使用 Contracts"}
+        response = self.client.post(reverse("kb:tracker_reference_options")+"?target=ref",
+                    data={"version":tracker_obj.reference_version,"config":config}, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        query = {"calls":[{"tool":"query_tracker","source":"T1","filters":[{"field":"项目编号","value":"GP-33"}]}]}
+        amount = {"calls":[{"tool":"save_record","updates":[{"field":"合同额","value":"50000"}]}]}
+        catalog = {"calls":[{"tool":"save_record","updates":[{"field":"归档文档","value":[{"金额":"50000"}]}]}]}
+        with patch("kb.tracker_record_research.invoke", side_effect=[query, amount, query, catalog]) as model:
+            self.file("one.txt")
+            self.assertTrue(archive.run_next())
+            self.assertEqual(tracker_obj.rows.get().values["合同额"], "50000")
+            self.assertIn("Contracts", str(model.call_args))
+            tracker_obj.refresh_from_db()
+            tracker_obj.fields = [{"label":"归档文档","type":"subtable","auto":True,"fields":[]}]
+            tracker_obj.save()
+            archive_tracker.sync(self.kb)
+            self.assertTrue(archive.run_next())
+            self.assertEqual(json.loads(tracker_obj.rows.get().values["归档文档"])[0]["金额"], "50000")
+
+    def test_bom_merges_duplicate_items_and_preserves_variants_and_conflicts(self):
+        table = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[
+            {"label":"BOM", "type":"subtable", "auto":True, "fields":[]}])
+        doc = self.file("assembly.txt")
+        items = [{"item":str(i), "qty":"1", "description":"bolt"} for i in range(1,9)]
+        def attach(page, revision, rows):
+            sheet = DrawingSheet.objects.create(document=doc, page=page, data={
+                "title":{"drawing":"D-1","revision":revision,"sheet":str(page)}, "bom":rows})
+            doc.archive_record.sheets.add(sheet)
+        attach(1, "A", items)
+        attach(2, "A", items)
+        archive_tracker.sync(self.kb)
+        rows = json.loads(table.rows.get().values["BOM"])
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(r["页码"] == "1、2" for r in rows))
+        result = self.query.lookup(kb_slug="ref", subtable="BOM", metrics=[{"op":"sum","field":"数量","as":"qty"}])
+        self.assertEqual(result["groups"][0]["metrics"]["qty"], 8)
+        attach(3, "A", [{**items[0], "qty":"3"}, {"item":"9","qty":"4"}])
+        attach(4, "B", items[:1])
+        archive_tracker.sync(self.kb)
+        rows = json.loads(table.rows.get().values["BOM"])
+        self.assertEqual(len(rows), 11)
+        conflicts = [row for row in rows if row.get("项号冲突") == "是"]
+        self.assertEqual({row["候选数量"] for row in conflicts}, {"1","3"})
+        self.assertTrue(all(not row.get("数量") for row in conflicts))
+        self.assertEqual(sum(row["来源版本"] == "B" for row in rows), 1)

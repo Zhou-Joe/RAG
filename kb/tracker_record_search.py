@@ -68,7 +68,8 @@ class RecordSearch:
                 rows = search_folder(list(selection), query, k=5, selected_documents=selection, include_graph=False)
             hits = self.from_rows(rows, source, selection)
         hits.extend(self.literal(source, docs, query))
-        if not hits:
+        candidates = self.candidates(source, docs, query)
+        if not hits and not candidates:
             from .keyword_index import query_terms
             terms = sorted((t for t in query_terms(query) if len(t)>1 and t.casefold()!=query.casefold()), key=len, reverse=True)
             for t in terms[:2]:
@@ -77,7 +78,22 @@ class RecordSearch:
         # Keep an exact identifier match as well as the strongest semantic matches.
         exact = next((h for h in hits if h.method == "literal"), None)
         hits = hits[:4] + ([exact] if exact and exact not in hits[:4] else [])
-        return list(dict.fromkeys(hits))
+        return list(dict.fromkeys(hits + candidates))
+
+    @staticmethod
+    def candidates(source, docs, query):
+        """Filename and heading hits locate originals even when no passage/vector mentions the ID."""
+        named = docs.filter(original_name__icontains=query).order_by("original_name", "pk")
+        hits = [Hit(source, str(pk), name, slug, name, line=0, method="filename")
+                for pk, name, slug in named.values_list("pk", "original_name", "kb__slug")[:4]]
+        # The normal line index deliberately leaves folded empty on headings.
+        headings = (DocumentSearchLine.objects.filter(document__in=docs, number__gt=0, folded="",
+                                                      text__icontains=query)
+                    .order_by("document_id", "number").annotate(snippet=Substr("text", 1, 500)))
+        hits.extend(Hit(source, str(pk), name, slug, text, line=n, method="heading")
+                    for pk, name, slug, n, text in headings.values_list(
+                        "document_id", "document__original_name", "document__kb__slug", "number", "snippet")[:4])
+        return hits
 
     def literal(self, source, docs, query):
         # Don't rebuild missing OCR indexes from inside the extraction worker. Only fetch matching windows.

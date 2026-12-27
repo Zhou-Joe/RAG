@@ -14,6 +14,14 @@ from .tracker_reference_queries import LibrarySource, TableSource
 from .tracker_record_search import identifier
 
 
+class NoTable(ValueError):
+    """The authorized, completed document has no queryable table in any dataset."""
+
+
+class TablePending(ValueError):
+    """An authorized source has an active import. Recheck the data, not the model."""
+
+
 @dataclass
 class Scope:
     name: str
@@ -88,7 +96,18 @@ class Scope:
             if dataset=="auto":
                 dataset = "worksheets" if doc is None or (doc.is_spreadsheet and doc.uses_spreadsheet_rows) else "embedded"
         table = self.pool.table(doc,dataset)
-        if not table: raise ValueError("范围内没有可查询的表格。如需查询文档内的表格，请在 document 填写文件名或文件 ID。")
+        if not table:
+            if not local and doc is not None and not self.pool.table(doc, "auto"):
+                if (doc.tracker_rows.filter(status__in=("pending", "running")).exists() or
+                        doc.designed_sources.filter(status__in=("pending", "running")).exists()):
+                    raise TablePending("参考文档的表格尚未就绪，请在表格处理完成后重试。")
+                if (doc.uses_spreadsheet_rows or doc.tracker_rows.filter(status="failed").exists() or
+                        doc.designed_sources.exclude(status="ready").exists()):
+                    raise ValueError("参考文档的表格尚未就绪，请在表格处理完成后重试。")
+                raise NoTable("该文档没有可查询的表格。")
+            if not local and doc is None and not self.documents().exists():
+                raise NoTable("该来源没有可查询的文档。")
+            raise ValueError("未找到所选表格，请使用 dataset=auto 并指定文件名或文件 ID，或用 dataset=embedded 查看文件列表。")
         return table
 
 
@@ -209,7 +228,8 @@ class RecordSources:
                     raise ValueError(UNAVAILABLE)
                 s.table.query.source_libraries = source_libraries(owner,target,table.kb).exclude(
                     ~Q(pk=table.kb_id) & (Q(category="business")|Q(table_query=True)) & Q(active_fields__isnull=False))
-        if live.schema_version!=self.schema: raise ValueError("追踪表字段已更改，请重新登记。")
+        if live.schema_version!=self.schema or live.instruction != self.tracker.instruction:
+            raise ValueError("追踪表字段或抽取要求已更改，请重新登记。")
         if self.started and not TrackerRow.objects.filter(pk=self.row.pk,status="running",updated_at=self.started).exists():
             raise ValueError("记录已更新，请重新登记。")
         if self.item and self.members!=dict(self.item.documents.values_list("pk","updated_at")):

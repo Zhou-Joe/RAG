@@ -119,6 +119,46 @@ class AutomaticDetailTests(TestCase):
         self.assertEqual(row.details.get().values["报告日期"], "2026-12-01")
         self.assertEqual(row.details.get().values["明细·报告日期"], "2026-11-30")
 
+        # Removing the inherited column must preserve the detail and projection.
+        self.post(action="config_save", fields_text="指标", subtable_specs=json.dumps([
+            {"label": "指标", "auto": True, "instruction": "名称，报告日期，结果"}]))
+        self.tracker.refresh_from_db()
+        row.refresh_from_db()
+        restored = display_detail(row.values["指标"], self.tracker.fields[0])
+        self.assertEqual(restored["rows"][0], ["A", "2026-11-30", 0])
+        self.assertEqual(row.details.get().values["报告日期"], "2026-11-30")
+
+    def test_instruction_edit_requeues_only_the_running_record(self):
+        doc = self.document()
+        def update(*args, **kwargs):
+            KbTracker.objects.filter(pk=self.tracker.pk).update(instruction="单位为厘米")
+            return '{"报告日期": "old", "指标":[]}'
+        with patch("kb.tracker.run_extraction_async") as queued, self.captureOnCommitCallbacks(execute=True), \
+                patch("kb.tracker._llm_invoke", side_effect=update):
+            self.assertFalse(run_extraction(doc.pk))
+        queued.assert_called_once_with(doc.pk, self.tracker.pk)
+        row = self.tracker.rows.get()
+        self.assertEqual(row.status, "pending")
+        self.assertFalse(row.values)
+
+    def test_reference_change_discards_running_extraction_and_requeues(self):
+        from django.db.models import F
+
+        doc = self.document()
+
+        def update(*args, **kwargs):
+            KbTracker.objects.filter(pk=self.tracker.pk).update(
+                reference_version=F("reference_version") + 1, reference_config={"pdf_images": True})
+            return '{"报告日期":"old", "指标":[]}'
+
+        with patch("kb.tracker.run_extraction_async") as queued, self.captureOnCommitCallbacks(execute=True), \
+                patch("kb.tracker._llm_invoke", side_effect=update):
+            self.assertFalse(run_extraction(doc.pk))
+        queued.assert_called_once_with(doc.pk, self.tracker.pk)
+        row = self.tracker.rows.get()
+        self.assertEqual(row.status, "pending")
+        self.assertFalse(row.values)
+
     def test_multi_document_extraction_receives_only_its_own_subtable_history(self):
         old = [{"指标名称": "上份报告项目", "结果": 456}]
         with patch("kb.tracker._llm_invoke", return_value=json.dumps({"指标": old})):

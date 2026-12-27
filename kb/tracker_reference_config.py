@@ -33,6 +33,11 @@ def normalize(raw, *, require_fields=False):
     instruction = raw.get("instruction", "")
     if not isinstance(instruction, str) or len(instruction) > 1000:
         raise ValueError("参考规则最多 1000 个字符。")
+    pdf_fields = raw.get("pdf_fields", [])
+    if not isinstance(pdf_fields, list) or any(
+            not isinstance(label, str) or not label.strip() or len(label) > 200 for label in pdf_fields):
+        raise ValueError("请选择需核对 PDF 原页的追踪字段。")
+    pdf_fields = list(dict.fromkeys(label.strip() for label in pdf_fields)) if raw.get("pdf_images") else []
     docs, tables = ids(raw, "documents", MAX_SOURCES), ids(raw, "trackers", MAX_SOURCES)
     libraries = ids(raw, "libraries", MAX_SOURCES)
     if len(docs) + len(tables) + len(libraries) > MAX_SOURCES:
@@ -68,6 +73,7 @@ def normalize(raw, *, require_fields=False):
     if not (handles or raw.get("pdf_images")):
         return {}
     return {"documents": docs, "trackers": tables, "pdf_images": raw.get("pdf_images", False),
+            **({"pdf_fields":pdf_fields} if pdf_fields else {}),
             "instruction": instruction.strip(), **({"libraries": libraries} if libraries else {}),
             **({"direct_documents": direct} if direct else {}),
             **({"table_documents": table_docs} if table_docs else {}),

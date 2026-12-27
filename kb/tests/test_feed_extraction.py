@@ -168,6 +168,25 @@ class FeedExtractionTests(TestCase):
         self.assertNotIn("摘要", row.values)
         self.assertFalse(FeedRowExtraction.objects.exists())
 
+    def test_instruction_changed_during_extraction_retries_on_same_feed_snapshot(self):
+        row = self.collect("source")
+        _, stamp, missing = self.queue("row_retry", row_id=row.pk)
+
+        def respond(prompt):
+            if "更新后的要求" in prompt:
+                return '{"摘要":"current"}'
+            KbTracker.objects.filter(pk=self.tracker.pk).update(instruction="更新后的要求")
+            return '{"摘要":"obsolete"}'
+
+        with patch("kb.tracker._llm_invoke", side_effect=respond) as llm:
+            feed_extraction.extract(row.pk, stamp, missing)
+        self.assertEqual(llm.call_count, 2)
+        row.refresh_from_db()
+        self.assertEqual(row.status, "done")
+        self.assertEqual(row.values["摘要"], "current")
+        self.assertEqual(row.values["标题"], "source")
+        self.assertEqual(FeedRun.objects.count(), 1)
+
     def test_failed_and_stale_jobs_preserve_the_snapshot_and_manual_edits(self):
         row = self.collect("source", 摘要="手动")
         self.tracker.rows.filter(pk=row.pk).update(field_sources={"摘要": None})

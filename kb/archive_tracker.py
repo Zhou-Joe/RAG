@@ -88,14 +88,26 @@ def _read(record):
         for key, value in section.get("fields", {}).items():
             if _text(value):
                 values.setdefault(key, {})[_text(value)] = None
-    for sheet in record.sheets.all():
+    from .drawing_sets import document_bom
+    sheets = list(record.sheets.all())
+    for sheet in sheets:
         title = sheet.data.get("title", {})
         for field, label in (("drawing", "图号"), ("title", "图名"), ("revision", "版本")):
             if title.get(field):
                 values.setdefault(label, {})[title[field]] = None
-        for part in sheet.data.get("bom", []):
-            parts.append({"文件名": info["文件名"], "页码": sheet.page,
-                          **{label: part[k] for k, label in PARTS.items() if part.get(k)}})
+    for title, row, pages in document_bom(sheets):
+        fields = row["fields"]
+        part = {"文件名": info["文件名"], "页码": pages[0] if len(pages) == 1 else "、".join(map(str, pages)),
+                **{label: fields[k] for k, label in PARTS.items() if fields.get(k)}}
+        for k, label in (("drawing", "来源图号"), ("revision", "来源版本")):
+            if title.get(k):
+                part[label] = title[k]
+        if row["conflict"]:
+            # Preserve every conflicting reading, but exclude unresolved variants from quantity sums.
+            part["项号冲突"] = "是"
+            if "数量" in part:
+                part["候选数量"] = part.pop("数量")
+        parts.append(part)
     return {**{key: "；".join(entries) for key, entries in values.items()}, **info}, parts
 
 
@@ -108,10 +120,12 @@ def _plan(project, record, tracker, info, parts):
         if f.get("spreadsheet"):
             continue
         if f.get("type") == "subtable":
-            custom = tracker.instruction or f.get("instruction") or not tracker_subtables.automatic(f)
+            custom = (tracker.instruction or f.get("instruction") or not tracker_subtables.automatic(f)
+                      or (tracker.reference_config and not f.get("archive_default")))
             if not custom and (key == DOCUMENTS or (key.casefold() in BOM and parts)):
                 continue
-        elif f.get("archive_default") or _project_value(project, key, 0) is not None or (key in info and not tracker.instruction):
+        elif (f.get("archive_default") or _project_value(project, key, 0) is not None
+              or (key in info and not tracker.instruction and not tracker.reference_config)):
             continue
         fields.append(f)
     return fields
@@ -121,6 +135,9 @@ def _key(tracker, record, fields, info, parts):
     # Learned vocabulary grows during processing. It must not invalidate earlier files.
     labels = [f["label"] for f in fields]
     stamp = [record.source_digest, tracker.pk, tracker.schema_version, tracker.instruction, labels]
+    if tracker.reference_config:
+        project, = record.projects.all()
+        stamp.extend([tracker.reference_version, project.pk, project.name, project.code, info])
     include_bom = any(label.casefold() in BOM for label in labels)
     if DOCUMENTS in labels or include_bom:
         stamp.append(info)
@@ -167,7 +184,7 @@ def _reading(project, record, tracker, info, parts, retry):
     data = record.tracker_data or {}
     state = record.tracker_state
     if retry or data.get("key") != key or not state:
-        state, data = "pending", {"key": key, "values": data.get("values", {}) if data.get("key") == key else {}}
+        state, data = "pending", data if data.get("key") == key else {"key": key, "values": {}}
         ArchiveRecord.objects.filter(pk=record.pk).update(tracker_data=data, tracker_state=state)
     return data.get("values", {}), state
 
@@ -206,10 +223,12 @@ def _publish(tracker, project, retry, restore):
                 details[key].extend(rows)
             else:
                 # Newer non-empty readings supersede older ones. The register wins below.
-                text = _text(reading.get(key, info.get(key)))
+                fallback = None if key in tracker.reference_config.get("pdf_fields", ()) else info.get(key)
+                text = _text(reading.get(key, fallback))
                 if text:
                     values[key] = text
-                    sources[key] = [{"doc_id": str(record.document_id)}]
+                    refs = record.tracker_data.get("sources", {}) if reading else {}
+                    sources[key] = refs.get(key) or [{"doc_id": str(record.document_id)}]
     for key in fields:
         value = _project_value(project, key, len(records))
         if key in details:
@@ -344,18 +363,28 @@ def _extend_catalog_batch(batch, pending, project, tracker):
             batch.append((other, values))
 
 
-def _extract(record, tracker, info, parts):
+def _extract(record, tracker, info, parts, checks):
     from .tracker import _extract_document
     doc = record.document
     labels = {f["label"] for f in tracker.fields}
-    if DOCUMENTS in labels or any(label.casefold() in BOM for label in labels):
-        source = {"原文件名": doc.original_name, "预读": info}
-        if DOCUMENTS in labels:
-            tracker.instruction += "\n归档文档每份文件只输出一行。文档名指文档标题，所属文件指原文件名。预读仅供参考。"
-        if any(label.casefold() in BOM for label in labels):
-            source["图纸物料表"] = parts
-        doc.md_content = json.dumps(source, ensure_ascii=False) + "\n" + (doc.md_content or "")
-    raw = _extract_document(doc, tracker, None, None)
+    source = {"原文件名": doc.original_name, "预读": info}
+    if DOCUMENTS in labels:
+        tracker.instruction += "\n归档文档每份文件只输出一行。文档名指文档标题，所属文件指原文件名。预读仅供参考。"
+    if any(label.casefold() in BOM for label in labels):
+        source["图纸物料表"] = parts
+    refs = {}
+    if tracker.reference_config:
+        # Scope each lookup to one document, even if the original upload was grouped. Archive
+        # membership is separate from tracker_item, and the project can span several documents.
+        from .tracker_record_research import extract_record
+        project, = record.projects.all()
+        source.update(项目编号=project.code, 项目名称=project.name)
+        raw, refs = extract_record(tracker, None, doc, tracker.fields, name=project.name,
+                                   instruction=tracker.instruction, seed=source, before_save=checks)
+    else:
+        if DOCUMENTS in labels or "图纸物料表" in source:
+            doc.md_content = json.dumps(source, ensure_ascii=False) + "\n" + (doc.md_content or "")
+        raw = _extract_document(doc, tracker, None, None)
     values = {}
     for f in tracker.fields:
         key = f["label"]
@@ -366,7 +395,7 @@ def _extract(record, tracker, info, parts):
                 raise ValueError("未返回归档文档明细。")
         else:
             values[key] = _text(v)
-    return values
+    return values, refs
 
 
 def run_next():
@@ -384,7 +413,7 @@ def run_next():
         return True
     kb = archive.root(record.document)
     batch = [(record, {})]
-    results = {}
+    results, checks, refs = {}, [], {}
     try:
         tracker = KbTracker.objects.get(kb=kb, enabled=True)
         project, = record.projects.all()
@@ -394,7 +423,7 @@ def run_next():
             results[record.pk] = (None, {})
         else:
             with use_routes(document_routes(record.document_id)):
-                if [f["label"] for f in fields] == [DOCUMENTS]:
+                if [f["label"] for f in fields] == [DOCUMENTS] and not tracker.reference_config:
                     batch = [(record, info)]
                     _extend_catalog_batch(batch, pending, project, tracker)
                     tracker.fields = fields
@@ -410,16 +439,30 @@ def run_next():
                             break
                 else:
                     tracker.fields = fields
-                    results[record.pk] = ("done", _extract(record, tracker, info, parts))
+                    values, refs = _extract(record, tracker, info, parts, checks)
+                    results[record.pk] = ("done", values)
     except Exception:
         log.exception("Project tracker reading failed for document %s", record.document_id)
     with transaction.atomic():
         affected = set()
+        if checks and record.pk in results:
+            from .tracker_reference_config import assert_current
+            try:
+                assert_current(tracker, lock=True)
+                for check in checks:
+                    check()
+            except ValueError:
+                # Never commit a revoked source. sync below will requeue a changed configuration.
+                results.pop(record.pk)
         for source, _ in batch:
             state, values = results.get(source.pk, ("failed", None))
             data = dict(source.tracker_data)
             if values is not None:
                 data["values"] = values
+                if refs:
+                    data["sources"] = refs
+                else:
+                    data.pop("sources", None)
             claim = ArchiveRecord.objects.filter(pk=source.pk, tracker_state="running",
                                                   tracker_data=source.tracker_data)
             if claim.filter(attempt=source.attempt).update(tracker_state=state, tracker_data=data):

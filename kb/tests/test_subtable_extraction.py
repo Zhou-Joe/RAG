@@ -80,12 +80,16 @@ class SubtableExtractionTests(TestCase):
             self.tracker.save(update_fields=["fields", "schema_version"])
             return json.dumps({"读数": [{"设备": "水泵", "温度": 12}]})
 
-        with patch("kb.tracker._llm_invoke", side_effect=reconfigure):
+        with patch("kb.tracker._llm_invoke", side_effect=reconfigure), \
+                patch("kb.tracker.run_extraction_async") as retry, \
+                self.captureOnCommitCallbacks(execute=True):
             self.assertFalse(run_extraction(doc.pk))
+            retry.assert_not_called()
         row = self.tracker.rows.get()
-        self.assertEqual(row.status, "failed")
+        self.assertEqual(row.status, "pending")
         self.assertEqual(row.values, {})
-        self.assertIn("抽取字段已更新", row.error)
+        self.assertEqual(row.error, "")
+        retry.assert_called_once_with(doc.pk, self.tracker.pk)
 
     def test_pdf_parts_retain_scalar_context_and_append_only_new_rows(self):
         lines = [Line(i, i + 1, "测" * 11000) for i in range(2)]

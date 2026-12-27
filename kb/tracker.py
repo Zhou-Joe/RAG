@@ -14,11 +14,15 @@ import json
 import logging
 import re
 import threading
+from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.db import transaction
 
 from .db_retry import retry_on_db_lock
+
+if TYPE_CHECKING:
+    from .models import KbTracker
 
 log = logging.getLogger(__name__)
 
@@ -422,6 +426,10 @@ def _extract_pdf_collection(doc, tracker):
         part = lines[source["start"]:source["stop"]]
         if _extract_row(doc, tracker, tracker.pk, report=row, lines=part, shared_pages=shared_boundary_pages(lines, source)):
             succeeded = True
+        elif not KbTracker.objects.filter(pk=tracker.pk, enabled=True, schema_version=tracker.schema_version,
+                                          instruction=tracker.instruction, reference_version=tracker.reference_version).exists():
+            # The new extraction owns the remaining sections of this PDF.
+            break
     return succeeded
 
 
@@ -480,6 +488,18 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         active = TrackerRow.objects.filter(pk=row.pk, status=TrackerRow.Status.RUNNING, updated_at=started, **identity)
         return started
 
+    def retry_changed_configuration():
+        # Release only the in-flight claim. A manual edit, disabled tracker
+        # or a replacement document must not be overwritten by a retry.
+        with transaction.atomic():
+            current = KbTracker.objects.select_for_update().filter(pk=tracker.pk, enabled=True).first()
+            if current is None or (tracker.schema_version, tracker.instruction, tracker.reference_version) == (
+                    current.schema_version, current.instruction, current.reference_version):
+                return False
+            if active.update(status=TrackerRow.Status.PENDING, error="", updated_at=_tz.now()):
+                transaction.on_commit(lambda: run_extraction_async(doc.pk, tracker.pk), robust=True)
+            return True
+
     # Only an explicit append can publish changed values without a review.
     appending = row.append_requested_at is not None
     prior = dict(row.values) if row.values else None
@@ -533,8 +553,9 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
             # document was replaced while the model was still responding.
             from .tracker_reference_config import assert_current
             live = assert_current(tracker, lock=True)
-            if live.schema_version != tracker.schema_version:
-                raise ValueError("抽取字段已更新，请按新配置重新登记。")
+            if live.schema_version != tracker.schema_version or live.instruction != tracker.instruction:
+                retry_changed_configuration()
+                return False
             current_doc = Document.objects.only("pk", "status").filter(pk=doc.pk).first()
             if current_doc is None:
                 return False
@@ -592,6 +613,10 @@ def _extract_row(doc, tracker, tracker_id, *, report=None, lines=None, shared_pa
         from .tracker_record_research import service_fault
         message = MEMORY_ERROR + str(e) if memory_failure(e) else str(e)
         trace.finish(message)
+        # A reference change can be detected between two model tool calls,
+        # before save_result ever runs. Re-resolve permissions in a new job.
+        if isinstance(e, ValueError) and retry_changed_configuration():
+            return False
         _mark_extraction_failed(active, message, service=service_fault(e))
         log.warning("追踪表抽取失败 doc=%s tracker=%s: %s",
                     doc.pk, tracker.id, str(e)[:160])

@@ -18,6 +18,7 @@ from .tracker_sheets import permitted_docs
 
 
 def selection(tracker, user):
+    from .active_fields import extraction_fields
     config = normalize(tracker.reference_config)
     docs = permitted_docs(Document.objects.filter(access.kb_q(user, "kb__"), pk__in=config.get("documents", []))).select_related("kb__parent").defer("md_content", "html_content")
     docs = docs.annotate(has_body=~Q(md_content=""))
@@ -35,7 +36,10 @@ def selection(tracker, user):
         source = {"name": lib.name, "library": lib.name, "library_id": pk}
         if pk in config.get("libraries",[]): detail[f"library:{pk}"] = source
         if pk in config.get("trackers",[]) and pk in enabled: detail[f"tracker:{pk}"] = source
+    visible = set(extraction_fields(tracker.kb, tracker))
+    pdf_fields = [f["label"] for f in tracker.fields if f["label"] in visible and f.get("type") != "subtable"]
     return {"config":config,"sources":detail,"names":{k.split(":",1)[1]:v["name"] for k,v in detail.items()},
+            "pdf_field_choices":pdf_fields,
             "limits":limits(),"version":tracker.reference_version}
 
 

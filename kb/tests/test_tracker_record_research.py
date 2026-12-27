@@ -484,3 +484,121 @@ class RecordResearchTests(TestCase):
         recover_interrupted_rows()
         self.row.refresh_from_db()
         self.assertEqual(self.row.status,"failed")
+
+    def test_numeric_bounds_schema_and_actionable_repairs(self):
+        source = KbTracker.objects.create(kb=self.other, enabled=True, fields=[
+            {"label":"Amount", "type":"number"}, {"label":"Code", "type":"text"}])
+        for amount in (2, 7, 10, 11, 25):
+            source.rows.create(status="done", values={"Amount":amount, "Code":str(amount).zfill(3)})
+        self.configure(trackers=[str(self.other.pk)])
+        research = Research(RecordSources(self.tr, self.row, self.one), self.one)
+        call = {"tool":"query_tracker", "source":"T1"}
+        self.assertEqual(research.tool({**call, "schema_only":True})["field_types"]["Amount"], "number")
+
+        def matching(field, bounds, **opts):
+            rule = {"field":field, "op":"between", "value":bounds, **opts}
+            return research.tool({**call, "filters":[rule]})["result"]["total_matched"]
+        self.assertEqual(matching("Amount", [2, 10]), 3)
+        self.assertEqual(matching("Amount", [10, 25]), 3)
+        self.assertEqual(matching("Amount", [10, 25], type="text"), 4)
+        self.assertEqual(matching("Code", ["002", "010"]), 3)
+        for args in ({"filters":[{"field":"Price", "value":42}]}, {"schema_only":True,"subtable":"missing"}):
+            result = research.perform({**call, **args}, self.tr.fields, {})[0][0]
+            self.assertIn("schema_only", result)
+            self.assertIn("Amount", result)
+            self.assertNotIn("tracker_preview", result)
+
+    def test_wrapped_lookup_preserves_identifiers_and_only_accepts_unambiguous_calls(self):
+        source = KbTracker.objects.create(kb=self.other, enabled=True, fields=[{"label":"Code"},{"label":"Cost"}])
+        for key, cost in (("001", 7), ("1", 20)):
+            source.rows.create(status="done", values={"Code":key, "Cost":cost})
+        self.configure(trackers=[str(self.other.pk)])
+        research = Research(RecordSources(self.tr, self.row, self.one), self.one)
+        args = {"source":"T1", "limit":"3", "offset":"0", "schema_only":"false", "columns":"Code",
+                "filters":json.dumps({"field":"Code", "op":"eq", "value":"001"})}
+        call = {"name":"query_tracker", "arguments":json.dumps(args)}
+        result = research.tool(call)["result"]
+        self.assertEqual(result["total_matched"], 1)
+        self.assertEqual(result["rows"][0]["values"]["Code"], "001")
+        with self.assertRaisesMessage(ValueError, "冲突"):
+            research.tool({**call, "source":"R"})
+        with self.assertRaisesMessage(ValueError, "schema_only"):
+            research.tool({"tool":"query_tracker", **args, "schema_only":"nope"})
+        update = {"field":self.tr.fields[0]["label"], "value":"001"}
+        with patch("kb.tracker_record_research.invoke", side_effect=[
+            call, [{"tool":"save_record","arguments":json.dumps({"updates":update})}],
+        ]) as model:
+            values, _ = extract_record(self.tr, self.row, self.one, self.tr.fields)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(values[update["field"]], "001")
+
+    def test_confirmed_empty_reference_finishes_and_repeated_errors_stop_early(self):
+        pk = str(self.policy.pk)
+        self.configure(documents=[pk], table_documents=[pk])
+        def run():
+            return extract_record(self.tr, self.row, self.one, self.tr.fields)
+        reply = {"calls":[{"tool":"query_tracker","source":"D1","query":"P27"},
+                          {"tool":"save_record","updates":[]}]}
+        with patch("kb.tracker_record_research.invoke", return_value=reply) as model:
+            self.assertEqual(run(), ({}, {}))
+            model.assert_called_once()
+        pending = KbTracker.objects.create(kb=self.other, enabled=True, fields=[{"label":"Amount"}])
+        pending.rows.create(document=self.policy, status="pending")
+        with patch("kb.tracker_record_research.invoke", return_value=reply) as model, \
+                patch("kb.tracker_record_research.time.sleep") as wait:
+            with self.assertRaisesMessage(ValueError, "尚未就绪"):
+                run()
+            model.assert_called_once()
+            self.assertEqual(wait.call_count, 3)
+        with patch("kb.tracker_record_research.invoke", return_value=reply) as model, \
+                patch("kb.tracker_record_research.time.sleep",
+                      side_effect=lambda _: pending.rows.update(status="done", values={"Amount": "P27"})):
+            self.assertEqual(run(), ({}, {}))
+            model.assert_called_once()
+
+    def test_pdf_filename_and_heading_are_authorized_candidates_without_vectors(self):
+        doc = self.doc(self.other, "GP-33.pdf", "# HP900777\nbody", file_type="pdf", file="file.pdf")
+        self.doc(self.kb, "GP-33.pdf", "# HP900777\nprivate", file_type="pdf")
+        self.configure(libraries=[str(self.other.pk)], library_modes={str(self.other.pk):"text"}, pdf_images=True)
+        r = Research(RecordSources(self.tr, self.row, self.one), self.one)
+        for query in ("GP-33", "HP900777"):
+            result = r.tool({"tool":"search","source":"L1","query":query})
+            self.assertEqual(result["status"], "candidates")
+            self.assertEqual([p["document"] for p in result["passages"]], [str(doc.pk)])
+            match = r.tool({"tool":"search","source":"L1","around":result["passages"][0]["id"], "direction":"next"})
+            self.assertTrue(match["passages"])
+        self.assertEqual(r.tool({"tool":"search","source":"L1","query":"ZZ900888"})["status"], "no_match")
+
+    def test_required_pdf_field_is_checked_and_keeps_local_original_pages(self):
+        doc = self.doc(self.kb, "approval.pdf", "P27", file_type="pdf", file="approval.pdf", tracker_item=self.item)
+        self.tr.fields = [{"label":"Stamp"}, {"label":"Code"}]
+        self.tr.save()
+        self.configure(pdf_images=True, pdf_fields=["Stamp"])
+        def response(system, data, **kwargs):
+            if system == VISION:
+                return {"pages":[{"page":"1", "status":"visible", "observation":"Stamp present"}]}
+            self.assertIn("Stamp present", str(data))
+            return {"done":True,"updates":[{"field":"Stamp","value":"yes"},{"field":"Code","value":"P27"}]}
+        with patch("kb.tracker_record_pages.PdfPages") as pages, patch("kb.tracker_record_research.invoke",side_effect=response):
+            reader = pages.return_value.__enter__.return_value
+            reader.render.return_value = b"image"
+            reader.__len__.return_value = 1
+            self.assertTrue(run_extraction(self.one.pk))
+            reader.render.assert_called_once()
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.field_sources, {"Stamp":[{"doc_id":str(doc.pk), "pdf_page":1}]})
+        from kb.tracker_evidence import field_links, compact_field_sources
+        refs = compact_field_sources(self.row, self.row.field_sources)
+        self.assertTrue(field_links(refs, {str(doc.pk):doc}, ["Stamp"])["Stamp"][0]["url"].endswith("?page=1"))
+        self.assertFalse(field_links(refs, {}, ["Stamp"]))
+
+    def test_pdf_check_failure_does_not_suppress_other_fields(self):
+        self.doc(self.kb, "approval.pdf", "P27", file_type="pdf", file="approval.pdf", tracker_item=self.item)
+        self.configure(pdf_images=True, pdf_fields=["Stamp"])
+        fields = [{"label":"Stamp"}, {"label":"Code"}]
+        reply = {"done":True,"updates":[{"field":"Stamp","value":"yes"},{"field":"Code","value":"P27"}]}
+        with patch("kb.tracker_record_pages.RecordPages.query", side_effect=ValueError("bad vision output")) as vision, \
+             patch("kb.tracker_record_research.invoke", return_value=reply):
+            values, refs = extract_record(self.tr, self.row, self.one, fields)
+        self.assertEqual(vision.call_count, 2)
+        self.assertEqual((values, refs), ({"Code":"P27"}, {}))

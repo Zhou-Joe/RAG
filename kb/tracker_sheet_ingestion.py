@@ -102,9 +102,10 @@ def enrich_entry(sources, doc, spec, entry, *, lines=None, shared=()):
     from .personal_services import use_routes
     with use_routes(sources.routes):
         research = Research(sources,doc,report=entry.get("report_source"),lines=lines,shared_pages=shared)
-        values, _ = research.run(spec["fields"], entry["values"], name=doc.original_name,
+        values, refs = research.run(spec["fields"], entry["values"], name=doc.original_name,
                                  instruction=spec["grain"], seed=entry["values"])
-    return {**entry, "values":{f["label"]:field_value(values.get(f["label"]),f["type"]) for f in spec["fields"]}}
+    return {**entry, **({"reference_sources":refs} if refs else {}),
+            "values":{f["label"]:field_value(values.get(f["label"]),f["type"]) for f in spec["fields"]}}
 
 
 def document_ready(doc):

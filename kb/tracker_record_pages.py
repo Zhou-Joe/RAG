@@ -45,6 +45,9 @@ class RecordPages:
 
         reply = invoke(VISION, {"document": doc.original_name, "question": question, "pages": pages}, images=frames)
         rows = reply.get("pages") if isinstance(reply, dict) else None
+        if isinstance(rows, list):
+            rows = [{**r, "page":int(r["page"])} if isinstance(r, dict) and isinstance(r.get("page"), str)
+                    and len(r["page"]) <= 9 and r["page"].isdecimal() else r for r in rows]
         if (not isinstance(rows, list) or len(rows) != len(pages) or
             not all(isinstance(row, dict) and type(row.get("page")) is int and
                     row.get("status") in ("visible", "not_visible", "unclear") and

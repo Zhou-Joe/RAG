@@ -121,7 +121,7 @@ def _publish(row, active, visible, changes, checks):
         raise ValueError("原记录已变化，已保留最新值，请重新抽取。")
 
 
-def extract(pk, stamp, missing_only):
+def extract(pk, stamp, missing_only, *, retry_config=True):
     jobs = FeedRowExtraction.objects.filter(row_id=pk)
     started = timezone.now()
     if not jobs.filter(status="pending", updated_at=stamp).update(status="running", updated_at=started):
@@ -135,6 +135,7 @@ def extract(pk, stamp, missing_only):
             raise ValueError("采集记录已变化。")
         active = jobs.filter(status="running", updated_at=now)
 
+    row = None
     try:
         row = (TrackerRow.objects.select_related("tracker__kb", "feed", "feed_extraction")
                .filter(pk=pk, feed_extraction__status="running", feed_extraction__updated_at=started).first())
@@ -170,6 +171,17 @@ def extract(pk, stamp, missing_only):
         trace.finish()
     except Exception as exc:
         trace.finish(str(exc))
+        if retry_config and row is not None and isinstance(exc, ValueError):
+            tracker = row.tracker
+            changed = KbTracker.objects.filter(pk=tracker.pk, enabled=True).exclude(
+                schema_version=tracker.schema_version, instruction=tracker.instruction,
+                reference_version=tracker.reference_version)
+            if changed.exists():
+                stamp = timezone.now()
+                if active.filter(row__updated_at=row.updated_at, row__values=row.values,
+                                 row__field_sources=row.field_sources).update(status="pending", updated_at=stamp):
+                    # Retry once from a fresh source snapshot in the same worker.
+                    return extract(pk, stamp, missing_only, retry_config=False)
         active.update(status="failed", updated_at=timezone.now(), error=str(exc)[:300])
 
 

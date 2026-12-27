@@ -9,12 +9,44 @@ from .active_fields import visible_fields
 from .models import Document, KbTracker, KnowledgeBase
 from .spreadsheet_rows import row_documents_q
 from .tracker_items import visible_items
+from .tool_arguments import boolean, container, integer, unpack
 from .tracker_query import TrackerQuery, encode
 from .tracker_reference_config import UNAVAILABLE, source_libraries
 from .tracker_sheets import permitted_docs
 
 DETAIL_LIMIT = 20
 QUERY_CHARS = 4000
+
+
+def reference_call(call):
+    """Normalize transport shapes only. Source IDs, field names and cell values stay literal."""
+    data = unpack(call)
+    name = data.pop("name", None)
+    if name and data.get("tool") and name != data["tool"]:
+        raise ValueError("每次调用只能指定一个工具名称。")
+    data.setdefault("tool", name)
+    for key in ("limit", "offset", "field_offset", "sheet_offset"):
+        if key in data:
+            data[key] = integer(data[key])
+    if "schema_only" in data:
+        data["schema_only"] = boolean(data["schema_only"])
+        if not isinstance(data["schema_only"], bool):
+            raise ValueError("schema_only 只接受 true 或 false。")
+    if "pages" in data:
+        pages = container(data["pages"])
+        data["pages"] = [integer(p) for p in (pages if isinstance(pages, list) else [pages])]
+    for key in ("filters", "columns", "metrics", "order_by", "group_by", "updates"):
+        if key not in data:
+            continue
+        values = container(data[key])
+        if isinstance(values, dict) and (key != "updates" or "field" in values):
+            values = [values]
+        if key in ("columns", "group_by") and isinstance(values, str) and values:
+            values = [values]
+        if key == "group_by" and isinstance(values, list):
+            values = [{"field": v} if isinstance(v, str) else v for v in values]
+        data[key] = values
+    return data
 
 
 def positive(value, maximum):
@@ -164,7 +196,9 @@ class TableSource:
             if worksheet or self.worksheets:
                 raise ValueError("明细子表请使用 dataset=tracker。")
             _, labels, day = self.query.detail_data(self.tracker.kb.slug, subtable)
-            return {"dataset":"tracker", "subtable":subtable, "date_field":day, **schema_page(labels, call=call)}
+            info = {"dataset":"tracker", "subtable":subtable, "date_field":day, **schema_page(labels, call=call)}
+            spec = next(f for f in available_details(self.tracker) if f["label"] == subtable)
+            return self.with_types(info, [*self.tracker.fields, *spec["fields"]])
         if worksheet and not self.worksheets:
             raise ValueError("只有按行入库的工作簿支持 worksheet。")
         if self.worksheets:
@@ -180,6 +214,16 @@ class TableSource:
                 **schema_page(fields,sheets,call=call,budget=1400 if call else initial_budget)}
         if not self.worksheets and (tables := available_details(self.tracker)):
             info["subtables"] = [f["label"] for f in tables]
+        return info if self.worksheets else self.with_types(
+            info, self.sheet.definition["fields"] if self.sheet else self.tracker.fields)
+
+    @staticmethod
+    def with_types(info, fields):
+        visible = set(info["fields"])
+        types = {f["label"]: f["type"] for f in fields
+                 if f["label"] in visible and f.get("type") in ("text", "number", "date")}
+        if types:
+            info["field_types"] = types
         return info
 
     def lookup(self, call):

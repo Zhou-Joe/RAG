@@ -2309,7 +2309,8 @@ def _tracker_row_data(records, kb, tracker, field_labels):
             project_docs.setdefault(doc.project_key, []).append(doc)
     for r in records:
         project_id = r.item.project_id if r.item_id else None
-        materials = project_docs.get(project_id, []) if project_id else r.item.documents.all() if r.item_id else []
+        materials = (project_docs.get(project_id, []) if project_id else r.item.documents.all() if r.item_id
+                     else [r.document] if r.document_id else [])
         members = {str(d.pk): d for d in materials}
         old_links = field_links(r.field_sources, members, field_labels)
         new_links = field_links(r.proposed_sources, members, field_labels)

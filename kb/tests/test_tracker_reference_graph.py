@@ -57,6 +57,21 @@ class TrackerReferenceGraphTests(StaticLiveServerTestCase):
     def choose(self, panel, name):
         panel.locator('[data-ref-options]').get_by_role('button', name=name, exact=True).click()
 
+    def test_optional_original_page_checks_persist_per_field(self):
+        with self.browser_page(reverse('kb:tracker', args=[self.target.slug])) as page:
+            panel = self.open_references(page)
+            check = panel.locator('[data-ref-pdf-fields]').get_by_role('checkbox', name='Result')
+            expect(check).to_be_hidden()
+            panel.locator('[data-ref-pdf]').check()
+            check.check()
+            panel.locator('[data-ref-save]').click()
+            expect(panel.locator('[data-ref-notice]')).to_have_attribute('data-saved', '')
+            page.reload()
+            self.open_references(page)
+            expect(check).to_be_checked()
+        self.tracker.refresh_from_db()
+        self.assertEqual(self.tracker.reference_config['pdf_fields'], ['Result'])
+
     def test_preview_groups_folder_files_and_tracker_before_saving_then_restores_links(self):
         with self.browser_page(reverse('kb:tracker', args=[self.target.slug])) as page:
             saves = []

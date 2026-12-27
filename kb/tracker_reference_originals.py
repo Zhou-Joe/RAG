@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from .original_documents import selected_table, table_menu
-from .tracker_query import cell, encode
+from .tracker_query import cell, encode, filter_type
 from .tracker_reference_queries import QUERY_CHARS, lookup_args, offset, schema_page, term
 
 
@@ -77,8 +77,8 @@ class OriginalTableSource:
         for f in selected: column(f)
         filters = []
         for r in rules("filters",12):
-            read = getter(r)
-            op, value, kind = r.get("op","eq"), r.get("value"), r.get("type","text")
+            op, value, kind = r.get("op","eq"), r.get("value"), filter_type(r)
+            read = getter({**r, "type":kind})
             if op == "is_empty" and type(value) is bool:
                 filters.append(lambda row,fn=read,v=value: (fn(row) is None) == v)
                 continue

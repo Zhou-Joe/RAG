@@ -9,7 +9,7 @@ from .pdf_pages import PdfPages
 from .personal_services import load_routes, use_routes
 from .tracker_query import TrackerQuery, encode
 from .tracker_reference_config import assert_current, resolve, source_libraries
-from .tracker_reference_queries import LibrarySource, TableSource, excerpt, term
+from .tracker_reference_queries import LibrarySource, TableSource, excerpt, reference_call, term
 from .tracker_sheets import invoke
 
 DIRECT_CHARS = 6000
@@ -305,9 +305,14 @@ class ReferenceSession:
                 remaining -= len(calls)
                 for call in calls:
                     try:
+                        call = reference_call(call)
                         call_tool(call)
                     except (ValueError, TypeError, OverflowError) as exc:
-                        errors.append(str(exc)[:240])
+                        message = str(exc)
+                        if "tracker_preview" in message and isinstance(call, dict):
+                            hint = {k:call[k] for k in ("source","document","dataset") if k in call}
+                            message = "请先查看当前参考表的字段与子表。可调用 " + encode({"tool":"describe_table", **hint})
+                        errors.append(message[:240])
             if remaining <= 0: break
         if not errors and required <= covered:
             self.check()
