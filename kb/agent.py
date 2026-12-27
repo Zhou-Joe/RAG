@@ -732,15 +732,11 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                     selected = list(docs.filter(pk__in=ids).values_list("kb__slug", "original_name", "pk"))
                     if not ids or len(selected) != len(ids):
                         return json.dumps({"error": "请选择此库目录中可读的已完成文档。"}, ensure_ascii=False)
-                    for slug, name, pk in selected:
-                        selection.setdefault(slug, {})[name] = str(pk)
-                    # Older libraries can contain several files under one source name.
-                    from django.db.models import Count
-                    names = {name for _, name, _ in selected}
-                    duplicates = (docs.filter(kb__slug__in=selection, original_name__in=names).order_by()
-                                  .values("kb__slug", "original_name").annotate(total=Count("pk")).filter(total__gt=1))
-                    if any(row["original_name"] in selection[row["kb__slug"]] for row in duplicates):
-                        return json.dumps({"error": "所选子库有同名文件，请从文档详情打开对应版本。"}, ensure_ascii=False)
+                    # Names only narrow the index query. Keep the exact requested UUIDs
+                    # even when several selected files share a display name.
+                    selected_rows = {(slug, name, str(pk)) for slug, name, pk in selected}
+                    from .deletion_visibility import selected_sources
+                    selection = selected_sources(selected_rows)
                     scopes = list(selection)
                 trace["documents"] = (len(ids) if selection else
                     Document.objects.filter(kb__slug__in=scopes, status=Document.Status.COMPLETED).exclude(row_documents_q()).count())
@@ -763,8 +759,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                 except Exception:
                     pass
                 if selection:
-                    results = [row for row in results if row.get("doc_id")
-                               and selection.get(row.get("kb_slug"), {}).get(row.get("source")) == str(row["doc_id"])]
+                    results = [row for row in results if
+                               (row.get("kb_slug"), row.get("source"), str(row.get("doc_id"))) in selected_rows]
                 return rag_selection.discover(results, scopes, query=query, limit=k, wide=k > 40)
 
     def kb_read_chunks(candidate_ids: list[str]):
@@ -878,9 +874,8 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                     kb=target_kb, feed__adapter_spec__ingest_mode='documents',
                 ).first()
                 from .feeds import _is_managed_feed_document
-                muted = Document.objects.filter(kb=target_kb, status=Document.Status.DISABLED).values("original_name")
                 for doc in (Document.objects.filter(kb=target_kb, status=Document.Status.COMPLETED)
-                            .exclude(row_documents_q()).exclude(original_name__in=muted)):
+                            .exclude(row_documents_q())):
                     if source and doc.original_name != source:
                         continue
                     if generated and doc.pk == generated.document_id:
@@ -894,7 +889,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                         continue
                     else:
                         rows = [dict(row, source=doc.original_name, doc_id=str(doc.pk))
-                                for row in get_chunks(target, doc.original_name)]
+                                for row in get_chunks(target, doc.original_name, document_id=doc.pk)]
                     if not rows:
                         continue
                     selected, headings = select_overview(rows)
@@ -1201,7 +1196,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         doc = docs[0]
         if Document.objects.filter(kb_id=doc.kb_id, original_name=source, status=Document.Status.DISABLED).exists():
             return '无法可靠区分同名文件的片段，请使用文档目录按编号读取。'
-        rows = get_chunks(doc.kb.slug,doc.original_name)
+        rows = get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
         norm = lambda text: ''.join((text or '').split())
         index = next((i for i,row in enumerate(rows) if norm(anchor) in norm(row['text'])),None)
         if index is None:
@@ -1464,11 +1459,14 @@ async def run_agent_stream(
         evidence: list[dict] = deepcopy(context.get('evidence', []))
         retrieval_state: dict = {}
         from .citation_numbers import annotate_citations, citation_marker_issues, numbered_evidence
-        async def public_citations():
-            from .deletion_visibility import documents_visible
+        async def check_document_access():
+            from .publication import documents_readable
             ids = {str(row['doc_id']) for row in citations if row.get('doc_id')}
-            if ids and not await sync_to_async(documents_visible)(ids):
-                raise _SourceChanged('文档来源已变化，请重新检索。')
+            if ids and not await sync_to_async(documents_readable)(ids, user_id):
+                raise _SourceChanged('文档来源或权限已变化，请重新检索。')
+
+        async def public_citations():
+            await check_document_access()
             for citation in citations:
                 citation.setdefault('show_visuals', True)
             guide = retrieval_state.get('citation_guide')
@@ -1615,6 +1613,9 @@ async def run_agent_stream(
                         if not enhance and not selection_pending:
                             ready = public_text.feed(content)
                             if ready:
+                                # AnswerText releases paragraphs. Access can change while the
+                                # model is streaming or while the client consumes earlier events.
+                                await check_document_access()
                                 yield SSE_TOKEN, {"text": ready}
 
             elif etype == "on_chat_model_end":
@@ -1646,6 +1647,7 @@ async def run_agent_stream(
                 if not enhance and not tool_calls:
                     ready = public_text.feed('', final=True)
                     if ready:
+                        await check_document_access()
                         yield SSE_TOKEN, {"text": ready}
                 if enhance:
                     full_text = [] if tool_calls else [getattr(output, "content", "") or "" ]
@@ -1658,6 +1660,7 @@ async def run_agent_stream(
                         if preface:
                             reason = preface + ("\n\n" + reason if reason else "")
                     if reason:
+                        await check_document_access()
                         yield SSE_REASONING, {"text": reason}
                 pending_reasoning = []
                 emitted_reasoning = False

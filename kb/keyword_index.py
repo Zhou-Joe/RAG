@@ -61,6 +61,8 @@ def _conn() -> sqlite3.Connection:
     stat = path.stat()
     database = (path, stat.st_dev, stat.st_ino)
     if _SCHEMA_READY != database:
+        # Serialize upgrades across the web and ingestion processes.
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chunk ("
             " kb_slug TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',"
@@ -71,9 +73,12 @@ def _conn() -> sqlite3.Connection:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(chunk)").fetchall()]
         if "chunk_id" not in cols:
             conn.execute("ALTER TABLE chunk ADD COLUMN chunk_id TEXT NOT NULL DEFAULT ''")
+        if "doc_id" not in cols:
+            conn.execute("ALTER TABLE chunk ADD COLUMN doc_id TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_chunk_kb ON chunk(kb_slug)"
         )
+        conn.commit()
         _SCHEMA_READY = database
     return conn
 
@@ -122,7 +127,7 @@ def _unchanged():
 # ------------------------------------------------------------------
 # 写入 / 删除（与向量库生命周期同步）
 # ------------------------------------------------------------------
-def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, strict=False, shared_name=False) -> None:
+def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, strict=False, shared_name=False, document_id=None) -> None:
     """向量化成功后同步写入关键词索引。chunks 为 LCDocument 列表，
     ids 为对应的向量 id（与 Chroma 同源，溯源/证据面板按 id 关联；可缺省）。
 
@@ -137,17 +142,21 @@ def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, stri
         if not text:
             continue
         cid = (ids[i] if ids and i < len(ids) else "") or ""
-        rows.append((kb_slug, meta.get("source", ""), meta.get("section", ""), text, cid))
+        rows.append((kb_slug, meta.get("source", ""), meta.get("section", ""), text, cid,
+                     str(document_id or meta.get("doc_id") or "")))
     if not rows:
         return
     try:
         with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
             if shared_name:
+                if document_id:
+                    conn.execute("DELETE FROM chunk WHERE kb_slug = ? AND source = ? AND doc_id = ?",
+                                 (kb_slug, rows[0][1], str(document_id)))
                 conn.executemany("DELETE FROM chunk WHERE kb_slug = ? AND chunk_id = ?", ((kb_slug, cid) for cid in ids))
             else:
                 conn.execute("DELETE FROM chunk WHERE kb_slug = ? AND source = ?", (kb_slug, rows[0][1]))
             conn.executemany(
-                "INSERT INTO chunk (kb_slug, source, section, text, chunk_id) VALUES (?,?,?,?,?)",
+                "INSERT INTO chunk (kb_slug, source, section, text, chunk_id, doc_id) VALUES (?,?,?,?,?,?)",
                 rows,
             )
     except Exception:
@@ -161,30 +170,39 @@ def _readable_source(kb_slug, source):
     return source_owners([kb_slug], [source]).get((kb_slug, source))
 
 
-def adjacent_chunks(kb_slug, source, chunk_id, direction, *, anchor_text=""):
-    """Read only immediate indexed neighbours of an exact chunk within one known, unambiguous source."""
-    if direction not in ("prev","next","both"):
+def adjacent_chunks(kb_slug, source, chunk_id, direction, *, anchor_text="", document_id=None):
+    """Keep the anchor and its immediate neighbours within the same document."""
+    if direction not in ("prev", "next", "both"):
         raise ValueError("相邻方向无效。")
+    scope = "kb_slug=? AND source=?"
+    args = (kb_slug, source)
+    if document_id:
+        scope += " AND doc_id IN ('', ?)"
+        args += (str(document_id),)
     with _LOCK, contextlib.closing(_conn()) as conn:
-        matches = conn.execute("SELECT rowid FROM chunk WHERE kb_slug=? AND source=? AND chunk_id=? LIMIT 2",
-                               (kb_slug,source,chunk_id)).fetchall() if chunk_id else []
-        # Older indexes may lack chunk IDs. An exact, unique text anchor in this file is also safe.
+        select = f"SELECT rowid, chunk_id, doc_id FROM chunk WHERE {scope}"
+        matches = conn.execute(select + " AND chunk_id=? LIMIT 2", (*args, chunk_id)).fetchall() if chunk_id else []
         if not matches and anchor_text:
-            matches = conn.execute("SELECT rowid FROM chunk WHERE kb_slug=? AND source=? AND substr(text,1,2400)=? LIMIT 2",
-                                   (kb_slug,source,anchor_text[:2400])).fetchall()
-        if len(matches)!=1: return []
-        anchor = matches[0]
-        result = []
-        for side,comparison,order in (("prev","<","DESC"),("next",">","ASC")):
-            if direction not in (side,"both"): continue
-            row = conn.execute(f"SELECT chunk_id, section, text FROM chunk WHERE kb_slug=? AND source=? "
-                               f"AND rowid{comparison}? ORDER BY rowid {order} LIMIT 1",
-                               (kb_slug,source,anchor[0])).fetchone()
-            if row: result.append({"chunk_id":row[0],"section":row[1],"text":row[2]})
-    return result if result and _readable_source(kb_slug, source) else []
+            matches = conn.execute(select + " AND substr(text,1,2400)=? LIMIT 2", (*args, anchor_text[:2400])).fetchall()
+        if len(matches) != 1:
+            return []
+        anchor, cid, pk = matches[0]
+        rows = []
+        for side, comparison, order in (("prev", "<", "DESC"), ("next", ">", "ASC")):
+            if direction in (side, "both"):
+                row = conn.execute(f"SELECT chunk_id, section, text, doc_id FROM chunk WHERE {scope} "
+                                   f"AND rowid{comparison}? ORDER BY rowid {order} LIMIT 1", (*args, anchor)).fetchone()
+                if row:
+                    rows.append(row)
+    owners = _readable_source(kb_slug, source)
+    owner = owners.resolve({"doc_id": pk, "chunk_id": cid}) if owners else None
+    if not owner or document_id and owner != str(document_id):
+        return []
+    return [{"chunk_id": c, "section": s, "text": t} for c, s, t, d in rows
+            if owners.resolve({"doc_id": d, "chunk_id": c}) == owner]
 
 
-def get_chunks(kb_slug: str, source: str) -> list[dict]:
+def get_chunks(kb_slug: str, source: str, *, document_id=None) -> list[dict]:
     """取某文档在某库下的全部切片，按入库顺序（≈文档顺序）返回。
 
     供引用切片查看页（document_slices）列出命中切片用。失败返回 []。
@@ -202,19 +220,22 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
                 seen = _STAMP[0]
                 with contextlib.closing(_conn()) as conn:
                     rows = conn.execute(
-                        "SELECT text, section, chunk_id FROM chunk WHERE kb_slug = ? AND source = ? ORDER BY rowid",
+                        "SELECT text, section, chunk_id, doc_id FROM chunk WHERE kb_slug = ? AND source = ? ORDER BY rowid",
                         key,
                     ).fetchall()
-                size = sum(len(t) + len(s or "") + len(c or "") for t, s, c in rows)
+                size = sum(len(t) + len(s or "") + len(c or "") + len(d) for t, s, c, d in rows)
                 if size <= _CHUNKS_LIMIT and seen is not None and _seen() == seen:
                     _CHUNKS[key] = (size, rows)
                     _CHUNKS_CHARS[0] += size
                     while len(_CHUNKS) > _CHUNKS_MAX_DOCUMENTS or _CHUNKS_CHARS[0] > _CHUNKS_LIMIT:
                         _CHUNKS_CHARS[0] -= _CHUNKS.popitem(last=False)[1][0]
         # Also check cache hits. Failed physical cleanup may not have touched the index yet.
-        if rows and not _readable_source(kb_slug, source):
+        owners = _readable_source(kb_slug, source) if rows else None
+        if not owners or (document_id is None and len(owners.ids) != 1):
             return []
-        return [{"text": t, "section": s or "", "chunk_id": c or ""} for t, s, c in rows]
+        expected = str(document_id) if document_id is not None else next(iter(owners.ids))
+        return [{"text": t, "section": s or "", "chunk_id": c or ""} for t, s, c, d in rows
+                if owners.resolve({"doc_id": d, "chunk_id": c}) == expected]
     except Exception:
         report_gap("原文", kb_slug)
         logger.exception("关键词索引读取失败（kb=%s source=%s）", kb_slug, source)
@@ -224,6 +245,13 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
 def delete_ids(kb_slug, ids):
     with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
         conn.executemany("DELETE FROM chunk WHERE kb_slug = ? AND chunk_id = ?", ((kb_slug, cid) for cid in ids))
+
+
+def source_owners(kb_slug, source):
+    """Read current keyword identities even while deletion hides the document."""
+    with _LOCK, contextlib.closing(_conn()) as conn:
+        return {cid: owner or None for cid, owner in conn.execute(
+            "SELECT chunk_id, doc_id FROM chunk WHERE kb_slug = ? AND source = ?", (kb_slug, source))}
 
 
 def source_ids(kb_slug, source):
@@ -311,7 +339,7 @@ def search(kb_slug: str, query: str, limit: int = 20, *, source: str | None = No
             like_sql = " OR ".join(["text LIKE ? ESCAPE '\\'"] * len(terms))
             esc = [f"%{t.replace(chr(92), chr(92)*2).replace('%', chr(92)+'%').replace('_', chr(92)+'_')}%" for t in terms]
             rows = conn.execute(
-                f"SELECT text, source, section, chunk_id FROM chunk WHERE {scope_sql} AND ({like_sql})",
+                f"SELECT text, source, section, chunk_id, doc_id FROM chunk WHERE {scope_sql} AND ({like_sql})",
                 [*scope_params, *esc],
             ).fetchall()
         if not rows:
@@ -327,7 +355,7 @@ def search(kb_slug: str, query: str, limit: int = 20, *, source: str | None = No
         idf = {t: math.log(1 + total / (1 + n_t[t])) for t in terms}
 
         scored = []
-        for (text, source, section, chunk_id), low in zip(rows, low_texts):
+        for (text, source, section, chunk_id, owner_id), low in zip(rows, low_texts):
             sc = 0.0
             for t in terms:
                 c = low.count(t.lower())
@@ -336,14 +364,14 @@ def search(kb_slug: str, query: str, limit: int = 20, *, source: str | None = No
             if sc > 0:
                 scored.append({"text": text, "source": source,
                                "section": section, "score": sc,
-                               "chunk_id": chunk_id or ""})
+                               "chunk_id": chunk_id or "", "doc_id": owner_id})
         # Folder retrieval already resolved its whole scope in one query and
         # validates it again after reranking. Direct callers need the same guard.
-        from .deletion_visibility import matches_owner, visible_results
+        from .deletion_visibility import row_owner, source_owners
         if owners is None:
-            scored = visible_results(scored, kb_slug)
-        else:
-            scored = [r for r in scored if matches_owner(r, owners.get(r["source"]))]
+            owners = {name: entry for (_, name), entry in source_owners(
+                [kb_slug], {r["source"] for r in scored}).items()}
+        scored = [dict(row, doc_id=pk) for row in scored if (pk := row_owner(owners, row))]
         scored.sort(key=lambda r: r["score"], reverse=True)
         return scored[:limit]
     except Exception:

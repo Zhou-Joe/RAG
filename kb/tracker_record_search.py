@@ -6,7 +6,7 @@ from uuid import UUID
 from django.db.models import Exists, F, OuterRef, Value
 from django.db.models.functions import Greatest, Lower, StrIndex, Substr
 
-from .models import ChunkProvenance, Document, DocumentSearchLine
+from .models import ChunkProvenance, DocumentSearchLine
 from .spreadsheet_rows import row_documents_q
 from .tracker_reference_config import UNAVAILABLE
 from .tracker_reference_queries import term
@@ -44,7 +44,8 @@ class RecordSearch:
         hits = []
         for row in rows:
             slug, name, doc = row.get("kb_slug"),row.get("source"),str(row.get("doc_id") or "")
-            if not doc or authorized.get(slug,{}).get(name)!=doc: continue
+            allowed = authorized.get(slug, {}).get(name, ())
+            if not doc or doc not in ([allowed] if isinstance(allowed, str) else allowed): continue
             cid = row.get("chunk_id") or ""
             p = prov.get(cid)
             if p and str(p.document_id)!=doc: continue
@@ -57,11 +58,9 @@ class RecordSearch:
     def find(self, source, documents, query):
         query = term(query,required=True)
         docs = documents.exclude(row_documents_q())
-        other = Document.objects.filter(kb_id=OuterRef("kb_id"),original_name=OuterRef("original_name")).exclude(pk=OuterRef("pk"))
-        indexed = docs.filter(chunk_count__gt=0).filter(~Exists(other))
-        selection = {}
-        for slug,name,pk in indexed.order_by().values_list("kb__slug","original_name","pk").iterator():
-            selection.setdefault(slug,{})[name] = str(pk)
+        indexed = docs.filter(chunk_count__gt=0)
+        from .deletion_visibility import selected_sources
+        selection = selected_sources(indexed.order_by().values_list("kb__slug", "original_name", "pk").iterator())
         hits = []
         if selection:
             from .retriever import search_folder
@@ -120,9 +119,7 @@ class RecordSearch:
                 row = qs.values_list("number",Substr("text",1,2400)).first()
                 if row: result.append(Hit(hit.source,hit.doc,hit.name,hit.slug,row[1],line=row[0],method="adjacent"))
             return result
-        if Document.objects.filter(kb__slug=hit.slug,original_name=hit.name).exclude(pk=hit.doc).exists():
-            return []
         from .keyword_index import adjacent_chunks
-        rows = adjacent_chunks(hit.slug,hit.name,hit.chunk,direction,anchor_text=hit.text)
+        rows = adjacent_chunks(hit.slug,hit.name,hit.chunk,direction,anchor_text=hit.text,document_id=hit.doc)
         for row in rows: row.update(kb_slug=hit.slug,source=hit.name,doc_id=hit.doc,via="adjacent")
         return self.from_rows(rows,hit.source,{hit.slug:{hit.name:hit.doc}})

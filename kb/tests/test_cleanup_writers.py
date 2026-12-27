@@ -5,20 +5,109 @@ from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.core.management import call_command
 from django.db import OperationalError, transaction
 from django.db.models import QuerySet
 from django.test import TransactionTestCase
 
-from kb import ingestion, pipeline
+from kb import ingestion, keyword_index, maintenance, pipeline, retriever
 from kb.document_bulk_delete import delete_documents
 from kb.document_cleanup import document_work, run_cleanup
+from kb.document_controls import set_enabled
 from kb.document_outline import document_index
 from kb.models import Document, DocumentCleanup
 from kb.provenance import _meta_dir
 from kb.tests.test_document_cleanup import CleanupFixtures
+
+
+class PausedRebuildTests(CleanupFixtures, TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, {"FOS_INGESTION_WORKER": "0"}))
+        self.doc.file_type = "pdf"
+        self.doc.status = Document.Status.COMPLETED
+        self.doc.md_content = "secret deleted content"
+        self.doc.chunk_count = 1
+        self.doc.save()
+        self.seed_indexes()
+        model = Mock(chunk_size=4)
+        model.embed_documents.side_effect = lambda texts: [[1., 0.] for _ in texts]
+        self.enterContext(patch("kb.pipeline._embeddings", return_value=model))
+        self.enterContext(patch("kb.pipeline.embedding_settings", return_value={
+            "model": "fixture", "base_url": "http://localhost/v1", "dimensions": 2, "api_key": "",
+        }))
+        self.request = {"id": "rebuild", "action": "reindex_library", "kb": self.kb.slug, "ocr": False}
+
+    def assert_searchable(self):
+        self.doc.refresh_from_db()
+        self.assertEqual((self.doc.status, self.doc.chunk_count), ("completed", 1))
+        with pipeline.closing_chroma(pipeline.chroma_client(self.kb.slug)) as client:
+            col = client.get_collection(pipeline._chroma_collection_name(self.kb.slug), embedding_function=None)
+            self.assertEqual(col.count(), 1)
+        rows = keyword_index.get_chunks(self.kb.slug, self.doc.original_name)
+        self.assertEqual([row["text"] for row in rows], [self.doc.md_content])
+
+    def test_pause_during_backfill_ocr_keeps_existing_indexes(self):
+        def pause(*args):
+            set_enabled(self.user, self.kb, self.doc.pk, False)
+            return "text", {}, []
+
+        with patch("kb.management.commands.backfill_doc_images.run_ocr_with_images", side_effect=pause):
+            call_command("backfill_doc_images", kb=self.kb.slug, reindex=True, stdout=StringIO())
+        self.doc.refresh_from_db()
+        self.assertEqual((self.doc.status, self.doc.resume_status), ("disabled", "completed"))
+        set_enabled(self.user, self.kb, self.doc.pk, True)
+        self.assert_searchable()
+
+    def test_pause_after_backfill_purge_requeues_and_restores_both_indexes(self):
+        delete = retriever.delete_doc_vectors
+
+        def pause_after_delete(*args):
+            deleted = delete(*args)
+            set_enabled(self.user, self.kb, self.doc.pk, False)
+            return deleted
+
+        with patch("kb.management.commands.backfill_doc_images.run_ocr_with_images", return_value=("text", {}, [])), \
+                patch("kb.retriever.delete_doc_vectors", side_effect=pause_after_delete), \
+                patch("kb.pipeline.run_indexing") as index:
+            call_command("backfill_doc_images", kb=self.kb.slug, reindex=True, stdout=StringIO())
+        index.assert_not_called()
+        self.doc.refresh_from_db()
+        self.assertEqual((self.doc.status, self.doc.chunk_count), ("disabled", 0))
+        set_enabled(self.user, self.kb, self.doc.pk, True)
+        self.doc.refresh_from_db()
+        self.assertEqual(self.doc.status, "pending")
+        with patch("kb.document_outline.document_index"):
+            self.assertTrue(ingestion.run_next())
+        self.assert_searchable()
+
+    def test_maintenance_does_not_overwrite_pause_with_failure(self):
+        def pause(*args, **kwargs):
+            set_enabled(self.user, self.kb, self.doc.pk, False)
+            raise RuntimeError("late embedding failure")
+
+        with patch("kb.pipeline.run_indexing", side_effect=pause):
+            outcome = maintenance.run_request(self.request)
+        self.assertEqual((outcome["state"], outcome["failed"], outcome["chunks"]), ("done", 0, 0))
+        self.doc.refresh_from_db()
+        self.assertEqual((self.doc.status, self.doc.error_msg), ("disabled", ""))
+        set_enabled(self.user, self.kb, self.doc.pk, True)
+        self.doc.refresh_from_db()
+        self.assertEqual(self.doc.status, "pending")
+
+    def test_maintenance_ocr_skips_a_document_paused_after_selection(self):
+        def pause(*args):
+            set_enabled(self.user, self.kb, self.doc.pk, False)
+
+        with patch("kb.provenance.load_content_list", side_effect=pause):
+            outcome = maintenance.run_request({**self.request, "ocr": "all"})
+        self.assertEqual((outcome["state"], outcome["requeued"]), ("done", 0))
+        self.doc.refresh_from_db()
+        self.assertEqual((self.doc.status, self.doc.resume_status), ("disabled", "completed"))
+        set_enabled(self.user, self.kb, self.doc.pk, True)
+        self.assert_searchable()
 
 
 class CleanupWriterTests(CleanupFixtures, TransactionTestCase):

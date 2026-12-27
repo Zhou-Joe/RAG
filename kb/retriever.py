@@ -319,7 +319,7 @@ RRF_K = 60
 
 def _result_key(row: dict) -> str:
     """保留库、文档和块身份，不能把不同文档的相同文字合并成一份证据。"""
-    return "\0".join((row.get("kb_slug", ""), row.get("source", ""),
+    return "\0".join((row.get("kb_slug", ""), row.get("source", ""), str(row.get("doc_id") or ""),
                        row.get("chunk_id") or _fuse_key(row.get("text", "")),
                        row.get("image", "")))
 
@@ -399,7 +399,6 @@ class _FolderSources:
         from .models import Document, FeedRecord, GraphEntity, KnowledgeAssertion
         from .feeds import _is_managed_feed_document
 
-        self.ids = {slug: {} for slug in slugs}
         self.completed = {slug: {} for slug in slugs}
         self.parents = {}
         self.published = {slug: {} for slug in slugs if slug.startswith("syncitem-")}
@@ -413,35 +412,34 @@ class _FolderSources:
             pointers[slug] = (current, pending, deleted)
         from .spreadsheet_rows import row_documents_q
         from django.db.models import BooleanField, Case, Value, When
-        from .deletion_visibility import available_documents
-        docs = available_documents().filter(kb__slug__in=slugs).select_related("kb").annotate(
+        from .deletion_visibility import SourceOwners, indexed_documents
+        docs = indexed_documents().filter(kb__slug__in=slugs).select_related("kb").annotate(
             row_only=Case(When(row_documents_q(), then=True), default=Value(False), output_field=BooleanField())).only(
             "pk", "kb_id", "kb__slug", "kb__parent_id", "original_name", "status", "spreadsheet_revision")
-        restricted_sheets = set()
-        suspended_names = {}
-        seen = set()
+        restricted = set()
         for doc in docs.iterator(chunk_size=500):
             slug, name = doc.kb.slug, doc.original_name
-            if (slug, name) in seen or doc.status == Document.Status.DISABLED:
-                restricted_sheets.add(slug)
-                suspended_names.setdefault(slug, set()).add(name)
-            seen.add((slug, name))
-            if doc.status == Document.Status.DISABLED or doc.row_only or doc.spreadsheet_revision and doc.status != Document.Status.COMPLETED:
-                restricted_sheets.add(slug)
-                continue
-            self.ids[slug][name] = str(doc.pk)
-            self.parents[slug] = (doc.kb.parent_id, doc.kb_id)
-            if doc.status == Document.Status.COMPLETED:
-                self.completed[slug][name] = str(doc.pk)
-            if doc.status != Document.Status.COMPLETED or slug not in pointers:
-                continue
-            current, pending, deleted = pointers[slug]
-            if slug in self.manual and doc.pk not in (current, pending) and not _is_managed_feed_document(doc):
-                self.manual[slug].add(name)
-            elif slug in self.published and doc.pk == current and not deleted:
-                self.published[slug][name] = str(doc.pk)
-        for slug in restricted_sheets:
-            self.manual[slug] = set(self.allowed_names(slug)) - suspended_names.get(slug, set())
+            eligible = doc.status == Document.Status.COMPLETED and not doc.row_only
+            if doc.row_only or doc.status == Document.Status.DISABLED or (doc.spreadsheet_revision and not eligible):
+                restricted.add(slug)
+            if eligible and slug in pointers:
+                current, pending, deleted = pointers[slug]
+                if slug in self.manual:
+                    eligible = doc.pk not in (current, pending) and not _is_managed_feed_document(doc)
+                    if eligible:
+                        self.manual[slug].add(name)
+                elif slug in self.published:
+                    eligible = doc.pk == current and not deleted
+                    if eligible:
+                        self.published[slug][name] = str(doc.pk)
+            owners = self.completed[slug].setdefault(name, SourceOwners())
+            owners.add(doc.pk, eligible=eligible, reused=doc.reused_name)
+            if eligible:
+                self.parents[slug] = (doc.kb.parent_id, doc.kb_id)
+        for slug, names in self.completed.items():
+            self.completed[slug] = {name: owners for name, owners in names.items() if owners}
+            if slug in restricted:
+                self.manual[slug] = set(self.allowed_names(slug))
         self.graphs = set()
         if include_graph:
             self.graphs = set(GraphEntity.objects.filter(kb__slug__in=slugs).order_by()
@@ -482,7 +480,8 @@ class _FolderSources:
         return [r for r in results if r.get("kb_slug") not in scoped or
                 (current.published.get(r["kb_slug"]) == self.published.get(r["kb_slug"])
                  and r.get("source") in current.manual.get(r["kb_slug"], current.published.get(r["kb_slug"], {}))
-                 and current.ids[r["kb_slug"]].get(r["source"]) == r.get("doc_id"))]
+                 and r.get("source") in current.completed[r["kb_slug"]]
+                 and r.get("doc_id") in current.completed[r["kb_slug"]][r["source"]].ids)]
 
 
 def _warm_first(slugs):
@@ -535,7 +534,7 @@ def search(kb_slug: str, query: str, k: int | None = None,
     - rerank_enabled=False：跳过精排（search_folder 合并后做一次全局 rerank，
       替代此前每库各一次）
     """
-    from .deletion_visibility import matches_owner, visible_results
+    from .deletion_visibility import row_owner, visible_results
     # Capture the UUID before embedding or reranking. A new upload can take the
     # same name while a slow query is in flight.
     standalone = folder is None
@@ -590,18 +589,19 @@ def search(kb_slug: str, query: str, k: int | None = None,
     fused: dict[str, dict[str, Any]] = {}
     seen_vec: set[str] = set()
     for rank, text, meta in vec_docs:
-        if not matches_owner(meta, owners.get(meta.get("source"))):
+        owner = row_owner(owners, meta)
+        if not owner:
             continue
         if published is not None and meta.get('source') not in published:continue
         if manual_sources is not None and meta.get('source') not in manual_sources:continue
         # 图片块以「图+上下文」独立身份参与融合（同名图的上下文与文本块不同，
         # 但 page_content 可能与章节文本块相同 → 融合键必须带上图片名防撞）
-        key = _result_key({**meta, "text": text, "kb_slug": kb_slug})
+        key = _result_key({**meta, "text": text, "kb_slug": kb_slug, "doc_id": owner})
         if key in seen_vec:
             continue
         seen_vec.add(key)
         item = fused.setdefault(key, {
-            "text": text, "source": meta.get("source", ""),
+            "text": text, "source": meta.get("source", ""), "doc_id": owner,
             "section": meta.get("section") or meta.get("drug_name") or "",
             "score": 0.0, "via": set(),
             "chunk_id": meta.get("chunk_id", ""),
@@ -614,16 +614,17 @@ def search(kb_slug: str, query: str, k: int | None = None,
         item["via"].add("vec")
     seen_kw: set[str] = set()
     for rank, row in enumerate(kw_rows, start=1):
-        if not matches_owner(row, owners.get(row.get("source"))):
+        owner = row_owner(owners, row)
+        if not owner:
             continue
         if published is not None and row.get('source') not in published:continue
         if manual_sources is not None and row.get('source') not in manual_sources:continue
-        key = _result_key({**row, "kb_slug": kb_slug})
+        key = _result_key({**row, "kb_slug": kb_slug, "doc_id": owner})
         if key in seen_kw:
             continue
         seen_kw.add(key)
         item = fused.setdefault(key, {
-            "text": row["text"], "source": row["source"], "section": row["section"],
+            "text": row["text"], "source": row["source"], "section": row["section"], "doc_id": owner,
             "score": 0.0, "via": set(), "chunk_id": row.get("chunk_id", ""),
             "kb_slug": kb_slug,
         })
@@ -635,8 +636,6 @@ def search(kb_slug: str, query: str, k: int | None = None,
     if manual_sources is not None:
         fused = {key: row for key, row in fused.items()
                  if row.get('source') in manual_sources}
-    for row in fused.values():
-        row["doc_id"] = row.get("doc_id") or owners.get(row["source"], "")
     results = _rank_results(fused, query, k, rerank_enabled)
     if standalone:
         managed = set(folder.manual) | set(folder.published)
@@ -684,7 +683,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
     """
     if query_embedding is None:
         return []
-    from .deletion_visibility import matches_owner, visible_results
+    from .deletion_visibility import row_owner, visible_results
     standalone = folder is None
     if standalone:
         folder = _FolderSources(slugs, include_graph=False)
@@ -714,8 +713,8 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
                 m = m or {}
                 if manual_sources is not None and m.get('source') not in manual_sources:
                     continue
-                owner = folder.completed[slug].get(m.get("source"))
-                if not matches_owner({**m, "chunk_id": cid}, owner):
+                owner = row_owner(folder.completed[slug], {**m, "chunk_id": cid})
+                if not owner:
                     continue
                 distance = _image_distance(dist, max_distance)
                 if not m.get("image") or distance is None:
@@ -743,7 +742,7 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
     out = []
     seen = set()
     for _distance, item in ranked:
-        identity = (item['kb_slug'], item['source'], item['image'])
+        identity = (item['kb_slug'], item['doc_id'], item['image'])
         if identity in seen:
             continue
         seen.add(identity)
@@ -777,7 +776,12 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     managed = set(folder.manual) | set(folder.published)
     if selected_documents:
         for slug in child_slugs:
-            folder.manual[slug] = set(folder.allowed_names(slug)) & selected_documents[slug].keys()
+            # Restrict the owners before per-library top-k and image deduplication.
+            selected = selected_documents.get(slug, {})
+            for name, owners in folder.completed[slug].items():
+                wanted = selected.get(name, ())
+                owners.ids.intersection_update([wanted] if isinstance(wanted, str) else wanted)
+            folder.manual[slug] = {name for name in folder.allowed_names(slug) if folder.completed[slug][name]}
         child_slugs = [slug for slug in child_slugs if folder.searchable(slug)]
         if not child_slugs:
             return []
@@ -829,16 +833,13 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
         fused = {key: r for key, r in fused.items() if r["kb_slug"] not in folder.manual
                  or r.get("source") in folder.manual[r["kb_slug"]]}
     if selected_documents:
-        fused = {key: r for key, r in fused.items()
-                 if r.get("doc_id") and selected_documents.get(r["kb_slug"], {}).get(r["source"]) == r["doc_id"]}
+        fused = {key: r for key, r in fused.items() if r.get("doc_id") and
+                 r["doc_id"] in folder.completed[r["kb_slug"]][r["source"]].ids}
     results = _rank_results(fused, query, k, rerank_enabled)
 
     # ---- 图片专用召回道（精排后并入：rerank 只看文本，图片必被弃）----
     if include_images:
         results.extend(_image_lane(child_slugs, q_emb, folder=folder))
-    if selected_documents:
-        results = [r for r in results if selected_documents.get(r.get("kb_slug"), {}).get(r.get("source"))
-                   == r.get("doc_id") and r.get("doc_id")]
     from .deletion_visibility import visible_results
     return visible_results(folder.still_published(results, managed))
 
@@ -883,7 +884,8 @@ def fetch_doc(
         # request, using bounded in-memory chunks for normal evidence selection.
         doc = generated.document
         if (not generated.deleted and doc is not None and doc.status == Document.Status.COMPLETED
-                and owners.get((kb_slug, doc.original_name)) == str(doc.pk)):
+                and (source_entry := owners.get((kb_slug, doc.original_name)))
+                and str(doc.pk) in source_entry.ids):
             markdown = doc.md_content or ''
             headings = list(re.finditer(r'(?m)^#{1,6}\s+(.+?)\s*$', markdown))
             sections = ([('', markdown[:headings[0].start()])] if headings and headings[0].start() else [])
@@ -935,9 +937,9 @@ def fetch_doc(
         if contains and contains not in text:
             continue
         m = meta or {}
-        owner = owners.get((kb_slug, m.get("source")))
-        if (not owner or m.get("doc_id") and str(m["doc_id"]) != owner
-                or manual_sources is not None and m.get('source') not in manual_sources):
+        entry = owners.get((kb_slug, m.get("source")))
+        owner = entry.resolve({**m, "chunk_id": cid}) if entry else None
+        if not owner or manual_sources is not None and m.get('source') not in manual_sources:
             continue
         out.append({
             "text": text,

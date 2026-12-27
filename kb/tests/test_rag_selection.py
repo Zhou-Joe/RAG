@@ -79,6 +79,21 @@ class RagSelectionTests(RagFixture, TestCase):
                 self.assertIn("error", json.loads(search("参数", kb_slug=self.folder.slug, document_ids=invalid)))
             folder.assert_not_called()
 
+    def test_same_name_selection_only_returns_the_requested_uuids(self):
+        first = self.docs[0]
+        siblings = [Document.objects.create(kb=first.kb, original_name=first.original_name,
+                                             status='completed') for _ in range(2)]
+        rows = [dict(self.rows[0], doc_id=str(doc.pk), chunk_id=f"chunk-{i}")
+                for i, doc in enumerate([first, *siblings])]
+        search = self.tools()["kb_search"]
+        with patch("kb.retriever.search_folder", return_value=rows) as folder:
+            for count in (1, 2):
+                ids = [row["doc_id"] for row in rows[:count]]
+                result = json.loads(search("参数", kb_slug=self.folder.slug, document_ids=ids))
+                self.assertCountEqual([doc["doc_id"] for doc in result["documents"]], ids)
+                self.assertEqual(folder.call_args.kwargs["selected_documents"],
+                                 {first.kb.slug: {first.original_name: ids[0] if count == 1 else set(ids)}})
+
     def test_discovery_summarizes_documents_and_does_not_publish_full_text_or_citations(self):
         self.docs[0].description = "说明设备点检。额外细节。"
         self.docs[0].save(update_fields=["description"])

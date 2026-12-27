@@ -131,13 +131,57 @@ class CleanupVisibilityTests(TestCase):
     def test_deletion_during_keyword_validation_prevents_release(self):
         evidence = publication.bind_evidence([self.row] * 3, self.kb.slug)
 
-        def swap(*args):
+        def swap(*args, **kwargs):
             self.replace()
             return [self.row]
 
         with patch("kb.keyword_index.get_chunks", side_effect=swap) as read:
             self.assertFalse(publication.validate_sources(evidence, self.user.pk))
         read.assert_called_once()
+
+    def test_history_rechecks_after_slow_chunk_read(self):
+        def swap(*args, **kwargs):
+            self.replace()
+            return [self.row]
+
+        citation = dict(self.row, selected_chunk_ids=["live"])
+        with patch("kb.keyword_index.get_chunks", side_effect=swap) as read:
+            self.assertFalse(publication.visible_citations([citation], self.user))
+        read.assert_called_once_with(self.kb.slug, self.doc.original_name, document_id=self.doc.pk)
+
+    def test_cached_citations_follow_current_folder_grants_even_for_contributors(self):
+        reader = get_user_model().objects.create_user("contributor")
+        folder = KnowledgeBase.objects.create(name="Project", slug="project", is_folder=True,
+                                              created_by=self.user)
+        folder.contributors.add(reader)
+        self.kb.parent = folder
+        self.kb.visibility = "shared"
+        self.kb.save()
+        cache = {}
+        self.assertTrue(publication.visible_citations([self.row], reader, cache))
+        KnowledgeBase.objects.filter(pk=folder.pk).update(visibility="individual")
+        self.assertFalse(publication.visible_citations([self.row], reader, cache))
+        self.assertTrue(publication.visible_citations([self.row], self.user))
+
+    def test_history_rechecks_reader_permissions_after_image_read(self):
+        def revoke(*args):
+            get_user_model().objects.filter(pk=self.user.pk).update(is_active=False)
+            return "image"
+
+        snapshot = dict(self.row, image="photo.png", image_digest="image",
+                        document_digest=publication.digest(self.doc.md_content))
+        with patch("kb.publication.image_source_digest", side_effect=revoke) as read:
+            self.assertFalse(publication.visible_citations([dict(self.row, image_snapshots=[snapshot])], self.user))
+        read.assert_called_once()
+
+    def test_publication_access_batches_all_documents(self):
+        docs = [Document.objects.create(kb=self.kb, original_name=f"{i}.pdf", status="completed")
+                for i in range(8)]
+        ids = [str(doc.pk) for doc in docs]
+        with CaptureQueriesContext(connection) as queries:
+            self.assertTrue(publication.documents_readable(ids, self.user.pk))
+            self.assertTrue(publication.visible_citations([{"doc_id": pk} for pk in ids], self.user))
+        self.assertEqual(sum('FROM "kb_document"' in query["sql"] for query in queries), 2)
 
     def test_open_image_read_does_not_deliver_after_deletion(self):
         def read(*args):
@@ -164,21 +208,32 @@ class CleanupVisibilityTests(TestCase):
 
 
 class CleanupStreamTests(TransactionTestCase):
-    def stream(self, *, before_answer):
+    def stream(self, *, before_answer, revoke=False, buffered=False):
         user = get_user_model().objects.create_user("stream-reader")
-        kb = KnowledgeBase.objects.create(name="Stream manual", slug="stream-manual")
+        owner = get_user_model().objects.create_user("stream-owner")
+        kb = KnowledgeBase.objects.create(name="Stream manual", slug="stream-manual", created_by=owner)
         doc = Document.objects.create(kb=kb, original_name="manual.pdf", status="completed")
         self.client.force_login(user)
         self.async_client.cookies = self.client.cookies
+
+        async def change_source():
+            if revoke:
+                await KnowledgeBase.objects.filter(pk=kb.pk).aupdate(visibility="individual")
+            else:
+                await Document.objects.filter(pk=doc.pk).adelete()
 
         class Agent:
             async def astream_events(self, *args, **kwargs):
                 yield {"event": "on_chat_model_start", "data": {}}
                 if before_answer:
-                    await Document.objects.filter(pk=doc.pk).adelete()
-                yield {"event": "on_chat_model_stream", "data": {"chunk": SimpleNamespace(content="stale answer")}}
+                    await change_source()
+                first = "stale answer" if buffered else "stale answer\n\n"
+                yield {"event": "on_chat_model_stream", "data": {"chunk": SimpleNamespace(content=first)}}
                 if not before_answer:
-                    await Document.objects.filter(pk=doc.pk).adelete()
+                    await change_source()
+                    if not buffered:
+                        yield {"event": "on_chat_model_stream",
+                               "data": {"chunk": SimpleNamespace(content="revoked paragraph\n\n")}}
                 yield {"event": "on_chat_model_end", "data": {"output": SimpleNamespace(
                     content="stale answer", tool_calls=[], response_metadata={"finish_reason": "stop"})}}
 
@@ -207,4 +262,18 @@ class CleanupStreamTests(TransactionTestCase):
     def test_revoked_stream_does_not_save_partial_text_without_its_sources(self):
         wire = self.stream(before_answer=False)
         self.assertIn("stale answer", wire)
+        self.assertNotIn("revoked paragraph", wire)
         self.assertLess(wire.index("stale answer"), wire.index("source_changed"))
+
+    def test_private_library_stops_publication_before_first_citation(self):
+        wire = self.stream(before_answer=True, revoke=True)
+        self.assertNotIn("manual.pdf", wire)
+        self.assertNotIn("stale answer", wire)
+
+    def test_revoked_permission_blocks_next_paragraph(self):
+        wire = self.stream(before_answer=False, revoke=True)
+        self.assertIn("stale answer", wire)
+        self.assertNotIn("revoked paragraph", wire)
+
+    def test_buffered_prose_is_checked_again_at_model_end(self):
+        self.assertNotIn("stale answer", self.stream(before_answer=False, revoke=True, buffered=True))

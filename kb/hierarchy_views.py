@@ -53,7 +53,7 @@ def assertion_card(item, user):
     evidence=[]
     from .keyword_index import get_chunks
     doc=item.document
-    chunks=get_chunks(doc.kb.slug,doc.original_name) if current and doc.__class__.objects.filter(kb=doc.kb,original_name=doc.original_name).count()==1 else []
+    chunks=get_chunks(doc.kb.slug,doc.original_name, document_id=doc.pk) if current else []
     if chunks:
         from .provenance import annotate_results
         annotate_results(chunks)

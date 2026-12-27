@@ -187,7 +187,7 @@ def indexed_parts(sheet, documents):
     if doc.pk not in documents:
         ids = list(doc.drawing_sheets.exclude(data__kind='not_drawing').order_by('page', 'pk')
                    .values_list('pk', flat=True))
-        documents[doc.pk] = ids, get_chunks(doc.kb.slug, doc.original_name)
+        documents[doc.pk] = ids, get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
     ids, chunks = documents[doc.pk]
     if sheet.pk not in ids:
         return []

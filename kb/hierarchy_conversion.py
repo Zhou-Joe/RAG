@@ -24,7 +24,7 @@ def convert_relations(scope_slugs, *, run=None, apply=False):
         doc=sources[0].document
         sources=[source for source in sources if source.document_id==doc.pk]
         if doc.pk not in cache:
-            cache[doc.pk]=get_chunks(doc.kb.slug,doc.original_name)
+            cache[doc.pk]=get_chunks(doc.kb.slug,doc.original_name, document_id=doc.pk)
         chunks=cache[doc.pk]
         located=[]
         for source in sources:

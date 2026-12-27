@@ -7,6 +7,7 @@ import threading
 from collections import OrderedDict
 from copy import copy
 from pathlib import Path
+from uuid import UUID
 
 _FILES = OrderedDict()
 _FILES_LIMIT = 2048
@@ -17,22 +18,74 @@ def digest(text):
     return hashlib.sha256((text or '').encode('utf-8')).hexdigest()
 
 
+def _active_reader(user_id):
+    # User objects retain department memberships for a request. A slow answer
+    # can outlive those grants, including the user's active/staff flags.
+    from django.contrib.auth import get_user_model
+    return get_user_model().objects.select_related('profile').filter(pk=user_id, is_active=True).first()
+
+
+def _completed_sources():
+    from .deletion_visibility import available_documents
+    from .models import Document
+    return available_documents().filter(status=Document.Status.COMPLETED)
+
+
+def documents_readable(document_ids, user_id):
+    """Check the whole set against live library grants and cleanup state at publication."""
+    from .access import kb_q, shared_q
+    try:
+        ids = {UUID(str(value)) for value in document_ids}
+    except ValueError:
+        return False
+    if not ids:
+        return True
+    # Internal agent calls without a principal only operate on shared libraries.
+    scope = shared_q('kb__') if user_id is None else kb_q(_active_reader(user_id), 'kb__')
+    return _completed_sources().filter(scope, pk__in=ids).count() == len(ids)
+
+
+def _source_metadata():
+    from django.db.models.functions import SHA256
+    return (_completed_sources().select_related('kb__parent')
+            .defer('md_content', 'html_content', 'pdf_report_map', 'description', 'error_msg')
+            .annotate(citation_digest=SHA256('md_content')))
+
+
+def _cited_documents(document_ids, user, cache):
+    """Batch metadata reads. Only metadata can be reused, never an earlier access decision."""
+    from .access import kb_q
+    try:
+        ids = {repr(value): UUID(str(value)) for value in document_ids}
+    except ValueError:
+        return {}
+    if not ids:
+        return {}
+    scope = kb_q(user, 'kb__')
+    cached = {pk for key, pk in ids.items() if ('document', key) in cache}
+    if cached and _completed_sources().filter(scope, pk__in=cached).count() != len(cached):
+        return {}
+    missing = {pk for key, pk in ids.items() if ('document', key) not in cache}
+    found = _source_metadata().filter(scope).in_bulk(missing) if missing else {}
+    checked = {}
+    for key, pk in ids.items():
+        doc = cache.setdefault(('document', key), found.get(pk))
+        if doc is not None:
+            checked[key] = copy(doc)
+    return checked
+
+
 def completed_document(document_id, cache=None):
     """A document that has finished processing, by id; anything else is None.
 
     The citations of one request name the same documents again and again: with a `cache` each is read once.
     """
     from django.core.exceptions import ValidationError
-    from django.db.models.functions import SHA256
-    from .models import Document
-    from .deletion_visibility import available_documents, document_visible
+    from .deletion_visibility import document_visible
     key = ('document', repr(document_id))
     if cache is None or key not in cache:
         try:
-            found = (available_documents().select_related('kb__parent')
-                     .defer('md_content', 'html_content', 'pdf_report_map', 'description', 'error_msg')
-                     .annotate(citation_digest=SHA256('md_content'))
-                     .filter(pk=document_id, status=Document.Status.COMPLETED).first())
+            found = _source_metadata().filter(pk=document_id).first()
         except (ValueError, TypeError, ValidationError):
             found = None
         if cache is None:
@@ -139,10 +192,8 @@ def _image_matches(snapshot, user, doc):
 
 def validate_sources(evidence, user_id):
     """Re-read current permissions, original text and chunk identity before release."""
-    from django.contrib.auth import get_user_model
-    from .access import kb_accessible
     from .keyword_index import get_chunks
-    user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
+    user = _active_reader(user_id)
     if user is None or not evidence:
         return False
     personal = [ev for ev in evidence if ev.get('kind') == 'personal_memory']
@@ -150,7 +201,8 @@ def validate_sources(evidence, user_id):
         from .personal_memory import snapshots_current
         if not snapshots_current(user_id, personal):
             return False
-    checked, chunks = {}, {}
+    checked = _cited_documents((ev.get('doc_id') for ev in evidence if ev.get('kind') in ('text', 'image')), user, {})
+    chunks = {}
     wanted = {item['chunk_id'] for item in evidence if isinstance(item.get('chunk_id'), str)}
     for ev in evidence:
         if ev.get('kind') == 'personal_memory':
@@ -172,15 +224,12 @@ def validate_sources(evidence, user_id):
             continue
         if not ev.get('doc_id') or ev.get('kind') not in ('text', 'image'):
             return False
-        key = repr(ev['doc_id'])
-        if key not in checked:
-            checked[key] = completed_document(ev['doc_id'])
-        doc = checked[key]
+        doc = checked.get(repr(ev['doc_id']))
         if ev['kind'] == 'image':
             if not _image_matches(ev, user, doc):
                 return False
             continue
-        if doc is None or not kb_accessible(user, doc.kb) or doc.citation_digest != ev.get('document_digest'):
+        if doc is None or doc.citation_digest != ev.get('document_digest'):
             return False
         if ev.get('archive_source'):
             from .archive_tools import current
@@ -219,7 +268,8 @@ def validate_sources(evidence, user_id):
                 return False
             continue
         if doc.pk not in chunks:
-            chunks[doc.pk] = {row['chunk_id']: digest(row['text']) for row in get_chunks(doc.kb.slug, doc.original_name)
+            rows = get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
+            chunks[doc.pk] = {row['chunk_id']: digest(row['text']) for row in rows
                               if row.get('chunk_id') in wanted}
         if (not isinstance(ev['chunk_id'], str) or ev['chunk_id'] not in chunks[doc.pk]
                 or chunks[doc.pk][ev['chunk_id']] != ev.get('chunk_digest')):
@@ -229,8 +279,7 @@ def validate_sources(evidence, user_id):
             if not isinstance(ev['value_cards'], list) or any(not grounded_card_current(card, ev) for card in ev['value_cards']):
                 return False
     # Image decoding and index reads can finish after deletion, especially with open Windows handles.
-    from .deletion_visibility import documents_visible
-    return documents_visible(doc.pk for doc in checked.values())
+    return documents_readable((doc.pk for doc in checked.values()), user_id)
 
 
 def _outline_visible(doc, user, entry):
@@ -248,11 +297,19 @@ def visible_citations(citations, user, cache=None):
 
     A caller checking many messages hands one `cache` so that a document named in all of them is read once.
     """
-    from .access import kb_accessible
+    from .access import can_use_kbs
     from .keyword_index import get_chunks
     if cache is None:
         cache = {}
-    checked = {}
+    citations = list(citations)
+    ids = [c.get('doc_id') for c in citations if c.get('kind') not in ('tracker', 'graph')]
+    if ids:
+        if not can_use_kbs(user):
+            return False
+        user = _active_reader(user.pk)
+        if not user:
+            return False
+    checked = _cited_documents(ids, user, cache)
     for citation in citations:
         if citation.get('kind') == 'tracker':
             from .tracker_query import validate_snapshot
@@ -271,11 +328,8 @@ def visible_citations(citations, user, cache=None):
                     or not validate_fact(snapshot, user)):
                 return False
             continue
-        identity = repr(citation.get('doc_id'))
-        if identity not in checked:
-            checked[identity] = completed_document(citation.get('doc_id'), cache)
-        doc = checked[identity]
-        if doc is None or not kb_accessible(user, doc.kb):
+        doc = checked.get(repr(citation.get('doc_id')))
+        if doc is None:
             return False
         if 'outlook_version' in citation:
             from .active_fields import shows_all_fields
@@ -312,7 +366,7 @@ def visible_citations(citations, user, cache=None):
             cards = citation['value_cards']
             if not isinstance(cards, list) or len(cards) > 8:
                 return False
-            rows = get_chunks(doc.kb.slug, doc.original_name)
+            rows = get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
             for card in cards:
                 if not isinstance(card, dict):
                     return False
@@ -337,13 +391,16 @@ def visible_citations(citations, user, cache=None):
         if citation.get('chunks') or citation.get('selected_chunk_ids'):
             key = ('chunk_ids', doc.pk)
             if key not in cache:
-                cache[key] = {row['chunk_id'] for row in get_chunks(doc.kb.slug, doc.original_name)}
+                cache[key] = {row['chunk_id'] for row in get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)}
             live_ids = cache[key].copy()
             live_ids.update(ev['chunk_id'] for ev in image_snapshots if ev.get('chunk_id'))
             if (any(chunk.get('chunk_id') not in live_ids for chunk in citation.get('chunks',[]))
                     or any(cid not in live_ids for cid in citation.get('selected_chunk_ids',[]))):
                 return False
-    return True
+    # A plain digest comparison does no I/O after the metadata query. Other
+    # citations can spend time reading files or executing structured queries.
+    plain = {'kind', 'doc_id', 'document_digest', 'source', 'kb_slug'}
+    return not ids or all(c.keys() <= plain for c in citations) or documents_readable(ids, user.pk)
 
 
 def verified_table_export(answer, filename='verified.csv'):

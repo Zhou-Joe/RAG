@@ -72,7 +72,7 @@ def _render(cfg, citation):
         if len(messages) > 1:
             from .keyword_index import get_chunks
             ids = set(citation.get("selected_chunk_ids", []))
-            chunks = get_chunks(kb.slug, doc.original_name)
+            chunks = get_chunks(kb.slug, doc.original_name, document_id=doc.pk)
             selected = {row["chunk_id"]: row["section"] for row in chunks if row["chunk_id"] in ids}
             if not ids or selected.keys() != ids or len(set(selected.values())) != 1:
                 return None

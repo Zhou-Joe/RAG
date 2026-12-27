@@ -179,8 +179,8 @@ class WeChatChatTests(TransactionTestCase):
             AIMessage(content="两封 [1][2]")])
         with timezone.override("Asia/Shanghai"), patch("kb.teams_chat.llm_settings", return_value={"qa_enhance": False}), \
                 patch("kb.agent._get_llm", return_value=model), \
-                patch("kb.outlook_search.get_chunks", side_effect=lambda slug, _: chunks[slug]) as fetched, \
-                patch("kb.keyword_index.get_chunks", side_effect=lambda slug, _: chunks[slug]), \
+                patch("kb.outlook_search.get_chunks", side_effect=lambda slug, _, *, document_id: chunks[slug]) as fetched, \
+                patch("kb.keyword_index.get_chunks", side_effect=lambda slug, _, *, document_id: chunks[slug]), \
                 patch("kb.retriever.search_folder") as broad:
             reply = await self.ask("今天有什么邮件？")
             self.assertIn("两封", reply)

@@ -216,9 +216,7 @@ def extract_focused(model, document: Document, focus: str, progress: GraphProgre
         from .knowledge_tables import build_candidates, catalog as table_catalog, read_tables
     if progress:
         progress.emit('phase', stage='retrieve', message='正在召回与本次关注方面匹配的正文。')
-    if Document.objects.filter(kb=document.kb, original_name=document.original_name).count() != 1:
-        raise ValueError("同库文档重名，不能可靠绑定片段，请先修正文档名称。")
-    chunks = document_chunks if document_chunks is not None else get_chunks(document.kb.slug, document.original_name)
+    chunks = document_chunks if document_chunks is not None else get_chunks(document.kb.slug, document.original_name, document_id=document.pk)
     chunks = [c for c in chunks if c.get('chunk_id')]
     if not chunks:
         raise ValueError("文档尚无可定位的正文片段，请先完成索引。")

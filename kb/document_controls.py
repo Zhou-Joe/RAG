@@ -42,6 +42,60 @@ def lock_publication(doc):
         FeedRecord.objects.select_for_update().filter(Q(pending_document_id=doc.pk) | Q(document_id=doc.pk)).exists()
 
 
+class IndexCleanupFailed(Exception):
+    """The old index could not be cleared for a replacement."""
+
+
+def rebuild_index(doc, content_list, *, stage, repeat_ocr=False):
+    """Replace a completed index under document_work. None means the document changed or was paused."""
+    from .pipeline import _refresh_ingestion_counts, run_indexing
+    from .retriever import delete_doc_vectors
+
+    source = Document.objects.filter(pk=doc.pk, kb_id=doc.kb_id, original_name=doc.original_name,
+                                     spreadsheet_revision=doc.spreadsheet_revision)
+    active = source.filter(status=Document.Status.INDEXING, stage_detail=stage)
+    if Document.objects.filter(kb_id=doc.kb_id, original_name=doc.original_name).exclude(pk=doc.pk).exists():
+        raise IndexCleanupFailed("存在同名文档，不能按文件名清理向量。")
+    # Claim before purging either index. A concurrent pause now saves INDEXING as
+    # resume_status, so enabling the document queues it instead of publishing an empty index.
+    target = active if doc.status == Document.Status.INDEXING else source.filter(status=Document.Status.COMPLETED)
+    if not target.update(status=Document.Status.INDEXING, stage_detail=stage, chunk_count=0, updated_at=timezone.now()):
+        return None
+    try:
+        if not delete_doc_vectors(doc.kb.slug, doc.original_name):
+            if doc.status != Document.Status.COMPLETED:
+                # A previous, interrupted attempt may already have removed the index.
+                raise OSError("旧向量没有清理掉，请重试。")
+            if not active.update(status=doc.status, stage_detail=doc.stage_detail, chunk_count=doc.chunk_count,
+                                 updated_at=timezone.now()):
+                return None
+            raise IndexCleanupFailed("旧向量没有清理掉，文档保持原样")
+        if repeat_ocr:
+            queued = active.update(status=Document.Status.PENDING, md_content="", html_content="", error_msg="",
+                                   stage_detail="重新识别并入库", updated_at=timezone.now())
+            return 0 if queued else None
+        if not active.exists():
+            return None
+        count = run_indexing(doc.md_content, doc.kb.slug, doc.original_name, doc_id=doc.pk, content_list=content_list)
+        # Keep existing OCR and table warnings when refreshing only the vectors.
+        detail = f"已完成 · {count} 个片段"
+        if doc.stage_detail.startswith("已完成 · "):
+            detail = doc.stage_detail.replace(f"已完成 · {doc.chunk_count} 个片段", detail, 1)
+        published = active.update(status=Document.Status.COMPLETED, chunk_count=count, error_msg="",
+                                  stage_detail=detail, updated_at=timezone.now())
+        return count if published else None
+    except IndexCleanupFailed:
+        raise
+    except Exception as exc:
+        # A pause, removal or newer import owns its own outcome.
+        if active.update(status=Document.Status.FAILED, error_msg=str(exc)[:2000], stage_detail="处理失败",
+                         updated_at=timezone.now()):
+            raise
+        return None
+    finally:
+        _refresh_ingestion_counts(doc.kb)
+
+
 @retry_on_db_lock(base_delay=0.05)
 @transaction.atomic
 def set_enabled(user, kb, doc_id, enabled, remote_id=""):

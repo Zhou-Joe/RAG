@@ -54,7 +54,7 @@ def build_document_graph(model, job: GraphExtraction, progress: GraphProgress) -
     from .graph_extraction import extract_focused, persist_relations
     from .keyword_index import get_chunks
     from .provenance import annotate_results
-    chunks = [c for c in get_chunks(job.document.kb.slug,job.document.original_name) if c.get('chunk_id') and c.get('text')]
+    chunks = [c for c in get_chunks(job.document.kb.slug,job.document.original_name, document_id=job.document_id) if c.get('chunk_id') and c.get('text')]
     if not chunks:
         raise ValueError('文档尚无可定位的正文片段，请先完成索引。')
     annotate_results(chunks)

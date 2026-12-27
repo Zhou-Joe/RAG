@@ -109,7 +109,7 @@ def _located_evidence(evidence):
     from .keyword_index import get_chunks
     from .models import ChunkProvenance
     doc = evidence.document
-    rows = get_chunks(doc.kb.slug, doc.original_name)
+    rows = get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
     ids = [row['chunk_id'] for row in rows if row.get('chunk_id') and evidence.quote in row['text']]
     result['locations'] = [{'chunk_id': p.chunk_id, 'page': p.page_label()}
                            for p in ChunkProvenance.objects.filter(document=doc, chunk_id__in=ids)]

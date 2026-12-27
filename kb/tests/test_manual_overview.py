@@ -72,7 +72,7 @@ class ManualOverviewTests(TestCase):
              patch('kb.provenance.annotate_results'):
             _build_agent('raft','turn',{},5,None,citations=citations,evidence=evidence,
                          allowed_kb_slugs=['raft'],overview=True,retrieval_state=state)
-        fetch.assert_called_once_with('raft',self.doc.original_name)
+        fetch.assert_called_once_with('raft', self.doc.original_name, document_id=self.doc.pk)
         prompt=state['input_context']
         self.assertTrue(create.call_args.kwargs['tools'])
         self.assertIn('第13章应急预案',prompt)

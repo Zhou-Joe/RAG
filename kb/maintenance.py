@@ -176,9 +176,10 @@ def reindex_library(request: dict, outcome: dict, note, earlier=None) -> None:
     """
     from django.db.models import Q
     from . import provenance
+    from .document_cleanup import document_work
+    from .document_controls import IndexCleanupFailed, rebuild_index
     from .models import Document, KnowledgeBase
-    from .pipeline import _embeddings, _refresh_ingestion_counts, run_indexing, supports_image_embedding
-    from .retriever import delete_doc_vectors
+    from .pipeline import _embeddings, _refresh_ingestion_counts, supports_image_embedding
     from .spreadsheet_rows import row_documents_q
 
     again = request.get("ocr", "unfinished")
@@ -189,11 +190,16 @@ def reindex_library(request: dict, outcome: dict, note, earlier=None) -> None:
         raise ValueError(f"没有名为 {request.get('kb')} 的知识库")
     inside = Q(kb=library) | Q(kb__parent=library)
     readable = ~Q(md_content="") | Q(file_type="pdf", page_embed=True, kb__purpose=KnowledgeBase.Purpose.GALLERY)
-    docs = list(Document.objects.filter(inside, readable, status=Document.Status.COMPLETED)
+    earlier = _cut_short(request, earlier)
+    stage = f"维护重建索引 · {request['id']}"
+    eligible = Q(status=Document.Status.COMPLETED)
+    if earlier:
+        # Only resume the interrupted writer of this request, never an ordinary import.
+        eligible |= Q(status=Document.Status.INDEXING, stage_detail=stage)
+    docs = list(Document.objects.filter(inside, readable, eligible)
                 .exclude(row_documents_q()).select_related("kb").order_by("created_at", "pk"))
 
     # 上一次执行被容器重启打断：做完的文档不重做，份数接着记。
-    earlier = _cut_short(request, earlier)
     carried = {str(item) for item in earlier.get("finished", [])} if isinstance(earlier.get("finished"), list) else set()
     finished = [str(doc.pk) for doc in docs if str(doc.pk) in carried]
     outcome.update(total=len(docs), done=len(finished), resumed=len(finished), finished=finished,
@@ -229,31 +235,25 @@ def reindex_library(request: dict, outcome: dict, note, earlier=None) -> None:
         if str(doc.pk) in carried:
             continue
         close_old_connections()
-        content_list = provenance.load_content_list(doc.id)
-        if not delete_doc_vectors(doc.kb.slug, doc.original_name):
-            missed(doc, "旧向量没有清理掉，文档保持原样")
-        elif again == "all" or (again == "unfinished" and _unfinished(content_list)):
-            # Back through the queue, which picks it up on its own: the file is read once more
-            # and the indexing follows it.
-            Document.objects.filter(pk=doc.pk).update(
-                status=Document.Status.PENDING, md_content="", html_content="", chunk_count=0, error_msg="",
-                stage_detail="重新识别并入库", updated_at=timezone.now())
-            outcome["requeued"] += 1
-            inflight.append(doc.pk)
-            sent.append(doc.pk)
-        else:
-            try:
-                count = run_indexing(doc.md_content, doc.kb.slug, doc.original_name,
-                                     doc_id=doc.id, content_list=content_list)
-                Document.objects.filter(pk=doc.pk).update(chunk_count=count, updated_at=timezone.now())
-                outcome["chunks"] += count
-            except Exception as exc:
-                _logger.exception("重新入库失败 doc=%s", doc.pk)
-                Document.objects.filter(pk=doc.pk).update(
-                    status=Document.Status.FAILED, chunk_count=0, error_msg=str(exc)[:2000], stage_detail="处理失败",
-                    updated_at=timezone.now())
-                missed(doc, "重新入库失败")
-        _refresh_ingestion_counts(doc.kb)
+        try:
+            count = None
+            with document_work(doc.pk) as live:
+                if live:
+                    content_list = provenance.load_content_list(doc.id)
+                    repeat = again == "all" or (again == "unfinished" and _unfinished(content_list))
+                    count = rebuild_index(doc, content_list, stage=stage, repeat_ocr=repeat)
+            if count is not None:
+                if repeat:
+                    outcome["requeued"] += 1
+                    inflight.append(doc.pk)
+                    sent.append(doc.pk)
+                else:
+                    outcome["chunks"] += count
+        except IndexCleanupFailed as exc:
+            missed(doc, str(exc))
+        except Exception:
+            _logger.exception("重新入库失败 doc=%s", doc.pk)
+            missed(doc, "重新入库失败")
         finished.append(str(doc.pk))
         outcome["done"] += 1
         note()

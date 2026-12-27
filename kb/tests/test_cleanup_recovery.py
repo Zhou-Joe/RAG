@@ -79,6 +79,81 @@ class CleanupRecoveryTests(CleanupFixtures, TestCase):
         self.assertEqual(keyword_index.source_ids(slug, source), {new})
         self.assertEqual(keyword_index.get_chunks(slug, source)[0]["text"], "replacement text")
 
+    def test_legacy_vectors_recovered_when_namesake_only_arrives_after_failed_delete(self):
+        from kb.deletion_visibility import document_visible
+
+        slug, name = self.kb.slug, self.doc.original_name
+        body = "## Shared\nunchanged\n\n## Old\nremoved passage"
+        Document.objects.filter(pk=self.doc.pk).update(status="completed", md_content=body)
+        old, _ = pipeline._document_text_chunks(self.doc, body, name)
+        old_ids = text_chunk_ids(old, self.doc.pk, "previous-model")
+        with pipeline.closing_chroma(pipeline.chroma_client(slug)) as client:
+            col = client.get_or_create_collection(pipeline._chroma_collection_name(slug), embedding_function=None,
+                                                  metadata={"embedding_fingerprint": "previous-model"})
+            col.upsert(ids=old_ids, documents=[c.page_content for c in old], embeddings=[[1., 0.]] * len(old),
+                       metadatas=[c.metadata for c in old])
+            with patch("kb.retriever.delete_doc_vectors", return_value=False):
+                self.remove()
+            job = DocumentCleanup.objects.get(pk=self.doc.pk)
+            self.assertIsNone(job.completed_at)
+            self.assertNotIn("removed passage", str(vars(job)))
+            peer = Document.objects.create(kb=self.kb, original_name=name, file_type="txt", status="completed",
+                                           md_content="## Shared\nunchanged\n\n## New\nreplacement")
+            kept, _ = pipeline._document_text_chunks(peer, peer.md_content, name)
+            kept_ids = text_chunk_ids(kept, peer.pk, "previous-model")
+            col.upsert(ids=kept_ids, documents=[c.page_content for c in kept], embeddings=[[0., 1.]] * len(kept),
+                       metadatas=[{**c.metadata, "doc_id": str(peer.pk)} for c in kept])
+            keyword_index.add_chunks(slug, kept, ids=kept_ids, strict=True)
+            self.assertTrue(run_cleanup(job.pk))
+            self.assertEqual(set(col.get(include=[])["ids"]), set(kept_ids))
+        self.assertTrue(document_visible(peer))
+        self.assertEqual(keyword_index.source_ids(slug, name), set(kept_ids))
+
+    def test_keyword_only_retry_uses_saved_provenance_and_checkpoint_ids(self):
+        slug, name = self.kb.slug, self.doc.original_name
+        body = "## First\ntext without provenance\n\n## Second\nlegacy row"
+        Document.objects.filter(pk=self.doc.pk).update(status="completed", md_content=body)
+        old, _ = pipeline._document_text_chunks(self.doc, body, name)
+        fingerprint = pipeline._embedding_fingerprint(pipeline.embedding_settings())
+        ids = text_chunk_ids(old, self.doc.pk, fingerprint)
+        self.assertEqual(len(ids), 2)
+        ids[1] = "legacy-random-id"
+        self.doc.provenance.create(chunk_id=ids[1], kb_slug=slug)
+        keyword_index.add_chunks(slug, old, ids=ids, strict=True)
+        with patch("kb.folder_vectors.source_write", side_effect=BlockingIOError("busy")):
+            self.remove()
+        peer = Document.objects.create(kb=self.kb, original_name=name, file_type="txt", status="completed",
+                                       md_content="replacement")
+        kept, _ = pipeline._document_text_chunks(peer, peer.md_content, name)
+        kept_ids = text_chunk_ids(kept, peer.pk, fingerprint)
+        keyword_index.add_chunks(slug, kept, ids=kept_ids, strict=True, shared_name=True)
+        self.assertEqual(keyword_index.source_ids(slug, name), set(ids + kept_ids))
+        self.assertTrue(run_cleanup(self.doc.pk))
+        self.assertEqual(keyword_index.source_ids(slug, name), set(kept_ids))
+
+    def test_failed_keyword_delete_checkpoints_unattributed_ids_before_replacement(self):
+        slug, name = self.kb.slug, self.doc.original_name
+        self.seed_indexes()
+        with patch("kb.keyword_index.delete_doc", return_value=False):
+            self.remove()
+        job = DocumentCleanup.objects.get(pk=self.doc.pk)
+        self.assertIn("orphan", job.chunk_ids)
+        Document.objects.create(kb=self.kb, original_name=name, file_type="txt", status="pending")
+        self.assertTrue(run_cleanup(job.pk))
+        self.assertFalse(keyword_index.source_ids(slug, name))
+
+    def test_old_job_respects_current_keyword_owner_even_with_a_stale_checkpoint(self):
+        slug, name = self.kb.slug, self.doc.original_name
+        with self.captureOnCommitCallbacks(execute=False):
+            delete_documents(self.user, self.kb, [self.doc.pk])
+        peer = Document.objects.create(kb=self.kb, original_name=name, file_type="txt", status="completed")
+        DocumentCleanup.objects.filter(pk=self.doc.pk).update(chunk_ids=["replacement-id"], chunk_hashes=[])
+        for pk, cid in ((self.doc.pk, "retired-id"), (peer.pk, "replacement-id")):
+            chunk = Chunk(page_content="identical passage", metadata={"source": name})
+            keyword_index.add_chunks(slug, [chunk], ids=[cid], document_id=pk, shared_name=True, strict=True)
+        self.assertTrue(run_cleanup(self.doc.pk))
+        self.assertEqual(keyword_index.source_owners(slug, name), {"replacement-id": str(peer.pk)})
+
     def test_inspection_is_read_only_and_forced_retry_reports_failure(self):
         with patch("kb.retriever.delete_doc_vectors", return_value=False) as delete:
             self.remove()

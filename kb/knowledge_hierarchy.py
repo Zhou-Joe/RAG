@@ -281,9 +281,7 @@ def assertion_current(assertion) -> bool:
     missing=[item.quote for item in evidence if item.quote not in doc.md_content]
     if not missing:return True
     from .keyword_index import get_chunks
-    if Document.objects.filter(kb=doc.kb,original_name=doc.original_name).count()!=1:
-        return False
-    chunks=get_chunks(doc.kb.slug,doc.original_name)
+    chunks=get_chunks(doc.kb.slug,doc.original_name, document_id=doc.pk)
     return all(any(quote in text for chunk in chunks for text in chunk_texts(chunk)) for quote in missing)
 
 
@@ -366,7 +364,7 @@ def retrieve_passages(scope_slugs, document_slugs, query, limit=15):
         if doc.kb.slug not in document_slugs:
             continue
         if doc.pk not in cache:
-            cache[doc.pk] = get_chunks(doc.kb.slug,doc.original_name) if Document.objects.filter(kb=doc.kb,original_name=doc.original_name).count()==1 else []
+            cache[doc.pk] = get_chunks(doc.kb.slug,doc.original_name, document_id=doc.pk)
         for evidence in item.evidence.all():
             for chunk in cache[doc.pk]:
                 if not chunk.get('chunk_id') or evidence.quote not in chunk['text']:

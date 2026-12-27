@@ -384,7 +384,7 @@ def locate_snippets(hits: list[dict]) -> None:
             try:
                 sig_cache[cache_key] = [
                     (c.get("chunk_id") or "", _sig(c.get("text") or ""))
-                    for c in keyword_index.get_chunks(doc.kb.slug, doc.original_name)
+                    for c in keyword_index.get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
                 ]
             except Exception:
                 sig_cache[cache_key] = []

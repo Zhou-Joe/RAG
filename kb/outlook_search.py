@@ -77,7 +77,7 @@ def day_tool(mailboxes, allowed, child_slugs, selection):
         hits = _received_headers(source, slugs, day)
         rows = []
         for received, pk, slug, name, section in hits[offset:offset + _PAGE]:
-            chunks = get_chunks(slug, name)
+            chunks = get_chunks(slug, name, document_id=pk)
             chunk = next((c for c in chunks if not section or c.get("section") == section), None)
             if not chunk:
                 report_gap("邮件原文", slug)

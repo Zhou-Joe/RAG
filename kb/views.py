@@ -2953,7 +2953,7 @@ def document_slices(request, doc_id):
     def _fallback():
         return redirect(full_doc_url)
 
-    chunks = keyword_index.get_chunks(doc.kb.slug, doc.original_name)
+    chunks = keyword_index.get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
     if selected_ids and not selected_ids.issubset({row.get('chunk_id') for row in chunks}):
         return HttpResponse('所选引用片段已变化或不属于此文档，请重新检索。',status=410)
     if not chunks or not highlights and not selected_ids:

@@ -1263,7 +1263,8 @@ def _run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
             # Publish keyword rows only after vectors succeed.
             same_name = (source_doc and
                          source_doc.kb.documents.filter(original_name=source_name).exclude(pk=doc_id).exists())
-            keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True, **({"shared_name": True} if same_name else {}))
+            keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True,
+                                     shared_name=bool(same_name), document_id=doc_id)
         n_img = 0
         img_names: list[str] = []
         if doc_id:

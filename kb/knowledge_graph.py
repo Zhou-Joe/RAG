@@ -90,8 +90,8 @@ def evidence_current(evidence: GraphEvidence) -> bool:
     quote_exists = bool(doc and evidence.quote and evidence.quote in doc.md_content)
     if doc and evidence.chunks and not quote_exists:
         from .keyword_index import get_chunks
-        quote_exists = (Document.objects.filter(kb=doc.kb, original_name=doc.original_name).count() == 1
-                        and any(evidence.quote in row['text'] for row in get_chunks(doc.kb.slug, doc.original_name)))
+        quote_exists = any(evidence.quote in row['text']
+                           for row in get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk))
     return bool(doc and doc.status == Document.Status.COMPLETED
                 and (doc.kb_id == scope or doc.kb.parent_id == scope)
                 and quote_exists
@@ -252,12 +252,8 @@ def retrieve_passages(scope_slugs: list[str], document_slugs: list[str], query: 
             doc = evidence.document
             if doc.kb.slug not in document_slugs:
                 continue
-            # 旧关键词索引以文件名寻址，重名时不能可靠绑定原文，拒绝猜测。
             if doc.pk not in cache:
-                if Document.objects.filter(kb=doc.kb, original_name=doc.original_name).count() != 1:
-                    cache[doc.pk] = []
-                else:
-                    cache[doc.pk] = get_chunks(doc.kb.slug, doc.original_name)
+                cache[doc.pk] = get_chunks(doc.kb.slug, doc.original_name, document_id=doc.pk)
             for row in cache[doc.pk]:
                 if not row.get("chunk_id") or evidence.quote not in row["text"]:
                     continue

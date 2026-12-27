@@ -483,8 +483,8 @@ class DrawingTests(TestCase):
         if not hasattr(self, 'drawing_index'):
             self.drawing_index = {}
             self.enterContext(patch('kb.keyword_index.get_chunks',
-                                    side_effect=lambda lib, name: self.drawing_index[(lib, name)]))
-        self.drawing_index[(doc.kb.slug, name)] = [
+                                    side_effect=lambda lib, name, *, document_id: self.drawing_index[(lib, name, document_id)]))
+        self.drawing_index[(doc.kb.slug, name, doc.pk)] = [
             dict(text=c.page_content, section=c.metadata['section'], chunk_id=str(i))
             for i, c in enumerate(chunks)]
         return sheets
@@ -839,7 +839,7 @@ class DrawingTests(TestCase):
         second.save()
         sel = RagSelection(lambda k: True, [], [])
         doc = second.document
-        chunk = next(c for c in self.drawing_index[doc.kb.slug, doc.original_name] if '42 mm' in c['text'])
+        chunk = next(c for c in self.drawing_index[doc.kb.slug, doc.original_name, doc.pk] if '42 mm' in c['text'])
         row = dict(chunk, doc_id=str(doc.pk), source=doc.original_name)
         ids = [r['candidate_id'] for r in json.loads(sel.discover([row], [doc.kb.slug]))['candidates']]
         sel.read(ids)
