@@ -1,4 +1,5 @@
 """Multi-document items in a manual tracksheet."""
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -267,7 +268,7 @@ def upload(kb, user, files, post, page_embed):
         sheet_modes = {id(member): checked_mode(choice) for choice, batch in zip(choices, batches) for member in batch}
         if mode == "individual":
             groups = [(Path(f.name).stem[:200] if is_zip(f) else f.name[:200], batch,
-                       uuid.uuid5(key, f"{i}:{f.name}:{f.size}"))
+                       _upload_identity(key, post, f, i))
                       for i, (f, batch) in enumerate(zip(files, batches))]
         else:
             groups = [(title, [f for batch in batches for f in batch], key)]
@@ -309,6 +310,20 @@ def upload(kb, user, files, post, page_embed):
     if created:
         transaction.on_commit(lambda: process_document_async(created[0].pk))
     return ids
+
+
+def _upload_identity(batch, post, file, index):
+    # One POST per file makes index alone ambiguous. Include the original relative
+    # path and bytes so older clients reusing a batch UUID cannot lose a package.
+    digest = hashlib.sha256()
+    try:
+        for chunk in file.chunks():
+            digest.update(chunk)
+    finally:
+        if not file.closed:
+            file.seek(0)
+    identity = [index, post.get("document_folder"), post.get("relative_path"), file.name, digest.hexdigest()]
+    return uuid.uuid5(batch, json.dumps(identity, ensure_ascii=False))
 
 
 def source_removed(sender, instance, **kwargs):

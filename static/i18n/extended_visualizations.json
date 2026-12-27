@@ -19,7 +19,7 @@
     "No completed data matches this visualization query.": "没有已完成的数据匹配此可视化查询。",
     "Sparkline dates must use ISO business-date values.": "迷你趋势图的日期必须使用 ISO 格式的业务日期。",
     "A signed-in user is required to create a visualization.": "请先登录，再创建可视化。",
-    "Knowledge base not found or unavailable.": "知识库不存在或不可访问。",
+    "Knowledge base not found or unavailable.": "找不到知识库或该知识库不可用。",
     "A progress value cannot be negative.": "进度数值不能为负数。",
     "A heatmap supports at most 32 categories per axis; narrow the query.": "热力图每个轴最多支持 32 个类别，请缩小查询范围。",
     "Pareto contributions must be nonnegative numeric values.": "帕累托图的贡献值必须为非负数值。",

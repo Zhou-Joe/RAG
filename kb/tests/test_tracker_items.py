@@ -1,6 +1,6 @@
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
@@ -546,7 +546,8 @@ class GroupedRecordTests(TestCase):
         stream = BytesIO()
         with ZipFile(stream, 'w', compression=ZIP_DEFLATED) as package:
             for path, content in members:
-                package.writestr(path, content)
+                # A retry of the same upload has identical bytes even across a clock tick.
+                package.writestr(ZipInfo(path), content, compress_type=ZIP_DEFLATED)
         return SimpleUploadedFile(name, stream.getvalue(), content_type='application/zip')
 
     def post_files(self, files, **fields):
@@ -579,6 +580,17 @@ class GroupedRecordTests(TestCase):
         self.assertEqual(self.tr.rows.get().item_id, row.item_id)
 
     @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_batch_key_does_not_collapse_same_sized_archives_in_different_folders(self):
+        key = str(uuid4())
+        def upload(label):
+            file = self.archive("files.zip", [("part.txt", label)])
+            return self.post_files([file], tracker_upload_key=key, relative_path=f"{label}/files.zip").json()
+        a, b = upload("A"), upload("B")
+        self.assertTrue(a["ok"] and b["ok"])
+        self.assertNotEqual(a["item_id"], b["item_id"])
+        self.assertEqual(self.tr.rows.count(), 2)
+        self.assertEqual(Document.objects.filter(tracker_item__tracker=self.tr).count(), 2)
+
     def test_archive_over_100_files_creates_one_record(self):
         names = [f'sheet-{i:03}.txt' for i in range(101)]
         archive = self.archive('drawings.zip', [(name, name.encode()) for name in names])

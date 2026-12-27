@@ -45,6 +45,16 @@ class TrackerExcelTests(TestCase):
         header, *rows = sheet.values
         return [dict(zip(header, row)) for row in rows]
 
+    def test_local_time_identical_with_or_without_detail_sheets(self):
+        from django.utils import timezone
+        row = self.publish("TIMESTAMP")
+        with timezone.override("Asia/Shanghai"):
+            expected = timezone.localtime(row.updated_at).replace(tzinfo=None, second=0, microsecond=0)
+            self.assertEqual(self.records(self.download().active)[0]["记录时间"], expected)
+            self.tracker.fields = self.tracker.fields[:2]
+            self.tracker.save()
+            self.assertEqual(self.records(self.download().active)[0]["记录时间"], expected)
+
     def test_each_detail_sheet_has_its_own_grain_typed_values_and_parent_context(self):
         self.publish("P-01", 物料清单=json.dumps([{"料号": "0007", "数量": "12.5"},
                                             {"供应商": "乙", "数量": 0}]),

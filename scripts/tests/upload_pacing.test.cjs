@@ -13,10 +13,12 @@ const source = pathHelpers + html.slice(start, end).replace(/\{%[^%]*%\}/g, '');
 
 async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNames = [], paths = []) {
   let handler;
+  const keys = [];
   const files = names.map((name, i) => ({name, webkitRelativePath: paths[i]}));
   const uploaded = [], waits = [], messages = [], submittedModes = [], reportFlags = [], submittedPaths = [];
-  const form = {elements:{}, closest: () => ({toggleAttribute() {}}), addEventListener: (_, fn) => { handler = fn; }};
+  const form = {elements:{tracker_upload_key:{value:"batch"}}, closest: () => ({toggleAttribute() {}}), addEventListener: (_, fn) => { handler = fn; }};
   const context = {
+    docList: {dataset:{}}, crypto:require("node:crypto").webcrypto,
     uploadQueue: {querySelectorAll: () => []}, spreadsheetModes: new WeakMap(files.map((file, i) => [file, modes[i] || ''])),
     splitReportFiles: new WeakSet(files.filter(file => reportNames.includes(file.name))),
     FormData: class extends Map { append(k, v) { this.set(k, v); } },
@@ -28,6 +30,7 @@ async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNam
     setTimeout(resolve, ms) { waits.push(ms); resolve(); },
     fetch: async (url, {body}) => {
       const result = replies.shift();
+      keys.push(body.get("tracker_upload_key"));
       uploaded.push(body.get('file').name);
       submittedPaths.push(body.get('relative_path'));
       submittedModes.push(body.get('spreadsheet_mode'));
@@ -40,8 +43,16 @@ async function submit(replies, names = ['a.pdf', 'b.pdf'], modes = [], reportNam
   };
   vm.runInNewContext(source, context);
   await handler({preventDefault() {}});
-  return {uploaded, waits, messages, submittedModes, reportFlags, submittedPaths, pending: Array.from(context.pendingFiles, file => file.name)};
+  return {keys, uploaded, waits, messages, submittedModes, reportFlags, submittedPaths, pending: Array.from(context.pendingFiles, file => file.name)};
 }
+
+test('archive retries reuse one key per file even when names match', async () => {
+  const {keys} = await submit([{ok:false,retryable:true,status:503},{ok:true},{ok:true}],
+    ['files.zip','files.zip'], [], [], ['A/files.zip','B/files.zip']);
+  assert.match(keys[0], /^[a-f0-9]{32}$/);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
+});
 
 test('acknowledged files are submitted in order without sleeping', async () => {
   const {uploaded, waits} = await submit([{ok:true}, {ok:true}]);

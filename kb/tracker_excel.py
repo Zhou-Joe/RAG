@@ -201,10 +201,8 @@ def export(tracker, rows, labels):
             stamp = display_time(row, plain)
             if stamp is not None:
                 stamp = _text(stamp)
-            elif details:
-                stamp = timezone.localtime(row.updated_at).replace(tzinfo=None, second=0, microsecond=0)
             else:
-                stamp = row.updated_at.strftime("%Y-%m-%d %H:%M")
+                stamp = timezone.localtime(row.updated_at).replace(tzinfo=None, second=0, microsecond=0)
             native = details or row.source_row is not None
             values = {key: _value(row.values.get(key), types.get(key)) if native else _text(row.values.get(key))
                       for key in plain}

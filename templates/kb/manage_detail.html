@@ -675,6 +675,8 @@ dirInput.addEventListener('change', () => { addFiles(dirInput.files); dirInput.v
 // 逐个 AJAX 上传（后端单文件接口复用；page_embed 勾选随每个请求）
 // Acknowledged writes are serialized; only a busy writer asks the client to back off.
 const UPLOAD_RETRY_GAP_MS = 1500;
+const uploadKeys = new WeakMap();
+const newUploadKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const uploadSleep = ms => new Promise(res => setTimeout(res, ms));
 
 async function sendUpload(f, pageEmbed, folder){
@@ -688,7 +690,8 @@ async function sendUpload(f, pageEmbed, folder){
   if (/\.zip$/i.test(f.name)) {
     const key = uploadForm.elements.tracker_upload_key;
     if (!key) throw new Error('请先启用文档追踪表。');
-    fd.append('tracker_upload_key', key.value);
+    if (!uploadKeys.has(f)) uploadKeys.set(f, newUploadKey());
+    fd.append('tracker_upload_key', uploadKeys.get(f));
   }
   if (pageEmbed) fd.append('page_embed', pageEmbed);
   const r = await fetch(location.href, {
@@ -736,18 +739,17 @@ uploadForm.addEventListener('submit', async (e) => {
     const error = document.getElementById('itemUploadError');
     error.textContent = '';
     const destination = append ? selection.dataset.document || selection.dataset.row : '';
-    const attempt = JSON.stringify([append ? 'append' : 'group', destination, uploadForm.elements.item_name?.value.trim(),
+    const attempt = JSON.stringify([folder, append ? 'append' : 'group', destination, uploadForm.elements.item_name?.value.trim(),
       pageEmbed, pendingFiles.map(f => [displayPath(f), f.size, f.lastModified, spreadsheetModes.get(f) || ''])]);
-    const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     const data = new FormData(uploadForm);
     if (!append && folder) data.set('document_folder', folder);
     if (append) {
-      if (!selection.dataset.key || lastGroupAttempt !== attempt) selection.dataset.key = newKey();
+      if (!selection.dataset.key || lastGroupAttempt !== attempt) selection.dataset.key = newUploadKey();
       data.set('record_mode', 'append');
       data.set('tracker_upload_key', selection.dataset.key);
       data.set(selection.dataset.document ? 'target_document' : 'target_row', destination);
     } else if (lastGroupAttempt && lastGroupAttempt !== attempt) {
-      uploadForm.elements.tracker_upload_key.value = newKey();
+      uploadForm.elements.tracker_upload_key.value = newUploadKey();
       data.set('tracker_upload_key', uploadForm.elements.tracker_upload_key.value);
     }
     lastGroupAttempt = attempt;
