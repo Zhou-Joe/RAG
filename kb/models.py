@@ -346,6 +346,9 @@ class Document(models.Model):
     # 页面文本锚定作为多模态块入库（WeMM VisDoc 强项）。纯 CAD 图纸页 OCR
     # 文本弱，整页视觉表示才能被文本查询命中；普通文本手册无需开启。
     page_embed = models.BooleanField("整页视觉入库", default=False)
+    media_revision = models.PositiveIntegerField(default=0, db_default=0)
+    media_coverage = models.JSONField(default=dict, blank=True, db_default={})
+    media_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
     split_pdf_reports = models.BooleanField("PDF 按报告分别登记", default=False)
     pdf_report_map = models.JSONField("已识别的报告边界", default=dict, blank=True)
     spreadsheet_mode = models.CharField("表格入库方式", max_length=8, blank=True, default="")
