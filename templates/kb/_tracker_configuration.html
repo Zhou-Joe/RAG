@@ -1,9 +1,21 @@
-<details id="trackerConfiguration"{% if config_error or maintenance %} open{% endif %}>
+<details id="trackerConfiguration"{% if unified or config_error or maintenance %} open{% endif %}>
   <summary>抽取配置</summary>
   <div class="trk-config">
   <form method="post" action="{{ APP_BASE_PATH }}/kb/manage/{{ kb.slug }}/tracker/" id="trkConfigForm"{% if kb.archive_policy.registry %} data-projects{% elif is_record_feed or is_document_feed %} data-engine{% endif %}>
     {% csrf_token %}
     <input type="hidden" name="action" value="config_save">
+    {% if unified %}
+      <div class="trk-settings-intro">
+        <p>可直接编辑字段，也可以先写下抽取要求，让 AI 参考本库 2–3 组记录设计字段与子表。</p>
+        <button type="button" class="btn sm outline" data-design-fields data-url="{% url 'kb:tracker_field_design' kb.slug %}">
+          <svg class="ic" aria-hidden="true"><use href="#i-sparkles"/></svg><span>AI 设计字段</span>
+        </button>
+      </div>
+      <div class="trk-design-result">
+        <span data-design-status role="status"></span>
+        <button type="button" class="btn sm ghost" data-design-undo hidden>撤销建议</button>
+      </div>
+    {% endif %}
     {% if is_record_feed %}<p class="page-desc">在采集字段下方新增要提炼的字段或明细子表。补录会填补所有批次的缺项，重新抽取只更新所选记录的提炼结果。原始采集字段和手动修改的值会保留。</p>{% endif %}
     <div class="trk-grid">
       <div class="trk-field">
@@ -18,7 +30,7 @@
     </div>
     {% include "kb/_tracker_subtables.html" %}
     {% if kb.archive_policy.registry %}<p class="page-desc">保存后将按新要求更新追踪表中的项目。仅重试部分项目时，可直接勾选记录重新抽取。</p>{% endif %}
-    <div style="display:flex;justify-content:flex-end">
+    <div class="trk-config-save">
       <button type="submit" class="btn primary">保存配置</button>
     </div>
   </form>

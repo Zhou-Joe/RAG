@@ -1,0 +1,33 @@
+<section id="trackerSettings" class="trk-settings" aria-label="追踪表设置" {% if not config_error and not maintenance %}hidden{% endif %}>
+  <div class="trk-settings-head">
+    <div role="tablist" aria-label="追踪表设置">
+      {% if not kb.table_query %}
+        <button type="button" role="tab" id="trkTabFields" data-config-tab="fields" aria-controls="trkPanelFields">字段与子表</button>
+      {% endif %}
+      {% if designer %}
+        <button type="button" role="tab" id="trkTabViews" data-config-tab="views" aria-controls="trkPanelViews">表格与视图</button>
+      {% endif %}
+      <button type="button" role="tab" id="trkTabReferences" data-config-tab="references" aria-controls="trkPanelReferences">参考资料与 PDF</button>
+    </div>
+    <button type="button" class="btn sm ghost" aria-label="关闭追踪表设置" data-config-close><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  {% if not kb.table_query %}
+    <div role="tabpanel" id="trkPanelFields" aria-labelledby="trkTabFields">
+      {% include "kb/_tracker_configuration.html" with unified=True %}
+    </div>
+  {% endif %}
+  {% if designer %}
+    <div role="tabpanel" id="trkPanelViews" aria-labelledby="trkTabViews" hidden>
+      <div class="trk-settings-intro">
+        <p>用本库文件或已有记录设计明细表、分组汇总或交叉表。</p>
+        <button type="button" class="btn sm outline" data-edit hidden>调整这张表</button>
+        <button type="button" class="btn sm outline" data-new disabled>设计追踪表</button>
+      </div>
+      {% include "kb/_tracker_designer_editor.html" %}
+    </div>
+  {% endif %}
+  <div role="tabpanel" id="trkPanelReferences" aria-labelledby="trkTabReferences" hidden>
+    <p class="trk-settings-note">手动选择跨库参考资料和 PDF 原页。AI 设计字段不会修改这里的设置。</p>
+    {% include "kb/_tracker_references.html" %}
+  </div>
+</section>

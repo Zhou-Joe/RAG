@@ -1,6 +1,6 @@
 {% extends "kb/_base.html" %}
 {% load static %}{% block extra_head %}
-<link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=4">
+<link data-library-style rel="stylesheet" href="{% static 'css/tracker_workflow.css' %}?v=5">
 <link data-library-style rel="stylesheet" href="{% static 'css/tracker_subtables.css' %}?v=2">
 {% endblock %}
 {% block title %}{{ kb.name }} · 追踪表{% endblock %}
@@ -142,6 +142,7 @@ main.querySelector('#trkConfigForm[data-projects]')?.addEventListener('submit', 
 function retryReady() {
   if (savedRevision === configRevision) return true;
   fosToast('抽取要求尚未保存，请先保存配置。', 'err');
+  configForm.dispatchEvent(new Event('tracker:open-config', {bubbles:true}));
   configForm.closest('details').open = true;
   configForm.querySelector('[type=submit]').focus();
   return false;

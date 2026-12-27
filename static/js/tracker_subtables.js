@@ -106,6 +106,99 @@
       for (const spec of saved.values()) addTable(spec);
       value.disabled = false;
     }
+    const suggest = form.querySelector('[data-design-fields]');
+    if (suggest) {
+      const hint = form.querySelector('#trackerInstruction');
+      const status = form.querySelector('[data-design-status]');
+      const undo = form.querySelector('[data-design-undo]');
+      const save = form.querySelector('[type=submit]');
+      let revision = 0, previous;
+      function notice(text, error = false) {
+        status.textContent = t(text);
+        status.toggleAttribute('data-design-error', error);
+      }
+      function changed() {
+        revision++;
+        previous = null;
+        undo.hidden = true;
+        notice('');
+      }
+      form.addEventListener('input', changed);
+      form.addEventListener('click', event => {
+        if (event.target.closest('[data-sub-add],[data-sub-remove]')) changed();
+      });
+      form.addEventListener('submit', changed);
+      function apply(draft) {
+        get('list').replaceChildren();
+        hint.value = draft.instruction;
+        parent.value = draft.fields;
+        for (const table of draft.tables) addTable(table);
+        // Notify unsaved-change and retry guards just like a manual edit.
+        parent.dispatchEvent(new Event('input', {bubbles:true}));
+      }
+      undo.onclick = () => {
+        if (previous) apply(previous);
+        parent.focus();
+      };
+      suggest.onclick = async () => {
+        if (suggest.disabled || save.disabled) return;
+        clearError();
+        const tables = collect();
+        if (!tables) return;
+        const before = {fields:parent.value, instruction:hint.value, tables};
+        const version = revision;
+        const body = new URLSearchParams({
+          instruction:before.instruction, fields_text:before.fields, subtables:JSON.stringify(tables),
+        });
+        suggest.disabled = save.disabled = undo.disabled = true;
+        suggest.setAttribute('aria-busy', 'true');
+        notice('正在读取本库样本并设计字段…');
+        try {
+          const res = await fetch(suggest.dataset.url, {method:'POST', body, signal,
+            headers:{'X-CSRFToken':form.querySelector('[name=csrfmiddlewaretoken]').value,
+                     'X-Requested-With':'XMLHttpRequest'}});
+          const data = await res.json().catch(() => null);
+          if (signal?.aborted) return;
+          if (version !== revision) return notice('抽取要求已更改，已保留你的编辑。请重新生成建议。');
+          if (!res.ok || !data?.ok || !data.fields?.length) {
+            return notice(data?.message || '暂时无法设计字段，请稍后重试。', true);
+          }
+          const existing = new Map(tables.map(table => [table.label, table]));
+          const proposed = data.fields.filter(field => field.type === 'subtable').map(field => {
+            let instruction = field.instruction?.trim() || '';
+            const prior = existing.get(field.label);
+            if (prior) {
+              // Existing columns can be observations, not user requirements.
+              // Only an explicit proposal in the hint should fix their order.
+              return instruction.includes(prior.instruction) ? {...prior, instruction} : prior;
+            }
+            const columns = field.columns || [];
+            const header = instruction.split('\n')[0].replace(/^(?:子表)?(?:列名|字段名?|表头|列|columns?)\s*[:：]\s*/i, '');
+            if (columns.length && header.split(/[,，、|\t]/).map(s => s.trim()).join(',') !== columns.join(',')) {
+              instruction = ['列名：' + columns.join('，'), instruction].filter(Boolean).join('\n');
+            }
+            return {label:field.label, instruction};
+          });
+          apply({fields:data.fields.map(f => f.label).join('\n'),
+                 instruction:data.instruction ?? before.instruction, tables:proposed});
+          previous = before;
+          undo.hidden = false;
+          notice('建议已填入，可继续编辑。保存配置后生效。');
+          const samples = (data.samples || []).map(sample => sample.name).filter(Boolean);
+          if (samples.length) {
+            const names = document.createElement('span');
+            names.translate = false;
+            names.textContent = samples.join(' · ');
+            status.append(' ', t('参考记录'), ' ', names);
+          }
+        } catch (error) {
+          if (!signal?.aborted) notice('暂时无法设计字段，请稍后重试。', true);
+        } finally {
+          suggest.disabled = save.disabled = undo.disabled = false;
+          suggest.removeAttribute('aria-busy');
+        }
+      };
+    }
     get('add').onclick = () => {
       clearError();
       const used = new Set(cards().map(card => get('name', card).value));

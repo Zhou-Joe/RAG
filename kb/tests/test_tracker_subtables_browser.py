@@ -37,6 +37,105 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             finally:
                 browser.close()
 
+    def test_ai_drafts_fields_from_local_groups_then_saves_the_edited_subtable(self):
+        kb = KnowledgeBase.objects.create(name='Parts', slug='parts-design', is_folder=True,
+                                          visibility='individual', created_by=self.owner)
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{'label': '型号'}])
+        for i in range(3):
+            item = tracker.items.create(name=f'设备 {i}')
+            child = KnowledgeBase.objects.create(name=item.name, slug=f'part-{i}', parent=kb)
+            Document.objects.create(kb=child, tracker_item=item, original_name=f'parts-{i}.txt',
+                                    status='completed', file_type='txt',
+                                    md_content=f'型号 MX-{i}。材料清单\n名称 数量\n螺栓 8\n垫片 4')
+            tracker.rows.create(item=item, status='done', values={'型号': f'MX-{i}'})
+        suggestion = {'fields': [{'label': '型号'}, {'label': '材料清单', 'type': 'subtable',
+                                                   'columns': ['名称', '数量'], 'instruction': '逐件列出'}],
+                      'instruction': '只提取明确内容'}
+        endpoint = reverse('kb:tracker_field_design', args=[kb.slug])
+        with patch('kb.tracker_field_design.invoke', return_value=suggestion) as model, \
+                patch('kb.tracker.backfill_async'), self.browser_page(reverse('kb:tracker', args=[kb.slug])) as page:
+            button = page.locator('[data-tracker-settings]')
+            expect(button).to_have_count(1)
+            expect(page.locator('.tracker-manage :is([data-new], [data-open-references], a[href="#trkConfigForm"])')).to_have_count(0)
+            button.click()
+            panel = page.locator('#trackerSettings')
+            fields = panel.locator('#trackerFields')
+            instruction = panel.locator('#trackerInstruction')
+            expect(fields).to_have_value('型号')
+            instruction.fill('按照型号整理所有材料')
+            page.evaluate('window.sameSettings = true')
+            for attempt in range(2):
+                with page.expect_response(lambda r: r.request.method == 'POST' and endpoint in r.url) as design:
+                    panel.locator('[data-design-fields]').click()
+                response = design.value.json()
+                self.assertTrue(response['ok'], response)
+                self.assertIn(len(response['samples']), [2, 3])
+                expect(fields).to_have_value('型号\n材料清单')
+                expect(panel.locator('[data-sub-name]')).to_have_value('材料清单')
+                hint = panel.locator('[data-sub-instruction]').input_value()
+                self.assertIn('名称', hint)
+                self.assertIn('数量', hint)
+                self.assertIn('逐件列出', hint)
+                if not attempt:
+                    panel.locator('[data-design-undo]').click()
+                    expect(fields).to_have_value('型号')
+                    expect(instruction).to_have_value('按照型号整理所有材料')
+                    expect(panel.locator('[data-sub-name]')).to_have_count(0)
+            self.assertEqual(model.call_count, 2)
+            fields.fill('型号\n材料清单\n供应商')
+            instruction.fill('不要合并相同名称的物料')
+            panel.locator('[data-config-tab="views"]').click()
+            panel.locator('[data-new]').click()
+            expect(panel.locator('[data-editor] [data-manual]')).to_be_visible()
+            panel.locator('[data-config-tab="fields"]').click()
+            expect(fields).to_have_value('型号\n材料清单\n供应商')
+            self.assertTrue(page.evaluate('window.sameSettings'))
+            with page.expect_navigation():
+                panel.locator('#trkConfigForm [type=submit]').click()
+            expect(panel.locator('[data-sub-labels]')).to_have_text('名称 · 数量')
+        tracker.refresh_from_db()
+        self.assertEqual(tracker.instruction, '不要合并相同名称的物料')
+        self.assertEqual([f['label'] for f in tracker.fields], ['型号', '材料清单', '供应商'])
+        detail = tracker.fields[1]
+        self.assertEqual(detail['type'], 'subtable')
+        self.assertEqual([c['label'] for c in detail['fields']], ['名称', '数量'])
+        self.assertFalse(tracker.reference_config)
+
+    def test_settings_keep_manual_reference_and_pdf_selection_separate_from_field_draft(self):
+        kb = KnowledgeBase.objects.create(name='Inspection', slug='inspection', is_folder=True,
+                                          visibility='individual', created_by=self.owner)
+        tracker = KbTracker.objects.create(kb=kb, enabled=True, fields=[{'label': 'Asset'}])
+        source = KnowledgeBase.objects.create(name='Maintenance', slug='repair-library',
+                                              visibility='individual', created_by=self.owner)
+        Document.objects.create(kb=source, original_name='Schedule.txt', file_type='txt', status='completed',
+                                md_content='Service every 10 days')
+        with self.browser_page(reverse('kb:tracker', args=[kb.slug])) as page:
+            page.locator('[data-tracker-settings]').click()
+            panel = page.locator('#trackerSettings')
+            panel.locator('#trackerFields').fill('Asset\nDraft')
+            panel.locator('[data-config-tab="references"]').click()
+            refs = panel.locator('[data-tracker-references]')
+            refs.locator('[data-ref-options] button').filter(has_text=source.name).click()
+            refs.locator('[data-ref-add-library]').click()
+            refs.locator('.tr-source .tr-rule input').fill('Verify service interval')
+            refs.locator('.tr-source .tr-mode select').select_option('text')
+            refs.locator('[data-ref-pdf]').check()
+            refs.locator('[data-ref-save]').click()
+            expect(refs.locator('[data-ref-notice][data-saved]')).to_be_visible()
+            panel.locator('[data-config-tab="fields"]').click()
+            expect(panel.locator('#trackerFields')).to_have_value('Asset\nDraft')
+            page.reload()
+            page.locator('[data-tracker-settings]').click()
+            expect(panel.locator('#trackerFields')).to_have_value('Asset')
+            panel.locator('[data-config-tab="references"]').click()
+            expect(refs.locator('[data-ref-pdf]')).to_be_checked()
+            expect(refs.locator('.tr-source .tr-rule input')).to_have_value('Verify service interval')
+        tracker.refresh_from_db()
+        self.assertEqual(tracker.reference_config['libraries'], [str(source.pk)])
+        self.assertEqual(tracker.reference_config['library_modes'], {str(source.pk): 'text'})
+        self.assertTrue(tracker.reference_config['pdf_images'])
+        self.assertEqual(tracker.fields, [{'label': 'Asset'}])
+
     def test_discover_columns_from_json_then_filter_details_and_edit_long_record(self):
         kb = KnowledgeBase.objects.create(name='Readings', slug='subtable-tracker', is_folder=True,
                                           visibility='individual', created_by=self.owner)
@@ -46,8 +145,7 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
         data = [{'Metric':f'Pump #{i}', 'Value':i} for i in range(85)]
         tracker.rows.create(document=doc, status='done', values={'Day':'2026-11-10', 'Readings':json.dumps(data)})
         with self.browser_page(reverse('kb:tracker', args=[kb.slug])) as page:
-            page.locator('.tracker-manage summary').click()
-            page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
+            page.locator('[data-tracker-settings]').click()
             page.locator('[data-sub-add]').click()
             page.locator('[data-sub-name]').select_option('Readings')
             expect(page.locator('[data-sub-instruction]')).to_have_value('')
@@ -129,6 +227,12 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
         with patch('kb.tracker.run_many_async') as batch, patch('kb.tracker.run_extraction_async') as single, \
              self.browser_page(reverse('kb:manage_detail', args=[kb.slug])) as page:
             page.evaluate('window.sameEngine = true')
+            settings_button = page.locator('[data-tracker-settings]')
+            settings_button.click()
+            expect(page.locator('#trackerFields')).to_have_value('Topic')
+            expect(page.locator('[data-design-fields]')).to_be_visible()
+            expect(page.locator('[data-config-tab="references"]')).to_be_visible()
+            settings_button.click()
             page.locator('.tracker-manage summary').click()
             with page.expect_response(lambda r: r.request.method == 'POST' and '/tracker/' in r.url):
                 page.locator('#trkBackfill').click()
@@ -166,6 +270,7 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             body = page.locator('#feedKbRowsBody')
             expect(body).to_contain_text('Disabled motor')
             page.evaluate('window.sameEngine = true')
+            expect(page.locator('[data-tracker-settings], [data-design-fields]')).to_have_count(0)
             page.locator('.tracker-manage summary').click()
             page.locator('[data-open-extraction]').click()
             page.locator('#trackerFields').fill('Message\nSummary')
@@ -212,8 +317,7 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             {'label':'Date'}, {'label':'Checks', 'type':'subtable', 'fields':columns, 'date_field':'Date'}])
         hint = 'Always include units.'
         with self.browser_page(reverse('kb:tracker', args=[kb.slug])) as page:
-            page.locator('.tracker-manage summary').click()
-            page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
+            page.locator('[data-tracker-settings]').click()
             expect(page.locator('[data-sub-labels]')).to_have_text('Item · Value')
             expect(page.locator('.trk-sub-card select')).to_have_count(1)
             expect(page.locator('.trk-sub-card input')).to_have_count(0)
@@ -263,8 +367,7 @@ class SubtableBrowserTests(StaticLiveServerTestCase):
             expect(page.locator(".trk-row-select:checked")).to_have_count(0)
             page.locator("#trkSelectPage").check()
             expect(page.locator(".trk-row-select:checked")).to_have_count(2)
-            page.locator(".tracker-manage summary").click()
-            page.locator('.tracker-manage a[href="#trkConfigForm"]').click()
+            page.locator('[data-tracker-settings]').click()
             columns = ["文档名", "文档类型", "所属文件", "供应商", "摘要"]
             page.locator("[data-sub-instruction]").fill("，".join(columns) + "\n摘要30字以内")
             page.locator("#trkConfigForm [type=submit]").click()

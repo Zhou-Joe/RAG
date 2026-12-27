@@ -1,0 +1,33 @@
+  <section data-editor class="ts-panel" aria-labelledby="tsEditorTitle" hidden>
+    <div class="ts-heading"><h2 id="tsEditorTitle">设计追踪表</h2><button type="button" class="btn sm outline" data-close>关闭</button></div>
+    <fieldset data-controls>
+      <div class="ts-source">
+        <label>数据来源<select data-source><option value="documents">参考知识库文件</option><option value="records">现有追踪记录</option></select></label>
+        <label>希望用这张表查什么？<input data-instruction maxlength="1500" type="text"></label>
+      </div>
+      <div data-file-box>
+        <div class="ts-heading"><label>选择参考文件<input data-file-find type="search" placeholder="搜索文件名"></label><span data-file-count></span></div>
+        <div data-files class="ts-files"></div>
+        <div class="ts-pager"><button type="button" class="btn sm outline" data-file-prev>上一页</button><span data-file-page></span><button type="button" class="btn sm outline" data-file-next>下一页</button></div>
+        <div data-picked class="ts-picked"></div>
+        {% if not kb.table_query and kb.purpose != 'gallery' %}<div class="ts-range"><label><input type="checkbox" data-split-reports> 这张表中的 PDF 均按报告拆分</label></div>{% endif %}
+      </div>
+      <div class="ts-actions"><button type="button" class="btn primary" data-suggest>让 EnGenie 设计</button>
+        <button type="button" class="btn outline" data-manual>手动设计</button></div>
+      <div data-draft hidden>
+        <div class="ts-source"><label>表名<input data-name maxlength="80"></label><label>一行代表什么<input data-grain maxlength="240"></label></div>
+        <details data-schema><summary>字段与表头</summary><div data-fields></div><button type="button" class="btn sm outline" data-add-field>添加字段</button></details>
+        <div class="ts-view"><label>表格形式<select data-kind><option value="detail">明细表</option><option value="group">分组汇总</option><option value="pivot">交叉表</option></select></label>
+          <div data-axes></div><label data-column-wrap>横向展开<select data-column></select></label>
+        </div>
+        <div data-measure-box><div data-measures></div><button type="button" class="btn sm outline" data-add-measure>添加指标</button></div>
+        <div class="ts-heading"><h3>原文样例预览</h3><button type="button" class="btn sm outline" data-preview>重新读取样例</button></div>
+        <div data-preview-grid class="ts-scroll" tabindex="0"></div>
+        <details data-proof hidden><summary>来源文件</summary><ul></ul></details>
+        <div data-range class="ts-range"><label><input type="checkbox" data-all> 同时整理库内其他已入库文件</label>
+          <label><input type="checkbox" data-auto checked> 后续新文件自动加入</label></div>
+        <div class="ts-actions"><button type="button" class="btn primary" data-apply>应用到追踪表</button><button type="button" class="btn sm outline" data-remove hidden>删除这张表</button></div>
+      </div>
+    </fieldset>
+    <p data-progress role="status" hidden></p>
+  </section>

@@ -155,6 +155,7 @@
   const config = $('trkConfigForm');
   let configRevision = 0, savedRevision = 0;
   const openConfig = () => {
+    config.dispatchEvent(new Event('tracker:open-config', {bubbles:true}));
     config.closest('details').open = true;
     $('trackerFields').focus();
   };

@@ -48,8 +48,8 @@ class TrackerReferenceGraphTests(StaticLiveServerTestCase):
                 browser.close()
 
     def open_references(self, page):
-        page.locator('.tracker-manage summary').click()
-        page.locator('[data-open-references]').click()
+        page.locator('[data-tracker-settings]').click()
+        page.locator('[data-config-tab="references"]').click()
         panel = page.locator('[data-tracker-references]')
         expect(panel.locator('[data-ref-pdf]')).to_be_enabled()
         return panel

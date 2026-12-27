@@ -8,7 +8,7 @@ from . import team, restore, graph_views, hierarchy_views, feed_views, connector
 from . import sharepoint_views, local_folders, report_views, tracker_delivery_views, analysis_exports, desktop, palette_views
 from . import catalog_groups, desktop_reports, original_table_views, document_folders
 from . import chat_automation, digest_design_views, digest_library_views
-from . import tracker_layout, tracker_sheet_views, tracker_reference_views
+from . import tracker_field_design, tracker_layout, tracker_sheet_views, tracker_reference_views
 from . import teams_owner_views, drawing_views, archive_views, source_focus
 
 class LibrarySlugConverter(SlugConverter):
@@ -100,6 +100,7 @@ urlpatterns = [
     path("manage/<kbslug:slug>/feed-data/", feed_kb_views.feed_data, name="feed_kb_data"),
     path("manage/<kbslug:slug>/tracker-data/", feed_kb_views.tracker_data, name="tracker_kb_data"),
     path("manage/<kbslug:slug>/tracker/", views.tracker_view, name="tracker"),
+    path("manage/<kbslug:slug>/tracker/field-design/", tracker_field_design.design, name="tracker_field_design"),
     path("manage/<kbslug:slug>/tracker/trace/", views.tracker_trace, name="tracker_trace"),
     path("manage/<kbslug:slug>/tracker/history/", views.tracker_trace, {"page":True}, name="tracker_history"),
     path("tracker/reference-sources/", tracker_reference_views.reference_options, name="tracker_reference_options"),
