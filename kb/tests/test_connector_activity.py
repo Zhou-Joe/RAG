@@ -47,6 +47,11 @@ class ContextTests(SimpleTestCase):
         self.assertEqual(normalize_arguments({'spec':'{"url":"https://example.test"}'}),{'spec':{'url':'https://example.test'}})
         self.assertEqual(normalize_arguments({'spec':'{bad json'}),{'spec':'{bad json'})
         self.assertEqual(normalize_arguments({'window':'{"mode":"latest"}'}), {'window':{'mode':'latest'}})
+        args = {'arguments': {'condition':'{"field":"Code","op":"eq","value":"001"}',
+                              'spec': {'header_env':{'Authorization':'wrong'}}}}
+        self.assertEqual(normalize_arguments(args), {'condition':{'field':'Code','op':'eq','value':'001'},'spec':{}})
+        with self.assertRaises(ValueError):
+            normalize_arguments({'spec':{'name':'A'}, 'args':{'spec':{'name':'B'}}})
 
     def test_report_discovery_recognizes_new_passages_without_retaining_their_contents(self):
         memory = WorkingMemory()

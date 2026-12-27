@@ -79,14 +79,20 @@ def delivery_condition_schema():
         'description': 'The criterion for sending. For a custom business rule, pass the user’s complete natural-language instruction as a string. Digest judges it on the selected data at check time.',
         'anyOf': [
             {'type': 'string', 'minLength': 1, 'maxLength': 2000},
-            {'type': 'object', 'additionalProperties': False, 'properties': {
+            {'type': 'object', 'additionalProperties': False,
+             'oneOf': [{'required':['digest']}, {'required':['field','op']}, {'required':['metric','op']},
+                       {'required':['all']}, {'required':['any']}],
+             'if': {'required':['op'],'properties':{'op':{'enum':['is_missing','is_present']}}},
+             'then': {'not':{'required':['value']}},
+             'else': {'if':{'required':['op']},'then':{'required':['value']}},
+             'properties': {
                 'digest': {'type': 'string', 'minLength': 1, 'maxLength': 2000},
                 'field': {'type': 'string', 'description': 'Final output column name.'},
                 'metric': {'type': 'string', 'enum': ['row_count']},
                 'op': {'type': 'string', 'enum': ['eq','ne','gt','gte','lt','lte','contains','is_missing','is_present']},
                 'value': {'description': 'Comparison value; omit for is_missing or is_present.'},
-                'all': {'type': 'array', 'items': {'type': 'object'}, 'description': 'All nested rules must match.'},
-                'any': {'type': 'array', 'items': {'type': 'object'}, 'description': 'At least one nested rule must match.'},
+                'all': {'type': 'array', 'minItems':1,'maxItems':20,'items': {'type': 'object'}, 'description': 'All nested rules must match.'},
+                'any': {'type': 'array', 'minItems':1,'maxItems':20,'items': {'type': 'object'}, 'description': 'At least one nested rule must match.'},
             }},
         ],
     }
@@ -123,6 +129,16 @@ def model_tools(tools):
                     'cursor_param':{'type':'string','description':'仅上游文档确认如何请求下一页时填写参数名。'},
                     'browser':{'type':'object','required':['output'],'properties':{'actions':{'type':'array','items':{'type':'object'}},'output':{'type':'object','description':'dom 必须有 rows 和 fields；network 必须有 url_contains 和 path','properties':{'kind':{'enum':['dom','network']},'rows':{'type':'string'},'fields':{'type':'object'},'detail':{'type':'object'},'url_contains':{'type':'string'},'path':{'type':'string'}}}}}}}
             field_props=props['spec']['properties']['body_fields']['items']['properties']
+            props['spec']['properties'].update({
+                'cron': {'type':'string','description':'采集计划，五段 cron（分 时 日 月 星期）。用户指定时间时必须传入。例如每天八点为 0 8 * * *。修改时省略保留当前计划，独立于报告投递。'},
+                'timezone': {'type':'string','description':'采集时区，使用 IANA 名称如 Asia/Shanghai。修改时省略保留当前时区。'},
+                'source_url_path':{'type':'string','description':'每条记录的原文网址路径。'},
+                'updated_at_path':{'type':'string'}, 'updated_at_format':{'type':'string'},
+                'title_prefix':{'type':'string'}, 'metadata_paths':{'type':'object','additionalProperties':{'type':'string'}}})
+            field_props['format']={'type':'string','enum':['auto','text','json','table'],'description':'table 需指定 columns 子表列。'}
+            field_props['columns']={'type':'array','minItems':1,'maxItems':15,'items':{
+                'type':'object','required':['label','path'],'additionalProperties':False,
+                'properties':{'label':{'type':'string'},'path':{'type':'string'}}}}
             field_props['computed']=calculation_schema()
             field_props['unit']={'type':'string','description':'结果的显示单位，例如元、场、分钟；属于body_fields字段，不是计算规则参数。'}
             field_props['required_unless']={'type':'object','required':['path','regex'],'properties':{'path':{'type':'string'},'regex':{'type':'string'}},'description':'只在真实来源状态明确符合此条件时允许字段不适用；不能掩盖正常营业项目的缺失值。'}
@@ -139,7 +155,17 @@ def model_tools(tools):
             browser=props['spec']['properties']['browser']['properties']
             browser['max_records']={'type':'integer','minimum':1,'maximum':MAX_RECORDS,'description':'放在browser内，与output平级，不能放进output。首次拉取历史时按用户需要放宽，最多50000条；不能以较小条数冒充已取全。'}
             output=browser['output']['properties']
-            output['max_pages']={'type':'integer','minimum':1,'maximum':MAX_PAGES};output['next_selector']={'type':'string'}
+            output['max_pages']={'type':'integer','minimum':1,'maximum':MAX_PAGES,'description':'翻页上限，大于 1 时须设置 next_selector。network 每页需有唯一匹配的新响应。'}
+            output['next_selector']={'type':'string','minLength':1,'description':'下一页按钮的稳定 CSS 选择器，与 max_pages 配合。'}
+            detail['required']=['fields']
+            detail['oneOf']=[{'required':['url_field']},{'required':['click_selector']}]
+            detail['description']='逐项详情。例如列表 fields.detail_url 抽取 href 时，detail 传 {"url_field":"detail_url","fields":{"标题":{"selector":"h1"}}}。仅 DOM 支持 click_selector，二选一。'
+            props['spec']['properties']['browser']['properties']['output']['allOf']=[
+                {'if':{'properties':{'kind':{'const':'network'}},'required':['kind']},
+                 'then':{'required':['url_contains'],'properties':{'detail':{'required':['url_field']}}},
+                 'else':{'required':['rows','fields']}},
+                {'if':{'properties':{'max_pages':{'minimum':2}},'required':['max_pages']},
+                 'then':{'required':['next_selector']}}]
             mapping={'type':'object','additionalProperties':{'type':'object','properties':{'selector':{'type':'string'},'attribute':{'type':'string'},'regex':{'type':'string'},'group':{'type':'integer'},'all':{'type':'boolean'},'required':{'type':'boolean'},'source':{'type':'string','enum':['url','today','now']},'prefix':{'type':'string'},'default':{'type':'string'},'path':{'type':'string'}}}}
             output['fields']=mapping;detail['properties']['fields']=mapping
         if 'computed' in props:props['computed']=calculation_schema()
@@ -169,7 +195,7 @@ def model_tools(tools):
                     'kind': {'type': 'string', 'enum': ['desktop','email','teams','wechat'],
                              'description': 'Desktop is always included. WeChat sends only to the owner’s linked personal ClawBot, without a recipient or workflow.'},
                     'recipient': {'type': 'string', 'description': 'Email recipient, only for email.'}}},
-                'filters': {'type': 'array', 'items': {'type': 'object', 'required': ['field','op','value'],
+                'filters': {'type': 'array', 'description':'只筛选行，不决定是否投递。定时发送所有命中行时省略 trigger。', 'items': {'type': 'object', 'required': ['field','op','value'],
                     'properties': {'field': {'type': 'string'}, 'op': {'type': 'string','enum': ['eq','contains','gte','lte']}, 'value': {}}}},
                 'group_by': {'type': 'array', 'items': {'type': 'string'}},
                 'aggregates': {'type': 'array', 'items': {'type': 'object', 'required': ['field','op','label'],
@@ -206,6 +232,9 @@ def model_tools(tools):
                     props.pop(alias, None)
                 del report_props['trigger']['properties']['condition']
                 report_props['trigger']['description'] = 'Optional repeat policy. Supply the send criterion in the top-level condition argument.'
+            else:
+                report_props['trigger']['required']=['condition']
+                report_props['trigger']['description']='定时报告省略 trigger。用户明确要求有命中行才发时，使用 preview_triggered_report 并传顶层 condition={"metric":"row_count","op":"gte","value":1}。'
         if tool.name == 'probe_mcp':
             props['steps'] = {'type':'array', 'minItems':1, 'maxItems':8, 'items':{
                 'type':'object', 'required':['tool'], 'additionalProperties':False, 'properties':{

@@ -28,6 +28,19 @@ MAX_SECONDS = 7200
 MAX_CONTEXT_CHARS = 400000
 MAX_INPUT_CHARS = MAX_CONTEXT_CHARS * MAX_CALLS
 
+
+def _retry_seconds(value, default):
+    """Honor both Retry-After forms, including an explicit zero."""
+    from email.utils import parsedate_to_datetime
+    text = str(value if value is not None else '').strip()
+    if text.isascii() and text.isdigit() and len(text) <= 20:
+        return int(text)
+    try:
+        return max(0, (parsedate_to_datetime(text) - timezone.now()).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
 # Leave room to validate and repair a report after source discovery finishes.
 REPORT_FINISH_ATTEMPTS = 3
 REPORT_FINISH_TOOLS = {'preview_scheduled_report', 'preview_triggered_report', 'preview_engenie_digest', 'ask_user_questions'}
@@ -65,7 +78,7 @@ INSTRUCTION = """数据源和采集脚本名称沿用知识库名称；邮件主
 页面以对话输入为主。自行识别用户给出的网页/API地址；缺少来源、访问权限或必要登录信息时用ask_user_questions仅询问缺失项。用户已明确提供的认证信息用set_source_access加密保存，不回显、不编造凭据，不要求用户寻找设置表单或配置后端。
 试采、映射、预览和定时任务自动沿用当前来源的授权。配置中省略 header_env，不要猜测、复制或修改认证环境变量。可以查文档、调整请求路径及非认证参数、调用 probe_api 验证并在失败后修正。
 401/403 时先检查本轮新凭据是否已经应用，更新后仍失败再询问。每组凭据只发送到其配置的协议、主机和端口，不得泄漏到文档、搜索或其他服务。set_source_access 默认添加或更新对应服务，不改主来源。用 name 为同一服务的多组账号命名。
-工具包括搜索文档、读取文档、GET API 样例、检查环境和映射测试。最多50轮模型调用、100次工具调用，总计120分钟；任务完成立即结束，不用满额度。
+工具包括搜索文档、读取文档、GET/POST API 样例、检查环境和映射测试。最多50轮模型调用、100次工具调用，总计120分钟；任务完成立即结束，不用满额度。
 支持GET/POST JSON以及HTML/JavaScript动态网页。POST数据查询可直接使用probe_api；用户给网页时用浏览器工具打开、操作、检查网络和DOM；不能因返回HTML就要求用户提供JSON接口、样例或代理。
 仅浏览、查询、筛选、翻页、登录和查看详情，不购买、支付、删除或提交业务修改。访问受阻或需要人工验证码时如实说明，不绕过。
 不要猜测端点、字段、分页或稳定ID，通过实际浏览确认。优先实际ID/详情链接，必要时可用稳定名称与日期组合，不能用数组序号或随机ID。
@@ -317,6 +330,8 @@ def run(job_id) -> ConnectorDraft:
     # Duplicate failures are suppressed within one model run, then retried on a
     # later user turn; an old 429 or upstream outage must not block recovery.
     failed_operations={}
+    failed_tools=set()
+    probe_failures={}
     sample_revision=0
     preview_ready=None
     report_session = bool(job.tracker_plan_id or job.digest_requested or job.report_only)
@@ -347,6 +362,7 @@ def run(job_id) -> ConnectorDraft:
         pending_image=None
         memory=WorkingMemory()
         failed_operations.clear()
+        probe_failures.clear()
         if browser:
             browser.close()
             browser=None
@@ -479,6 +495,10 @@ def run(job_id) -> ConnectorDraft:
         return result
 
     def captured_spec(spec):
+        from .connector_schedule import collection_schedule
+        if job.mcp_connection_id and isinstance(sample_request,dict) and sample_request.get('timezone'):
+            spec={'timezone':sample_request['timezone'],**spec}
+        spec=collection_schedule(spec,job.feedback or job.prompt,context.get('previous_connector',{}),context_feed)
         if not job.mcp_connection_id:
             return spec
         from .mcp_collection import RETEST, bind_spec, verify
@@ -489,13 +509,7 @@ def run(job_id) -> ConnectorDraft:
         return bound
 
     def data_for(spec):
-        import re
-        requirement=job.feedback or job.prompt
-        if re.search(r'duration|持续时长|持续时间',requirement,re.I) and not re.search(r'删除|去掉|移除|remove|omit',requirement,re.I):
-            if not any((field.get('computed') or {}).get('op')=='duration' or re.search(r'duration|持续时长|持续时间',field.get('label',''),re.I) for field in spec.get('body_fields',[])):
-                raise ValueError('用户要求的 duration 字段尚未实现。请添加 computed 时间差字段，使用实际开启/关闭时间路径，重新验证后才能完成。')
         if spec.get('source_type')=='browser':
-            from .feed_protocol import canonical
             if not reusable_capture(spec):raise ValueError('请先调用 test_browser_connector 实际重放当前网页配置，再展示样例或完成。')
             job.browser_state={**job.browser_state,'tested':True,'validation_scope':'full_batch','records':len(browser_sample.get('records',[]))}
             ConnectorDraft.objects.filter(pk=job.pk,status='running').update(browser_state=job.browser_state)
@@ -573,8 +587,29 @@ def run(job_id) -> ConnectorDraft:
         options=request_options(request_spec,profiles=credential_profiles(job))
         requested=request_url(request_spec)
         auth_headers=request_headers(job,url)
-        status, headers, body = read_url(requested, allow_private=job.allow_private,
-            headers=auth_headers,**options)
+        request_key=api_request_key(url,query,auth_headers,method,json_body,form_body)
+        sample = sample_request = None
+        attempts,deadline=probe_failures.get(request_key,(0,0))
+        if attempts>=3:
+            return {'error':'此请求连续三次暂时失败，请稍后再试。','repeat_blocked':True}
+        remaining=deadline-time.monotonic()
+        if remaining>2:
+            return {'error':'服务要求稍后重试。','retry_after':int(remaining)+1,'repeat_blocked':True}
+        if remaining>0:
+            time.sleep(remaining)
+            checkpoint()
+        # Only a fresh tool call can retry. Never automatically replay a POST.
+        try:
+            status, headers, body = read_url(requested, allow_private=job.allow_private,
+                headers=auth_headers,**options)
+        except (ValueError, OSError):
+            probe_failures[request_key]=(attempts+1,time.monotonic()+2**attempts)
+            raise
+        if status in (408,425,429) or 500<=status<600:
+            delay=_retry_seconds(headers.get('retry-after'),2**attempts)
+            probe_failures[request_key]=(attempts+1,time.monotonic()+delay)
+        else:
+            probe_failures.pop(request_key,None)
         content_type=headers.get('content-type','').split(';',1)[0].lower()
         if status!=200:
             try:
@@ -592,7 +627,7 @@ def run(job_id) -> ConnectorDraft:
         try:parsed=json.loads(body)
         except (ValueError,UnicodeDecodeError):return {'error':'HTTP 200 响应不是可解析的 JSON；检查实际接口文档或改用浏览器观察网页请求。','status':status,'content_type':content_type}
         sample = clean(parsed)
-        sample_request=api_request_key(url,query,auth_headers,method,json_body,form_body)
+        sample_request=request_key
         sources.append(url)
         # 全样例只留在工具内存；结构图从完整响应生成，避免截断片段诱导模型猜路径。
         serialized=json.dumps(sample,ensure_ascii=False)
@@ -607,13 +642,14 @@ def run(job_id) -> ConnectorDraft:
         return discover(job, checkpoint, offset)
 
     @tool
-    def probe_mcp(steps: list[dict], timezone_name: str = 'Asia/Shanghai') -> dict:
+    def probe_mcp(steps: list[dict], timezone_name: str | None = None) -> dict:
         """按顺序试采 1 至 8 步。每步传 tool 和 arguments，可用 $step、$time 或 for_each 与 $item。仅最后一步用于映射。"""
         nonlocal sample, sample_request
         from .mcp_collection import execute_steps, signature
         from .mcp_profiles import connection_for
         sample = sample_request = None
         connection = connection_for(job.user, job.mcp_connection_id)
+        timezone_name=timezone_name or getattr(context_feed,'timezone',None) or context.get('previous_connector',{}).get('timezone') or 'Asia/Shanghai'
         result, calls = execute_steps(job.user, connection, steps, zone=timezone_name, checkpoint=checkpoint)
         serialized = json.dumps(result, ensure_ascii=False)
         shape = observed_json_shape(result)
@@ -696,8 +732,8 @@ def run(job_id) -> ConnectorDraft:
         from .browser_runtime import MAX_PAGES, MAX_REQUESTS, COLLECT_TIMEOUT_SECONDS
         return {'python':'3.10+', 'dependencies':{'api':'Python standard library','browser':'Playwright 1.58.0 + Chromium/Edge'},
             'computed_operations':list(ARITY),'calculation_tool':'preview_calculation','detail_render_modes':['auto','html','browser'],
-            'sources':['GET JSON API','HTML webpage','JavaScript rendered webpage','browser JSON network responses'],
-            'http_methods':['GET','browser-managed POST'], 'contract':'fos-rag-feed/v1', 'max_batch_items':MAX_ITEMS,
+            'sources':['GET/POST JSON API','HTML webpage','JavaScript rendered webpage','browser JSON network responses'],
+            'http_methods':['GET','POST (JSON or form)','browser-managed POST'], 'contract':'fos-rag-feed/v1', 'max_batch_items':MAX_ITEMS,
             'max_batch_bytes':MAX_BYTES, 'max_browser_pages':MAX_PAGES,
             'max_browser_requests':MAX_REQUESTS, 'max_browser_seconds':COLLECT_TIMEOUT_SECONDS,
             'max_fields_json_chars':MAX_FIELDS_CHARS,
@@ -784,19 +820,20 @@ def run(job_id) -> ConnectorDraft:
     @tool
     def test_browser_connector(spec: dict,refresh:bool=False) -> dict:
         """验证完整网页采集方案并展示样例。相同取数配置仅改公式时复用已验证原始批次；refresh=true强制重新抓取。"""
-        nonlocal browser_sample,browser_digest,preview_ready
+        nonlocal browser_sample,browser_digest,preview_ready,sample_revision
         from .connector_tools import check_spec
         from .connector_browser import collect,screenshot_path
-        from .feed_protocol import canonical
-        spec=check_spec(job,spec)
+        spec=check_spec(job,captured_spec(spec))
         if spec.get('source_type')!='browser':raise ValueError('此工具需要 source_type=browser。')
-        # 在付出网页重放成本前检查本轮明确要求，防止旧方案被提前接受。
-        import re
-        requirement=job.feedback or job.prompt
-        if re.search(r'duration|持续时长|持续时间',requirement,re.I) and not re.search(r'删除|去掉|移除|remove|omit',requirement,re.I) and not any((field.get('computed') or {}).get('op')=='duration' or re.search(r'duration|持续时长|持续时间',field.get('label',''),re.I) for field in spec.get('body_fields',[])):
-            raise ValueError('缺少用户要求的 duration：添加 computed 时间差字段后再验证。')
         reused=not refresh and reusable_capture(spec)
-        if not reused:browser_sample=collect(spec,job,checkpoint=checkpoint,screenshot=screenshot_path(job.pk))
+        if not reused:
+            browser_sample=None
+            browser_digest=''
+            sample_revision+=1
+            browser_sample=collect(spec,job,checkpoint=checkpoint,screenshot=screenshot_path(job.pk))
+        inferred=browser_sample.get('__fos_browser_stats',{}).get('detail_url_field')
+        if inferred:
+            spec['browser']['output']['detail']['url_field']=inferred
         preview=clean(sample_preview(job,spec,browser_sample));browser_digest=capture_digest(spec)
         if reused:
             preview['capture_reused']=True
@@ -943,6 +980,11 @@ def run(job_id) -> ConnectorDraft:
     @tool
     def preview_scheduled_report(report: dict) -> dict:
         """预览已有任务的 Excel 报告。title为简洁的投递目的标题，独立于知识库名称；teams_card:{fields:[最终输出列名]}最多选三个参数，系统将所有满足条件的条目用逗号合并；统计需求先用aggregates计算。report: columns:[{label,field 或 computed}], range:{mode:all/latest/today/yesterday/days/dates/last_week/last_month,days/start/end,include_today,field:日期字段(_record_time表示按任务记录时间，_collected_at表示按采集时间)} 和 schedule:{mode:cron/manual/after_collection,cron:独立发送的五字段计划,timezone} 必须明确。filters:[{field,op:eq/contains/gte/lte,value}], 可选 group_by:[报告列名], aggregates:[{field:报告列名,op:count/sum/avg/min/max,label}]。用户选择 Digest 或需要摘要、解释异常及跟进重点时启用 digest；列表、阈值提醒和统计默认不启用摘要。可按任务记录时间或选定业务日期字段检查范围。空group_by配合aggregates可作总体汇总；非空则按字段分组汇总。computed 使用现有计算规则。只生成真实预览，不发送或启用。"""
+        from .report_conditions import MissingDeliveryCondition, conditional_preview_report
+        try:
+            report=conditional_preview_report(report,required=False)
+        except MissingDeliveryCondition as exc:
+            return {'error':str(exc),'missing_fields':['report.trigger.condition']}
         return stage_report_preview(report)
 
     def stage_report_preview(report, *, disabling_digest=False):
@@ -1192,7 +1234,18 @@ def run(job_id) -> ConnectorDraft:
                             messages.append(ToolMessage(content=REPORT_FINISH_INSTRUCTION, tool_call_id=call['id']))
                             continue
                     metrics['tools']+=1
-                    arguments=normalize_arguments(call.get('args',{}))
+                    # A previous network response is stale even on a malformed refresh.
+                    # A user-supplied example survives a blocked, unrelated origin.
+                    if name in ('probe_api', 'probe_mcp') and name in tools:
+                        if sample_request is not None:
+                            sample = sample_request = None
+                        sample_revision += 1
+                    argument_error = ''
+                    try:
+                        arguments = normalize_arguments(call.get('args', {}))
+                    except ValueError as exc:
+                        arguments, argument_error = {}, str(exc)
+                    corrected = not argument_error and arguments != call.get('args', {})
                     tool_started=time.monotonic()
                     logged_arguments=arguments
                     if name=='set_source_access':
@@ -1202,10 +1255,14 @@ def run(job_id) -> ConnectorDraft:
                     save_metrics()
                     try:
                         if name not in tools: raise ValueError('不支持的工具。')
+                        if argument_error:
+                            raise ValueError(argument_error)
                         if isinstance(arguments.get('spec'),dict):
                             from .connector_schema import normalize_spec
                             normalized=normalize_spec(arguments['spec'])
-                            if normalized!=arguments['spec']:progress.emit('notice',message='已自动规范配置层级：max_records与output平级，网页模式使用records数组。')
+                            if normalized!=arguments['spec']:
+                                corrected=True
+                                progress.emit('notice',message='已自动规范采集配置和请求方式。')
                             arguments={**arguments,'spec':normalized}
                         operation_key=failure_key(name,arguments)
                         if operation_key in failed_operations and name not in ('browser_action','browser_open','browser_snapshot'):
@@ -1218,19 +1275,29 @@ def run(job_id) -> ConnectorDraft:
                         from .connector_schema import configuration_error
                         result={**result,**clean(configuration_error(arguments.get('spec'),result['error']))}
                     failed=bool(result.get('error') or result.get('ok') is False)
+                    from .connector_diagnostics import diagnose,activity
+                    if failed:
+                        result=diagnose(name,arguments,result,tools)
+                    elif isinstance(arguments.get('spec'),dict):
+                        candidate=arguments['spec']
+                        corrected=bool(corrected or result.get('browser_stats',{}).get('detail_url_field')
+                                       or ('cron' not in candidate and result.get('schedule')))
+                    details=activity(result,failed=failed,retried=name in failed_tools,corrected=corrected)
+                    if failed:failed_tools.add(name)
+                    else:failed_tools.discard(name)
                     if failed and name in REPORT_FINISH_TOOLS:
                         preview_error = str(result.get('error') or '')[:300]
-                    if failed:
+                    if failed and not result['retryable'] and name in ('test_mapping','show_data_preview','inspect_api_sample','preview_calculation'):
                         failed_operations[failure_key(name,arguments)]=result
-                    elif name in ('probe_api','probe_mcp') and 'sample' in result:
-                        sample_revision+=1
                     memory.observe(name,arguments,result)
                     messages.append(ToolMessage(content=json.dumps(clean(result),ensure_ascii=False),tool_call_id=call['id']))
                     count=result.get('items',len(result.get('records',[])) if isinstance(result.get('records'),list) else None)
-                    description=result.get('error') or result.get('warning') or ('试算结果：'+json.dumps(result.get('value'),ensure_ascii=False)[:160] if name=='preview_calculation' else f'取得 {count} 条真实样例。' if count is not None else '读取 '+str(len(result['elements']))+' 个可用元素。' if 'elements' in result else '工具执行完成。')
+                    description=(f"工具校验失败（{details['error_code']}），请检查 {details['path']}。" if failed else
+                                 '执行完成，有采集提示。' if result.get('warning') else
+                                 f'取得 {count} 条真实样例。' if isinstance(count,int) else '工具执行完成。')
                     progress.emit('tool_end',message=description,tool=name,call_id=call['id'],ok=not failed,
                         warning=bool(result.get('warning')),seconds=round(time.monotonic()-tool_started,2),records=count,
-                        details=clean({key:result[key] for key in ('url','selector_matched','missing_fields','root_selector','matched','repeat_blocked') if key in result}))
+                        details=details)
                     save_metrics()
                     if preview_ready:break
                 memory.end_turn()

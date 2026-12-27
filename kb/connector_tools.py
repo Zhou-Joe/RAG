@@ -217,9 +217,15 @@ def check_spec(job,spec):
         spec=bind_spec(job,spec)
     elif isinstance(spec,dict) and spec.get('source_type')=='mcp':
         raise ValueError('请先选择个人设置中已授权的 MCP 连接。')
-    elif isinstance(spec,dict) and spec.get('header_env') is None:
-        spec={**spec,'header_env':{}}
-    validate_spec(spec)
+    elif isinstance(spec,dict):
+        # The model can select saved header names, never their values. Discard
+        # placeholders before validating the server-owned environment references.
+        requested=spec.get('header_env')
+        if requested is not None and (not isinstance(requested,dict) or
+                any(not isinstance(key,str) or not isinstance(value,(str,type(None))) for key,value in requested.items())):
+            raise ValueError('header_env 只接受已授权的请求头名称映射，通常可省略。')
+        spec={**spec,'header_env':requested or {}}
+    validate_spec({**spec,'header_env':{}} if isinstance(spec,dict) else spec)
     from .feed_protocol import validate_url
     validate_url(spec['url'],allow_fragment=spec.get('source_type')=='browser')
     if any(key.lower() in SENSITIVE for key in {**dict(parse_qs(urlsplit(spec['url']).query)),**spec.get('query',{})}):raise ValueError('认证信息请使用请求头环境变量，不要写入 URL 或查询参数。')
@@ -243,24 +249,27 @@ def sample_preview(job,spec,sample):
     if not payload['items']:raise ValueError('样例没有记录，无法验证稳定 ID 和必需字段；请提供非空样例。')
     preview={'valid':True,'items':len(payload['items']),'deleted':len(payload['deleted']),'write_mode':spec.get('write_mode','append'),
             'preview':[{**item,'content':item['content'][:4000]} for item in payload['items'][:2]],'cursor':payload.get('cursor')}
+    if 'cron' in spec and 'timezone' in spec:
+        from .connector_schedule import schedule_preview
+        preview['schedule']=schedule_preview(spec)
     records=lookup(sample,spec.get('records_path',''))
     if spec.get('single_record'):records=[records]
-    coverage=[]
+    coverage=[];unmapped=[]
+    absent=object()
     for field in spec.get('body_fields',[]):
-        present=0;exempt=0
+        present=0;exempt=0;path_seen=False
         for record in records:
             try:value=field_value(record,field,{'timezone':spec.get('timezone','Asia/Shanghai'),'records':records})
             except (KeyError,ValueError,IndexError,TypeError):value=None
             if value is None and field_exempt(record,field):exempt+=1;continue
+            if isinstance(field.get('path'),str) and not path_seen:
+                path_seen=lookup(record,field['path'],absent) is not absent
             if value not in (None,'',[]):present+=1
         coverage.append({'label':field['label'],'present':present,'total':len(records)-exempt,'not_applicable':exempt})
+        if field.get('required',True) and isinstance(field.get('path'),str) and exempt<len(records) and not path_seen:
+            unmapped.append(field['label']+' ('+field['path']+')')
     preview['field_coverage']=coverage
     if spec.get('source_type','api') in ('api','mcp'):
-        absent=object()
-        unmapped=[field['label']+' ('+field['path']+')'
-            for field in spec['body_fields']
-            if field.get('required',True) and isinstance(field.get('path'),str)
-            and all(lookup(record,field['path'],absent) is absent for record in records)]
         if spec.get('title_path') and all(lookup(record,spec['title_path'],absent) is absent for record in records):
             unmapped.append('title_path ('+spec['title_path']+')')
         for field in spec['body_fields']:

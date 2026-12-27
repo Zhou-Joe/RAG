@@ -330,8 +330,9 @@ def approve(*, user, job, write_mode=None, department=None, run_now=True, trigge
         elif not access.can_manage_kb(user, kb):
             raise ValueError("没有该知识库的管理权限。")
         spec={**spec,"name":kb.name}
-        cron = spec.get("cron", "0 * * * *")
-        zone = spec.get("timezone", "Asia/Shanghai")
+        cron = spec.get("cron") or (existing.cron if existing else "0 * * * *")
+        zone = spec.get("timezone") or (existing.timezone if existing else "Asia/Shanghai")
+        spec = {**spec, "cron": cron, "timezone": zone}
         schedule = CronSchedule(cron, zone)
         if existing:
             access.require_feed_builder(user,existing)

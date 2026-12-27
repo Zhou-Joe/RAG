@@ -37,6 +37,18 @@ def web_spec(url='https://website.example.test/list'):
 
 
 class BrowserPlanTests(SimpleTestCase):
+    def test_pagination_shape_and_detail_link_disambiguation(self):
+        output={'kind':'network','url_contains':'/data','path':'data','max_pages':2}
+        with self.assertRaisesRegex(ValueError,'next_selector'):
+            validate_plan({'output':output})
+        plan=web_spec()['browser']
+        plan['output']['detail'].pop('url_field')
+        self.assertEqual(validate_plan(plan)['output']['detail']['url_field'],'detail_url')
+        self.assertNotIn('url_field',plan['output']['detail'])
+        plan['output']['fields']['attachment']={'selector':'a.pdf','attribute':'href'}
+        with self.assertRaisesRegex(ValueError,'detail_url, attachment'):
+            validate_plan(plan)
+
     def test_closed_records_keep_status_and_blank_duration_but_open_records_need_times(self):
         rule={'path':'state','regex':'^Closed'}
         spec=web_spec();spec['body_fields']=[{'label':'State','path':'state'},
@@ -215,6 +227,19 @@ class BrowserRuntimeTests(SimpleTestCase):
         self.assertEqual(browser.call('collect',spec=spec)['records'][0]['name'],'Ride 1')
         slug=browser.call('extract',rows='.card',fields={'id':{'selector':'a','attribute':'href','regex':'/detail/(.+)$','group':1}})
         self.assertEqual(slug['records'][0]['id'],'ride-1')
+
+    def test_network_pages_require_fresh_responses_and_follow_verified_links(self):
+        spec=web_spec(self.base+'/')
+        spec['browser']={'output':{'kind':'network','url_contains':'/data?page=','path':'data',
+            'fields':{'detail_url':{'path':'detail_url'}},'detail':{'fields':{'start':{'selector':'.start'}}},
+            'next_selector':'#next','max_pages':2}}
+        browser=self.browser()
+        browser.call('open',url=self.base+'/')
+        result=browser.call('collect',spec=spec)
+        self.assertEqual([row['id'] for row in result['records']],['ride-1','ride-2'])
+        self.assertEqual([row['start'] for row in result['records']],['09:00','09:00'])
+        self.assertEqual(result['__fos_browser_stats']['pages'],2)
+        self.assertEqual(result['__fos_browser_stats']['detail_url_field'],'detail_url')
 
     def test_semantic_observation_has_real_refs_clean_html_tables_and_fast_missing_selector(self):
         browser=self.browser();first=browser.call('open',url=self.base+'/semantic')

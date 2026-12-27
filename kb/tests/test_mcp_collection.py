@@ -88,9 +88,40 @@ class MCPCollectionTests(TestCase):
         self.assertNotIn("probe_api", model.tools)
         schema = model.tools["show_data_preview"]["function"]["parameters"]["properties"]["spec"]
         self.assertNotIn("url", schema["properties"])
+        self.assertTrue({"cron", "timezone"} <= schema["properties"].keys())
         self.assertNotIn(self.secret, str(model.messages) + str(result.events) + str(result.preview) + str(result.spec))
         self.assertIn("Bearer " + self.secret, str(self.transport.call_args))
         return result
+
+    def test_omitted_schedule_uses_clear_request_or_inherits_active_feed(self):
+        mapping = {k:v for k,v in MAPPING.items() if k not in ("cron","timezone")}
+        job = self.preview(mapping=mapping)
+        self.assertIn("T08:00:00", job.preview["schedule"]["next_run_at"])
+        feed = collector_api.approve(user=self.user,job=job,run_now=False)
+        self.assertEqual(feed.cron, "0 8 * * *")
+        feed.cron="30 13 * * 1-5"; feed.timezone="Europe/Berlin"
+        feed.save(update_fields=["cron","timezone"])
+        child=collector_api.refine_draft(user=self.user,job=job,requirement="再加一个字段")
+        revised=self.preview(job=child,mapping=mapping)
+        self.assertEqual((revised.spec["cron"],revised.spec["timezone"]),(feed.cron,feed.timezone))
+        updated=collector_api.approve(user=self.user,job=revised,run_now=False)
+        self.assertEqual((updated.cron,updated.timezone),(feed.cron,feed.timezone))
+
+    def test_dynamic_mcp_keys_and_nested_validation_use_the_published_schema(self):
+        self.server.list_tools.return_value[0]["inputSchema"]={
+            "type":"object","properties":{"limit":{"type":"integer"},"details":{"type":"object",
+                "required":["state"],"properties":{"state":{"type":"string"}}}},
+            "patternProperties":{"^filter_[a-z]+$":{"type":"string"}},"additionalProperties":False}
+        def probe(**args):
+            return execute_steps(self.user,self.conn,[{"tool":"find","arguments":args}])
+        probe(limit=10,filter_date="2026-01-01")
+        with self.assertRaisesRegex(ValueError,"arguments.details"):
+            probe(details={})
+        with self.assertRaisesRegex(ValueError,"arguments.filter_date"):
+            probe(filter_date=42)
+        with self.assertRaises(ValueError):
+            probe(extra_name="unknown")
+        self.server.call_tool.assert_called_once()
 
     def run_feed(self, feed):
         run, _ = feeds.claim(feed.pk, force=True)

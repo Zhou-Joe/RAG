@@ -13,7 +13,7 @@ TOOL_GUIDE = r'''
    network 支持 detail:{url_field:"详情链接字段",fields:{...}}，会逐条打开真实详情再合并。不是只返回列表！不要因为需要详情或日期就放弃network改猜DOM。
 4. dom 模式要求 rows(每条记录的CSS)、fields(相对每行的CSS)。detail.url_field 引用已经采到的链接；无链接时用 detail.click_selector(相对每行的点击目标)。network详情不支持click_selector。
 5. Tailwind类有方括号/点号/斜杠时，使用 [class~="mb-[.2rem]"] 这类属性选择器，或直接复用观察工具提供的已转义selector。禁止写 .mb-[.2rem]；也不要用整个class字符串相等来依赖类名顺序。
-6. “关闭时间−开启时间”写 computed:{op:"duration",start:"open_time",end:"close_time",format:"hhmm",unit:"hours"}，由程序计算。不开网页找duration，不编造时间，不能把算不出的时长填0。
+6. 来源已有时长时用实际 path 直接映射，核对单位和覆盖率，列名按用户要求。要求计算“关闭时间−开启时间”时写 computed:{op:"duration",start:"open_time",end:"close_time",format:"hhmm",unit:"hours"}。不编造时间，不能把算不出的时长填0。
 7. 默认 on_error="raw"：原文格式变化、正则不匹配、非数字时间都保留原文和采集提示，供用户审核及以后修改。只要取得真实记录，不为格式警告反复验证或追问。确实要严格失败才设 on_error="fail"。
 8. 稳定ID、URL、网络权限、必要配置仍须有效；抓不到任何数据或缺稳定ID时说明具体阻碍。禁止用数组序号/随机数冒充稳定ID。
 9. 本工具成功后系统直接展示真实样例，结束当前生成步骤，等待用户审核。warning是原文回退提示，不是要求重试。完成后不要再重放已通过的脚本。

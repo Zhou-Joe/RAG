@@ -8,6 +8,8 @@ import json
 
 from fos_rag.ai_clock import clock_context
 
+from .tool_arguments import container, unpack
+
 
 def model_mapping(spec):
     """Header bindings are owned by the draft. Never ask the model to round-trip them."""
@@ -48,14 +50,14 @@ def fingerprint(value) -> str:
 
 def normalize_arguments(arguments):
     """兼容本地模型将对象参数二次JSON编码的常见格式，不执行任何代码。"""
-    if not isinstance(arguments,dict):return arguments
-    result=dict(arguments)
-    for key in ('spec','report','digest','query','json_body','form_body','authentication','fields','computed','record','window','steps'):
-        value=result.get(key)
-        if isinstance(value,str) and (value.lstrip().startswith('{') or key in ('json_body','steps') and value.lstrip().startswith('[')):
-            try:parsed=json.loads(value)
-            except (ValueError,TypeError):continue
-            if isinstance(parsed,dict) or key in ('json_body','steps') and isinstance(parsed,list):result[key]=parsed
+    result = unpack(arguments)
+    for key in ('spec','report','digest','query','json_body','form_body','authentication','fields','computed',
+                'record','window','steps','records','questions','condition','trigger'):
+        if key not in result:
+            continue
+        value = container(result[key])
+        if isinstance(value,dict) or key in ('json_body','steps','records','questions') and isinstance(value,list):
+            result[key] = value
     if 'spec' in result:
         result['spec']=model_mapping(result['spec'])
     return result

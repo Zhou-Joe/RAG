@@ -250,12 +250,28 @@ def _validate_input(schema, args):
         size += len(part.encode())
         if size > MAX_ARGS:
             raise ValueError("MCP 单次调用参数超过 64 KB，请只传所需字段。")
-    required = schema.get("required", [])
-    if isinstance(required, list) and any(name not in args for name in required):
-        raise ValueError("MCP 调用缺少必填参数，请对照工具的 inputSchema。")
-    properties = schema.get("properties")
-    if schema.get("additionalProperties") is False and isinstance(properties, dict) and not args.keys() <= properties.keys():
-        raise ValueError("MCP 参数与该工具声明的字段不匹配。")
+    # A flat set comparison rejects valid patternProperties and misses nested
+    # rules. Never let a remote schema initiate I/O or echo argument values.
+    from jsonschema.validators import validator_for
+    from referencing import Registry
+    from referencing.exceptions import Unresolvable
+    try:
+        validator = validator_for(schema)(schema, registry=Registry())
+        issue = next(validator.iter_errors(args), None)
+    except (Unresolvable, RecursionError, re.error, TypeError, ValueError, AttributeError, KeyError):
+        # Unknown dialects and unavailable references are checked by the owner
+        # of the schema, just like any constraints not supported by this client.
+        return
+    if issue is not None:
+        path = "arguments" + "".join(f"[{i}]" if isinstance(i, int) else f".{i}" for i in issue.absolute_path)
+        if issue.validator == "required" and isinstance(issue.instance, dict):
+            names = [name for name in issue.validator_value if name not in issue.instance]
+            raise ValueError(f"MCP 调用缺少必填参数：{path} 下的 {', '.join(names)[:250]}。")
+        if issue.validator == "additionalProperties" and isinstance(issue.instance, dict):
+            extras = issue.instance.keys() - issue.schema.get("properties", {}).keys()
+            if "patternProperties" not in issue.schema:
+                path += "." + ", ".join(sorted(extras))[:250]
+        raise ValueError(f"MCP 参数与该工具声明的字段不匹配：{path[:500]}（{issue.validator}），请对照 inputSchema。")
 
 
 def execute_steps(user, connection, steps, *, zone="Asia/Shanghai", cursor="", cursor_param="", checkpoint=None):

@@ -40,6 +40,17 @@ def origin(url: str) -> tuple:
     return parts.scheme,parts.hostname.lower(),parts.port or (443 if parts.scheme=='https' else 80)
 
 
+def _detail_candidate(output):
+    fields=output.get('fields')
+    if not isinstance(fields,dict):return None
+    candidates=[name for name,field in fields.items() if isinstance(name,str) and isinstance(field,dict)
+                and not field.get('all') and not field.get('source') and (
+                    field.get('attribute')=='href' or re.fullmatch(r'(?:detail[_-]?)?(?:url|link|href)',name,re.I))]
+    if len(candidates)>1:
+        raise ValueError('详情链接有多个候选，请指定 detail.url_field：'+', '.join(candidates)[:500])
+    return candidates[0] if candidates else None
+
+
 def validate_plan(plan: dict,*,allow_refs=False) -> dict:
     """校验声明式浏览器步骤，不允许模型脚本、eval 或无限循环。"""
     if not isinstance(plan,dict) or not plan.keys()<={'actions','output','max_records'}:raise ValueError('网页采集配置字段无效。')
@@ -83,6 +94,18 @@ def validate_plan(plan: dict,*,allow_refs=False) -> dict:
         if type(maximum) is not int or not 1<=maximum<=MAX_RECORDS:raise ValueError('browser.max_records须为1至50000。')
     unsupported=output.keys()-{'kind','rows','fields','detail','next_selector','max_pages','url_contains','path'}
     if unsupported:raise ValueError('browser.output含不支持的字段：'+', '.join(sorted(unsupported))+'。max_records应放在browser内，与output平级。')
+    if 'next_selector' in output and (not isinstance(output['next_selector'],str) or not output['next_selector'].strip() or len(output['next_selector'])>1000):raise ValueError('翻页选择器格式无效。')
+    if type(output.get('max_pages',1)) is not int or not 1<=output.get('max_pages',1)<=MAX_PAGES:raise ValueError('每批最多浏览100页列表。')
+    if output.get('max_pages',1)>1 and not output.get('next_selector'):
+        raise ValueError('分页采集需要 next_selector 指定下一页按钮，或改用 API 游标。')
+    detail=output.get('detail')
+    if isinstance(detail,dict) and detail and not (detail.get('url_field') or detail.get('click_selector')):
+        candidate=_detail_candidate(output)
+        if candidate:
+            output={**output,'detail':{**detail,'url_field':candidate}}
+            plan={**plan,'output':output}
+    if isinstance(detail,dict) and detail.get('url_field') and detail.get('click_selector'):
+        raise ValueError('详情页定位请只选择 url_field 或 click_selector。')
     if output.get('kind','dom')=='network':
         if not isinstance(output.get('url_contains'),str) or not output['url_contains'] or len(output['url_contains'])>1000:raise ValueError('网络取数需要实际观察到的 url_contains。')
         if not isinstance(output.get('path',''),str):raise ValueError('网络取数 path 必须是 JSON 路径。')
@@ -113,8 +136,6 @@ def validate_plan(plan: dict,*,allow_refs=False) -> dict:
             for key in ('url_field','click_selector'):
                 if key in detail and (not isinstance(detail[key],str) or len(detail[key])>1000):raise ValueError('详情页定位格式无效。')
             fields(detail.get('fields'));steps(detail.get('actions',[]))
-        if 'next_selector' in output and (not isinstance(output['next_selector'],str) or len(output['next_selector'])>1000):raise ValueError('翻页选择器格式无效。')
-        if type(output.get('max_pages',1)) is not int or not 1<=output.get('max_pages',1)<=MAX_PAGES:raise ValueError('每批最多浏览100页列表。')
     else:raise ValueError('output.kind 仅支持 dom 或 network。')
     return plan
 
@@ -497,53 +518,86 @@ class BrowserSession:
     async def _collect(self,spec,limit=None):
         self.tolerant=spec.get('on_error','raw')!='fail'
         self.collection_stamp=datetime.now(ZoneInfo(self.zone))
-        plan=validate_plan(spec['browser']);await self._goto(spec['url'],observe=False)
+        plan=validate_plan(spec['browser'])
+        prior=set(getattr(self,'responses',{}))
+        await self._goto(spec['url'],observe=False)
         for index,step in enumerate(plan.get('actions',[])):
             if index==0 and step['action']=='goto' and step['url']==spec['url']:continue
             await self._action(step)
         output=plan['output'];maximum=min(plan.get('max_records',MAX_RECORDS),limit or MAX_RECORDS)
-        if output.get('kind','dom')=='network':
-            for _ in range(50):
-                matching=[row for row in self.network if output['url_contains'] in row['url']]
-                if matching:break
-                await self.page.wait_for_timeout(100)
-            if not matching:raise ValueError('没有观察到匹配的真实 JSON 网络响应。')
+        records=[];positions=[];seen=set();pages=0
+        network=output.get('kind')=='network'
+        if network:
             try:from .connector_runtime import lookup
             except ImportError:from connector_runtime import lookup
-            data=lookup(self.responses[matching[-1]['id']],output.get('path',''))
-            if not isinstance(data,list):raise ValueError('网络响应 path 必须指向记录数组。')
-            if len(data)>MAX_RECORDS and limit is None:raise ValueError('网络响应超过50000条，请在页面选择范围或使用分页。')
-            records=[dict(record) if isinstance(record,dict) else {'value':record} for record in data[:maximum]]
-            for record in records:
-                for name,field in output.get('fields',{}).items():
-                    if field.get('source')=='today':value=self.collection_stamp.date().isoformat()
-                    elif field.get('source')=='now':value=self.collection_stamp.isoformat()
-                    elif field.get('source')=='url':value=self.page.url
-                    else:value=lookup(record,field.get('path',name),None)
-                    if value is not None and field.get('regex'):
-                        raw=value;candidates=value if isinstance(value,list) else [value]
-                        matches=[match.group(field.get('group',0)) for candidate in candidates for match in re.finditer(field['regex'],str(candidate),re.I) if field.get('group',0)<=len(match.groups())]
-                        value=(matches if field.get('all') else matches[0]) if matches else None
-                        if value is None:
-                            capture=record.setdefault('__fos_capture',{'warnings':[],'raw':{}})
-                            capture['raw'][name]=str(raw)[:2000];capture['warnings'].append(name+'：未匹配取数规则，保留原文')
-                    if value is not None and field.get('prefix'):value=field['prefix']+str(value)
-                    if value is None:value=field.get('default')
-                    record[name]=value
-            positions=[(self.page.url,index,0) for index in range(len(records))]
-        else:records=[];positions=[]
-        for page_number in range(0 if output.get('kind')=='network' else output.get('max_pages',1)):
-            rows=self.page.locator(self._selector(output['rows']));await rows.first.wait_for(state='attached')
-            count=await rows.count()
-            if len(records)+count>MAX_RECORDS and limit is None:raise ValueError('网页记录超过50000条，请选择范围或配置分页。')
-            remaining=maximum-len(records)
-            values=await self._fields(rows,output['fields'],remaining)
-            records.extend(values);positions.extend([(self.page.url,index,page_number) for index in range(len(values))])
+        max_pages=output.get('max_pages',MAX_PAGES if output.get('next_selector') else 1)
+        for page_number in range(max_pages):
+            pages+=1
+            if network:
+                for _ in range(50):
+                    matching=[row for row in self.network if row['id'] not in prior and output['url_contains'] in row['url']]
+                    if matching:break
+                    await asyncio.sleep(.1)
+                if not matching:
+                    raise ValueError(f'第 {pages} 页没有匹配的新网络响应，请核对分页按钮和 url_contains。')
+                if max_pages>1 and len(matching)!=1:
+                    raise ValueError(f'分页时第 {pages} 页匹配多个响应，请缩小 url_contains 或改用 DOM 翻页。')
+                data=lookup(self.responses[matching[-1]['id']],output.get('path',''))
+                if not isinstance(data,list):raise ValueError('网络响应 path 必须指向记录数组。')
+                if len(data)>MAX_RECORDS and limit is None:raise ValueError('网络响应超过50000条，请在页面选择范围或使用分页。')
+                if not data:break
+                page_ids=set();start=len(records)
+                for index,item in enumerate(data):
+                    record=dict(item) if isinstance(item,dict) else {'value':item}
+                    for name,field in output.get('fields',{}).items():
+                        if field.get('source')=='today':value=self.collection_stamp.date().isoformat()
+                        elif field.get('source')=='now':value=self.collection_stamp.isoformat()
+                        elif field.get('source')=='url':value=self.page.url
+                        else:value=lookup(record,field.get('path',name),None)
+                        if value is not None and field.get('regex'):
+                            raw=value;candidates=value if isinstance(value,list) else [value]
+                            matches=[match.group(field.get('group',0)) for candidate in candidates for match in re.finditer(field['regex'],str(candidate),re.I) if field.get('group',0)<=len(match.groups())]
+                            value=(matches if field.get('all') else matches[0]) if matches else None
+                            if value is None:
+                                capture=record.setdefault('__fos_capture',{'warnings':[],'raw':{}})
+                                capture['raw'][name]=str(raw)[:2000];capture['warnings'].append(name+'：未匹配取数规则，保留原文')
+                        if value is not None and field.get('prefix'):value=field['prefix']+str(value)
+                        if value is None:value=field.get('default')
+                        record[name]=value
+                    if max_pages>1 and spec.get('id_paths'):
+                        identity=tuple(lookup(record,path,None) for path in spec['id_paths'])
+                        if all(type(value) in (str,int) for value in identity):
+                            if identity in seen:continue
+                            page_ids.add(identity)
+                    records.append(record);positions.append((self.page.url,index,page_number))
+                    if len(records)>=maximum:
+                        if limit is None and maximum==MAX_RECORDS and index+1<len(data):
+                            raise ValueError('网络分页记录超过50000条，请缩小范围。')
+                        break
+                if len(records)==start:
+                    raise ValueError('翻页后没有新的稳定 ID，请核对 next_selector 和 id_paths。')
+                seen.update(page_ids)
+            else:
+                rows=self.page.locator(self._selector(output['rows']));await rows.first.wait_for(state='attached')
+                count=await rows.count()
+                if len(records)+count>MAX_RECORDS and limit is None:raise ValueError('网页记录超过50000条，请选择范围或配置分页。')
+                remaining=maximum-len(records)
+                values=await self._fields(rows,output['fields'],remaining)
+                records.extend(values);positions.extend([(self.page.url,index,page_number) for index in range(len(values))])
             if len(records)>=maximum or not output.get('next_selector'):break
             next_page=self.page.locator(self._selector(output['next_selector'])).first
             if await next_page.count()==0 or not await next_page.is_visible() or not await next_page.is_enabled() or await next_page.get_attribute('aria-disabled')=='true':break
+            if page_number+1==max_pages:break
+            if network:prior=set(self.responses)
             await self._click(next_page)
         detail=output.get('detail')
+        inferred=detail and detail.get('url_field') and not spec['browser']['output']['detail'].get('url_field')
+        if inferred:
+            from urllib.parse import urljoin
+            links=[(positions[i][0],row.get(detail['url_field'])) for i,row in enumerate(records) if row.get(detail['url_field'])]
+            if not links or any(not isinstance(link,str) or link.startswith(('#','?')) or not link.strip()
+                                or origin(urljoin(base,link))!=origin(base) for base,link in links):
+                raise ValueError('无法验证唯一的同源详情链接，请确认实际字段并明确指定 detail.url_field。')
         for index,record in enumerate(records):
             if detail:
                 mode=detail.get('render','auto');self.document_only=bool(detail.get('url_field')) and mode in ('html','auto')
@@ -588,7 +642,8 @@ class BrowserSession:
         self.document_only=False
         if self.screenshot_path:await self._snapshot()
         return {'records':records,'__fos_collected_at':self.collection_stamp.isoformat(),
-            '__fos_browser_stats':{'requests':self.requests,'megabytes':round(self.bytes/1_000_000,2),'cache_hits':self.cache_hits,'skipped_trackers':self.skipped_requests,'html_details':self.html_details,'dynamic_details':self.dynamic_details}}
+            '__fos_browser_stats':{'pages':pages,**({'detail_url_field':detail['url_field']} if inferred else {}),
+                                    'requests':self.requests,'megabytes':round(self.bytes/1_000_000,2),'cache_hits':self.cache_hits,'skipped_trackers':self.skipped_requests,'html_details':self.html_details,'dynamic_details':self.dynamic_details}}
 
     async def _dispatch(self,operation,arguments):
         await self._open()

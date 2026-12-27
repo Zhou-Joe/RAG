@@ -42,6 +42,25 @@ def sample():
 
 
 class RuntimeTests(SimpleTestCase):
+    def test_all_exempt_is_not_an_unmapped_path_but_operating_days_still_require_it(self):
+        config=spec(body_fields=[{'label':'开园时间','path':'open','required_unless':{'path':'status','regex':'闭园'}}])
+        job=SimpleNamespace(api_url=config['url'],prompt='',header_env={})
+        data=sample();data['data'][0]['status']='闭园'
+        self.assertEqual(sample_preview(job,config,data)['field_coverage'][0],
+                         {'label':'开园时间','present':0,'total':0,'not_applicable':1})
+        data['data'][0]['status']='营业'
+        with self.assertRaises(ValueError):
+            sample_preview(job,config,data)
+
+    def test_collection_clock_fallback_is_unambiguous_and_separate_from_delivery(self):
+        from kb.connector_schedule import collection_schedule
+        for request,expected in [('每日早上八点半采集','30 8 * * *'), ('每个工作日下午3:25同步','25 15 * * 1-5'),
+                                 ('Collect daily at 4pm','0 16 * * *'), ('每晚十一点采集','0 23 * * *')]:
+            self.assertEqual(collection_schedule({},request,{},None)['cron'],expected)
+        for request in ('每天8点和9点采集','每天8点发送报告','每天8点到10点采集'):
+            with self.assertRaisesRegex(ValueError,'spec.cron'):
+                collection_schedule({},request,{},None)
+
     def test_observed_api_shape_reports_real_pointer_paths_without_large_values(self):
         data={'payload':{'entries':[{'id':'A1','nested':{'value':42},'alarms':[{'code':'E1'}]}]},
             'next':'cursor-2','access_token':'private-token','large':'x'*20000}
@@ -179,6 +198,8 @@ class RuntimeTests(SimpleTestCase):
         job=SimpleNamespace(api_url='https://api.example.test/reports',prompt='设备日报',header_env=saved)
         self.assertEqual(check_spec(job,spec())['header_env'],saved)
         self.assertEqual(check_spec(job,spec(header_env={'authorization':'FOS_FEED_MISSPELLED'}))['header_env'],saved)
+        for placeholder in ('',None,'API_TOKEN'):
+            self.assertEqual(check_spec(job,spec(header_env={'authorization':placeholder}))['header_env'],saved)
         self.assertEqual(check_spec(job,spec(header_env=saved))['header_env'],saved)
         with self.assertRaises(ValueError) as refused:check_spec(job,spec(header_env={'X-Other':'FOS_FEED_OTHER'}))
         self.assertIn('Authorization',str(refused.exception))
@@ -236,6 +257,88 @@ class AgentTests(TestCase):
         model=FakeModel(responses)
         with patch('kb.agent._get_llm',return_value=model):result=run(self.job.pk)
         return result,model
+
+    def test_duration_column_can_map_an_existing_source_path_directly(self):
+        self.job.sample['data'][0]['duration']=304
+        self.job.prompt+=' 将 duration 映射为会议时长，单位秒'
+        self.job.save()
+        config=spec(body_fields=[{'label':'会议时长','path':'duration','unit':'秒'}])
+        job,_=self.run_model([call('test_mapping',{'spec':config}),call('show_data_preview',{'spec':config},'preview')])
+        self.assertEqual(job.status,'ready',job.error)
+        self.assertEqual(job.preview['preview'][0]['fields']['会议时长'],304)
+
+    def test_filters_never_silently_become_a_trigger_or_disable_one(self):
+        from jsonschema import Draft202012Validator
+        report={'columns':[{'label':'设备','field':'设备'}], 'range':{'mode':'all'},
+                'schedule':{'mode':'cron','cron':'0 8 * * *'},'filters':[{'field':'设备','op':'eq','value':'A1'}],
+                'trigger':{'notify':'every_match'}}
+        job,model=self.run_model([call('preview_scheduled_report',{'report':report}),AIMessageChunk(content='请明确是否仅在有数据时发送。')])
+        error=json.loads(model.messages[1][-1].content)
+        self.assertEqual(error['error_code'],'MISSING_CONDITION')
+        self.assertEqual(error['path'],'report.trigger.condition')
+        self.assertIn('filters',error['correction'])
+        self.assertNotEqual(job.status,'ready')
+        scheduled=Draft202012Validator(model.tools['preview_scheduled_report']['function']['parameters'])
+        triggered=Draft202012Validator(model.tools['preview_triggered_report']['function']['parameters'])
+        self.assertFalse(scheduled.is_valid({'report':report}))
+        self.assertTrue(scheduled.is_valid({'report':{k:v for k,v in report.items() if k!='trigger'}}))
+        self.assertTrue(triggered.is_valid({'report':report,'condition':{'metric':'row_count','op':'gte','value':1}}))
+        self.assertFalse(triggered.is_valid({'report':report,'condition':{}}))
+
+    def test_probe_failed_refresh_invalidates_the_successful_sample(self):
+        probe={'url':spec()['url']}
+        with patch('kb.connector_agent.read_url',side_effect=[(200,{},json.dumps(sample()).encode()),(503,{},b'{}')]) as read:
+            job,model=self.run_model([call('probe_api',probe),call('probe_api',probe,'refresh'),
+                call('show_data_preview',{'spec':spec()},'stale'),AIMessageChunk(content='等待恢复。')])
+        self.assertEqual(read.call_count,2)
+        self.assertEqual(job.status,'answered')
+        error=json.loads(model.messages[-1][-1].content)
+        self.assertEqual(error['error_code'],'SAMPLE_REQUIRED')
+        self.assertIn('probe_api',error['correction'])
+
+    def test_wrapped_probe_and_mapping_keep_server_bindings_and_invalidate_on_validation_failure(self):
+        probe={'url':spec()['url']}
+        with patch('kb.connector_agent.read_url',return_value=(200,{},json.dumps(sample()).encode())) as read:
+            job,model=self.run_model([call('probe_api',{'arguments':json.dumps(probe)}),
+                call('probe_api',{**probe,'args':{'url':'https://other.example.test/'}},'conflict'),
+                call('show_data_preview',{'args':{'spec':spec()}},'stale'),AIMessageChunk(content='等待修正。')])
+        read.assert_called_once()
+        self.assertEqual(job.status,'answered')
+        self.assertIn('冲突',json.loads(model.messages[-2][-1].content)['error'])
+        self.assertEqual(json.loads(model.messages[-1][-1].content)['error_code'],'SAMPLE_REQUIRED')
+
+    def test_expired_rate_limit_does_not_poison_identical_probe(self):
+        probe={'url':spec()['url']}
+        with patch('kb.connector_agent.read_url',side_effect=[(429,{'retry-after':'0'},b'{}'),
+                (200,{},json.dumps(sample()).encode())]) as read:
+            job,_=self.run_model([call('probe_api',probe),call('probe_api',probe,'retry'),
+                                  call('show_data_preview',{'spec':spec()},'preview')])
+        self.assertEqual(read.call_count,2)
+        self.assertEqual(job.status,'ready',job.error)
+        first,second,_=[event['details'] for event in job.events if event['kind']=='tool_end']
+        self.assertTrue(first['retryable']);self.assertTrue(second['retried'])
+        self.assertEqual(first['error_code'],'API_TEMPORARY')
+
+    def test_long_retry_after_respected_and_activity_omits_values(self):
+        probe={'url':spec()['url']}
+        with patch('kb.connector_agent.read_url',return_value=(429,{'retry-after':'120'},b'{"error":"private reference"}')) as read:
+            job,_=self.run_model([call('probe_api',probe),call('probe_api',probe,'retry'),AIMessageChunk(content='稍后重试。')])
+        read.assert_called_once()
+        events=[event for event in job.events if event['kind']=='tool_end']
+        self.assertTrue(events[-1]['details']['repeat_blocked'])
+        self.assertNotIn('private reference',str(events))
+        self.assertNotIn('api.example.test',str(events))
+
+    def test_repair_feedback_omits_business_fields_in_activity(self):
+        invalid=spec(body_fields=[{'label':'ConfidentialLabel','path':'confidential.path'}],on_error='raw')
+        job,model=self.run_model([call('test_mapping',{'spec':invalid}),
+            call('test_mapping',{'spec':spec()},'fixed'),answer()])
+        event=next(row for row in job.events if row['kind']=='tool_end')
+        self.assertNotIn('confidential',str(event).lower())
+        self.assertEqual(event['details']['path'],'spec.body_fields')
+        self.assertEqual(event['details']['error_code'],'UNMAPPED_FIELD')
+        self.assertIn('inspect_api_sample',json.loads(model.messages[1][-1].content)['correction'])
+        self.assertEqual(job.status,'ready')
 
     def test_tool_mapping_then_ready_never_creates_feed_until_approved(self):
         result,model=self.run_model([call('inspect_connector_environment'),call('test_mapping',{'spec':spec()},'call-2'),answer()])

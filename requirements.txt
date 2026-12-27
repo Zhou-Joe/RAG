@@ -11,6 +11,8 @@ langchain-text-splitters==1.1.1
 langgraph==1.2.5
 langgraph-checkpoint-sqlite==3.1.1
 chromadb==1.5.9
+jsonschema==4.26.0
+referencing==0.37.0
 aiosqlite==0.22.1
 openai==2.42.0
 openpyxl==3.1.5
