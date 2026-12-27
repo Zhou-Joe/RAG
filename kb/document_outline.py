@@ -13,6 +13,9 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
+from django.db import DatabaseError
+
+from .document_cleanup import document_work
 from .pdf_pages import PdfError, PdfPages
 from .provenance import _meta_dir, load_content_list
 
@@ -200,16 +203,22 @@ def document_index(doc, *, blocks=None):
     inputs, marks = _inputs(doc, blocks if blocks is not None else load_content_list(doc.pk))
     units, headings = _pieces(inputs)
     result = {"revision": revision, "units": units, "nodes": _outline(units, headings, marks)}
+    if not doc.pk or getattr(getattr(doc, "_state", None), "adding", True):
+        return result
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False)
-        try:
-            with tmp:
-                json.dump(result, tmp, ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp.name, path)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
-    except OSError:
+        # Never recreate a deleted document's directory from a stale reader.
+        # The cache is optional, so don't wait behind an active OCR writer.
+        with document_work(doc.pk, blocking=False) as live:
+            if live:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False)
+                try:
+                    with tmp:
+                        json.dump(result, tmp, ensure_ascii=False, separators=(",", ":"))
+                    os.replace(tmp.name, path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+    except (OSError, DatabaseError, ValueError):
         log.warning("Could not cache the outline for %s", doc.pk, exc_info=True)
     return result
 

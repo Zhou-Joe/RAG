@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="folder-vectors")
 _pending = set()
 _guard = threading.Lock()
+_writers = threading.local()
 
 
 @contextmanager
@@ -41,14 +42,23 @@ def _source(slug):
 
 
 @contextmanager
-def source_write(slug):
-    """Invalidate before writing. A builder copies only while holding the same lock."""
+def source_write(slug, *, blocking=True):
+    """Invalidate before the outer write. Nested cleanup helpers share its lock."""
     src = _source(slug)
-    with _lock(src / ".folder-source.lock", locks.LOCK_EX) as acquired:
-        if not acquired:
-            raise OSError("Could not lock document vector index")
-        _replace(src / ".folder-revision", uuid4().hex)
+    held = getattr(_writers, "held", set())
+    if src in held:
         yield
+        return
+    flags = locks.LOCK_EX | (0 if blocking else locks.LOCK_NB)
+    with _lock(src / ".folder-source.lock", flags) as acquired:
+        if not acquired:
+            raise BlockingIOError("Could not lock document vector index")
+        _replace(src / ".folder-revision", uuid4().hex)
+        _writers.held = held | {src}
+        try:
+            yield
+        finally:
+            _writers.held = held
 
 
 def _stamp(slug, kb_id):
@@ -70,6 +80,19 @@ def _folder_lock(parent, flags):
     return _lock(_root() / "locks" / f"{parent}.lock", flags)
 
 
+def _discard_marker(parent):
+    # Survive removal of the entire projection, including a cold build that
+    # hasn't even created the folder yet. Read/write only under _folder_lock.
+    return _root() / "locks" / f"{parent}.discard"
+
+
+def _discard_version(parent):
+    try:
+        return _discard_marker(parent).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
 def _client(path):
     from chromadb import PersistentClient
     with CHROMA_LOCK:
@@ -78,9 +101,10 @@ def _client(path):
 
 def _manifest(path):
     try:
-        return json.loads((path / "sources.json").read_text(encoding="utf-8"))
+        data = json.loads((path / "sources.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return {}
+    return data if isinstance(data, dict) and isinstance(data.get("sources"), dict) else {}
 
 
 def _copy(slug, stamp, dim, target):
@@ -109,12 +133,12 @@ def _copy(slug, stamp, dim, target):
                 return True
 
 
-def refresh(parent, dim, sources):
+def refresh(parent, dim, sources, *, discard_version=None):
     """Copy only changed children in batches, without calling the embedding model."""
     from chromadb.errors import NotFoundError
     path = _root() / str(parent) / str(dim)
     with _folder_lock(parent, locks.LOCK_EX | locks.LOCK_NB) as acquired:
-        if not acquired:
+        if not acquired or (discard_version is not None and discard_version != _discard_version(parent)):
             return
         from .retriever import close_kb_vectorstore
         store_slug = path.relative_to(settings.CHROMA_ROOT).as_posix()
@@ -150,7 +174,7 @@ def refresh(parent, dim, sources):
                     _replace(path / "sources.json", json.dumps(manifest))
 
 
-def _schedule(parent, dim, sources):
+def _schedule(parent, dim, sources, *, discard_version):
     key = (str(_root()), parent, dim)
     with _guard:
         if key in _pending:
@@ -159,7 +183,7 @@ def _schedule(parent, dim, sources):
 
     def run():
         try:
-            refresh(parent, dim, sources)
+            refresh(parent, dim, sources, discard_version=discard_version)
         except Exception:
             logger.warning("Folder index refresh failed", exc_info=True)
         finally:
@@ -176,10 +200,12 @@ def query(parent, sources, vector, limit):
     if not available:
         return {}
     hits, skipped = {}, set()
+    discard_version = None
     try:
         with _folder_lock(parent, locks.LOCK_SH | locks.LOCK_NB) as acquired:
             if not acquired:
                 return {}
+            discard_version = _discard_version(parent)
             manifest = _manifest(path)
             ready = manifest.get("sources", {})
             stamps = {s: _stamp(s, item[0]) for s, item in available.items()}
@@ -204,29 +230,50 @@ def query(parent, sources, vector, limit):
         logger.warning("Folder vector search fell back to child indices", exc_info=True)
         hits = {}
     missing = {s: item for s, item in available.items() if s not in hits and s not in skipped}
-    if missing:
-        _schedule(parent, dim, missing)
+    if missing and discard_version is not None:
+        _schedule(parent, dim, missing, discard_version=discard_version)
     return hits
 
 
-def discard(parent, slug=None):
-    """Reclaim projections when a folder or child is removed."""
+def discard(parent, slug=None, *, blocking=True):
+    """Purge even interrupted copies. Propagate I/O errors to the deletion outbox."""
+    from chromadb.errors import NotFoundError
+    from .retriever import close_kb_vectorstore
+
     folder = _root() / str(parent)
-    if not folder.is_dir():
-        return
-    with _folder_lock(parent, locks.LOCK_EX) as acquired:
+    flags = locks.LOCK_EX | (0 if blocking else locks.LOCK_NB)
+    with _folder_lock(parent, flags) as acquired:
         if not acquired:
+            raise BlockingIOError("Could not lock folder vector index")
+        _replace(_discard_marker(parent), uuid4().hex)
+        # A crash after upsert but before manifest replacement leaves orphan
+        # chunks. Enumerate actual dimension stores, never trust the manifest
+        # as the inventory, and let a failed directory read reach the retry loop.
+        try:
+            stores = list(folder.iterdir())
+        except FileNotFoundError:
             return
-        from .retriever import close_kb_vectorstore
-        for path in folder.glob("*/sources.json"):
-            store_slug = path.parent.relative_to(settings.CHROMA_ROOT).as_posix()
+        for path in stores:
+            if not path.name.isdecimal():
+                continue
+            store_slug = path.relative_to(settings.CHROMA_ROOT).as_posix()
             close_kb_vectorstore(store_slug)
-            manifest = _manifest(path.parent)
-            if slug is not None and slug in manifest.get("sources", {}):
-                with closing_chroma(_client(path.parent)) as client:
-                    client.get_collection(_chroma_collection_name(store_slug), embedding_function=None).delete(where={"folder_child": slug})
-                del manifest["sources"][slug]
+            if slug is None:
+                continue
+            manifest = _manifest(path)
+            if manifest:
+                manifest["sources"].pop(slug, None)
                 manifest["generation"] = uuid4().hex
-                _replace(path, json.dumps(manifest))
+                _replace(path / "sources.json", json.dumps(manifest))
+            try:
+                (path / "chroma.sqlite3").stat()
+            except FileNotFoundError:
+                continue
+            with closing_chroma(_client(path)) as client:
+                try:
+                    col = client.get_collection(_chroma_collection_name(store_slug), embedding_function=None)
+                except NotFoundError:
+                    continue
+                col.delete(where={"folder_child": slug})
         if slug is None:
             shutil.rmtree(folder)

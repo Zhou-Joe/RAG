@@ -156,6 +156,11 @@ def add_chunks(kb_slug: str, chunks: list, ids: list[str] | None = None, *, stri
             raise
 
 
+def _readable_source(kb_slug, source):
+    from .deletion_visibility import source_owners
+    return source_owners([kb_slug], [source]).get((kb_slug, source))
+
+
 def adjacent_chunks(kb_slug, source, chunk_id, direction, *, anchor_text=""):
     """Read only immediate indexed neighbours of an exact chunk within one known, unambiguous source."""
     if direction not in ("prev","next","both"):
@@ -176,7 +181,7 @@ def adjacent_chunks(kb_slug, source, chunk_id, direction, *, anchor_text=""):
                                f"AND rowid{comparison}? ORDER BY rowid {order} LIMIT 1",
                                (kb_slug,source,anchor[0])).fetchone()
             if row: result.append({"chunk_id":row[0],"section":row[1],"text":row[2]})
-        return result
+    return result if result and _readable_source(kb_slug, source) else []
 
 
 def get_chunks(kb_slug: str, source: str) -> list[dict]:
@@ -206,6 +211,9 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
                     _CHUNKS_CHARS[0] += size
                     while len(_CHUNKS) > _CHUNKS_MAX_DOCUMENTS or _CHUNKS_CHARS[0] > _CHUNKS_LIMIT:
                         _CHUNKS_CHARS[0] -= _CHUNKS.popitem(last=False)[1][0]
+        # Also check cache hits. Failed physical cleanup may not have touched the index yet.
+        if rows and not _readable_source(kb_slug, source):
+            return []
         return [{"text": t, "section": s or "", "chunk_id": c or ""} for t, s, c in rows]
     except Exception:
         report_gap("原文", kb_slug)
@@ -216,6 +224,13 @@ def get_chunks(kb_slug: str, source: str) -> list[dict]:
 def delete_ids(kb_slug, ids):
     with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
         conn.executemany("DELETE FROM chunk WHERE kb_slug = ? AND chunk_id = ?", ((kb_slug, cid) for cid in ids))
+
+
+def source_ids(kb_slug, source):
+    """Strict identity read for deletion; an unavailable index must leave the job pending."""
+    with _LOCK, contextlib.closing(_conn()) as conn:
+        return {row[0] for row in conn.execute(
+            "SELECT chunk_id FROM chunk WHERE kb_slug = ? AND source = ?", (kb_slug, source))}
 
 
 def delete_doc(kb_slug: str, source: str) -> bool:
@@ -230,13 +245,15 @@ def delete_doc(kb_slug: str, source: str) -> bool:
         return False
 
 
-def delete_kb(kb_slug: str) -> None:
+def delete_kb(kb_slug: str) -> bool:
     """整库重建前清空（与 reindex_clean 的集合重建配对）。"""
     try:
         with _LOCK, _writing(), contextlib.closing(_conn()) as conn, conn:
             conn.execute("DELETE FROM chunk WHERE kb_slug = ?", (kb_slug,))
+        return True
     except Exception:
         logger.exception("关键词索引清库失败（kb=%s）", kb_slug)
+        return False
 
 
 # ------------------------------------------------------------------
@@ -264,7 +281,7 @@ def query_terms(query: str) -> list[str]:
 
 
 def search(kb_slug: str, query: str, limit: int = 20, *, source: str | None = None,
-           sources: list[str] | None = None) -> list[dict]:
+           sources: list[str] | None = None, owners=None) -> list[dict]:
     """关键词检索：LIKE 预过滤 + 词频 × IDF 打分。
 
     source 或 sources 非空时先限定文档再排序，避免其它文档挤占候选名额。
@@ -320,6 +337,13 @@ def search(kb_slug: str, query: str, limit: int = 20, *, source: str | None = No
                 scored.append({"text": text, "source": source,
                                "section": section, "score": sc,
                                "chunk_id": chunk_id or ""})
+        # Folder retrieval already resolved its whole scope in one query and
+        # validates it again after reranking. Direct callers need the same guard.
+        from .deletion_visibility import matches_owner, visible_results
+        if owners is None:
+            scored = visible_results(scored, kb_slug)
+        else:
+            scored = [r for r in scored if matches_owner(r, owners.get(r["source"]))]
         scored.sort(key=lambda r: r["score"], reverse=True)
         return scored[:limit]
     except Exception:

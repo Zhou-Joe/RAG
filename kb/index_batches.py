@@ -14,14 +14,19 @@ def transient(exc):
     return False
 
 
-def text_chunk_ids(chunks, identity, fingerprint):
+def text_chunk_ids(chunks, identity, fingerprint, *, start=0):
     return ["ingest-" + hashlib.sha256(json.dumps(
         [str(identity), fingerprint, i, c.page_content, c.metadata],
-        sort_keys=True, ensure_ascii=False).encode()).hexdigest() for i, c in enumerate(chunks)]
+        sort_keys=True, ensure_ascii=False).encode()).hexdigest() for i, c in enumerate(chunks, start)]
 
 
-def write_batches(vs, chunks, *, identity, fingerprint, batch_size, progress=None):
+def write_batches(vs, chunks, *, identity, fingerprint, batch_size, progress=None, document_id=None):
     ids = text_chunk_ids(chunks, identity, fingerprint)
+    if document_id:
+        # Add ownership only to the stored vectors. The checksum and legacy
+        # checkpoint IDs must not change when an interrupted import resumes.
+        chunks = [c.model_copy(update={"metadata": {**c.metadata, "doc_id": str(document_id)}})
+                  for c in chunks]
     done = 0
     def write(items, keys, can_split=True):
         nonlocal done

@@ -75,9 +75,14 @@ class ImageLaneTests(TestCase):
 
 
 class ImageFusionTests(TestCase):
+    def setUp(self):
+        kb = KnowledgeBase.objects.create(name="Manual", slug="manual")
+        for name in ("manual.pdf", "photo.jpg"):
+            Document.objects.create(kb=kb, original_name=name, status="completed")
+
     def test_image_panel_uses_only_scored_lane_results_and_reranks_text_only(self):
         text={'text':'maintenance instructions','source':'manual.pdf','kb_slug':'manual','score':.01}
-        unscored={'text':'photo caption','source':'photo.jpg','type':'image','image':'same.jpg','score':1.}
+        unscored={'kb_slug':'manual','text':'photo caption','source':'photo.jpg','type':'image','image':'same.jpg','score':1.}
         scored={**unscored,'distance':.4,'via':'img'}
         with patch('kb.retriever._without_generated_feed_documents',side_effect=lambda slugs:slugs), patch('kb.retriever._embeddings') as embeddings, patch('kb.retriever.search',return_value=[unscored,text]), patch(
             'kb.retriever._merge_graph',
@@ -91,7 +96,7 @@ class ImageFusionTests(TestCase):
         self.assertEqual([r for r in result if r.get('type')=='image'],[scored])
 
     def test_normal_agent_candidate_search_keeps_its_existing_image_candidates(self):
-        image={'text':'caption','source':'photo.jpg','type':'image','image':'a.jpg','score':.1}
+        image={'kb_slug':'manual','text':'caption','source':'photo.jpg','type':'image','image':'a.jpg','score':.1}
         with patch('kb.retriever._without_generated_feed_documents',side_effect=lambda slugs:slugs),patch('kb.retriever._embeddings'),patch('kb.retriever.search',return_value=[image]),patch(
             'kb.retriever._merge_graph',
         ),patch('kb.rerank.rerank_settings',return_value={'enabled':False}),patch('kb.retriever._image_lane') as lane:

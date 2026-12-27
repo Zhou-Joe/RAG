@@ -730,9 +730,12 @@ def _derive_unique_slug(original_name: str) -> str:
         import hashlib
         base = "kb-" + hashlib.md5(original_name.encode("utf-8")).hexdigest()[:8]
     base = re.sub(r"-{2,}", "-", base).strip("-")[:60] or "kb"
-    if not KnowledgeBase.objects.filter(slug=base).exists():
+    from .models import DocumentCleanup
+    pending = DocumentCleanup.objects.filter(completed_at__isnull=True)
+    if not KnowledgeBase.objects.filter(slug=base).exists() and not pending.filter(kb_slug=base).exists():
         return base
     used = set(KnowledgeBase.objects.filter(slug__startswith=base + "-").order_by().values_list("slug", flat=True))
+    used.update(pending.filter(kb_slug__startswith=base + "-").values_list("kb_slug", flat=True))
     used.add(base)
     slug, n = base, 2
     while slug in used:
@@ -1722,13 +1725,9 @@ def doc_retry(request, slug, doc_id):
 @login_required
 @require_POST
 def doc_delete(request, slug, doc_id):
-    """删除某知识库下的一份文档（文件夹则跨其所有子库查找）。
+    """Delete one upload through the same durable path as a folder selection.
 
-    清理：① Chroma 中该文档的向量（按 source=original_name 过滤，原生客户端，
-          embedding 配置缺失也能删）；② 上传的原始文件；③ DB 记录；
-         ④ 文件夹下自动建的空子库一并清理。
-    幂等：知识库/文档已不存在时返回 JSON 成功（前端无需报错），避免
-         双击删除 / 轮询重建行后再次点击触发 404。
+    A sync delete follows its remote identity. Repeated AJAX requests are idempotent.
     """
     from . import access as kb_access
     is_ajax = request.headers.get("x-requested-with") == "XMLHttpRequest"
@@ -1782,40 +1781,18 @@ def doc_delete(request, slug, doc_id):
         return redirect('kb:manage_detail', slug=slug)
 
     name = doc.original_name
-    doc_kb = doc.kb  # 文档实际所在的（子）库
-
-    # ① 删 Chroma 向量（按 source 过滤；原生客户端，不依赖 embedding 配置）
+    from .document_bulk_delete import delete_documents
     try:
-        from .retriever import delete_doc_vectors
-        delete_doc_vectors(doc_kb.slug, name)
-    except Exception as e:  # 向量库可能还没建/为空，忽略但记录日志
-        import logging
-        logging.getLogger(__name__).warning("删除文档「%s」向量失败: %s", name, e)
-
-    # ② 删上传的原始文件
-    try:
-        if doc.file and doc.file.name:
-            doc.file.delete(save=False)
-    except Exception:
-        pass
-
-    # ③ 删 DB 记录
-    doc.delete()
-
-    # ④ 文件夹下自动建的子库：文档删空了就把空壳子库也删掉（连同向量目录），
-    #    否则重算该子库的缓存。
-    child_purged = False
-    if kb.is_folder and doc_kb.parent_id == kb.id and not doc_kb.documents.exists():
-        from .retriever import reset_kb_collection
-        reset_kb_collection(doc_kb.slug)
-        doc_kb.delete()
-        child_purged = True
-
-    # ⑤ 重算缓存：文件夹 → 只重算顶层（子库已被删或独立统计）；文档库 → 重算自身
-    if kb.is_folder:
-        _recount(kb)
-    elif not child_purged:
-        _recount(doc_kb)
+        delete_documents(request.user, kb, [doc.pk])
+    except Http404:
+        if is_ajax and not Document.objects.filter(pk=doc.pk).exists():
+            return JsonResponse({"ok": True, "already_deleted": True})
+        raise
+    except ValueError as exc:
+        if is_ajax:
+            return JsonResponse({"ok": False, "message": str(exc)}, status=409)
+        messages.error(request, str(exc))
+        return redirect("kb:manage_detail", slug=slug)
 
     # AJAX 请求（无刷新）→ 返回最新统计 JSON；否则重定向回详情页
     if request.headers.get("x-requested-with") == "XMLHttpRequest":
@@ -3359,6 +3336,10 @@ async def chat_stream(request):
                         ai_chunks.append(text)
                     elif event_type == "citations":
                         from .publication import citation_key
+                        # Do not save partial prose without the now-revoked references
+                        # that would otherwise keep it hidden in conversation history.
+                        if payload.get("source_changed"):
+                            ai_chunks.clear()
                         merged = {} if payload.get('replace') else {citation_key(c): c for c in turn_citations}
                         merged.update({citation_key(c): c for c in (payload.get("citations") or [])})
                         turn_citations[:] = list(merged.values())

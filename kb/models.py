@@ -287,6 +287,29 @@ class DocumentPlacement(models.Model):
         ]
 
 
+class DocumentCleanup(models.Model):
+    """Transactional deletion outbox; deliberately independent of Document/KB cascades."""
+    document_id = models.UUIDField(primary_key=True)
+    kb_slug = models.CharField(max_length=200, db_index=True)
+    source = models.CharField(max_length=255)
+    parent_id = models.UUIDField(null=True)
+    file_name = models.TextField(blank=True)
+    empty_child = models.BooleanField(default=False)
+    index_cleaned = models.BooleanField(default=False)
+    chunk_hashes = models.JSONField(default=list)
+    chunk_ids = models.JSONField(default=list)
+    attempts = models.PositiveIntegerField(default=0)
+    last_error = models.TextField(blank=True)
+    completed_at = models.DateTimeField(null=True, db_index=True)
+    next_attempt_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["kb_slug", "source"], condition=models.Q(completed_at__isnull=True),
+                         name="pending_cleanup_source"),
+        ]
+
+
 class Document(models.Model):
     """用户上传到某个知识库的一份文档。"""
 

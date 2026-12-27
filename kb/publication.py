@@ -25,10 +25,11 @@ def completed_document(document_id, cache=None):
     from django.core.exceptions import ValidationError
     from django.db.models.functions import SHA256
     from .models import Document
+    from .deletion_visibility import available_documents, document_visible
     key = ('document', repr(document_id))
     if cache is None or key not in cache:
         try:
-            found = (Document.objects.select_related('kb__parent')
+            found = (available_documents().select_related('kb__parent')
                      .defer('md_content', 'html_content', 'pdf_report_map', 'description', 'error_msg')
                      .annotate(citation_digest=SHA256('md_content'))
                      .filter(pk=document_id, status=Document.Status.COMPLETED).first())
@@ -37,9 +38,10 @@ def completed_document(document_id, cache=None):
         if cache is None:
             return found
         cache[key] = found
+        return copy(found) if found is not None else None
     # Outline and excerpt checks may load a deferred body. Keep it on the current
     # citation's instance so the history-wide cache only holds metadata.
-    return copy(cache[key]) if cache[key] is not None else None
+    return copy(cache[key]) if cache[key] is not None and document_visible(cache[key]) else None
 
 
 def citation_key(citation):
@@ -54,29 +56,24 @@ def citation_key(citation):
 
 
 def bind_evidence(results, kb_slug):
-    from .models import ChunkProvenance, Document
+    from .deletion_visibility import resolve_documents
+    from .models import ChunkProvenance
     bound = []
-    for row in results:
+    chunk_ids = {r["chunk_id"] for r in results if r.get("chunk_id")}
+    provenance = dict(ChunkProvenance.objects.filter(chunk_id__in=chunk_ids)
+                      .values_list("chunk_id", "document_id"))
+    for row, doc in zip(results, resolve_documents(results, [kb_slug])):
         cid = row.get('chunk_id') or ''
-        prov = ChunkProvenance.objects.select_related('document__kb').filter(chunk_id=cid).first() if cid else None
-        doc = prov.document if prov else None
-        if doc is None and row.get('doc_id'):
-            from django.core.exceptions import ValidationError
-            try:
-                doc = Document.objects.select_related('kb').filter(pk=row['doc_id']).first()
-            except (ValueError, TypeError, ValidationError):
-                pass
-        if doc is None:
-            candidates = Document.objects.filter(kb__slug=kb_slug, original_name=row.get('source', ''))
-            if candidates.count() == 1:
-                doc = candidates.first()
+        # Conflicting UUIDs must not be joined by the filename or chunk ID.
+        if doc is None or cid in provenance and provenance[cid] != doc.pk:
+            continue
         text = row.get('text') or ''
         bound.append({
             'source': row.get('source', ''), 'page': row.get('page_label', ''),
             'text': text, 'chunk_id': cid,
-            'doc_id': str(doc.id) if doc else '',
-            'kb_slug': doc.kb.slug if doc else kb_slug,
-            'document_digest': digest(doc.md_content) if doc else '',
+            'doc_id': str(doc.id),
+            'kb_slug': doc.kb.slug,
+            'document_digest': digest(doc.md_content),
             'chunk_digest': digest(text),
             'kind': 'image' if row.get('type') == 'image' else 'text',
         })
@@ -125,9 +122,12 @@ def image_source_digest(document,name):
     except (OSError,ValueError,SuspiciousFileOperation,NotImplementedError):return None
 
 
-def image_snapshot_current(snapshot,user,cache=None):
+def image_snapshot_current(snapshot, user, cache=None):
+    return _image_matches(snapshot, user, completed_document(snapshot.get('doc_id'), cache))
+
+
+def _image_matches(snapshot, user, doc):
     from .access import kb_accessible
-    doc=completed_document(snapshot.get('doc_id'),cache)
     current = bool(doc and kb_accessible(user,doc.kb) and doc.kb.slug==snapshot.get('kb_slug')
         and doc.citation_digest==snapshot.get('document_digest') and snapshot.get('image_digest')
         and image_source_digest(doc,snapshot.get('image'))==snapshot['image_digest'])
@@ -145,12 +145,13 @@ def validate_sources(evidence, user_id):
     user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
     if user is None or not evidence:
         return False
-    cache = {}  # The passages of one answer come from few documents: each is read and fingerprinted once.
     personal = [ev for ev in evidence if ev.get('kind') == 'personal_memory']
     if personal:
         from .personal_memory import snapshots_current
         if not snapshots_current(user_id, personal):
             return False
+    checked, chunks = {}, {}
+    wanted = {item['chunk_id'] for item in evidence if isinstance(item.get('chunk_id'), str)}
     for ev in evidence:
         if ev.get('kind') == 'personal_memory':
             continue
@@ -158,9 +159,6 @@ def validate_sources(evidence, user_id):
             from .chat_attachments import snapshot_current
             if not snapshot_current(ev, user.pk):
                 return False
-            continue
-        if ev.get('kind')=='image':
-            if not image_snapshot_current(ev,user,cache):return False
             continue
         if ev.get('kind') == 'tracker':
             from .tracker_query import validate_snapshot
@@ -172,9 +170,16 @@ def validate_sources(evidence, user_id):
             if not validate_fact(ev, user):
                 return False
             continue
-        if not ev.get('doc_id') or ev.get('kind') != 'text':
+        if not ev.get('doc_id') or ev.get('kind') not in ('text', 'image'):
             return False
-        doc = completed_document(ev['doc_id'], cache)
+        key = repr(ev['doc_id'])
+        if key not in checked:
+            checked[key] = completed_document(ev['doc_id'])
+        doc = checked[key]
+        if ev['kind'] == 'image':
+            if not _image_matches(ev, user, doc):
+                return False
+            continue
         if doc is None or not kb_accessible(user, doc.kb) or doc.citation_digest != ev.get('document_digest'):
             return False
         if ev.get('archive_source'):
@@ -213,14 +218,19 @@ def validate_sources(evidence, user_id):
                     document=doc, deleted=False, feed__adapter_spec__ingest_mode="documents").exists()):
                 return False
             continue
-        rows = get_chunks(doc.kb.slug, doc.original_name)
-        if not any(row.get('chunk_id') == ev['chunk_id'] and digest(row['text']) == ev['chunk_digest'] for row in rows):
+        if doc.pk not in chunks:
+            chunks[doc.pk] = {row['chunk_id']: digest(row['text']) for row in get_chunks(doc.kb.slug, doc.original_name)
+                              if row.get('chunk_id') in wanted}
+        if (not isinstance(ev['chunk_id'], str) or ev['chunk_id'] not in chunks[doc.pk]
+                or chunks[doc.pk][ev['chunk_id']] != ev.get('chunk_digest')):
             return False
         if ev.get('value_cards'):
             from .value_cards import grounded_card_current
             if not isinstance(ev['value_cards'], list) or any(not grounded_card_current(card, ev) for card in ev['value_cards']):
                 return False
-    return True
+    # Image decoding and index reads can finish after deletion, especially with open Windows handles.
+    from .deletion_visibility import documents_visible
+    return documents_visible(doc.pk for doc in checked.values())
 
 
 def _outline_visible(doc, user, entry):
@@ -242,6 +252,7 @@ def visible_citations(citations, user, cache=None):
     from .keyword_index import get_chunks
     if cache is None:
         cache = {}
+    checked = {}
     for citation in citations:
         if citation.get('kind') == 'tracker':
             from .tracker_query import validate_snapshot
@@ -260,7 +271,10 @@ def visible_citations(citations, user, cache=None):
                     or not validate_fact(snapshot, user)):
                 return False
             continue
-        doc = completed_document(citation.get('doc_id'), cache)
+        identity = repr(citation.get('doc_id'))
+        if identity not in checked:
+            checked[identity] = completed_document(citation.get('doc_id'), cache)
+        doc = checked[identity]
         if doc is None or not kb_accessible(user, doc.kb):
             return False
         if 'outlook_version' in citation:
@@ -319,7 +333,7 @@ def visible_citations(citations, user, cache=None):
                     return False
         image_snapshots=citation.get('image_snapshots',[])
         if not isinstance(image_snapshots,list) or any(not isinstance(ev,dict) or ev.get('doc_id')!=str(doc.pk)
-                or not image_snapshot_current(ev,user,cache) for ev in image_snapshots):return False
+                or not _image_matches(ev, user, doc) for ev in image_snapshots):return False
         if citation.get('chunks') or citation.get('selected_chunk_ids'):
             key = ('chunk_ids', doc.pk)
             if key not in cache:

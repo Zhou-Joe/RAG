@@ -102,6 +102,8 @@ class WeChatChatTests(TransactionTestCase):
         self.assertFalse(self.chat.history)
 
     async def test_incomplete_semantic_search_suppresses_a_confident_negative(self):
+        await Document.objects.acreate(kb=await KnowledgeBase.objects.aget(slug="first"),
+                                       original_name="notes.txt", status="completed")
         model = ConversationModel(responses=[
             call("kb_search", {"query": "check", "kb_slug": "first"}, "search"),
             AIMessage(content="没有匹配的记录。")])

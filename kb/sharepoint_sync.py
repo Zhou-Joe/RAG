@@ -1,13 +1,10 @@
 """Durable folder scans. Publish a new file version only after indexing succeeds."""
 import hashlib
 import logging
-import shutil
 import uuid
 from datetime import timedelta
-from pathlib import Path
 from threading import BoundedSemaphore, Thread
 
-from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
 from django.db import close_old_connections, transaction
@@ -79,24 +76,26 @@ def _clean_indexes(slug, name, empty):
     from . import keyword_index
     from .retriever import delete_doc_vectors, reset_kb_collection
     if empty:
-        keyword_index.delete_kb(slug)
-        shutil.rmtree(Path(settings.MD_ROOT) / slug, ignore_errors=True)
+        keywords = keyword_index.delete_kb(slug)
         reset_kb_collection(slug)
+        if keywords is False:
+            raise OSError("Keyword index cleanup failed")
     else:
-        delete_doc_vectors(slug, name)
+        if delete_doc_vectors(slug, name) is False:
+            raise OSError("Vector or keyword index cleanup failed")
 
 
 def _discard(doc):
     """Each synchronized revision has its own index namespace, even when names match."""
     kb = doc.kb
-    name = doc.original_name
+    from .document_cleanup import schedule
+    others = kb.documents.exclude(pk=doc.pk)
+    empty = kb.parent_id is not None and not others.exists()
+    schedule(doc, empty_child=empty, shared_name=not empty and others.filter(original_name=doc.original_name).exists())
     doc.delete()
     empty = kb.parent_id is not None and not kb.documents.exists()
-    slug = kb.slug
     if empty:
         kb.delete()
-
-    transaction.on_commit(lambda: _clean_indexes(slug, name, empty), robust=True)
 
 
 @retry_on_db_lock()
@@ -121,22 +120,20 @@ def exclude_folder_file(folder, remote_id, user):
     return item.excluded_name
 
 
-def discard_revision_files(doc_id):
-    from .pipeline import doc_image_dir
-    from .provenance import _meta_dir
-    for directory in (doc_image_dir(doc_id), _meta_dir(doc_id)):
-        shutil.rmtree(directory, ignore_errors=True)
-
-
 def clean_interrupted_revision(doc):
-    """An in-flight parser or vector writer may finish after a local removal."""
+    """Remove late private scratch files. Only the durable worker may delete shared indices."""
     uploaded = getattr(doc, "file", None)
     if not uploaded or not uploaded.name.startswith("documents/sharepoint/"):
         return
     if not Document.objects.filter(pk=doc.pk).exists():
-        discard_revision_files(doc.pk)
-        empty = not KnowledgeBase.objects.filter(pk=doc.kb_id).exists()
-        transaction.on_commit(lambda: _clean_indexes(doc.kb.slug, doc.original_name, empty), robust=True)
+        from .document_cleanup import _rmtree
+        from .pipeline import doc_image_dir
+        from .provenance import _meta_dir
+        for directory in (doc_image_dir(doc.pk), _meta_dir(doc.pk)):
+            try:
+                _rmtree(directory)
+            except OSError:
+                logger.warning("Deferred removal of late artifacts for %s", doc.pk, exc_info=True)
 
 
 def publish(doc):

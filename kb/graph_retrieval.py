@@ -51,4 +51,7 @@ def search_document(document: Document, query: str, chunks: list[dict], *,
     add([row.get('chunk_id','') for row in keyword_hits if row.get('chunk_id') in canonical],'keyword',1.0)
     ranked = sorted(fused,key=lambda cid:fused[cid]['score'],reverse=True)[:limit]
     rows = [{**canonical[cid],'via':'+'.join(sorted(fused[cid]['lanes']))} for cid in ranked]
+    from .deletion_visibility import document_visible
+    if rows and not document_visible(document):
+        return {'rows':[], 'method':'none', 'vector_status':'empty'}
     return {'rows':rows, 'method':'hybrid' if vector_status=='ok' else 'keyword', 'vector_status':vector_status}

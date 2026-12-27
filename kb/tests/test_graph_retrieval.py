@@ -2,17 +2,18 @@ from __future__ import annotations
 
 """语义补查必须能跨措辞命中，并始终受文档和当前批次限制。"""
 
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 from kb.graph_retrieval import search_document
+from kb.models import Document, KnowledgeBase
 
 
-class DocumentHybridSearchTests(SimpleTestCase):
+class DocumentHybridSearchTests(TestCase):
     def setUp(self):
-        self.document=SimpleNamespace(kb=SimpleNamespace(slug='doc-kb'),original_name='current.pdf')
+        kb = KnowledgeBase.objects.create(slug="doc-kb", name="Graph")
+        self.document = Document.objects.create(kb=kb, original_name="current.pdf", status="completed")
         self.chunks=[{'chunk_id':'one','text':'表面不得存在裂纹。'},{'chunk_id':'two','text':'一级验收要求的允许缺欠深度为2毫米。'}]
         self.store=Mock(); self.store.embeddings.embed_query.return_value=[0.1,0.2]
         self.store._collection.query.return_value={'ids':[['two']]}

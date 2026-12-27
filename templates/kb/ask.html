@@ -1308,6 +1308,11 @@ except ImportError:
         turnCitations = Array.from(new Map((payload.replace ? [] : turnCitations).concat(payload.citations || []).map(c => [
           c.kind === 'graph' ? 'graph:' + c.relation_id + ':' + c.fact_digest : c.kind === 'tracker' ? 'tracker:' + c.result_digest : c.citation_id || 'document:' + c.doc_id, c
         ])).values());
+        if (payload.source_changed) {
+          mdBuffer = '';
+          renderMd();
+          am.querySelector('.verify-ok-badge')?.remove();
+        }
         renderCitations(am, turnCitations);
       } else if (etype === 'step') {
         // 管线阶段（问题理解/检索/生成/核对）

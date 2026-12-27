@@ -420,7 +420,7 @@ def _image_search_core(query: str, target: str, lane_slugs: list[str],
         seen.add(key)
         unique.append(c)
     if selection is not None:
-        unique=[row for row in unique if selection._document(row,lane_slugs) is not None]
+        unique = [row for row, doc in zip(unique, selection._documents(unique, lane_slugs)) if doc]
     if not unique:
         return no_images
     try:  # 补页码溯源（图片块 chunk_id 规则 img-<doc_id>-<hash>）
@@ -927,27 +927,18 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
         if not overview:
             return rag_selection.discover(results,[target],query=contains or section,limit=limit)
         from .publication import bind_evidence
-        for item in bind_evidence(results, target):
+        bound = bind_evidence(results, target)
+        if len(bound) != len(results):
+            return "来源已变化，请重新检索后读取。"
+        for item in bound:
             if item not in evidence_sink:
                 evidence_sink.append(item)
 
         # 记录来源出处（与 kb_search 同一 cite_sink 逻辑：按文档去重，合并 highlights）
         import re as _re
-        # 批量解析 文件名 → doc_id（循环外一次查询，避免每片段一次的 N+1）
-        try:
-            from .models import Document
-            name_to_id = {
-                d["original_name"]: str(d["id"])
-                for d in Document.objects.filter(kb__slug=target).exclude(row_documents_q())
-                .values("original_name", "id")
-            }
-        except Exception:
-            name_to_id = {}
         by_doc: dict[str, dict] = {}
-        for r in results:
-            doc_id = name_to_id.get(r.get("source", ""), "")
-            if not doc_id:
-                continue
+        for r, item in zip(results, bound):
+            doc_id = item["doc_id"]
             txt = r.get("text") or ""
             clean = _re.sub(r"^【[^】]*】\s*\n?", "", txt)
             clean = _re.sub(r"<[^>]+>", "", clean).strip()
@@ -1373,6 +1364,10 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
     )
 
 
+class _SourceChanged(Exception):
+    """A document disappeared after a tool selected it and before publication."""
+
+
 async def run_agent_stream(
     message: str, thread_id: str, kb_slug: str, config: dict | None = None,
 ) -> AsyncGenerator[tuple[str, dict], None]:
@@ -1469,7 +1464,11 @@ async def run_agent_stream(
         evidence: list[dict] = deepcopy(context.get('evidence', []))
         retrieval_state: dict = {}
         from .citation_numbers import annotate_citations, citation_marker_issues, numbered_evidence
-        def public_citations():
+        async def public_citations():
+            from .deletion_visibility import documents_visible
+            ids = {str(row['doc_id']) for row in citations if row.get('doc_id')}
+            if ids and not await sync_to_async(documents_visible)(ids):
+                raise _SourceChanged('文档来源已变化，请重新检索。')
             for citation in citations:
                 citation.setdefault('show_visuals', True)
             guide = retrieval_state.get('citation_guide')
@@ -1601,14 +1600,11 @@ async def run_agent_stream(
                             if image_evidence:
                                 from .publication import validate_sources
                                 if not await sync_to_async(validate_sources)(image_evidence,(config or {}).get('user_id')):
-                                    citations.clear()
-                                    yield SSE_CITATIONS, {'citations':[],'replace':True}
-                                    yield SSE_ERROR, {'message':'图片来源权限或文件已变化，请重新检索。','code':'source_changed'}
-                                    return
+                                    raise _SourceChanged('图片来源权限或文件已变化，请重新检索。')
                         if not enhance and not selection_pending and len(pending_reasoning) == 1 and citations:
                             # Publish source identity with visible text so an interrupted
                             # answer keeps its access checks when reopened.
-                            yield SSE_CITATIONS, {"citations": public_citations(),"replace":True}
+                            yield SSE_CITATIONS, {"citations": await public_citations(),"replace":True}
                         if not enhance and not selection_pending:
                             full_text.append(content)
                         if not answer_step_on:
@@ -1743,7 +1739,7 @@ async def run_agent_stream(
                                               "memory_receipt": True}
                 if name in ('kb_read_chunks', 'kb_select_evidence', 'kb_show_value', 'tracker_show_value',
                             'drawing_info', 'drawing_bom', 'drawing_sheets', 'drawing_views', 'drawing_revisions', 'drawing_compare', 'archive_lookup'):
-                    yield SSE_CITATIONS, {'citations':public_citations(),'replace':True}
+                    yield SSE_CITATIONS, {'citations':await public_citations(),'replace':True}
                 # write_analysis 结束 → 发出 code_run，前端在 Pyodide 沙箱执行
                 if name == "write_analysis" and run_id in pending_code:
                     pc = pending_code.pop(run_id)
@@ -1766,7 +1762,7 @@ async def run_agent_stream(
                 }
 
         if retrieval_state.get('used') and not retrieval_state.get('finalized'):
-            yield SSE_CITATIONS, {'citations':public_citations(),'replace':True}
+            yield SSE_CITATIONS, {'citations':await public_citations(),'replace':True}
             yield SSE_ERROR, {'message':'尚未选择已读原文依据，未发布回答；候选预览不能代替原文。',
                              'code':'evidence_not_selected'}
             return
@@ -1780,7 +1776,7 @@ async def run_agent_stream(
             from .qa_steps import personal_verifier_context, verify_answer
             from .publication import validate_sources
             answer_text = "".join(t for t in full_text if isinstance(t, str)).strip()
-            public_citations()
+            await public_citations()
             marker_issues = citation_marker_issues(answer_text, citations)
             sources_to_verify = evidence + personal
             verifier_evidence = numbered_evidence(evidence, citations) + personal_verifier_context(evidence, personal)
@@ -1864,7 +1860,7 @@ async def run_agent_stream(
         # 流结束：发出本轮来源出处（前端据此渲染可点击的文档链接）
         if config is not None and retrieval_state.get("automation_kind"):
             config["automation_kind"] = retrieval_state["automation_kind"]
-        yield SSE_CITATIONS, {"citations": public_citations(),"replace":True}
+        yield SSE_CITATIONS, {"citations": await public_citations(),"replace":True}
 
         # 流结束：发出本轮 token 用量统计（累计 + 单次最大，后者用于估测模型上下文窗口）
         yield SSE_USAGE, {
@@ -1875,6 +1871,11 @@ async def run_agent_stream(
             "max_output_tokens": max_out,
         }
 
+    except _SourceChanged as exc:
+        if config is not None:
+            config.pop("next_context", None)
+        yield SSE_CITATIONS, {"citations": [], "replace": True, "source_changed": True}
+        yield SSE_ERROR, {"message": str(exc), "code": "source_changed"}
     except Exception as e:
         # 递归超限：agent 在工具间反复调用未收敛。给出可理解的提示。
         try:
