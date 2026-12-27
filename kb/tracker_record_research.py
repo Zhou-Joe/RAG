@@ -10,7 +10,7 @@ from .pdf_pages import PdfError
 from . import trace
 from .personal_services import use_routes
 from .tracker_query import encode
-from .tracker_reference_queries import reference_call as flat_call
+from .tracker_reference_queries import reference_call
 from .tracker_model_errors import memory_failure
 from .tracker_record_pages import RecordPages
 from .tracker_record_search import RECORD_MODEL_SLOT, RecordSearch
@@ -94,8 +94,13 @@ Available functions and parameters: """
 refused_tools = []   # A service that refused tools once is asked for JSON calls from then on
 
 
+def flat_call(call):
+    """Keep malformed non-objects intact so the tool can return a per-call error."""
+    return reference_call(call) if isinstance(call, dict) else call
+
+
 def _decision(reply):
-    """The same shape either way: the calls to run, or done with the updates of a save_record call."""
+    """Keep arguments intact until normalizing a call, including a single save_record."""
     if not isinstance(reply, list):
         return reply
     return {"calls": reply}
@@ -248,6 +253,8 @@ class Research:
 
     def tool(self, call):
         call = flat_call(call)
+        if not isinstance(call, dict):
+            raise ValueError("工具参数需要是对象。")
         name, key = call.get("tool"), call.get("source")
         if not isinstance(name, str) or name not in self.tool_sources:
             raise ValueError("未知登记工具。")
