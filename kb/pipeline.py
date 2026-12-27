@@ -21,6 +21,7 @@ import logging
 from time import monotonic
 
 from .db_retry import retry_on_db_lock
+from .document_cleanup import document_work
 import hashlib
 import os
 import re
@@ -1198,6 +1199,16 @@ def _document_text_chunks(doc, md, source_name):
 
 def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                  content_list=None, on_progress=None) -> int:
+    if doc_id is None:
+        return _run_indexing(md_content, kb_slug, source_name, doc_id, content_list, on_progress)
+    with document_work(doc_id) as live:
+        if not live:
+            raise SpreadsheetModeChanged
+        return _run_indexing(md_content, kb_slug, source_name, doc_id, content_list, on_progress)
+
+
+def _run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
+                  content_list=None, on_progress=None) -> int:
     """切块 + 向量化 → 写入该 KB 的 Chroma。返回 chunk 数。
 
     嵌入前先清洗：把 OvisOCR3 的原始 HTML 表格转成结构化纯文本（仅此路径清洗；
@@ -1211,7 +1222,9 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
         from .models import Document
         from .spreadsheet_rows import uses_rows
         source_doc = Document.objects.select_related('kb__parent').filter(pk=doc_id).first()
-        if source_doc is not None and uses_rows(source_doc):
+        if source_doc is None or source_doc.status == Document.Status.DISABLED:
+            raise SpreadsheetModeChanged
+        if uses_rows(source_doc):
             raise ValueError('表格查询库不生成向量索引，请使用表格导入流程。')
     photo = bool(source_doc and source_doc.file_type == "image")
     gallery_photo = photo and source_doc.kb.purpose == "gallery"
@@ -1246,9 +1259,9 @@ def run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
             batch_size = getattr(ef, "chunk_size", getattr(ef, "_BATCH", 4))
             chunk_ids = write_batches(vs, chunks, identity=doc_id or (kb_slug, source_name),
                                       fingerprint=fingerprint, batch_size=batch_size,
-                                      progress=on_progress)
+                                      progress=on_progress, document_id=doc_id)
             # Publish keyword rows only after vectors succeed.
-            same_name = (source_doc and source_doc.is_spreadsheet and
+            same_name = (source_doc and
                          source_doc.kb.documents.filter(original_name=source_name).exclude(pk=doc_id).exists())
             keyword_index.add_chunks(kb_slug, chunks, ids=chunk_ids, strict=True, **({"shared_name": True} if same_name else {}))
         n_img = 0
@@ -1426,6 +1439,12 @@ def _process_document(doc_id: str, *, index_lane=None) -> None:
     # 延迟 import 避免 AppRegistryNotReady
     import django
     django.setup()
+    with document_work(doc_id) as live:
+        if live:
+            _process_locked(doc_id, index_lane=index_lane)
+
+
+def _process_locked(doc_id, *, index_lane=None):
     from .models import Document
 
     doc = None
@@ -1555,6 +1574,17 @@ def _ocr_waiting(doc, exc):
 
 
 def _finish_document(doc, md, content_list, started, parsed):
+    # The index lane can start after the parser releases the lock. A failed
+    # lock must fail this job, not propagate to the next lane submission.
+    try:
+        with document_work(doc.pk) as live:
+            if live:
+                _finish_locked(doc, md, content_list, started, parsed)
+    except Exception as exc:
+        _document_failed(doc.pk, exc, doc.spreadsheet_revision if doc.is_spreadsheet else None)
+
+
+def _finish_locked(doc, md, content_list, started, parsed):
     from .models import Document
     doc_id = doc.pk
     index_start = monotonic()
@@ -1618,33 +1648,39 @@ def _page_embed_async(doc_id: str) -> None:
     def _run():
         import django
         django.setup()
-        from .models import Document
-        from .provenance import load_content_list
+        from django.db import connections
         try:
-            doc = Document.objects.get(id=doc_id)
-            if not doc.page_embed or doc.file_type != "pdf":
-                return
-            cl = load_content_list(doc.id)
-            if not cl and not doc.kb.purpose:
-                doc.page_embed = False
-                doc.save(update_fields=["page_embed", "updated_at"])
-                logging.getLogger(__name__).warning(
-                    "视觉模式需版面数据（content_list）——旧入库文档请重新上传，doc=%s", doc_id)
-                return
-            with _chroma_writer(doc.kb.slug) as vs:
-                if doc.kb.purpose:
-                    n = _index_all_document_pages(vs, doc, doc.kb.slug, cl)
-                else:
-                    n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
-            if n:
-                doc.chunk_count = doc.chunk_count + n
-                doc.save(update_fields=["chunk_count", "updated_at"])
-                kb = doc.kb
-                kb.chunk_count = sum(
-                    d.chunk_count for d in kb.documents.filter(status=Document.Status.COMPLETED))
-                kb.save(update_fields=["chunk_count", "updated_at"])
+            with document_work(doc_id) as live:
+                if live:
+                    _write_pages()
         except Exception:
             logging.getLogger(__name__).exception("视觉模式页面向量生成失败 doc=%s", doc_id)
+        finally:
+            connections.close_all()
+
+    def _write_pages():
+        from .models import Document
+        from .provenance import load_content_list
+        doc = Document.objects.select_related("kb").filter(id=doc_id, page_embed=True, file_type="pdf").exclude(
+            status=Document.Status.DISABLED).first()
+        if doc is None:
+            return
+        cl = load_content_list(doc.id)
+        if not cl and not doc.kb.purpose:
+            doc.page_embed = False
+            doc.save(update_fields=["page_embed", "updated_at"])
+            logging.getLogger(__name__).warning(
+                "视觉模式需版面数据（content_list）——旧入库文档请重新上传，doc=%s", doc_id)
+            return
+        with _chroma_writer(doc.kb.slug) as vs:
+            if doc.kb.purpose:
+                n = _index_all_document_pages(vs, doc, doc.kb.slug, cl)
+            else:
+                n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
+        if n:
+            doc.chunk_count = doc.chunk_count + n
+            doc.save(update_fields=["chunk_count", "updated_at"])
+            _refresh_ingestion_counts(doc.kb)
 
     from .personal_services import scoped_worker
     threading.Thread(target=scoped_worker(_run), daemon=True).start()

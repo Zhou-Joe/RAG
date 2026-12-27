@@ -257,7 +257,13 @@ class VectorStoreCacheTests(SimpleTestCase):
 
 
 class SearchLeaseTests(TestCase):
+    def libraries(self, slugs):
+        from kb.models import Document, KnowledgeBase
+        libraries = KnowledgeBase.objects.bulk_create([KnowledgeBase(name=slug, slug=slug) for slug in slugs])
+        Document.objects.bulk_create([Document(kb=kb, original_name="a.pdf", status="completed") for kb in libraries])
+
     def test_unresolved_pressure_marks_keyword_only_results_as_incomplete(self):
+        self.libraries(["limited"])
         retriever._VS_CACHE.clear()
         row = {"source": "a.pdf", "section": "", "text": "fallback", "chunk_id": "c"}
         with fake_chroma(), patch.object(retriever, "_OPEN_WAIT_SECONDS", 0), \
@@ -270,6 +276,7 @@ class SearchLeaseTests(TestCase):
 
     def test_small_cache_returns_identical_hits_from_all_libraries(self):
         slugs = [f"library-{i}" for i in range(59)]
+        self.libraries(slugs)
         retriever._VS_CACHE.clear()
         with fake_chroma(), patch.object(retriever, "_embeddings") as embedding, \
                 patch("kb.keyword_index.search", return_value=[]), track_coverage() as coverage:
@@ -287,6 +294,7 @@ class SearchLeaseTests(TestCase):
         """嵌入是远程调用：期间别的检索把缓存挤一遍，这个库的客户端也不能被关。"""
         retriever._VS_CACHE.clear()
         retriever._EMB_FINGERPRINT = None
+        self.libraries(["leased"])
 
         class Embeddings:
             def embed_query(self, text):

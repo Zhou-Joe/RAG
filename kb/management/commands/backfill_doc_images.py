@@ -14,6 +14,7 @@ import re
 
 from django.core.management.base import BaseCommand
 
+from kb.document_cleanup import document_work
 from kb.models import Document
 from kb.pipeline import (
     build_doc_html, doc_image_dir, run_indexing, run_ocr_with_images, save_doc_images,
@@ -35,7 +36,7 @@ class Command(BaseCommand):
         qs = Document.objects.filter(file_type="pdf", status=Document.Status.COMPLETED).exclude(md_content="")
         if only_slug:
             qs = qs.filter(kb__slug=only_slug)
-        docs = [d for d in qs if options["force"] or not doc_image_dir(d.id).is_dir()]
+        docs = [d for d in qs.select_related("kb") if options["force"] or not doc_image_dir(d.id).is_dir()]
 
         if not docs:
             self.stdout.write(self.style.WARNING("没有待补图的 PDF 文档。"))
@@ -56,27 +57,34 @@ class Command(BaseCommand):
         for doc in docs:
             self.stdout.write(f"· {doc.original_name} (库 {doc.kb.slug}) …", ending="")
             try:
-                from pathlib import Path as _Path
-                md, images, content_list = run_ocr_with_images(_Path(doc.file.path), doc.file_type)
-                n = save_doc_images(doc.id, images)
-                # 新 md 里引用了、但 md_content（旧）里也引用的图片都应落盘；
-                # 名字按内容哈希 → 新旧一致，无需回写 md_content。
-                if options["rebuild_html"]:
-                    build_doc_html(doc)
-                if options["reindex"]:
-                    # 先清旧向量再重建：run_indexing 的文本块用全新 uuid upsert，
-                    # 不清会让同一文档的向量越积越多（吃召回名额、统计失真）。
-                    delete_doc_vectors(doc.kb.slug, doc.original_name)
-                    try:
-                        n_chunks = run_indexing(doc.md_content, doc.kb.slug, doc.original_name,
-                                                doc_id=doc.id, content_list=content_list)
-                        doc.chunk_count = n_chunks
-                        doc.save(update_fields=["chunk_count", "updated_at"])
-                    except Exception:
-                        # 旧向量已删且重建失败 → 归零，防止"统计有数、检索无货"
-                        doc.chunk_count = 0
-                        doc.save(update_fields=["chunk_count", "updated_at"])
-                        raise
+                with document_work(doc.id) as live:
+                    if not live:
+                        self.stdout.write(self.style.WARNING(" 文档已删除，跳过。"))
+                        continue
+                    from pathlib import Path as _Path
+                    md, images, content_list = run_ocr_with_images(_Path(doc.file.path), doc.file_type)
+                    n = save_doc_images(doc.id, images)
+                    # 新 md 里引用了、但 md_content（旧）里也引用的图片都应落盘；
+                    # 名字按内容哈希 → 新旧一致，无需回写 md_content。
+                    if options["rebuild_html"]:
+                        build_doc_html(doc)
+                    if options["reindex"]:
+                        # 先清旧向量再重建：run_indexing 的文本块用全新 uuid upsert，
+                        # 不清会让同一文档的向量越积越多（吃召回名额、统计失真）。
+                        if Document.objects.filter(kb=doc.kb, original_name=doc.original_name).exclude(pk=doc.pk).exists():
+                            raise ValueError("存在同名文档，不能按文件名清理向量。")
+                        if delete_doc_vectors(doc.kb.slug, doc.original_name) is False:
+                            raise OSError("旧向量清理失败。")
+                        try:
+                            n_chunks = run_indexing(doc.md_content, doc.kb.slug, doc.original_name,
+                                                    doc_id=doc.id, content_list=content_list)
+                            doc.chunk_count = n_chunks
+                            doc.save(update_fields=["chunk_count", "updated_at"])
+                        except Exception:
+                            # 旧向量已删且重建失败 → 归零，防止"统计有数、检索无货"
+                            doc.chunk_count = 0
+                            doc.save(update_fields=["chunk_count", "updated_at"])
+                            raise
                 d = doc_image_dir(doc.id)
                 refs = {m.group(1) for m in re.finditer(r"images/([0-9a-f]+\.\w+)", doc.md_content)}
                 missing = sum(1 for name in refs if not (d / name).is_file()) if d.is_dir() else len(refs)

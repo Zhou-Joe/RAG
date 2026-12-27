@@ -8,6 +8,7 @@ import re
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from django.conf import settings
 from django.db import close_old_connections
@@ -186,6 +187,34 @@ def run_next(index_lane=None):
     return True
 
 
+@contextmanager
+def _cleanup_worker():
+    """Retry durable deletions even during long OCR requests and slow index operations."""
+    from django.db import connections
+    from .document_cleanup import drain
+    shutdown = threading.Event()
+
+    def poll():
+        while not shutdown.is_set():
+            try:
+                drain()
+            except Exception:
+                logger.exception("文档清理队列异常，稍后重试")
+            finally:
+                connections.close_all()
+            shutdown.wait(3)
+
+    # The ingestion thread is a daemon and may have no stop event. Keeping
+    # the poller on another daemon avoids blocking interpreter shutdown.
+    worker = threading.Thread(target=poll, name="document-cleanup", daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        shutdown.set()
+        worker.join()
+
+
 def _loop(stop=None):
     # Hold this lock until process exit; a replacement worker can then resume.
     root = Path(settings.DATA_DIR)
@@ -203,7 +232,8 @@ def _loop(stop=None):
         from .descriptions import drain_descriptions
         from .tracker_sheet_ingestion import drain as drain_sheets
         from .archive import drain as drain_archive
-        with (ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-index") as executor,
+        with (_cleanup_worker(),
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-index") as executor,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-descriptions") as descriptions,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-archive") as archive,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix="tracker-sheets") as sheets):

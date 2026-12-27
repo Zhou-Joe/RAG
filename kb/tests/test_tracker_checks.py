@@ -416,6 +416,8 @@ class ChunkMemoryTests(TestCase):
         self.enterContext(override_settings(DATA_DIR=Path(self.enterContext(TemporaryDirectory()))))
 
     def test_cache_bounds_large_documents_and_empty_results(self):
+        kb = KnowledgeBase.objects.create(name="lib", slug="lib")
+        Document.objects.create(kb=kb, original_name="large", status="completed")
         chunk = SimpleNamespace(metadata={'source': 'large'}, page_content='x' * 100)
         keyword_index.add_chunks('lib', [chunk], ['key'])
         with patch.object(keyword_index, '_CHUNKS_LIMIT', 40), patch.object(keyword_index, '_CHUNKS_MAX_DOCUMENTS', 3):
@@ -427,6 +429,8 @@ class ChunkMemoryTests(TestCase):
             self.assertLessEqual(keyword_index._CHUNKS_CHARS[0], 40)
 
     def test_a_document_is_read_again_only_after_the_index_is_written(self):
+        kb = KnowledgeBase.objects.create(name="memory-lib", slug="memory-lib")
+        Document.objects.create(kb=kb, original_name="报告.pdf", status="completed")
         page = SimpleNamespace(metadata={'source': '报告.pdf'}, page_content='设备 ABC-1 合格')
         with patch.object(keyword_index, '_conn', wraps=keyword_index._conn) as opened:
             self.assertEqual(keyword_index.get_chunks('memory-lib', '报告.pdf'), [])

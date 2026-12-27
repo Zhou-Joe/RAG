@@ -1,8 +1,9 @@
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from django.core.files import locks
 from django.test import SimpleTestCase, override_settings
 
 from kb import folder_vectors
@@ -62,3 +63,58 @@ class FolderIndexTests(SimpleTestCase):
         self.assertEqual(set(self.search()), {"second"})
         folder_vectors.discard("parent")
         self.assertEqual(self.search(), {})
+
+    def test_discard_purges_interrupted_copies_without_relying_on_manifest(self):
+        self.write("first", "A.pdf", "deleted", [1., 0.])
+        self.write("second", "B.pdf", "retained", [0., 1.])
+        path = folder_vectors._root() / "parent" / "2"
+        name = _chroma_collection_name(".folder-index/parent/2")
+        for manifest in (None, "{", '{"sources":[]}', '{"sources":{}}'):
+            with self.subTest(manifest=manifest):
+                folder_vectors.refresh("parent", 2, self.sources)
+                if manifest is None:
+                    (path / "sources.json").unlink()
+                else:
+                    (path / "sources.json").write_text(manifest, encoding="utf-8")
+                folder_vectors.discard("parent", "first")
+                with closing(folder_vectors._client(path)) as client:
+                    rows = client.get_collection(name, embedding_function=None).get(include=["documents"])
+                    self.assertEqual(rows["documents"], ["retained"])
+
+    def test_queued_refresh_cannot_recreate_discarded_child_or_cold_folder(self):
+        self.write("first", "A.pdf", "before deletion", [1., 0.])
+        self.assertEqual(self.search(), {})
+        queued = self.queue.call_args
+        folder_vectors.discard("parent", "first")
+        folder_vectors.refresh(*queued.args, **queued.kwargs)
+        self.assertFalse((folder_vectors._root() / "parent").exists())
+        # A fresh query for surviving documents can still build the projection.
+        self.write("second", "B.pdf", "after deletion", [0., 1.])
+        self.sources.pop("first")
+        self.assertEqual(self.search(), {})
+        fresh = self.queue.call_args
+        folder_vectors.refresh(*fresh.args, **fresh.kwargs)
+        self.assertEqual(set(self.search()), {"second"})
+        folder_vectors.discard("parent")
+        folder_vectors.refresh(*fresh.args, **fresh.kwargs)
+        self.assertFalse((folder_vectors._root() / "parent").exists())
+
+    def test_lock_and_inventory_errors_are_retryable(self):
+        with patch.object(folder_vectors, "_folder_lock", return_value=nullcontext(False)):
+            with self.assertRaises(BlockingIOError):
+                folder_vectors.discard("parent", "first")
+        with patch.object(Path, "iterdir", side_effect=PermissionError("locked")):
+            with self.assertRaises(PermissionError):
+                folder_vectors.discard("parent", "first")
+
+    def test_source_write_shares_only_its_own_lock_and_invalidates_once(self):
+        with folder_vectors.source_write("first", blocking=False):
+            stamp = folder_vectors._stamp("first", "id1")
+            with folder_vectors.source_write("first", blocking=False):
+                self.assertEqual(folder_vectors._stamp("first", "id1"), stamp)
+        with folder_vectors._lock(folder_vectors._source("first") / ".folder-source.lock",
+                                  locks.LOCK_EX) as acquired:
+            self.assertTrue(acquired)
+            with self.assertRaises(BlockingIOError), folder_vectors.source_write("first", blocking=False):
+                self.fail("An independent writer must exclude cleanup")
+        self.assertEqual(folder_vectors._stamp("first", "id1"), stamp)

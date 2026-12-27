@@ -6,9 +6,8 @@ import json
 import re
 import threading
 
-from django.core.exceptions import ValidationError
-
 from .models import Document
+from .deletion_visibility import available_documents, documents_visible, resolve_documents
 from .publication import digest
 from .search_coverage import report_limit
 
@@ -82,15 +81,18 @@ class RagSelection:
         return bool(self.state.get('pending'))
 
     def _document(self, row, scope):
-        try:
-            doc = Document.objects.select_related('kb').filter(pk=row.get('doc_id'),status='completed').first() if row.get('doc_id') else None
-        except (ValidationError,ValueError,TypeError):
-            doc = None
-        if doc is None and not row.get('doc_id'):
-            docs = list(Document.objects.select_related('kb').filter(kb__slug__in=scope,
-                original_name=row.get('source',''),status='completed')[:2])
-            doc = docs[0] if len(docs)==1 else None
-        return doc if (doc and doc.kb.slug in scope and self.allowed(doc.kb)
+        return self._documents([row], scope)[0]
+
+    def _documents(self, rows, scope):
+        resolved = resolve_documents(rows, scope)
+        allowed = {}
+        for doc in resolved:
+            if doc and doc.pk not in allowed:
+                allowed[doc.pk] = self._allowed(doc)
+        return [allowed[doc.pk] if doc else None for doc in resolved]
+
+    def _allowed(self, doc):
+        return doc if (doc and self.allowed(doc.kb)
                        and (self.allowed_document is None or self.allowed_document(doc))) else None
 
     def discover(self, results, scope, query='', limit=20, *, wide=False):
@@ -99,12 +101,10 @@ class RagSelection:
                 report_limit("候选预览")
                 return encode({'error':'本轮候选预览预算已用完，请读取已有候选或明确缩小文档范围。'})
             found = []; seen = set(); omitted = 0; docs = {}; checksums = {}
-            for row in results:
-                key = (str(row.get('doc_id') or ''),row.get('source',''))
-                if key not in docs:docs[key] = self._document(row,scope)
-                doc = docs[key]
+            for row, doc in zip(results, self._documents(results, scope)):
                 if doc is None:
                     continue
+                docs[doc.pk] = doc
                 text = row.get('text') or ''
                 if doc.pk not in checksums:checksums[doc.pk] = digest(doc.md_content)
                 identity = (str(doc.pk),checksums[doc.pk],row.get('chunk_id') or digest(text),digest(text),
@@ -190,11 +190,17 @@ class RagSelection:
                 raise ValueError('只能选择本会话已'+('读取' if read else '召回')+'的候选编号；不可猜测编号。')
         return ids
 
-    def _current(self, cid):
+    def _current_docs(self, ids):
+        pks = {self.candidates[cid]['snapshot']['doc_id'] for cid in ids}
+        docs = {str(d.pk): self._allowed(d) for d in available_documents().select_related('kb__parent')
+                .filter(pk__in=pks, status=Document.Status.COMPLETED)}
+        return {cid: self._current(cid, docs) for cid in ids}
+
+    def _current(self, cid, docs):
         snapshot = self.candidates[cid]['snapshot']
-        doc = Document.objects.select_related('kb__parent').filter(pk=snapshot['doc_id'],status='completed').first()
-        if (not doc or not self.allowed(doc.kb) or (self.allowed_document and not self.allowed_document(doc))
-                or doc.kb.slug!=snapshot['kb_slug']
+        doc = docs.get(snapshot['doc_id'])
+        if (not doc or doc.kb.slug!=snapshot['kb_slug']
+                or doc.original_name!=snapshot['source']
                 or digest(doc.md_content)!=snapshot['document_digest']):
             raise ValueError('文档权限或内容已变化，请重新检索后选择。')
         row = self.candidates[cid]['row']
@@ -297,7 +303,7 @@ class RagSelection:
                 ids = self._ids(candidate_ids)
                 if not ids:
                     raise ValueError('Choose at least one candidate_id to read.')
-                current_docs = {cid: self._current(cid) for cid in ids}
+                current_docs = self._current_docs(ids)
                 cap = min(MAX_RESPONSE_CHARS, MAX_READ_CHARS - self.read_chars)
                 result = {'kind': 'rag_chunks', 'chunks': [], 'already_loaded': [], 'not_loaded': [],
                           'notice': 'Read text remains in this conversation. linked_images are unread image candidates; '
@@ -391,6 +397,8 @@ class RagSelection:
                     status.update(candidate_id=cid, status='delivered')
                     image_parts.extend([{'type': 'text', 'text': labels[cid]}, image])
                     delivered.append(cid)
+                if used and not documents_visible(current_docs[cid].pk for cid in used):
+                    raise ValueError('来源文档已变化，请重新检索后读取。')
                 text = encode(result)
                 self.loaded.update(accepted)
                 self.image_inputs.update(delivered)
@@ -414,9 +422,7 @@ class RagSelection:
                 selected = self.state.get('selected_ids', [])
                 if candidate_id not in selected or not self.state.get('finalized'):
                     raise ValueError('Select the supporting passage with kb_select_evidence first.')
-                self._current(candidate_id)
-                for selected_id in selected:
-                    self._current(selected_id)
+                self._current_docs(selected)
                 from .value_cards import grounded_value_card
                 snapshot = self.candidates[candidate_id]['snapshot']
                 card = grounded_value_card(snapshot, title=title, value=value, unit=unit, quote=quote)
@@ -439,7 +445,7 @@ class RagSelection:
         with self.lock:
             try:
                 ids = self._ids(candidate_ids,read=True)
-                docs = {cid: self._current(cid) for cid in ids}
+                docs = self._current_docs(ids)
                 refs = {}
                 for cid, quote in (quotes or {}).items():
                     if cid not in docs:

@@ -6,14 +6,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 from langchain_core.documents import Document
 
 from kb import keyword_index
+from kb.models import Document as Upload, KnowledgeBase
 
 
-class KeywordSourceScopeTests(SimpleTestCase):
+class KeywordSourceScopeTests(TestCase):
     def test_source_filter_is_applied_before_ranking_and_limit(self):
+        kb = KnowledgeBase.objects.create(slug="scoped", name="Scoped")
+        for name in ("target.pdf", "other.pdf"):
+            Upload.objects.create(kb=kb, original_name=name, status="completed")
         with TemporaryDirectory() as temporary, patch.object(keyword_index,'_SCHEMA_READY',False), \
                 patch.object(keyword_index,'_db_path',return_value=Path(temporary)/'keyword.sqlite3'):
             keyword_index.add_chunks('scoped',[Document(page_content='验收要求。',metadata={'source':'target.pdf'})],ids=['target'],strict=True)

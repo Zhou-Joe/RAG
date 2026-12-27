@@ -264,13 +264,14 @@ def reset_kb_collection(kb_slug: str) -> None:
             client.delete_collection(_chroma_collection_name(kb_slug))
         except NotFoundError:
             pass
-        # 旧实例的 collection 已删，不能再被检索到；有人租用时等归还再关
-        if cached is not None:
-            cached.retired = True
-            if cached.in_use == 0:
-                _close_stores([cached.store])
-        elif own:
-            _close_stores([client])
+        finally:
+            # A failed delete must not leak a Windows file handle on every retry.
+            if cached is not None:
+                cached.retired = True
+                if cached.in_use == 0:
+                    _close_stores([cached.store])
+            elif own:
+                _close_stores([client])
 
 
 def delete_doc_vectors(kb_slug: str, source: str) -> bool:
@@ -343,18 +344,6 @@ def _merge_graph(fused: dict, scope_slugs: list[str], document_slugs: list[str],
         logging.getLogger(__name__).warning("图谱召回失败（继续常规检索）", exc_info=True)
 
 
-def _feed_current_sources(kb_slug):
-    """自动数据子库只检索当前已发布指针，排除暂存、历史和已删除版本。"""
-    if not kb_slug.startswith('syncitem-'):return None
-    from .models import FeedRecord,Document
-    record=FeedRecord.objects.select_related('document','feed').filter(kb__slug=kb_slug).first()
-    if record and record.feed.adapter_spec.get('ingest_mode') == 'documents':
-        # Document-mode feed children may also contain ordinary uploads.
-        return None
-    if not record or record.deleted or not record.document_id or record.document.status!=Document.Status.COMPLETED:return {}
-    return {record.document.original_name:str(record.document_id)}
-
-
 def _feed_document_search_scope(kb_slug: str) -> tuple[set[str], set[str]] | None:
     """Return searchable manual sources and generated sources for a feed child.
 
@@ -424,15 +413,19 @@ class _FolderSources:
             pointers[slug] = (current, pending, deleted)
         from .spreadsheet_rows import row_documents_q
         from django.db.models import BooleanField, Case, Value, When
-        docs = Document.objects.filter(kb__slug__in=slugs).select_related("kb").annotate(
+        from .deletion_visibility import available_documents
+        docs = available_documents().filter(kb__slug__in=slugs).select_related("kb").annotate(
             row_only=Case(When(row_documents_q(), then=True), default=Value(False), output_field=BooleanField())).only(
             "pk", "kb_id", "kb__slug", "kb__parent_id", "original_name", "status", "spreadsheet_revision")
         restricted_sheets = set()
         suspended_names = {}
+        seen = set()
         for doc in docs.iterator(chunk_size=500):
             slug, name = doc.kb.slug, doc.original_name
-            if doc.status == Document.Status.DISABLED:
+            if (slug, name) in seen or doc.status == Document.Status.DISABLED:
+                restricted_sheets.add(slug)
                 suspended_names.setdefault(slug, set()).add(name)
+            seen.add((slug, name))
             if doc.status == Document.Status.DISABLED or doc.row_only or doc.spreadsheet_revision and doc.status != Document.Status.COMPLETED:
                 restricted_sheets.add(slug)
                 continue
@@ -499,6 +492,36 @@ def _warm_first(slugs):
     return sorted(slugs, key=lambda slug: slug not in warm)
 
 
+def _rank_results(fused, query, k, rerank_enabled):
+    """Drop revoked hits before sending passages to an external reranker."""
+    from . import rerank as rerank_mod
+    from .deletion_visibility import visible_results
+    ordered = sorted(fused.values(), key=lambda row: row["score"], reverse=True)
+    results = ordered[:k]
+    if rerank_enabled and len(results) > 1 and rerank_mod.rerank_settings()["enabled"]:
+        candidates = visible_results(ordered[:max(k * 2, 8)])
+        results = candidates[:k]
+        if len(candidates) > 1:
+            with stage("rerank"):
+                rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
+            reranked = []
+            for it in rr or []:
+                idx = it.get("index")
+                if idx is not None and 0 <= idx < len(candidates):
+                    item = dict(candidates[idx])
+                    via = item.get("via")
+                    via = "+".join(sorted(via)) if isinstance(via, set) else str(via)
+                    item["via"] = via + "+rr"
+                    item["rerank_score"] = round(it.get("relevance_score", 0.0), 4)
+                    reranked.append(item)
+            if reranked:
+                results = reranked[:k]
+    for row in results:
+        if isinstance(row.get("via"), set):
+            row["via"] = "+".join(sorted(row["via"]))
+    return results
+
+
 def search(kb_slug: str, query: str, k: int | None = None,
            query_embedding: list[float] | None = None,
            rerank_enabled: bool = True, *, skip_vector=False, folder=None, vector_rows=None) -> list[dict[str, Any]]:
@@ -512,21 +535,16 @@ def search(kb_slug: str, query: str, k: int | None = None,
     - rerank_enabled=False：跳过精排（search_folder 合并后做一次全局 rerank，
       替代此前每库各一次）
     """
-    if folder is None:
-        from .models import Document
-        from .spreadsheet_rows import row_documents_q
-        from django.db.models import Q
-        restricted = Q(status=Document.Status.DISABLED) | row_documents_q() | Q(spreadsheet_revision__gt=0) & ~Q(status=Document.Status.COMPLETED)
-        if Document.objects.filter(restricted, kb__slug=kb_slug).exists():
-            folder = _FolderSources([kb_slug])
-    if folder is None:
-        feed_scope = _feed_document_search_scope(kb_slug)
-        manual_sources = feed_scope[0] if feed_scope is not None else None
-        published = _feed_current_sources(kb_slug)
-    else:
-        manual_sources = folder.manual.get(kb_slug)
-        published = folder.published.get(kb_slug)
-    if manual_sources == set() or published == {}:
+    from .deletion_visibility import matches_owner, visible_results
+    # Capture the UUID before embedding or reranking. A new upload can take the
+    # same name while a slow query is in flight.
+    standalone = folder is None
+    if standalone:
+        folder = _FolderSources([kb_slug])
+    manual_sources = folder.manual.get(kb_slug)
+    published = folder.published.get(kb_slug)
+    owners = folder.completed[kb_slug]
+    if not owners or manual_sources == set() or published == {}:
         return []
     k = k or retrieval_settings()["top_k"]
     recall = max(k * 3, 15)
@@ -564,7 +582,7 @@ def search(kb_slug: str, query: str, k: int | None = None,
     from . import keyword_index
     with stage("keyword"):
         kw_rows = keyword_index.search(
-            kb_slug, query, limit=recall,
+            kb_slug, query, limit=recall, owners=owners,
             **({'source': next(iter(published))} if published is not None else
                {'sources': sorted(manual_sources)} if manual_sources is not None else {}))
 
@@ -572,6 +590,8 @@ def search(kb_slug: str, query: str, k: int | None = None,
     fused: dict[str, dict[str, Any]] = {}
     seen_vec: set[str] = set()
     for rank, text, meta in vec_docs:
+        if not matches_owner(meta, owners.get(meta.get("source"))):
+            continue
         if published is not None and meta.get('source') not in published:continue
         if manual_sources is not None and meta.get('source') not in manual_sources:continue
         # 图片块以「图+上下文」独立身份参与融合（同名图的上下文与文本块不同，
@@ -594,6 +614,8 @@ def search(kb_slug: str, query: str, k: int | None = None,
         item["via"].add("vec")
     seen_kw: set[str] = set()
     for rank, row in enumerate(kw_rows, start=1):
+        if not matches_owner(row, owners.get(row.get("source"))):
+            continue
         if published is not None and row.get('source') not in published:continue
         if manual_sources is not None and row.get('source') not in manual_sources:continue
         key = _result_key({**row, "kb_slug": kb_slug})
@@ -608,54 +630,18 @@ def search(kb_slug: str, query: str, k: int | None = None,
         item["score"] += 1.0 / (RRF_K + rank)
         item["via"].add("kw")
 
-    if folder is None or kb_slug in folder.graphs:
+    if kb_slug in folder.graphs:
         _merge_graph(fused, [kb_slug], [kb_slug], query, recall)
     if manual_sources is not None:
         fused = {key: row for key, row in fused.items()
                  if row.get('source') in manual_sources}
-    results = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:k]
-
-    # ---- 重排序（可选）：RRF 融合序取前若干 → cross-encoder 精排 → 取 top_k。
-    # 失败/未启用自动降级用融合序，不阻断。----
-    from . import rerank as rerank_mod
-    if rerank_enabled and rerank_mod.rerank_settings()["enabled"] and len(results) > 1:
-        candidates = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:max(k * 2, 8)]
-        with stage("rerank"):
-            rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
-        if rr:
-            reranked = []
-            for it in rr:
-                idx = it.get("index")
-                if idx is not None and 0 <= idx < len(candidates):
-                    item = dict(candidates[idx])
-                    via = item["via"]
-                    via = "+".join(sorted(via)) if isinstance(via, set) else str(via)
-                    item["via"] = via + "+rr"
-                    item["rerank_score"] = round(it.get("relevance_score", 0.0), 4)
-                    reranked.append(item)
-            if reranked:
-                results = reranked[:k]
-
-    # set 不能 JSON 序列化 → 转字符串（vec / kw / vec+kw）
-    for r in results:
-        if isinstance(r.get("via"), set):
-            r["via"] = "+".join(sorted(r["via"]))
-
-    # 文件名 → doc_id 映射（来源出处链接需要 doc_id 指向查看页）。
-    if folder is not None:
-        name_to_id = folder.ids[kb_slug]
-    else:
-        name_to_id = {}
-        try:
-            from .models import Document
-            for name, pk in Document.objects.filter(kb__slug=kb_slug).values_list("original_name", "pk"):
-                name_to_id[name] = str(pk)
-        except Exception:
-            pass
-
-    for r in results:
-        r["doc_id"] = (published.get(r['source'],'') if published is not None else r.get("doc_id") or name_to_id.get(r["source"], ""))
-    if folder is None and published is not None and _feed_current_sources(kb_slug)!=published:return []
+    for row in fused.values():
+        row["doc_id"] = row.get("doc_id") or owners.get(row["source"], "")
+    results = _rank_results(fused, query, k, rerank_enabled)
+    if standalone:
+        managed = set(folder.manual) | set(folder.published)
+        return visible_results(folder.still_published(results, managed), kb_slug)
+    # search_folder rechecks all children together after its global rerank.
     return results
 
 
@@ -698,19 +684,17 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
     """
     if query_embedding is None:
         return []
-    if folder is None:
-        from .models import Document
-        if Document.objects.filter(kb__slug__in=slugs, status=Document.Status.DISABLED).exists():
-            folder = _FolderSources(slugs, include_graph=False)
-        slugs = _without_generated_feed_documents(slugs)
+    from .deletion_visibility import matches_owner, visible_results
+    standalone = folder is None
+    if standalone:
+        folder = _FolderSources(slugs, include_graph=False)
+        slugs = [s for s in slugs if folder.searchable(s)]
     order = {slug: i for i, slug in enumerate(slugs)}
     ranked: list[tuple[float, dict[str, Any]]] = []
     for slug in _warm_first(slugs):
-        if folder is not None:
-            manual_sources = folder.manual.get(slug, folder.published.get(slug))
-        else:
-            feed_scope = _feed_document_search_scope(slug)
-            manual_sources = feed_scope[0] if feed_scope is not None else None
+        if not folder.completed[slug]:
+            continue
+        manual_sources = folder.manual.get(slug, folder.published.get(slug))
         try:
             image_where: dict = {'type': 'image'}
             if manual_sources is not None:
@@ -730,6 +714,9 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
                 m = m or {}
                 if manual_sources is not None and m.get('source') not in manual_sources:
                     continue
+                owner = folder.completed[slug].get(m.get("source"))
+                if not matches_owner({**m, "chunk_id": cid}, owner):
+                    continue
                 distance = _image_distance(dist, max_distance)
                 if not m.get("image") or distance is None:
                     continue
@@ -739,8 +726,8 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
                     "section": m.get("section", ""),
                     "score": 0.0, "via": "img",
                     "type": "image", "image": m["image"],
-                    "chunk_id": cid or "",
-                    "kb_slug": slug,
+                    "chunk_id": cid or f"img-{owner}-{m['image']}",
+                    "doc_id": owner, "kb_slug": slug,
                     # 原始余弦距离（0=完全相同，2=相反）：供前端换算图文相似度
                     "distance": distance,
                 }
@@ -763,27 +750,9 @@ def _image_lane(slugs: list[str], query_embedding: list[float] | None,
         out.append(item)
         if len(out) >= limit:
             break
-    # doc_id 映射（与 search() 同款：来源出处链接需要 doc_id）
-    if out:
-        try:
-            from .models import Document
-            name_to_id = {} if folder is not None else {
-                (d["kb__slug"], d["original_name"]): str(d["id"])
-                for d in Document.objects.filter(
-                    kb__slug__in=slugs).exclude(status=Document.Status.DISABLED).values("kb__slug", "original_name", "id")
-            }
-            for r in out:
-                r["doc_id"] = (folder.ids[r["kb_slug"]].get(r["source"], "") if folder is not None
-                               else name_to_id.get((r["kb_slug"], r["source"]), ""))
-                # 图片块 id 规则 img-<doc_id>-<hash>（入库时生成）；老向量库
-                # 查询未带 id 的在这里按同一规则补
-                if r.get("type") == "image" and not r.get("chunk_id"):
-                    r["chunk_id"] = f"img-{r['doc_id']}-{r['image']}"
-            out = [r for r in out if r["doc_id"]]
-        except Exception:
-            report_gap("图片", *slugs)
-            logging.getLogger(__name__).warning("图片召回道 doc_id 映射失败", exc_info=True)
-            return []
+    if standalone:
+        managed = set(folder.manual) | set(folder.published)
+        return visible_results(folder.still_published(out, managed))
     return out
 
 
@@ -799,27 +768,20 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     before reranking once. Optional image hits bypass the text reranker.
     """
     child_slugs = list(dict.fromkeys(child_slugs))
-    from .models import Document
-    scoped = (not include_graph or len(child_slugs) > 1 or selected_documents or
-              Document.objects.filter(kb__slug__in=child_slugs, status=Document.Status.DISABLED).exists())
-    folder = None
-    if scoped:
-        folder = _FolderSources(child_slugs) if include_graph else _FolderSources(child_slugs,include_graph=False)
-    child_slugs = ([s for s in child_slugs if folder.searchable(s)] if folder is not None
-                   else _without_generated_feed_documents(child_slugs))
+    folder = _FolderSources(child_slugs, include_graph=include_graph)
+    child_slugs = [s for s in child_slugs if folder.searchable(s)]
     k = k or retrieval_settings()["top_k"]
     if not child_slugs:
         return []
 
-    managed = set(folder.manual) | set(folder.published) if folder is not None else set()
+    managed = set(folder.manual) | set(folder.published)
     if selected_documents:
         for slug in child_slugs:
             folder.manual[slug] = set(folder.allowed_names(slug)) & selected_documents[slug].keys()
         child_slugs = [slug for slug in child_slugs if folder.searchable(slug)]
         if not child_slugs:
             return []
-    if folder is not None:
-        counts(documents=sum(len(folder.allowed_names(slug)) for slug in child_slugs))
+    counts(documents=sum(len(folder.allowed_names(slug)) for slug in child_slugs))
     q_emb: list[float] | None = None
     try:
         with stage("embedding"):
@@ -831,7 +793,7 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
         report_gap("语义", *child_slugs)
 
     shared = {}
-    if folder is not None and q_emb is not None and not selected_documents:
+    if q_emb is not None and not selected_documents:
         with stage("vector"):
             shared = folder.shared_vectors(child_slugs, q_emb, max(k * 3, 15))
     counts(shared_libraries=len(shared))
@@ -863,47 +825,22 @@ def search_folder(child_slugs: list[str], query: str, k: int | None = None,
     if include_graph:
         _merge_graph(fused, list(dict.fromkeys(child_slugs + (graph_scope_slugs or []))),
                      child_slugs, query, max(k * 3, 15))
-    if folder is not None and folder.manual:
+    if folder.manual:
         fused = {key: r for key, r in fused.items() if r["kb_slug"] not in folder.manual
                  or r.get("source") in folder.manual[r["kb_slug"]]}
     if selected_documents:
         fused = {key: r for key, r in fused.items()
                  if r.get("doc_id") and selected_documents.get(r["kb_slug"], {}).get(r["source"]) == r["doc_id"]}
-    results = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:k]
-
-    # ---- 全局单次精排（失败/未启用降级融合序）----
-    from . import rerank as rerank_mod
-    rr_cfg = rerank_mod.rerank_settings()
-    if rerank_enabled and rr_cfg["enabled"] and len(results) > 1:
-        candidates = sorted(fused.values(), key=lambda r: r["score"], reverse=True)[:max(k * 2, 8)]
-        with stage("rerank"):
-            rr = rerank_mod.rerank(query, [c["text"] for c in candidates], top_n=k)
-        if rr:
-            reranked = []
-            for it in rr:
-                idx = it.get("index")
-                if idx is not None and 0 <= idx < len(candidates):
-                    item = dict(candidates[idx])
-                    via = item.get("via")
-                    via = "+".join(sorted(via)) if isinstance(via, set) else str(via)
-                    item["via"] = via + "+rr"
-                    item["rerank_score"] = round(it.get("relevance_score", 0.0), 4)
-                    reranked.append(item)
-            if reranked:
-                results = reranked[:k]
-
-    for r in results:
-        if isinstance(r.get("via"), set):
-            r["via"] = "+".join(sorted(r["via"]))
+    results = _rank_results(fused, query, k, rerank_enabled)
 
     # ---- 图片专用召回道（精排后并入：rerank 只看文本，图片必被弃）----
     if include_images:
-        results.extend(_image_lane(child_slugs, q_emb, folder=folder) if folder is not None
-                       else _image_lane(child_slugs, q_emb))
+        results.extend(_image_lane(child_slugs, q_emb, folder=folder))
     if selected_documents:
         results = [r for r in results if selected_documents.get(r.get("kb_slug"), {}).get(r.get("source"))
                    == r.get("doc_id") and r.get("doc_id")]
-    return folder.still_published(results, managed) if folder is not None else results
+    from .deletion_visibility import visible_results
+    return visible_results(folder.still_published(results, managed))
 
 
 def fetch_doc(
@@ -929,11 +866,9 @@ def fetch_doc(
     返回: [{"text","source","section"}, ...]，按入库顺序。
     """
     from .models import Document, FeedRecord
-    # Canonical chunks in older collections are identified by file name. In
-    # case two revisions share a name, never attribute disabled chunks to a live file.
-    suspended = set(Document.objects.filter(kb__slug=kb_slug, status=Document.Status.DISABLED)
-                    .values_list("original_name", flat=True))
-    if source in suspended:
+    from .deletion_visibility import source_owners, visible_results
+    owners = source_owners([kb_slug], [source] if source else None)
+    if not any(owners.values()):
         return []
     generated = (FeedRecord.objects.select_related('document')
                  .filter(kb__slug=kb_slug,
@@ -948,7 +883,7 @@ def fetch_doc(
         # request, using bounded in-memory chunks for normal evidence selection.
         doc = generated.document
         if (not generated.deleted and doc is not None and doc.status == Document.Status.COMPLETED
-                and doc.original_name not in suspended):
+                and owners.get((kb_slug, doc.original_name)) == str(doc.pk)):
             markdown = doc.md_content or ''
             headings = list(re.finditer(r'(?m)^#{1,6}\s+(.+?)\s*$', markdown))
             sections = ([('', markdown[:headings[0].start()])] if headings and headings[0].start() else [])
@@ -967,15 +902,15 @@ def fetch_doc(
                     raw_out.append({'text': text, 'source': doc.original_name,
                                     'section': name, 'chunk_id': '', 'doc_id': str(doc.pk)})
                     if len(raw_out) >= limit:
-                        return raw_out
+                        return visible_results(raw_out, kb_slug)
     if source and source in generated_sources:
-        return raw_out
+        return visible_results(raw_out, kb_slug)
     if source and manual_sources is not None and source not in manual_sources:
         return []
     if manual_sources is not None and not manual_sources:
-        return raw_out
+        return visible_results(raw_out, kb_slug)
     if len(raw_out) >= limit:
-        return raw_out
+        return visible_results(raw_out, kb_slug)
     where: dict[str, str] = {}
     if source:
         where["source"] = source
@@ -1000,13 +935,16 @@ def fetch_doc(
         if contains and contains not in text:
             continue
         m = meta or {}
-        if m.get("source") in suspended or manual_sources is not None and m.get('source') not in manual_sources:
+        owner = owners.get((kb_slug, m.get("source")))
+        if (not owner or m.get("doc_id") and str(m["doc_id"]) != owner
+                or manual_sources is not None and m.get('source') not in manual_sources):
             continue
         out.append({
             "text": text,
             "source": m.get("source", ""),
+            "doc_id": owner,
             # 优先 section，回退旧向量的 drug_name
             "section": m.get("section") or m.get("drug_name") or "",
             "chunk_id": cid or "",
         })
-    return (raw_out + out)[:limit]
+    return visible_results(raw_out + out, kb_slug)[:limit]
