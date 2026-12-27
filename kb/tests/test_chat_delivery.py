@@ -301,6 +301,43 @@ class ChatDeliveryTests(TransactionTestCase):
         self.assertIn("已删除", self.web("确认删除"))
         self.model.ainvoke.assert_not_awaited()
 
+    def test_read_only_replay_uses_current_scope_without_sending_or_claiming(self):
+        self.stock["report"]["trigger"] = {"condition": {"field": "库存", "op": "lt", "value": 120},
+                                            "notify": "on_enter"}
+        self.web("每天八点库存低于120才提醒我", self.stock)
+        plan = FeedReportPlan.objects.get()
+        key = plan.pk.hex[:8]
+        self.model.ainvoke.reset_mock()
+        with patch("kb.feed_reports.table", wraps=feed_reports.table) as read:
+            result = self.wx(f"回放投递 #{key}")
+        self.assertIn("预计投递 1 次", result)
+        self.assertIn("检查 7 次", result)
+        self.assertIn("螺栓", result)
+        self.assertIn("下次检查", result)
+        self.assertEqual(read.call_count, 1)
+        self.assertIn("预计投递 1 次", self.web(f"replay #{key}"))
+        self.model.ainvoke.assert_not_awaited()
+        self.send.assert_not_called()
+        self.assertFalse(plan.deliveries.exists())
+        plan.refresh_from_db()
+        self.assertFalse(plan.trigger_state)
+        self.assertIn("预计投递 1 次", self.web(f"帮我试算一下投递 #{key} 每天的结果",
+                                                   {"action":"update","id":key,"report":{"trigger":None}}))
+        plan.refresh_from_db()
+        self.assertIn("trigger", plan.spec)
+        self.kb.active_fields = ["库存"]
+        self.kb.save(update_fields=["active_fields"])
+        self.assertNotIn("螺栓", self.web(f"回放 #{key}"))
+
+    def test_replay_documents_does_not_rerun_inference(self):
+        self.web("每天八点发送库存", self.stock)
+        plan = FeedReportPlan.objects.get()
+        with patch("kb.feed_reports.table", side_effect=AssertionError("no inference")):
+            plan.spec["documents"] = {"fields": ["物料", "库存"], "instructions": "筛选"}
+            plan.save()
+            self.assertIn("只显示实际记录", self.web(f"回放 #{plan.pk.hex[:8]}"))
+        self.assertFalse(plan.deliveries.exists())
+
     def test_incomplete_condition_does_not_enable_unconditional_sends(self):
         self.assertIn("触发条件", self.wx("每天8点库存低于100时通知我", self.stock))
         self.assertFalse(FeedReportPlan.objects.exists())
@@ -336,6 +373,89 @@ class ChatDeliveryTests(TransactionTestCase):
         self.assertEqual(plan.spec["delivery"], {"kind":"teams"})
         self.assertEqual(feed_reports.destination(plan)["workflows"]["teams"], workflow)
         self.assertNotIn(workflow, str(self.model.ainvoke.await_args_list))
+
+    def test_clarification_binds_explicit_task_and_revision(self):
+        self.web("每天八点发送库存", self.stock)
+        plan = FeedReportPlan.objects.get()
+        other = FeedReportPlan.objects.create(tracker=self.tracker, created_by=self.user, spec=plan.spec)
+        ask = {"action":"ask", "question":"改到几点？"}
+        change = {"action":"update", "id":other.pk.hex[:8], "report":{"schedule":{"cron":"0 9 * * *"}}}
+        self.web(f"修改投递 #{plan.pk.hex[:8]} 的时间", ask)
+        self.assertIn("已更新", self.web("早上九点", change))
+        plan.refresh_from_db()
+        self.assertEqual(plan.cron, "0 9 * * *")
+        self.assertNotEqual(FeedReportPlan.objects.get(pk=other.pk).cron, plan.cron)
+        self.web(f"修改投递 #{plan.pk.hex[:8]} 的时间", ask)
+        plan.save()
+        self.assertIn("已变化", self.web("早上九点", change))
+
+    def test_switch_target_resets_previous_ask_and_validation_errors_keep_revision(self):
+        self.web("每天八点发送库存", self.stock)
+        first = FeedReportPlan.objects.get()
+        other = FeedReportPlan.objects.create(tracker=self.tracker, created_by=self.user, spec=first.spec)
+        a, b = first.pk.hex[:8], other.pk.hex[:8]
+        ask = {"action":"ask", "question":"改到几点？"}
+        change = {"action":"update", "id":a, "report":{"schedule":{"cron":"0 9 * * *"}}}
+        self.web(f"修改投递 #{a} 的时间", ask)
+        self.web(f"修改投递 #{b} 的时间", ask)
+        self.assertIn("已更新", self.web("早上九点", change))
+        first.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(first.cron, "0 8 * * *")
+        self.assertEqual(other.cron, "0 9 * * *")
+        failed = self.web(f"修改投递 #{a} 的时间", {**change, "report":{"schedule":{}}})
+        self.assertIn(f"投递 #{a} · ", failed)
+        first.save()
+        self.assertIn("已变化", self.web("早上九点", change))
+        first.refresh_from_db()
+        self.assertEqual(first.cron, "0 8 * * *")
+
+    def test_schedule_change_preserves_condition_even_if_model_includes_null(self):
+        self.stock["report"]["trigger"] = {"condition":{"field":"库存","op":"lt","value":10}}
+        self.web("每天八点库存低于10才提醒我", self.stock)
+        plan = FeedReportPlan.objects.get()
+        key = plan.pk.hex[:8]
+        original = plan.spec["trigger"]
+        update = {"action":"update", "id":key, "report":{"trigger":None, "schedule":{"cron":"0 9 * * *"}}}
+        self.assertIn("已更新", self.web(f"把条件投递 #{key} 的时间改到早上九点", update))
+        plan.refresh_from_db()
+        self.assertEqual(plan.cron, "0 9 * * *")
+        self.assertEqual(plan.spec.get("trigger"), original)
+        self.assertIn("已更新", self.web(f"修改投递 #{key}，取消触发条件", {
+            "action":"update","id":key,"report":{"trigger":None}}))
+        plan.refresh_from_db()
+        self.assertNotIn("trigger", plan.spec)
+
+    def test_missing_condition_update_repaired_before_applying(self):
+        self.web("每天八点发送库存", self.stock)
+        plan = FeedReportPlan.objects.get()
+        partial = {"action":"update","id":plan.pk.hex[:8],"report":{"digest":{"enabled":True}}}
+        text = f"修改投递 #{plan.pk.hex[:8]}，只有库存低于 10 才提醒我并附上摘要"
+        self.assertIn("触发条件", self.web(text, partial))
+        plan.refresh_from_db()
+        self.assertFalse(plan.spec.get("digest",{}).get("enabled"))
+        trigger = {"condition":{"field":"库存","op":"lt","value":10}}
+        self.model.ainvoke.side_effect = [AIMessage(content=json.dumps(cmd)) for cmd in
+            (partial, {"action":"update","report":{"trigger":trigger}})]
+        self.assertIn("已更新", self.web(text, thread="repair"))
+        plan.refresh_from_db()
+        self.assertEqual(plan.spec["trigger"]["condition"], trigger["condition"])
+        self.assertTrue(plan.spec["digest"]["enabled"])
+
+    @override_settings(ALLOWED_HOSTS=["kb.example.test","testserver"], FEED_REPORT_PUBLIC_BASE="")
+    def test_distinct_teams_destinations_use_validated_web_origin(self):
+        workflow = "https://fixture.logic.azure.com/workflows/test/triggers/manual/paths/invoke?sig=fixture"
+        self.client.post(reverse("accounts:teams_workflows"),
+                         {"chat_workflow_url":workflow+"1","channel_workflow_url":workflow+"2"})
+        command = {**self.stock, "channel":"teams"}
+        with patch("django.http.HttpRequest.get_host", return_value="kb.example.test"):
+            for index, dest in enumerate(("私聊", "频道")):
+                self.assertIn("已创建", self.web(f"每天八点发送库存到 Teams {dest}", command, thread=f"dest-{index}"))
+            self.assertIn("未重复", self.web("每天八点发送库存到 Teams 频道", command, thread="retry"))
+        self.assertEqual(FeedReportPlan.objects.count(), 2)
+        for plan in FeedReportPlan.objects.all():
+            self.assertEqual(feed_reports.site_address(feed_reports.destination(plan))["public_base"],
+                             "http://kb.example.test")
 
     def test_stale_plan_cannot_be_overwritten_during_planning(self):
         self.web("每天早上八点发送库存", self.stock)

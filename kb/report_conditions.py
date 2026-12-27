@@ -220,6 +220,17 @@ def _stamp(value):
         return None
 
 
+def notification_reason(trigger, *, matched, notified, last, now):
+    """Use the same notification rules for real checks and read-only replays."""
+    if not matched:
+        return 'condition_not_met'
+    if trigger['notify'] == 'on_enter' and notified:
+        return 'already_notified'
+    if last and now < last + timedelta(minutes=trigger['cooldown_minutes']):
+        return 'cooldown'
+    return ''
+
+
 def claim_trigger(plan, delivery, trigger: dict, evaluation: dict, at) -> str:
     """Serialize a check and reserve its notification without holding a lock over HTTP."""
     from django.db import transaction
@@ -245,15 +256,8 @@ def claim_trigger(plan, delivery, trigger: dict, evaluation: dict, at) -> str:
                      notified_for_match=notified if matched else False,
                      row_count=evaluation['row_count'], matched_rows=evaluation['matched_rows'])
         state.pop('reserved_delivery', None)
-        reason = ''
-        if not matched:
-            reason = 'condition_not_met'
-        elif trigger['notify'] == 'on_enter' and notified:
-            reason = 'already_notified'
-        else:
-            last = _stamp(state.get('last_notified_at'))
-            if last and timezone.now() < last + timedelta(minutes=trigger['cooldown_minutes']):
-                reason = 'cooldown'
+        reason = notification_reason(trigger, matched=matched, notified=notified,
+                                     last=_stamp(state.get('last_notified_at')), now=timezone.now())
         if not reason:
             state['reserved_delivery'] = str(delivery.pk)
         state['last_reason'] = reason or 'condition_met'

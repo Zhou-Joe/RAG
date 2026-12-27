@@ -3169,7 +3169,7 @@ async def chat_stream(request):
         from .chat_scope import ChatScope, resolve
         requested_scope = resolve(request.user, request.POST.get("scope_kb"), request.POST.get("scope_row"))
         user_depts = kb_access.user_departments(request.user)
-        from . import chat_collection, chat_intent
+        from . import chat_collection, chat_intent, feed_reports
         # Reject access details before the first line can become a conversation title.
         task_hint = chat_intent.COLLECT.search(message) or chat_intent.REMOTE.search(message)
         if task_hint and chat_collection.contains_secrets(message):
@@ -3273,6 +3273,7 @@ async def chat_stream(request):
             "attachment_ids": [str(attachment.pk) for attachment in saved_uploads],
             "attachment_info": [attachment_info(attachment) for attachment in saved_uploads],
             "user_message_id": user_message.pk,
+            "report_site": feed_reports.request_site(request),
         }
         return conv, cfg, created, None
 

@@ -72,14 +72,21 @@ def site_address(config=None):
     return {'available':True,'public_base':base,'source':source,'reason':''}
 
 
-def remember_request_site(user,feed,request):
+def request_site(request):
     """Capture Django's validated external origin, never arbitrary forwarded headers."""
     from django.core.exceptions import DisallowedHost
-    require_feed(user,feed)
-    if not access.can_edit_feed(user,feed) or getattr(settings,'FEED_REPORT_PUBLIC_BASE',''):return
+    if getattr(settings, "FEED_REPORT_PUBLIC_BASE", ""):
+        return ""
     try:
-        base=public_base(request.scheme+'://'+request.get_host()+request.META.get('SCRIPT_NAME','').rstrip('/'))
-    except (ValueError,DisallowedHost):return
+        return public_base(request.scheme+'://'+request.get_host()+request.META.get('SCRIPT_NAME','').rstrip('/'))
+    except (ValueError, DisallowedHost):
+        return ""
+
+
+def remember_request_site(user,feed,request):
+    require_feed(user,feed)
+    base = request_site(request)
+    if not base or not access.can_edit_feed(user,feed):return
     with transaction.atomic():
         plan=report_plan(feed,lock=True,create_for=user)
         config=_stored_destination(plan)
@@ -1090,8 +1097,23 @@ def send(plan,*,run=None,spec=None,request_key=None,delivery=None,as_of=None,sel
     scheduled=delivery is not None
     with transaction.atomic():
         # A queued run or test request can outlive the plan selected by the caller.
-        if not FeedReportPlan.objects.select_for_update().filter(pk=plan.pk).exists():
+        current = FeedReportPlan.objects.select_for_update().filter(pk=plan.pk).only(
+            "pk", "updated_at", "enabled", "schedule_mode").first()
+        if current is None:
             return None
+        if scheduled and delivery.scheduled_for:
+            if delivery.plan_id != plan.pk or not current.enabled or current.schedule_mode != 'cron' or (
+                    current.updated_at != (delivery.plan_revision or plan.updated_at)):
+                FeedReportDelivery.objects.filter(pk=delivery.pk, plan=plan, status='pending').update(
+                    status='failed', error='报告配置已变更或停用，本次发送已取消。')
+                return FeedReportDelivery.objects.filter(pk=delivery.pk, plan=plan).first()
+            # Recheck under the plan lock: another scheduler may be dispatching
+            # an earlier occurrence or may already have claimed this one.
+            scheduled_runs = current.deliveries.filter(scheduled_for__isnull=False)
+            if (scheduled_runs.filter(status__in=['preparing', 'sending']).exists()
+                    or scheduled_runs.filter(status='pending').order_by('scheduled_for', 'pk')
+                    .values_list('pk', flat=True).first() != delivery.pk):
+                return None
         source=plan_source(plan)
         try:require_feed(plan.created_by,source)
         except ValueError as exc:
@@ -1255,11 +1277,12 @@ def after_run(run):
     plan=FeedReportPlan.objects.filter(feed=run.feed,enabled=True,schedule_mode='after_collection').first()
     if plan:send(plan,run=run)
 
-def run_due(now=None):
+def run_due(now=None, *, workers=1):
     """Claim each report occurrence once; never run or depend on a collection."""
     from .feed_cron import CronSchedule
     from django.db.models import Exists, OuterRef, Q
-    now=now or timezone.now();results=[]
+    from .report_dispatch import dispatch
+    now=now or timezone.now();results=[];queue=[]
     from .wechat_reports import expire
     expire()
     stale=now-timedelta(minutes=10)
@@ -1270,7 +1293,9 @@ def run_due(now=None):
     stale_runs.filter(plan__writes_tracker=False).update(status='failed', error='报告生成进程中断；本次未发送。')
     # Registration and dispatch are separated by a commit. Only pending
     # occurrences are known to have made no outbound attempt.
+    busy = FeedReportDelivery.objects.filter(scheduled_for__isnull=False, status__in=['preparing', 'sending'])
     pending = (FeedReportDelivery.objects.filter(status='pending', scheduled_for__isnull=False)
+               .exclude(plan_id__in=busy.values('plan_id'))
                .select_related('plan__tracker__kb', 'plan__feed__kb', 'plan__created_by')
                .defer('content', 'html_content', 'digest')
                .order_by('scheduled_for', 'pk')[:100])
@@ -1284,11 +1309,11 @@ def run_due(now=None):
             if FeedReportDelivery.objects.filter(pk=delivery.pk, status='pending').update(status=delivery.status,error=delivery.error):
                 results.append(delivery)
             continue
-        result = send(plan, delivery=delivery, as_of=delivery.scheduled_for)
-        if result is not None:
-            results.append(result)
-    outstanding = FeedReportDelivery.objects.filter(plan_id=OuterRef('pk'), status='pending', scheduled_for__isnull=False)
-    ids = list(FeedReportPlan.objects.filter(~Exists(outstanding), enabled=True, schedule_mode='cron', next_run_at__lte=now)
+        queue.append(delivery)
+    outstanding = (FeedReportDelivery.objects.filter(plan_id=OuterRef('pk'), status='pending', scheduled_for__isnull=False)
+                   .exclude(pk__in=[delivery.pk for delivery in queue]))
+    ids = list(FeedReportPlan.objects.filter(~Exists(outstanding), ~Exists(busy.filter(plan_id=OuterRef('pk'))),
+                                           enabled=True, schedule_mode='cron', next_run_at__lte=now)
                .order_by('next_run_at', 'pk').values_list('pk', flat=True)[:100])
     for plan_id in ids:
         with transaction.atomic():
@@ -1309,17 +1334,18 @@ def run_due(now=None):
             delivery.status='failed';delivery.error=error
             if not FeedReportDelivery.objects.filter(pk=delivery.pk).update(status='failed',error=error):
                 continue
-        else:delivery=send(plan,delivery=delivery,as_of=due)
-        if delivery is not None:
             results.append(delivery)
-    return results
+        else:
+            queue.append(delivery)
+    return results + dispatch(queue, send, workers)
 
 
 def watch_reports(stop,interval=30,report_error=None):
     from django.db import close_old_connections
+    from .report_dispatch import worker_count
     while not stop.is_set():
         close_old_connections()
-        try:run_due()
+        try:run_due(workers=worker_count())
         except Exception as exc:
             if report_error:report_error('Report scheduler tick failed: '+type(exc).__name__)
         finally:close_old_connections()

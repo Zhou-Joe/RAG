@@ -127,6 +127,13 @@ class InlineTaskTests(TransactionTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(Message.objects.filter(content__contains="plain-value").exists())
 
+    def test_unrelated_task_does_not_inherit_pending_request(self):
+        self.send("每天自动采集销售数字，发我微信摘要", "collect", deliver=True, digest=True)
+        self.send("改做另一个任务，每周采集 https://inventory.example.test/stock 的库存", "collect", deliver=False)
+        job = ConnectorDraft.objects.get()
+        self.assertNotIn("销售", job.prompt)
+        self.assertFalse(job.collect_then_deliver)
+
     def test_cancel_pending_source_and_ordinary_chat_are_not_collection(self):
         self.send("帮我建个自动数据引擎", "collect")
         self.assertIn("退出", self.send("算了", "continue"))

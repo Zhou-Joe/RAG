@@ -96,8 +96,8 @@ def catalog(cfg):
             item["outlook"] = True
         if tracker and tracker.enabled:
             fields = visible_fields(kb, tracker)
-            item["fields"] = fields[:80]
-            item["subtables"] = {s["label"]: [c["label"] for c in s["fields"]][:40]
+            item["fields"] = fields
+            item["subtables"] = {s["label"]: [c["label"] for c in s["fields"]]
                                  for s in available_details(tracker) if s["label"] in fields}
         sources.append(item)
     existing = list(plans(user, cfg))
@@ -145,6 +145,9 @@ def describe(plan, *, detail=False):
     spec = reports.visible_report_spec(source, plan.spec)
     chosen = report_controls.selection(plan)
     channel = CHANNELS.get(chosen.get("kind"), "原渠道")
+    if chosen.get("kind") == "teams":
+        target = (reports._stored_destination(plan).get("teams_profile") or {}).get("target")
+        channel += {"chat": " 私聊", "channel": " 频道"}.get(target, "")
     status = "已启用" if plan.enabled else "已暂停" if plan.schedule_mode != "manual" else "按需"
     line = f"#{code(plan)} 「{plan.spec['title']}」 · {source.kb.name} · {status} · {schedule_text(plan)} · {channel}"
     if spec.get("digest", {}).get("enabled"):
@@ -173,7 +176,26 @@ def listing(cfg):
     lines = [describe(plan) for plan in plans(actor(cfg), cfg)]
     if not lines:
         return "当前范围内没有你创建的投递任务。"
-    return "你的投递任务\n" + "\n".join(lines) + "\n可以按编号修改、暂停、恢复或删除。"
+    return "你的投递任务\n" + "\n".join(lines) + "\n可以按编号修改、暂停、恢复或删除。输入「回放投递 #编号」可试算最近 7 天。"
+
+
+def replay(cfg, cmd, existing):
+    from .report_replay import summarize
+
+    reference = existing.get(cmd.get("id", "").lstrip("#").lower())
+    if not reference:
+        raise ValueError("请指定一个投递任务编号。")
+    pk, updated = reference
+
+    def reload_plan():
+        current = plans(actor(cfg), cfg).filter(pk=pk, updated_at=updated).first()
+        if not current:
+            raise ValueError(CHANGED)
+        return current
+
+    plan = reload_plan()
+    summary = summarize(plan, reload_plan)
+    return "投递任务回放\n" + describe(plan, detail=True) + "\n" + summary
 
 
 def deletion_warning(plan, cfg):
@@ -252,11 +274,37 @@ def _destination(plan, requested, cfg, typed):
     return result
 
 
+class MissingTrigger(ValueError):
+    """The user requested a condition, but the proposed patch omitted it."""
+
+
+def _same_destination(left, right, kind):
+    if kind not in ("teams", "email"):
+        return True
+    key = kind + "_profile"
+    try:
+        current = reports._stored_destination(left).get(key)
+        return bool(current) and current == reports._stored_destination(right).get(key)
+    except ValueError:
+        return False
+
+
 def _save(plan, cmd, cfg, typed, *, new):
     source = plan_source(plan)
     patch = cmd.get("report", {})
     if not isinstance(patch, dict) or patch.keys() - (RULE_KEYS | {"title", "digest", "schedule"}):
         raise ValueError("请只设置报告字段、范围、条件、摘要和时间。")
+    patch = dict(patch)
+    remove_trigger = not new and re.search(
+        r"(?:去掉|取消|移除|关闭|删除|不要)(?:投递|触发|发送)?条件|(?:remove|disable|cancel) (?:the )?(?:condition|trigger)",
+        typed, re.I) and not re.search(
+        r"(?:别|不要|不想|无需)(?:去掉|取消|移除|关闭|删除)|(?:don't|do not|never) (?:remove|disable|cancel)", typed, re.I)
+    # A model may serialize omitted options as null. Never widen an alert to
+    # an unconditional delivery without an explicit request to remove its trigger.
+    if remove_trigger:
+        patch["trigger"] = None
+    elif "trigger" in patch and patch["trigger"] is None:
+        patch.pop("trigger")
     if not new and not patch and not cmd.get("channel") and not _VIA.search(typed):
         raise ValueError("要调整这个任务的哪项设置？")
     # The chat format is strictly declarative. Existing calculated columns are
@@ -282,12 +330,18 @@ def _save(plan, cmd, cfg, typed, *, new):
         if not isinstance(digest, dict):
             raise ValueError("请说明是否启用 Digest。")
         spec["digest"] = {"language": "zh-hans", **plan.spec.get("digest", {}), **digest}
-    if new and not spec.get("trigger") and re.search(
+    names_alert = re.search(r"条件(?:触发|投递)|condition(?:ed|al) delivery", typed, re.I)
+    changes_threshold = re.search(
+        r"(?:阈值|触发条件|threshold|trigger condition).{0,20}(?:改为|改成|设为|调整|to\b)|"
+        r"(?:改为|改成|改到|设为|调整为|change.{0,20}to).{0,20}(?:高于|低于|大于|小于|超过|[<>≤≥]|above|below)", typed, re.I)
+    requests_trigger = re.search(
             r"(?:一旦|如果|当.{1,80}时|低于|少于|小于|高于|大于|超过|不足|跌破|[<>≤≥]\s*=?\s*\d).{0,48}"
-            r"(?:通知|提醒|推送|告诉我|说一声|发微信|预警|(?:就|才)(?:发|投递))|条件(?:触发|投递)|"
-            r"condition(?:ed|al) delivery|(?:notify|alert|remind|let me know|ping me).{0,50}(?:whenever|\bwhen\b|\bif\b|below|above)|"
-            r"\b(?:if|when|whenever)\b.{0,80}(?:notify|alert|remind|let me know|ping me|send)", typed, re.I):
-        raise ValueError("还没有可执行的触发条件。请说明达到什么条件才通知。")
+            r"(?:通知|提醒|推送|告诉我|说一声|发微信|预警|(?:就|才)(?:发|投递))|"
+            r"(?:notify|alert|remind|let me know|ping me).{0,50}(?:whenever|\bwhen\b|\bif\b|below|above)|"
+            r"\b(?:if|when|whenever)\b.{0,80}(?:notify|alert|remind|let me know|ping me|send)", typed, re.I)
+    if not remove_trigger and not patch.get("trigger") and (
+            requests_trigger or changes_threshold or names_alert and not plan.spec.get("trigger")):
+        raise MissingTrigger("还没有可执行的触发条件。请说明达到什么条件才通知。")
     if "schedule" in patch:
         schedule = patch["schedule"]
         if not isinstance(schedule, dict) or not schedule.get("cron"):
@@ -306,15 +360,29 @@ def _save(plan, cmd, cfg, typed, *, new):
     reports.require_feed(plan.created_by, source)
     access.require_feed_builder(plan.created_by, source)
     reports.validate_report_visibility(source, spec)
+    if (cfg.get("report_site") and not cfg.get("wechat_turn") and chosen["kind"] in ("teams", "email")
+            and access.can_edit_feed(plan.created_by, source)):
+        saved = reports._stored_destination(plan)
+        if not saved.get("public_base") or saved.get("public_base_source") == "request":
+            saved.update(public_base=reports.public_base(cfg["report_site"]), public_base_source="request")
+            plan.destination = reports._pack_destination(saved)
     report_controls.require_ready(plan, chosen, spec.get("digest", {}))
     if new:
         for other in FeedReportPlan.objects.filter(tracker=plan.tracker, created_by=plan.created_by, spec__kind="report"):
-            if {**other.spec, "title": ""} == {**spec, "title": ""}:
+            if ({**other.spec, "title": ""} == {**spec, "title": ""}
+                    and _same_destination(plan, other, chosen["kind"])):
                 return "已有相同的投递任务，未重复创建。\n" + describe(other, detail=True)
     if any(plan.spec.get(k) != spec.get(k) for k in RULE_KEYS):
         plan.trigger_state = {}
+    changed = [label for key, label in (
+        ("title", "名称"), ("schedule", "时间"), ("range", "数据范围"), ("columns", "报告列"),
+        ("filters", "筛选"), ("subtable", "子表"), ("group_by", "分组"), ("aggregates", "汇总"),
+        ("documents", "文档提取"), ("trigger", "触发条件"), ("digest", "Digest"), ("delivery", "渠道")
+    ) if plan.spec.get(key) != spec.get(key)]
     reports.save_report_plan(plan, plan.created_by, spec, enable=new or plan.enabled)
     receipt = "已创建并启用投递任务" if new else "已更新投递任务"
+    if not new and changed:
+        receipt += " · " + "、".join(changed)
     return receipt + "\n" + describe(plan, detail=True)
 
 

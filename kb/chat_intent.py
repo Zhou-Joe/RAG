@@ -162,7 +162,11 @@ async def reply(cfg, context, usage):
             cfg["classified_qa"] = True
             return None
         previous = current["id"] if current and action == "continue" else None
-        typed = "\n".join([*data["pending"], text]) if not current else text
+        # A new task must not inherit sources, destinations or delivery instructions.
+        continuing = action == "continue" and not current
+        typed = "\n".join([*data["pending"], text]) if continuing else text
+        if not current and not continuing and data["pending"]:
+            data["mcp"] = [n for n in data["mcp"] if n.casefold() in text.casefold()]
         if not previous and not (COLLECT.search(typed) or REMOTE.search(typed) or data["mcp"]):
             return None
         if not previous and not source_urls(typed) and not data["mcp"]:

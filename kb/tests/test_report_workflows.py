@@ -421,6 +421,22 @@ class ReportWorkflowTests(TestCase):
             self.assertEqual(self.plan.next_run_at, due)
             self.assertEqual([run.scheduled_for for run in reports.run_due()], [times[-1], due])
 
+    def test_busy_plan_leaves_later_checks_in_order_across_scheduler_ticks(self):
+        from datetime import timedelta
+        due = self.due_report()
+        active = self.plan.deliveries.create(request_key="busy", scheduled_for=due - timedelta(minutes=2),
+                                              status="preparing", processing_started_at=timezone.now())
+        pending = self.plan.deliveries.create(request_key="later", scheduled_for=due - timedelta(minutes=1),
+                                               plan_revision=self.plan.updated_at)
+        with patch("kb.feed_reports.post_workflow", return_value=202) as post:
+            self.assertEqual(reports.run_due(workers=2), [])
+            self.assertIsNone(reports.send(self.plan, delivery=pending, as_of=pending.scheduled_for))
+            post.assert_not_called()
+            active.status = "accepted"
+            active.save(update_fields=["status"])
+            self.assertEqual([r.scheduled_for for r in reports.run_due(workers=2)], [pending.scheduled_for, due])
+            self.assertEqual(post.call_count, 2)
+
     def test_overlapping_ticks_claim_scheduled_occurrence_once(self):
         self.due_report();now=timezone.now()
         with patch('kb.feed_reports.post_workflow',return_value=202) as post:

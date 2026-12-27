@@ -266,7 +266,12 @@ class ReportTriggerTests(TestCase):
         busy = FeedReportDelivery.objects.create(plan=self.plan, request_key='older-check',
                                                 scheduled_for=self.at - timedelta(seconds=30), status='preparing')
         with patch('kb.feed_reports.post_workflow') as post:
-            self.assertEqual(self.tick()[0].error, 'check_in_progress')
+            # The older occurrence keeps its place. Don't consume the next
+            # check just to record that its predecessor was still busy.
+            self.assertEqual(self.tick(), [])
+            self.plan.refresh_from_db()
+            self.assertEqual(self.plan.next_run_at, self.at)
+            self.assertEqual(self.plan.deliveries.count(), 1)
         post.assert_not_called()
         busy.status = 'failed'
         busy.save(update_fields=['status'])
