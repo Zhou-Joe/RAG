@@ -35,7 +35,9 @@ restarting web/scheduler workers. Feed records write `TrackerRow` directly accor
 they create no Markdown files or per-item documents. Existing documents are retained as historical versions when a record
 is next updated. Missing items remain; explicit deletes never remove historical snapshots. A table can contain rows from
 multiple sources without removing another source's columns. Tracker viewing, export and chat lookup support these rows.
-Duration fields use the configured deterministic `computed` time difference and are included in preview and tracker values.
+A duration already present in the source can be mapped directly, including under a translated column name.
+Use a deterministic `computed` time difference when the source supplies only timestamps.
+See the [maintenance guide](automation-tracker-upgrade.md) for tool statistics and delivery replay.
 
 The integration standard is **FOS Knowledge Feed v1**, identified by `schema: "fos-rag-feed/v1"`.
 It is independent of upstream vendors, script languages and LLM providers. A connector fetches an existing API or webpage,
