@@ -50,6 +50,39 @@ class DrawingTests(TestCase):
     def url(self, action, sheet):
         return reverse('kb:drawing_'+action, args=[self.kb.slug, sheet.pk])
 
+    def test_indexed_sheets_preserve_visibility_revisions_and_aliases_on_every_write(self):
+        from django.db.models import F
+        from kb.drawing_sets import related_ids
+
+        sheet = self.sheet()
+        doc = sheet.document
+        def new(page, number, revision, vendor=""):
+            return DrawingSheet(document=doc, page=page, data={"kind": "assembly", "title": {
+                "drawing": number, "vendor_no": vendor, "revision": revision,
+            }})
+
+        two, three, single, hidden = DrawingSheet.objects.bulk_create([
+            new(2, "A-42", "A", "X-07"), new(3, "A-42", "B"), new(4, "A-42", ""), new(5, "A-42", "A"),
+        ])
+        visible = catalog.available(KnowledgeBase.objects.filter(pk=doc.kb_id)).exclude(pk=hidden.pk)
+        self.assertEqual(related_ids(visible, number="X07"), [sheet.pk, two.pk, three.pk])
+        self.assertEqual(related_ids(visible, number="X07", revision="a"), [sheet.pk, two.pk])
+        self.assertEqual(related_ids(visible, sheet_id=single.pk), [single.pk])
+        self.assertEqual(related_ids(visible, sheet_id=hidden.pk), [])
+        two.data["title"]["article"] = "Y-07"
+        two.save(update_fields=["data"])
+        self.assertEqual(related_ids(visible, number="Y07"), [sheet.pk, two.pk, three.pk])
+        two.data["title"]["article"] = "Z-07"
+        DrawingSheet.objects.bulk_update([two], ["data"])
+        self.assertEqual(related_ids(visible, number="Y07"), [])
+        self.assertEqual(related_ids(visible, number="Z07"), [sheet.pk, two.pk, three.pk])
+        long = "L" * 160
+        visible.filter(pk=two.pk).update(data=new(2, long+"X", "A").data)
+        visible.filter(pk=three.pk).update(data=new(3, long+"Y", "A").data)
+        self.assertEqual(related_ids(visible, number=long+"X"), [two.pk])
+        visible.filter(pk=two.pk).update(data=F("data"))
+        self.assertEqual(related_ids(visible, number=long+"X"), [two.pk])
+
     def test_creation_and_upload_contract(self):
         self.assertTrue(self.kb.default_page_embed)
         self.assertFalse(self.kb.table_query)

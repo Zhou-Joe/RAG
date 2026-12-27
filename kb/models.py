@@ -10,6 +10,8 @@ from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
 
+from .drawing_keys import INDEX_FIELDS as DRAWING_INDEX_FIELDS, index_values as drawing_index_values
+
 # 「通用」部门 = 所有部门可见。部门为自由文本，其余部门名由用户自定。
 DEPARTMENT_GENERAL = "通用"
 
@@ -427,8 +429,40 @@ class Document(models.Model):
                 "img": "IMG", "mail": "MAIL"}.get(self.badge_kind, "FILE")
 
 
+class DrawingSheetQuerySet(models.QuerySet):
+    """Maintain derived search columns on writes that skip Model.save()."""
+
+    def bulk_create(self, objs, batch_size=None, ignore_conflicts=False, update_conflicts=False,
+                    update_fields=None, unique_fields=None):
+        objs = list(objs)
+        for obj in objs:
+            obj.sync_keys()
+        if update_fields and "data" in update_fields:
+            update_fields = set(update_fields).union(DRAWING_INDEX_FIELDS)
+        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if "data" in fields:
+            objs = list(objs)
+            for obj in objs:
+                obj.sync_keys()
+            fields = set(fields).union(DRAWING_INDEX_FIELDS)
+        return super().bulk_update(objs, fields, batch_size)
+
+    def update(self, **kwargs):
+        if "data" in kwargs:
+            if isinstance(kwargs["data"], dict):
+                kwargs.update(drawing_index_values(kwargs["data"]))
+            elif not all(k in kwargs for k in DRAWING_INDEX_FIELDS):
+                # Arbitrary SQL expressions cannot be normalized in Python.
+                # NULL means the reader must verify the original title.
+                kwargs.update(dict.fromkeys(DRAWING_INDEX_FIELDS))
+        return super().update(**kwargs)
+
+
 class DrawingSheet(models.Model):
     """One physical sheet or embedded picture. Never merge revision variants by number."""
+    objects = DrawingSheetQuerySet.as_manager()
     document = models.ForeignKey(Document, related_name="drawing_sheets", on_delete=models.CASCADE)
     page = models.PositiveIntegerField()  # 1-based PDF page or PPT slide
     image = models.CharField(max_length=80, blank=True, default="")
@@ -438,8 +472,28 @@ class DrawingSheet(models.Model):
     reviewed_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    key_drawing = models.CharField(max_length=160, null=True, editable=False)
+    key_vendor_no = models.CharField(max_length=160, null=True, editable=False)
+    key_article = models.CharField(max_length=160, null=True, editable=False)
+    key_wdc = models.CharField(max_length=160, null=True, editable=False)
+    key_group = models.CharField(max_length=160, null=True, editable=False)
+    key_revision = models.CharField(max_length=160, null=True, editable=False)
+
+    def sync_keys(self):
+        for name, value in drawing_index_values(self.data).items():
+            setattr(self, name, value)
+
+    def save(self, *, update_fields=None, **kwargs):
+        if update_fields is None and "data" not in self.get_deferred_fields() or (
+                update_fields is not None and "data" in update_fields):
+            self.sync_keys()
+            if update_fields is not None:
+                update_fields = set(update_fields).union(DRAWING_INDEX_FIELDS)
+        return super().save(update_fields=update_fields, **kwargs)
+
     class Meta:
         ordering = ["document_id", "page", "pk"]
+        indexes = [models.Index(fields=[key], name="kb_drawing_" + key) for key in DRAWING_INDEX_FIELDS]
         constraints = [
             models.UniqueConstraint(fields=["document", "page", "image"], name="drawing_sheet_source")
         ]

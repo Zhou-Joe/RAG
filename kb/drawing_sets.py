@@ -8,19 +8,12 @@ from pathlib import Path
 import re
 import unicodedata
 
+from django.db.models import Q
+
 from .drawing_catalog import compare, title_ids
-from .drawing_reader import COLUMNS, identifier
+from .drawing_keys import LOOKUPS, canonical, identifier
+from .drawing_reader import COLUMNS
 from .pdf_pages import PdfError, PdfPages
-
-
-def canonical(value):
-    """Retain significant punctuation and leading zeros, especially in revisions."""
-    value = re.sub(r'\s+', '', unicodedata.normalize('NFKC', value)).upper()
-    if ('?' in value or not identifier(value) or
-            value in {'NA', 'N/A', 'NONE', 'TBD', 'UNKNOWN', 'ILLEGIBLE', 'UNREADABLE',
-                      'VARIOUS', 'TABULATED', 'SEETABLE', '未知', '不详', '无', '无法识别'}):
-        return ''
-    return value
 
 
 def drawing_key(root, pk, title):
@@ -37,18 +30,39 @@ def key_for(sheet):
 
 def related_ids(sheets, *, number='', sheet_id=0, revision=''):
     """Expand an alias hit to the drawing, never use the alias as the grouping key."""
-    keys = {}
-    hits = set()
     key = identifier(number)
-    for pk, root, lib, title in sheets.values_list('pk', 'document__kb__parent_id',
-                                                   'document__kb_id', 'data__title'):
-        if revision and canonical(title.get('revision', '')) != canonical(revision):
-            continue
-        keys[pk] = drawing_key(root or lib, pk, title)
-        matched = pk == sheet_id if sheet_id else key in title_ids(title)
-        if matched:
-            hits.add(keys[pk])
-    return [pk for pk, group in keys.items() if group in hits]
+    version = canonical(revision)
+
+    def candidates(condition):
+        # Keep authorization and the caller's ordering on both passes. Index
+        # keys are bounded prefixes and can collide, so recheck the full title.
+        if revision:
+            condition &= Q(key_revision=version[:160]) | Q(key_revision__isnull=True)
+        # A separate index-only candidate query prevents SQLite from
+        # scanning every BOM through the document FK before testing aliases.
+        ids = sheets.model.objects.filter(condition).order_by().values('pk')
+        for pk, root, lib, title in sheets.filter(pk__in=ids).values_list(
+                'pk', 'document__kb__parent_id', 'document__kb_id', 'data__title'):
+            if not isinstance(title, dict):
+                continue
+            if not revision or canonical(title.get('revision', '')) == version:
+                yield pk, drawing_key(root or lib, pk, title), title
+
+    if sheet_id:
+        lookup = Q(pk=sheet_id)
+    else:
+        if not key:
+            return []
+        lookup = Q(key_drawing__isnull=True)
+        for field in LOOKUPS:
+            lookup |= Q(**{'key_' + field: key[:160]})
+    hits = {group for _, group, title in candidates(lookup) if sheet_id or key in title_ids(title)}
+    if not hits:
+        return []
+    numbers = {n[:160] for _, n, _ in hits if n}
+    singles = {pk for _, _, pk in hits if pk}
+    groups = Q(key_group__in=numbers) | Q(pk__in=singles) | Q(key_group__isnull=True)
+    return [pk for pk, group, _ in candidates(groups) if group in hits]
 
 
 def printed_page(label):
@@ -131,6 +145,24 @@ def _merge(sources, group):
         conflict = len(alternatives) > 1 and label not in ('next_assembly', 'final_assembly')
         result.extend(dict(row, conflict=conflict) for row in alternatives.values())
     return result, len(buckets)
+
+
+def document_bom(sheets):
+    """Reuse the drawing tool's item merge without rendering PDF variants during archive sync."""
+    versions = defaultdict(list)
+    for sheet in sheets:
+        if not sheet.data.get('bom'):
+            continue
+        title = sheet.data.get('title') or {}
+        # Missing drawing/revision identifiers deliberately give each sheet its own group.
+        key = drawing_key(sheet.document_id, sheet.pk, title)
+        sheet.printed_number, _ = printed_page(title.get('sheet', ''))
+        versions[key, canonical(title.get('revision', ''))].append(sheet)
+    for group in versions.values():
+        pages = {s.pk: s.page for s in group}
+        title = group[0].data.get('title') or {}
+        for row in _merge(group, 'bom')[0]:
+            yield title, row, sorted({pages[source['sheet_id']] for source in row['sources']})
 
 
 class Revision:

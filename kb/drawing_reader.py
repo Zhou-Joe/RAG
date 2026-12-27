@@ -4,6 +4,8 @@ from io import BytesIO
 
 from PIL import Image, ImageOps
 
+from .drawing_keys import identifier
+
 COLUMNS = {
     'title': ('drawing', 'title', 'type', 'revision', 'sheet', 'project', 'wdc', 'vendor', 'vendor_no',
               'article', 'next_assembly', 'final_assembly', 'units', 'scale'),
@@ -104,11 +106,6 @@ def read_sheet(image, text=''):
         logging.getLogger(__name__).warning('Drawing layout retry unavailable (%s)', type(exc).__name__)
         return result
     return data
-
-
-def identifier(value):
-    import re
-    return re.sub(r'[\W_]', '', str(value).upper())
 
 
 def _clean(value):
