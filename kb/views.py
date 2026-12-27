@@ -1134,29 +1134,26 @@ def manage_list(request):
                 slug=(request.POST.get("kb_slug") or "").strip(),
                 parent__isnull=True,
             ).first()
-            upload = request.FILES.get("file")
+            files = request.FILES.getlist("file")
             if not kb:
                 messages.error(request, "请选择手册要归入的手册库。")
-            elif not upload:
+            elif not files:
                 messages.error(request, "请选择要上传的手册文件。")
             elif not kb_access.uploadable_kbs(request.user).filter(pk=kb.pk).exists():
                 messages.error(request, "没有权限向该知识库上传。")
             else:
                 try:
                     from .tracker_archives import is_zip
-                    vision = request.POST["page_embed"] == "on" if "page_embed" in request.POST else None
-                    if is_zip(upload):
+                    if any(is_zip(file) for file in files):
                         if request.POST.get("split_pdf_reports") == "1":
                             raise ValueError("请分别上传需要按报告拆分的 PDF。")
                         from .tracker_items import upload as upload_items
-                        upload_items(kb, request.user, [upload], request.POST, vision)
+                        vision = request.POST["page_embed"] == "on" if "page_embed" in request.POST else None
+                        upload_items(kb, request.user, files, request.POST, vision)
                         return redirect("kb:tracker", slug=kb.slug)
-                    doc = _create_manual_document(kb, upload, request.user, page_embed=vision,
-                                                  spreadsheet_mode=request.POST.get("spreadsheet_mode", ""),
-                                                  split_pdf_reports=request.POST.get("split_pdf_reports") == "1")
-                    from .pipeline import process_document_async
-                    process_document_async(doc.id)
-                    messages.success(request, f"已上传手册「{doc.original_name}」，正在后台处理。")
+                    docs = _save_individual_uploads(kb, request.user, files, request.POST)
+                    messages.success(request, f"已上传手册「{docs[0].original_name}」，正在后台处理。" if len(docs) == 1
+                                     else f"已上传 {len(docs)} 份文档，正在后台处理…")
                 except ValueError as exc:
                     messages.error(request, str(exc))
 
@@ -1275,6 +1272,42 @@ def _tracker_configuration(tracker):
             "subtable_specs": specs(tracker.fields), "instruction_text": tracker.instruction}
 
 
+def _save_individual_uploads(kb, user, files, post):
+    """A multi-file POST must save every selected document or roll back the batch."""
+    from contextlib import nullcontext
+    from .archive import remember_path
+    from .pipeline import process_document_async
+
+    created = []
+    # The regular browser queue sends one document at a time. Let the existing
+    # single-file helper write the file before acquiring SQLite's write lock.
+    batch = len(files) > 1
+    try:
+        with transaction.atomic() if batch else nullcontext():
+            for upload in files:
+                doc = _create_manual_document(
+                    kb, upload, user,
+                    page_embed=post["page_embed"] == "on" if "page_embed" in post else None,
+                    spreadsheet_mode=post.get("spreadsheet_mode", ""),
+                    folder_id=post.get("document_folder", ""),
+                    split_pdf_reports=post.get("split_pdf_reports") == "1")
+                created.append(doc)
+                if post.get("relative_path"):
+                    remember_path(kb, doc, post["relative_path"])
+    except Exception:
+        if not batch:
+            raise
+        for doc in created:
+            try:
+                doc.file.storage.delete(doc.file.name)
+            except OSError:
+                logger.exception("上传回滚时清理文件失败 doc=%s", doc.pk)
+        raise
+    # One wake-up drains all persisted pending documents, including this batch.
+    process_document_async(created[0].pk)
+    return created
+
+
 def _library_editor_fields(user, kb, tracker):
     from . import access as kb_access
     return {
@@ -1314,7 +1347,6 @@ def manage_detail(request, slug):
                 return JsonResponse({"ok": False, "message": denied}, status=403)
             messages.error(request, denied)
             return redirect("kb:manage_detail", slug=slug)
-        upload = request.FILES["file"]
         is_ajax = request.headers.get("x-requested-with") == "XMLHttpRequest"
         try:
             from .tracker_archives import is_zip
@@ -1336,20 +1368,12 @@ def manage_detail(request, slug):
                 if is_ajax:
                     return JsonResponse({"ok": True, "item_id": ids[0], "item_ids": ids, "record_url": target})
                 return redirect(target)
-            doc = _create_manual_document(
-                kb, upload, request.user,
-                page_embed=request.POST["page_embed"] == "on" if "page_embed" in request.POST else None,
-                spreadsheet_mode=request.POST.get("spreadsheet_mode", ""),
-                folder_id=request.POST.get("document_folder", ""),
-                split_pdf_reports=request.POST.get("split_pdf_reports") == "1")
-            if request.POST.get("relative_path"):
-                from .archive import remember_path
-                remember_path(kb, doc, request.POST["relative_path"])
-            from .pipeline import process_document_async
-            process_document_async(doc.id)
-            msg = f"已上传「{doc.original_name}」，正在后台处理…"
+            docs = _save_individual_uploads(kb, request.user, files, request.POST)
+            msg = (f"已上传「{docs[0].original_name}」，正在后台处理…" if len(docs) == 1
+                   else f"已上传 {len(docs)} 份文档，正在后台处理…")
             if is_ajax:
-                return JsonResponse({"ok": True, "doc_id": str(doc.id), "message": msg})
+                return JsonResponse({"ok": True, "doc_id": str(docs[0].pk),
+                                     "doc_ids": [str(doc.pk) for doc in docs], "message": msg})
             messages.success(request, msg)
         except (ValueError, OperationalError) as exc:
             busy = is_lock_error(exc) if isinstance(exc, OperationalError) else str(exc) == BUSY_MESSAGE

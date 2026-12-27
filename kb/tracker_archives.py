@@ -3,16 +3,15 @@ import stat
 import unicodedata
 import zipfile
 import zlib
-from contextlib import ExitStack, contextmanager
+from collections import Counter
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import PurePosixPath, PureWindowsPath
 
-from django.core.files.uploadedfile import TemporaryUploadedFile
-
 from .document_formats import PPT_MAX_BYTES, PPT_SIZE_ERROR, PRESENTATION_TYPES
+from .upload_handlers import StagedUpload
 
-MAX_FILES = 100
 MAX_BYTES = 256 * 1024 * 1024
-LIMIT_MESSAGE = "每次上传的 ZIP 最多可包含 100 份材料，解压后合计最多 256 MiB。"
+LIMIT_MESSAGE = "单个 ZIP 最大为 256 MiB，每次上传的所有 ZIP 解压后合计最多 256 MiB。"
 MANUAL_FILE_TYPES = {
     "pdf": "pdf", "md": "md", "markdown": "md", "txt": "txt",
     "csv": "csv", "tsv": "tsv", "xlsx": "xlsx", "xlsm": "xlsm",
@@ -45,10 +44,24 @@ def _member_path(info):
 
 
 @contextmanager
+def _open_archive(file):
+    reader = file.open_reader() if isinstance(file, StagedUpload) else nullcontext(file)
+    with reader as stream:
+        # Bound the central directory before ZipFile builds its in-memory entry list.
+        end = zipfile._EndRecData(stream)
+        if end is None:
+            raise zipfile.BadZipFile()
+        if end[zipfile._ECD_SIZE] > 4 * 1024 * 1024:
+            raise ValueError("ZIP 中央目录不能超过 4 MiB。")
+        with zipfile.ZipFile(stream) as archive:
+            yield archive
+
+
+@contextmanager
 def expanded_uploads(files):
     """Keep each package's boundaries. Never extract using an archive-controlled path."""
     batches = []
-    total = count = 0
+    total = 0
     with ExitStack() as stack:
         for file in files:
             if not is_zip(file):
@@ -58,16 +71,9 @@ def expanded_uploads(files):
                 raise ValueError(LIMIT_MESSAGE)
             members = []
             paths = set()
+            declared = total
             try:
-                # Bound the central directory before ZipFile builds its in-memory entry list.
-                end = zipfile._EndRecData(file)
-                if end is None:
-                    raise zipfile.BadZipFile()
-                if end[zipfile._ECD_SIZE] > 4 * 1024 * 1024 or end[zipfile._ECD_ENTRIES_TOTAL] > 2000:
-                    raise ValueError(LIMIT_MESSAGE)
-                with zipfile.ZipFile(file) as archive:
-                    if len(archive.infolist()) > 2000:
-                        raise ValueError(LIMIT_MESSAGE)
+                with _open_archive(file) as archive:
                     for info in archive.infolist():
                         if info.is_dir():
                             continue
@@ -85,28 +91,25 @@ def expanded_uploads(files):
                             raise ValueError(PPT_SIZE_ERROR)
                         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                             raise ValueError("无法读取 ZIP，请检查压缩包是否完整并使用标准 ZIP 压缩格式。")
-                        count += 1
-                        if count > MAX_FILES or total + info.file_size > MAX_BYTES:
+                        declared += info.file_size
+                        if declared > MAX_BYTES:
                             raise ValueError(LIMIT_MESSAGE)
                         paths.add(path)
                         members.append((path, info))
                     if not members:
                         raise ValueError("ZIP 中没有可登记的文件。")
-                    if total + sum(info.file_size for _, info in members) > MAX_BYTES:
-                        raise ValueError(LIMIT_MESSAGE)
-                    names = [path.name for path, _ in members]
+                    names = Counter(path.name for path, _ in members)
                     batch = []
                     for path, info in members:
-                        name = path.name if names.count(path.name) == 1 else " — ".join(path.parts)
-                        upload = stack.enter_context(TemporaryUploadedFile(name, None, info.file_size, None))
+                        name = path.name if names[path.name] == 1 else " — ".join(path.parts)
+                        upload = stack.enter_context(StagedUpload(name))
                         with archive.open(info) as source:
                             while chunk := source.read(1024 * 1024):
                                 total += len(chunk)
                                 if total > MAX_BYTES:
                                     raise ValueError(LIMIT_MESSAGE)
                                 upload.write(chunk)
-                        upload.seek(0)
-                        batch.append(upload)
+                        batch.append(upload.finish(info.file_size))
                     batches.append(batch)
             except (zipfile.BadZipFile, NotImplementedError, EOFError, UnicodeError, zlib.error) as exc:
                 raise ValueError("无法读取 ZIP，请检查压缩包是否完整并使用标准 ZIP 压缩格式。") from exc

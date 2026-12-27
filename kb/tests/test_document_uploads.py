@@ -1,6 +1,7 @@
 """Uploads into a selected KB retain spreadsheet, Word, and mail files as documents."""
 
 from io import BytesIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -125,3 +126,65 @@ class DocumentUploadTests(TestCase):
         self.assertFalse(Document.objects.exists())
         self.assertEqual(KnowledgeBase.objects.count(), before)
         process.assert_not_called()
+
+    def test_multiple_individual_files_in_one_request_are_all_saved(self):
+        names = [f'plan-{i:03}.txt' for i in range(101)]
+        with patch('kb.pipeline.process_document_async') as process:
+            response = self.client.post(self.url, {
+                'file': [SimpleUploadedFile(name, name.encode()) for name in names],
+            }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(response.status_code, 200)
+        ids = response.json()['doc_ids']
+        self.assertEqual(len(ids), len(names))
+        docs = Document.objects.filter(kb__parent=self.folder, pk__in=ids)
+        self.assertCountEqual(docs.values_list('original_name', flat=True), names)
+        self.assertFalse(docs.filter(tracker_item__isnull=False).exists())
+        process.assert_called_once_with(docs.get(original_name=names[0]).pk)
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_upload_center_keeps_all_files_and_removes_temporary_copies(self):
+        root = self.enterContext(TemporaryDirectory())
+        names = [f'plan-{i:03}.txt' for i in range(101)]
+        with self.settings(FILE_UPLOAD_TEMP_DIR=root), patch('kb.pipeline.process_document_async') as process:
+            response = self.client.post(reverse('kb:manage_list'), {
+                'action': 'upload_manual', 'kb_slug': self.folder.slug,
+                'file': [SimpleUploadedFile(name, name.encode()) for name in names],
+            })
+        self.assertEqual(response.status_code, 302)
+        docs = Document.objects.filter(kb__parent=self.folder)
+        self.assertCountEqual(docs.values_list('original_name', flat=True), names)
+        self.assertEqual(list(Path(root).iterdir()), [])
+        process.assert_called_once()
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_rejected_batch_removes_staged_files_and_earlier_documents(self):
+        root = self.enterContext(TemporaryDirectory())
+        with self.settings(FILE_UPLOAD_TEMP_DIR=root, MEDIA_ROOT=root), patch('kb.pipeline.process_document_async') as process:
+            response = self.client.post(self.url, {
+                'file': [SimpleUploadedFile('plan.txt', b'plan'), SimpleUploadedFile('invalid.exe', b'bad')],
+            }, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertFalse(response.json()['ok'])
+        self.assertFalse(Document.objects.exists())
+        self.assertFalse(self.folder.children.exists())
+        self.assertFalse(any(p.is_file() for p in Path(root).rglob('*')))
+        process.assert_not_called()
+
+    def test_upload_counts_are_still_checked_outside_kb_batches(self):
+        with self.assertLogs('django.security.TooManyFilesSent', level='ERROR'):
+            response = self.client.post(self.url, {
+                'unexpected': [SimpleUploadedFile(f'{i}.txt', b'x') for i in range(101)],
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Document.objects.exists())
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_read_only_user_cannot_exceed_default_upload_count(self):
+        self.client.force_login(self.reader)
+        root = self.enterContext(TemporaryDirectory())
+        with self.settings(FILE_UPLOAD_TEMP_DIR=root), self.assertLogs('django.security.TooManyFilesSent', level='ERROR'):
+            response = self.client.post(self.url, {
+                'file': [SimpleUploadedFile(f'{i}.txt', b'x') for i in range(101)],
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Document.objects.exists())
+        self.assertEqual(list(Path(root).iterdir()), [])

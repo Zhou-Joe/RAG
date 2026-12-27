@@ -133,6 +133,23 @@ class CompanionTests(TestCase):
                          ['completed','completed','pending'])
         self.assertEqual(tracker.rows.count(), 1)
 
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_group_over_100_files_has_one_record_and_one_receipt(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        url = reverse('kb:desktop_record', args=[self.kb.slug, self.key])
+        names = [f'source-{i:03}.txt' for i in range(101)]
+        body = {'file': [SimpleUploadedFile(name, name.encode()) for name in names],
+                'file_count': str(len(names)), 'item_name': 'Case 101'}
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(url, body)
+        self.assertEqual(response.status_code, 201, response.content[:500])
+        docs = list(tracker.rows.get().item.documents.order_by('created_at', 'pk'))
+        self.assertEqual([doc.original_name for doc in docs], names)
+        self.assertEqual(DesktopUpload.objects.get().document_ids, [str(doc.pk) for doc in docs])
+        for doc in (docs[0], docs[-1]):
+            self.assertEqual(Path(doc.file.path).read_bytes(), doc.original_name.encode())
+        self.enqueue.assert_called_once()
+
     def test_group_capability_requires_enabled_document_tracker_but_fields_are_optional(self):
         tracker = KbTracker.objects.create(kb=self.kb, enabled=False, fields=[])
         url = reverse('kb:desktop_libraries')

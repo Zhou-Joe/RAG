@@ -119,6 +119,14 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = "fos_rag.urls"
 
+# The parser's limit is global. Apply Django's default per request in the upload
+# handler so authenticated KB batches can contain any number of source files.
+DATA_UPLOAD_MAX_NUMBER_FILES = None
+FILE_UPLOAD_HANDLERS = [
+    "kb.upload_handlers.DocumentUploadHandler",
+    "django.core.files.uploadhandler.TemporaryFileUploadHandler",
+]
+
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",

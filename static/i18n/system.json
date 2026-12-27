@@ -985,6 +985,10 @@
       "target": "“{name}” has been uploaded and is being processed in the background…"
     },
     {
+      "source": "已上传 {count} 份文档，正在后台处理…",
+      "target": "{count} documents have been uploaded and are being processed in the background…"
+    },
+    {
       "source": "已上传手册「{name}」，正在后台处理。",
       "target": "Manual “{name}” has been uploaded and is being processed in the background."
     },

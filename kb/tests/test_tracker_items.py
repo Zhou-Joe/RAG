@@ -553,6 +553,37 @@ class GroupedRecordTests(TestCase):
         with patch('kb.pipeline.process_document_async'), self.captureOnCommitCallbacks(execute=True):
             return self.client.post(self.page, {'file': files, **fields}, HTTP_X_REQUESTED_WITH='XMLHttpRequest')
 
+    def assert_record_files(self, response, names, *, existing=()):
+        self.assertEqual(response.status_code, 200, response.content[:500])
+        result = response.json()
+        self.assertTrue(result['ok'], result)
+        item = self.tr.rows.get().item
+        self.assertEqual(result['item_id'], item.pk)
+        docs = item.documents.all()
+        self.assertCountEqual(docs.values_list('original_name', flat=True), [*existing, *names])
+        for name in (names[0], names[-1]):
+            self.assertEqual(Path(docs.get(original_name=name).file.path).read_bytes(), name.encode())
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_group_over_100_files_in_one_request(self):
+        names = [f'part-{i:03}.txt' for i in range(101)]
+        self.assert_record_files(self.upload(names), names)
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_append_over_100_files_in_one_request(self):
+        self.assertTrue(self.upload(['original.txt']).json()['ok'])
+        row = self.tr.rows.get()
+        names = [f'addition-{i:03}.txt' for i in range(101)]
+        response = self.upload(names, record_mode='append', target_row=row.pk)
+        self.assert_record_files(response, names, existing=['original.txt'])
+        self.assertEqual(self.tr.rows.get().item_id, row.item_id)
+
+    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=1)
+    def test_archive_over_100_files_creates_one_record(self):
+        names = [f'sheet-{i:03}.txt' for i in range(101)]
+        archive = self.archive('drawings.zip', [(name, name.encode()) for name in names])
+        self.assert_record_files(self.post_files([archive]), names)
+
     def test_archives_default_to_separate_named_records_and_retries_are_idempotent(self):
         token = str(uuid4())
         def packages():
