@@ -13,6 +13,11 @@
     <div class="doc-detail" data-detail>
       {% if doc.status == 'completed' %}
         <span class="doc-badge badge-completed">已完成</span> · {% if doc.uses_spreadsheet_rows %}表格记录已导入{% elif doc.is_spreadsheet %}向量索引 · {{ doc.chunk_count }} 个片段{% elif doc.kb_id in feed_owned_child_ids and not doc.folder_file %}AI 提炼源文档{% else %}{{ doc.chunk_count }} 个片段{% endif %}
+        {% if doc.media_coverage.missing %}<span class="doc-badge badge-pending">视觉索引待补建</span>
+          {% if doc.media_coverage.images %}插图 {{ doc.media_coverage.indexed }}/{{ doc.media_coverage.images }}{% endif %}
+          {% if doc.media_coverage.pages %}整页 {{ doc.media_coverage.rendered }}/{{ doc.media_coverage.pages }}{% endif %}
+          {% if doc.media_coverage.unsupported %} · 当前模型不支持图片向量{% elif doc.media_retry_at %} · 已安排重试{% endif %}
+        {% endif %}
         {% if doc.file_type == 'pdf' and doc.page_embed %}<span class="doc-badge badge-vis" title="每页作为一张图片索引，可按画面内容检索。">视觉模式</span>{% endif %}
       {% elif doc.status == 'disabled' %}
         <span class="doc-badge">已停用</span><span class="doc-summary-status">不参与检索和更新</span>
@@ -29,7 +34,11 @@
     {% endif %}
   </div>
   {% if can_manage %}<div class="doc-actions">
-    {% if doc.status == 'failed' %}
+    {% if doc.status == 'completed' and doc.media_coverage.missing %}
+    <form method="post" action="{% url 'kb:doc_retry' kb.slug doc.id %}" class="doc-retry-form">
+      {% csrf_token %}<button type="submit" class="btn sm outline">补建视觉索引</button>
+    </form>
+    {% elif doc.status == 'failed' %}
     {% if doc.retryable_revision or not doc.folder_file and doc.kb_id not in feed_owned_child_ids %}
     <form method="post" action="{% url 'kb:doc_retry' kb.slug doc.id %}" class="doc-retry-form">
       {% csrf_token %}<button type="submit" class="btn sm primary">重试（继续进度）</button>

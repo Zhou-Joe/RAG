@@ -823,7 +823,7 @@ def _scope_kb_ids(kb: KnowledgeBase,user=None) -> list:
 def doc_page_embed(request, slug, doc_id):
     """切换文档的视觉文档模式（图纸或图片型 PDF：整页视觉入库）。
 
-    开启 → 后台线程渲染每页 + 多模态嵌入 + 写溯源；关闭 → 同步删除全部
+    开启 → 后台线程渲染每页 + 多模态嵌入 + 写溯源；关闭 → 提交后删除全部
     整页块（向量 + 溯源行）。权限与 doc_desc_update 一致。
     """
     from . import access as kb_access
@@ -845,16 +845,27 @@ def doc_page_embed(request, slug, doc_id):
     if enable:
         from .pipeline import _page_embed_async
         doc.page_embed = True
-        doc.save(update_fields=["page_embed", "updated_at"])
+        doc.media_revision += 1
+        doc.save(update_fields=["page_embed", "media_revision", "updated_at"])
         transaction.on_commit(lambda: _page_embed_async(str(doc.id)))
         return JsonResponse({"ok": True, "message": "已开启视觉模式，页面向量后台生成中"})
 
     from .pipeline import _remove_page_chunks, process_document_async
     start_ocr = doc.visual_album
-    n = _remove_page_chunks(doc.kb.slug, doc.id)
+    from .models import ChunkProvenance
+    from . import media_coverage
+    n = ChunkProvenance.objects.filter(document=doc, chunk_id__startswith=f"page-{doc.pk}-").count()
     doc.page_embed = False
-    doc.chunk_count = max(0, doc.chunk_count - n)
-    fields = ["page_embed", "chunk_count", "updated_at"]
+    doc.media_revision += 1
+    # Do not take the vector lock while holding a DB lock. A late writer is
+    # fenced by media_revision, and retrieval stops at this transaction's commit.
+    transaction.on_commit(lambda: _remove_page_chunks(doc.kb.slug, doc.id, revision=doc.media_revision), robust=True)
+    old = doc.media_coverage
+    doc.media_coverage = media_coverage.coverage(old.get("images", 0), old.get("indexed", 0),
+                                                attempts=old.get("attempts", 0))
+    doc.media_retry_at = media_coverage.due(doc.media_coverage)
+    doc.chunk_count = max(0, doc.chunk_count - old.get("rendered", n))
+    fields = ["page_embed", "chunk_count", "media_revision", "media_coverage", "media_retry_at", "updated_at"]
     if start_ocr:
         doc.status = Document.Status.PENDING
         doc.stage_detail = "等待 OCR 正文识别"
@@ -1733,6 +1744,18 @@ def doc_retry(request, slug, doc_id):
                             pk=doc_id, kb__in=_scope_kb_ids(kb, request.user))
     if not kb_access.can_manage_kb(request.user, doc.kb):
         raise Http404
+    if doc.status == Document.Status.COMPLETED and doc.media_coverage.get("missing"):
+        from django.utils import timezone
+        from . import ingestion
+        stats = {**doc.media_coverage, "attempts": 0}
+        stats.pop("unsupported", None)
+        queued = Document.objects.filter(pk=doc.pk, media_revision=doc.media_revision, status="completed",
+                                         media_coverage=doc.media_coverage).update(
+                                             media_retry_at=timezone.now(), media_coverage=stats)
+        if not queued:
+            return JsonResponse({"ok": False, "message": "文档索引已变化，请刷新。"}, status=409)
+        transaction.on_commit(ingestion.start)
+        return _document_action_response(request, slug, "已安排补建缺失的视觉索引，正文仍可检索。")
     if _feed_owned_document(doc, include_folder_sync=False):
         return JsonResponse({'ok':False,'message':'自动更新文档请从数据源重试，避免绕过批次发布。'},status=409)
     try:

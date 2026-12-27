@@ -9,10 +9,10 @@ _MEDIA = re.compile(r"^(?:img|page)-([0-9a-fA-F-]{36})-")
 
 
 def available_documents():
-    """A source shared with a pending cleanup is unsafe until its old IDs are gone."""
+    """Block a reused name only while its old indexes may still contain hits."""
     from .models import Document, DocumentCleanup
     pending = DocumentCleanup.objects.filter(kb_slug=OuterRef("kb__slug"), source=OuterRef("original_name"),
-                                             completed_at__isnull=True)
+                                             completed_at__isnull=True, index_cleaned=False)
     return Document.objects.exclude(Exists(pending))
 
 
@@ -53,15 +53,18 @@ class SourceOwners:
 
     def __init__(self):
         self.ids = set()
+        self.page_ids = set()
         self.unique = True
         self._legacy = None
 
-    def add(self, pk, *, eligible, reused):
+    def add(self, pk, *, eligible, reused, page_embed=False):
         # A pending, failed or disabled namesake still makes name-only hits ambiguous.
         if self.ids or not eligible or reused:
             self.unique = False
         if eligible:
             self.ids.add(str(pk))
+            if page_embed:
+                self.page_ids.add(str(pk))
 
     def __bool__(self):
         return bool(self.ids)
@@ -70,6 +73,8 @@ class SourceOwners:
         cid = str(row.get("chunk_id") or "")
         media = _MEDIA.match(cid)
         owner = str(row.get("doc_id") or (media[1].lower() if media else ""))
+        if media and cid.startswith("page-") and owner not in self.page_ids:
+            return None
         if owner:
             return owner if owner in self.ids and matches_owner(row, owner) else None
         if not self.ids:
@@ -141,10 +146,10 @@ def source_owners(slugs, names=None):
     if names is not None:
         docs = docs.filter(original_name__in=names)
     owners = {}
-    fields = ("kb__slug", "original_name", "pk", "status", "reused_name")
-    for slug, name, pk, status, reused in docs.order_by().values_list(*fields):
+    fields = ("kb__slug", "original_name", "pk", "status", "reused_name", "page_embed")
+    for slug, name, pk, status, reused, enabled in docs.order_by().values_list(*fields):
         owners.setdefault((slug, name), SourceOwners()).add(
-            pk, eligible=status == Document.Status.COMPLETED, reused=reused)
+            pk, eligible=status == Document.Status.COMPLETED, reused=reused, page_embed=enabled)
     return owners
 
 
@@ -202,6 +207,7 @@ def resolve_documents(rows, scope):
         slug, name = row.get("kb_slug"), row.get("source")
         doc = by_pk.get(str(row["doc_id"])) if row.get("doc_id") else by_name.get((slug, name))
         if doc and ((slug and slug != doc.kb.slug) or (name and name != doc.original_name)
+                    or (str(row.get("chunk_id", "")).startswith("page-") and not doc.page_embed)
                     or not matches_owner(row, str(doc.pk))):
             doc = None
         result.append(doc)

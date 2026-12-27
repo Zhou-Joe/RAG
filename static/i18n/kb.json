@@ -1,5 +1,16 @@
 {
   "messages": {
+    "视觉索引待补建": "Visual index incomplete",
+    "已安排重试": "Retry scheduled",
+    "补建视觉索引": "Repair visual index",
+    "文档索引已变化，请刷新。": "The document index changed. Refresh and try again.",
+    "已安排补建缺失的视觉索引，正文仍可检索。": "Missing visual vectors are queued for repair. Text remains searchable.",
+    "当前模型不支持图片向量": "The current model does not support image embeddings",
+    "插图": "Illustrations",
+    "整页": "Full pages",
+    "必须核对原页的字段（可选）": "Fields requiring a PDF page check (optional)",
+    "勾选后仅依据核对过的本记录 PDF 原页填写，并保留页码。无法核实时跳过该字段。": "Use only inspected PDF pages from this record for selected fields and keep their page numbers. Skip fields that cannot be verified.",
+    "请选择需核对 PDF 原页的追踪字段。": "Choose the tracker fields that require a PDF page check.",
     "文档目录": "Document folders",
     "移动时请勾选整条记录。单独勾选的来源文件可以批量删除。": "Select an entire record to move it. Individual source files can be deleted together.",
     "文件夹路径": "Folder path",

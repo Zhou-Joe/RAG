@@ -232,14 +232,17 @@ def _loop(stop=None):
         from .descriptions import drain_descriptions
         from .tracker_sheet_ingestion import drain as drain_sheets
         from .archive import drain as drain_archive
+        from .media_coverage import drain as drain_media
         with (_cleanup_worker(),
               ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-index") as executor,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-descriptions") as descriptions,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-archive") as archive,
+              ThreadPoolExecutor(max_workers=1, thread_name_prefix="media-repair") as media,
               ThreadPoolExecutor(max_workers=1, thread_name_prefix="tracker-sheets") as sheets):
             index_lane = _IndexLane(executor)
             background = None
-            sheet_work = archive_work = None
+            sheet_work = archive_work = media_work = None
+            next_media_check = timezone.now()
             while stop is None or not stop.is_set():
                 try:
                     close_old_connections()
@@ -249,6 +252,10 @@ def _loop(stop=None):
                         sheet_work = sheets.submit(drain_sheets)
                     if archive_work is None or archive_work.done():
                         archive_work = archive.submit(drain_archive)
+                    if timezone.now() >= next_media_check and (media_work is None or media_work.done()):
+                        from datetime import timedelta
+                        next_media_check = timezone.now() + timedelta(seconds=15)
+                        media_work = media.submit(drain_media)
                     if run_next(index_lane):
                         continue
                 except Exception:

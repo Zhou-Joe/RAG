@@ -415,7 +415,7 @@ class _FolderSources:
         from .deletion_visibility import SourceOwners, indexed_documents
         docs = indexed_documents().filter(kb__slug__in=slugs).select_related("kb").annotate(
             row_only=Case(When(row_documents_q(), then=True), default=Value(False), output_field=BooleanField())).only(
-            "pk", "kb_id", "kb__slug", "kb__parent_id", "original_name", "status", "spreadsheet_revision")
+            "pk", "kb_id", "kb__slug", "kb__parent_id", "original_name", "status", "spreadsheet_revision", "page_embed")
         restricted = set()
         for doc in docs.iterator(chunk_size=500):
             slug, name = doc.kb.slug, doc.original_name
@@ -433,7 +433,7 @@ class _FolderSources:
                     if eligible:
                         self.published[slug][name] = str(doc.pk)
             owners = self.completed[slug].setdefault(name, SourceOwners())
-            owners.add(doc.pk, eligible=eligible, reused=doc.reused_name)
+            owners.add(doc.pk, eligible=eligible, reused=doc.reused_name, page_embed=doc.page_embed)
             if eligible:
                 self.parents[slug] = (doc.kb.parent_id, doc.kb_id)
         for slug, names in self.completed.items():

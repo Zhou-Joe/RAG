@@ -151,7 +151,7 @@ def _doc_status_bars(user=None):
         .annotate(c=Count("id"))
     )
     cmap = {row["status"]: row["c"] for row in counts}
-    total = sum(cmap.values())
+    total = sum(cmap.get(code, 0) for code, _, _ in DOC_STATUS_META)
     bars = []
     for code, label, color in DOC_STATUS_META:
         n = cmap.get(code, 0)

@@ -1081,7 +1081,7 @@ def _page_chunks(source_name: str, content_list: list, page_count: int | None = 
     return out
 
 
-def _index_page_chunks(vs, doc, kb_slug: str, content_list: list, *, page_count=None) -> int:
+def _index_page_chunks(vs, doc, kb_slug: str, content_list: list, *, page_count=None, missing_only=False) -> int:
     """整页块入库：渲染 → WeMM content 图文交错嵌入 → 写 Chroma + 溯源行。
 
     chunk_id 确定性（page-<doc_id>-<N>），溯源行 blocks 不带 bbox（证据面板
@@ -1096,6 +1096,10 @@ def _index_page_chunks(vs, doc, kb_slug: str, content_list: list, *, page_count=
     except (NotImplementedError, ValueError, AttributeError):
         return 0
     items = _page_chunks(doc.original_name, content_list, page_count)
+    if missing_only:
+        from .media_coverage import present
+        known = present(vs._collection, (f"page-{doc.pk}-{p}" for _, p in items))
+        items = [(c, p) for c, p in items if f"page-{doc.pk}-{p}" not in known]
     if not items:
         return 0
     ef = _embeddings()
@@ -1141,17 +1145,23 @@ def _index_page_chunks(vs, doc, kb_slug: str, content_list: list, *, page_count=
     if not ids:
         return 0
     try:
-        vs._collection.upsert(ids=ids, embeddings=vecs, documents=docs,  # noqa: SLF001
-                               metadatas=metas)
-        ChunkProvenance.objects.bulk_create(prov_rows, batch_size=500,
-                                            ignore_conflicts=True)
+        from django.db import transaction
+        from .models import Document
+        with transaction.atomic():
+            # Rendering and inference run without a DB lock. Publish only for
+            # the same toggle revision, while holding the same row as the UI.
+            if doc.page_embed and not Document.objects.select_for_update().filter(
+                    pk=doc.pk, page_embed=True, media_revision=doc.media_revision).exclude(status="disabled").exists():
+                return 0
+            vs._collection.upsert(ids=ids, embeddings=vecs, documents=docs, metadatas=metas)
+            ChunkProvenance.objects.bulk_create(prov_rows, batch_size=500, ignore_conflicts=True)
         return len(ids)
     except Exception:
         log.exception("整页块写入失败 kb=%s doc=%s", kb_slug, doc.id)
         return 0
 
 
-def _remove_page_chunks(kb_slug: str, doc_id) -> int:
+def _remove_page_chunks(kb_slug: str, doc_id, *, revision=None) -> int:
     """删除某文档的全部整页块（关闭视觉文档模式时）。返回删除向量数。"""
     from .models import ChunkProvenance
 
@@ -1160,22 +1170,15 @@ def _remove_page_chunks(kb_slug: str, doc_id) -> int:
     if ids:
         from .folder_vectors import source_write
         with source_write(kb_slug), closing_chroma(chroma_client(kb_slug)) as client:
+            from .models import Document
+            if revision is not None and not Document.objects.filter(
+                    pk=doc_id, page_embed=False, media_revision=revision).exists():
+                return 0
             collection = client.get_collection(_chroma_collection_name(kb_slug))
             for start in range(0, len(ids), 500):
                 collection.delete(ids=ids[start:start + 500])
-        pages.delete()
+            pages.delete()
     return len(ids)
-
-
-def _index_all_document_pages(vs, doc, kb_slug, content_list):
-    """Include pages without OCR text when full-page visual search was selected."""
-    from .pdf_pages import PdfPages
-    with PdfPages(doc.file.path) as pdf:
-        count = len(pdf)
-    indexed = _index_page_chunks(vs, doc, kb_slug, content_list or [], page_count=count)
-    if not count or indexed != count:
-        raise ValueError("整页视觉索引未完成。请检查站点的多模态向量服务后重试。")
-    return indexed
 
 
 def _document_text_chunks(doc, md, source_name):
@@ -1269,6 +1272,7 @@ def _run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
         img_names: list[str] = []
         if doc_id:
             cl = None
+            img_items = []
             try:
                 from .provenance import parse_content_list as _parse_cl
                 cl = _parse_cl(content_list) if content_list is not None else None
@@ -1297,14 +1301,19 @@ def _run_indexing(md_content: str, kb_slug: str, source_name: str, doc_id=None,
                 raise ValueError("图纸画面索引未完成。请检查站点的多模态向量服务后重试。")
             if require_image and not n_img:
                 raise ValueError("图片向量未写入。请检查站点的多模态向量服务后重试。")
+            from . import media_coverage
+            page_count = rendered = 0
             if source_doc and source_doc.page_embed and source_doc.file_type == "pdf":
-                if source_doc.kb.purpose:
-                    n_img += _index_all_document_pages(vs, source_doc, kb_slug, cl)
-                elif cl:
-                    try:
-                        n_img += _index_page_chunks(vs, source_doc, kb_slug, cl)
-                    except Exception:
-                        logging.getLogger(__name__).exception("整页块索引失败 doc=%s", doc_id)
+                page_count = media_coverage.page_count(source_doc)
+                rendered = _index_page_chunks(vs, source_doc, kb_slug, cl or [], page_count=page_count)
+                if (visual_only and (not page_count or rendered != page_count)
+                        and Document.objects.filter(pk=doc_id, page_embed=True).exists()):
+                    raise ValueError("整页视觉索引未完成。请检查站点的多模态向量服务后重试。")
+            stats = media_coverage.coverage(len(img_items), n_img, page_count, rendered)
+            if stats["missing"] and not supports_image_embedding(vs._embedding_function):
+                stats["unsupported"] = True
+            media_coverage.save(source_doc, stats)
+            n_img += rendered
         _stamp_embedding_model(kb_slug)
         return len(chunks) + n_img
 
@@ -1667,21 +1676,38 @@ def _page_embed_async(doc_id: str) -> None:
         if doc is None:
             return
         cl = load_content_list(doc.id)
-        if not cl and not doc.kb.purpose:
-            doc.page_embed = False
-            doc.save(update_fields=["page_embed", "updated_at"])
-            logging.getLogger(__name__).warning(
-                "视觉模式需版面数据（content_list）——旧入库文档请重新上传，doc=%s", doc_id)
-            return
-        with _chroma_writer(doc.kb.slug) as vs:
-            if doc.kb.purpose:
-                n = _index_all_document_pages(vs, doc, doc.kb.slug, cl)
-            else:
-                n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
-        if n:
-            doc.chunk_count = doc.chunk_count + n
-            doc.save(update_fields=["chunk_count", "updated_at"])
-            _refresh_ingestion_counts(doc.kb)
+        from . import media_coverage
+        from .personal_services import document_routes, use_routes
+        from django.db import transaction
+        from django.utils import timezone
+        old = doc.media_coverage
+        count = 0
+        try:
+            with use_routes(document_routes(doc.pk)):
+                try:
+                    count = media_coverage.page_count(doc)
+                except Exception:
+                    if not cl:
+                        raise
+                    # Older or damaged PDFs may only have saved layout anchors.
+                    count = max((b["page_idx"] for b in cl if isinstance(b, dict)
+                                 and type(b.get("page_idx")) is int), default=0) + 1
+                    with _chroma_writer(doc.kb.slug) as vs:
+                        n = _index_page_chunks(vs, doc, doc.kb.slug, cl)
+                else:
+                    with _chroma_writer(doc.kb.slug) as vs:
+                        n = _index_page_chunks(vs, doc, doc.kb.slug, cl or [], page_count=count)
+        except Exception:
+            logging.getLogger(__name__).exception("视觉索引生成失败 doc=%s", doc_id)
+            n, count = 0, max(count, 1)
+        stats = media_coverage.coverage(old.get("images", 0), old.get("indexed", 0), count, n)
+        with transaction.atomic():
+            current = Document.objects.filter(pk=doc_id, media_revision=doc.media_revision,
+                                              page_embed=True).exclude(status=Document.Status.DISABLED)
+            if current.update(chunk_count=max(0, doc.chunk_count - old.get("rendered", 0) + n),
+                              media_coverage=stats, media_retry_at=media_coverage.due(stats),
+                              updated_at=timezone.now()):
+                _refresh_ingestion_counts(doc.kb)
 
     from .personal_services import scoped_worker
     threading.Thread(target=scoped_worker(_run), daemon=True).start()
