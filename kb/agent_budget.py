@@ -10,6 +10,9 @@ PRESENTATION_TOOLS = frozenset({
     'write_analysis', 'check_analysis', 'request_verified_export',
 })
 GRAPH_RECURSION_LIMIT = DEFAULT_MAX_ROUNDS * 2 + 12
+# Said once when the model wrote its tool call as answer text.
+ANSWER_RETRY = ('上一条回复把工具调用写成了正文，已作废。需要工具时使用真正的工具调用；'
+                '工具不可用或已有资料足够时，直接用自然语言写出完整回答，不要输出任何工具调用标记。')
 
 
 def _tool_name(tool):
@@ -20,11 +23,14 @@ def _tool_name(tool):
 
 class RetrievalBudget(AgentMiddleware):
     """Reserve presentation and selection within the current turn's tool allowance."""
-    def __init__(self, max_rounds=DEFAULT_MAX_ROUNDS, selection=None, *, first_tracker=""):
+    def __init__(self, max_rounds=DEFAULT_MAX_ROUNDS, selection=None, *, first_tracker="", answer_retry=None):
         self.max_rounds = max_rounds
         self.selection = selection
         self.first_tracker = first_tracker
         self.repairs = 0
+        # Shared with the answer stream: it marks a reply that was a serialized tool call and
+        # was never shown; the reply is then asked for again, once per turn.
+        self.answer_retry = answer_retry
 
     def prepare(self, request):
         rounds = 0
@@ -112,14 +118,36 @@ class RetrievalBudget(AgentMiddleware):
         return request.override(tools=tools,tool_choice='required',
             system_message=SystemMessage(content=str(original)+'\n'+instruction))
 
+    def answer_retry_request(self, request, response):
+        """Ask once more when the reply was a serialized tool call that nobody has seen.
+
+        The answer stream marks such a reply only while none of its text was shown. A reply
+        that also calls a tool goes on to the tool; a second one in this turn is left alone.
+        """
+        retry=self.answer_retry
+        if retry is None or not retry.get('discard'):
+            return None
+        retry['discard']=False
+        if getattr(response,'tool_calls',None) or retry.get('repairs',0)>=1:
+            return None
+        retry['repairs']=retry.get('repairs',0)+1
+        original=request.system_message.content if request.system_message else ''
+        return request.override(system_message=SystemMessage(content=str(original)+'\n'+ANSWER_RETRY))
+
     def wrap_model_call(self, request, handler):
         prepared=self.prepare(request)
         response=handler(prepared)
+        retry=self.answer_retry_request(prepared,response)
+        if retry is not None:
+            response=handler(retry)
         recovery=self.recovery_request(prepared,response)
         return handler(recovery) if recovery is not None else response
 
     async def awrap_model_call(self, request, handler):
         prepared=self.prepare(request)
         response=await handler(prepared)
+        retry=self.answer_retry_request(prepared,response)
+        if retry is not None:
+            response=await handler(retry)
         recovery=self.recovery_request(prepared,response)
         return await handler(recovery) if recovery is not None else response
