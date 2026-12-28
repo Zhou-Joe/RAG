@@ -222,6 +222,8 @@ def _run_apply(kind: str) -> None:
         logger.exception("restore(%s) 失败", kind)
         _PHASE.update(phase="error", detail=kind)
         return
+    from fos_rag import service_history
+    service_history.mark(ending="restore")
     os._exit(3)  # restart: unless-stopped → 自动重启
 
 

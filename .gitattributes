@@ -1,2 +1,4 @@
 # Preserve the published bytes of bundled JavaScript modules on Windows.
 static/**/vendor/**/*.mjs text eol=lf
+# The Linux container runs this file with /bin/sh even on Windows checkouts.
+scripts/docker_start.sh text eol=lf

@@ -63,9 +63,50 @@ def recover_interrupted():
         status=Document.Status.PENDING, stage_detail="服务重启，等待从保存进度继续", updated_at=timezone.now())
 
 
+def _resume_extractions(jobs):
+    """Only start two recovery workers. Database claims stay pending until a worker is free."""
+    from collections import deque
+    from django.db import connections
+    from .models import TrackerRow
+    from .tracker import run_extraction
+
+    waiting = deque(jobs)
+
+    def work():
+        while True:
+            try:
+                doc_id, tracker_id = waiting.popleft()
+            except IndexError:
+                return
+            try:
+                # A queued row might have been deleted, completed or disabled in the meantime.
+                pending = TrackerRow.objects.filter(status="pending", tracker__enabled=True)
+                if tracker_id is None:
+                    pending = pending.filter(item__documents__pk=doc_id)
+                else:
+                    pending = pending.filter(document_id=doc_id, tracker_id=tracker_id, source_row__isnull=True)
+                if pending.exists():
+                    run_extraction(doc_id, tracker_id)
+            except Exception:
+                logger.exception("追踪表恢复抽取失败 doc=%s", doc_id)
+            finally:
+                connections.close_all()
+
+    workers = [threading.Thread(target=work, name="tracker-recovery", daemon=True)
+               for _ in range(min(len(waiting), 2))]
+    for worker in workers:
+        worker.start()
+    return workers
+
+
 def _recover_logged():
     """退回处理中断的文档。这一步抛异常会让线程整个退出：队列从此停摆，
     处理中的文件永远停在原阶段，直到有人再上传一份才会把线程重新拉起。"""
+    jobs = []
+
+    def enqueue(doc_id, tracker_id=None):
+        jobs.append((doc_id, tracker_id))
+
     try:
         from .tracker_items import resume_ready_items
         from .descriptions import recover_descriptions
@@ -74,7 +115,7 @@ def _recover_logged():
         recover_archive()   # 分析中断的回到 pending；项目信息表对照中断的回到 matching
         recover_descriptions()
         from .tracker import recover_interrupted_rows
-        recover_interrupted_rows()   # 抽取线程随上一次退出被杀：合并记录退回待抽取，下面 resume_ready_items 会重跑
+        recover_interrupted_rows(enqueue=enqueue)
         from .ocr_queue import reset
         reset()
         if requeue_ocr_outages():
@@ -83,16 +124,20 @@ def _recover_logged():
         TrackerSheetSource.objects.filter(status="running").update(status="pending", updated_at=timezone.now())
         if recovered:
             logger.warning("服务重启，%d 份处理中的文档退回队列继续", recovered)
-        resume_ready_items()
+        resume_ready_items(enqueue=enqueue)
         from .models import TrackerRow
-        from .tracker import run_extraction_async
         reports = TrackerRow.objects.filter(document__split_pdf_reports=True, document__status="completed",
                                            tracker__enabled=True)
         reports.filter(status="running").update(status="pending", updated_at=timezone.now())
         for doc_id, tracker_id in reports.filter(status="pending").order_by().values_list("document_id", "tracker_id").distinct():
-            run_extraction_async(doc_id, tracker_id)
+            enqueue(doc_id, tracker_id)
     except Exception:
         logger.exception("重启恢复失败，直接开始处理队列")
+    if jobs:
+        try:
+            _resume_extractions(jobs)
+        except Exception:
+            logger.exception("追踪表恢复未能启动，继续处理文档队列")
 
 
 def requeue_ocr_outages():

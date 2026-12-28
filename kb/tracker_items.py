@@ -372,7 +372,7 @@ def source_failed(doc):
             error=("材料处理失败，请重试原文件：" + doc.original_name)[:300])
 
 
-def resume_ready_items():
+def resume_ready_items(*, enqueue=None):
     """Recover a pending extraction if the process stopped after indexing the last source."""
     from .tracker import run_extraction_async
     members = Document.objects.filter(tracker_item_id=OuterRef("item_id"))
@@ -380,8 +380,9 @@ def resume_ready_items():
     ready = (rows.filter(~Exists(members.exclude(status=Document.Status.COMPLETED)))
              .annotate(source=Subquery(members.order_by("pk").values("pk")[:1]))
              .exclude(source__isnull=True).order_by().values_list("source", flat=True))
+    schedule = enqueue or run_extraction_async
     for source in ready:
-        run_extraction_async(source)
+        schedule(source)
 
 
 def group_text(item):

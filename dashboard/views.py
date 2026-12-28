@@ -22,6 +22,7 @@ from django.utils import timezone
 from kb.models import Conversation, Document, KnowledgeBase, Message
 
 from kb import access
+from fos_rag import service_history
 
 def _visible(user=None):
     return KnowledgeBase.objects.filter(access.kb_q(user,admin_all=True) if user is not None else access.shared_q())
@@ -234,6 +235,7 @@ def index(request):
 
     ctx = {
         "generated_at": timezone.localtime(timezone.now()),
+        "service_starts": service_history.history(),
         "stat_users": User.objects.count(),
         "stat_docs": Document.objects.filter(kb__in=visible).count(),
         "stat_chunks": total_chunks,

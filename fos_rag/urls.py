@@ -10,6 +10,7 @@ from kb import desktop_releases
 # 后台不另设登录页：MyID 开启时交给 accounts.login_view（须在 admin.site.urls 之前）
 admin.site.login = admin_login_view
 from .interface_language import catalogue
+from .service_history import health
 
 urlpatterns = [
     path("desktop/releases/publish/", desktop_releases.publish, name="desktop_release_publish"),
@@ -17,7 +18,7 @@ urlpatterns = [
     path("desktop/releases/<str:version>/<str:target>/download/", desktop_releases.download, name="desktop_release_download"),
     path("desktop/releases/<str:version>/<str:target>/installer/", desktop_releases.download,
          {"installer": True}, name="desktop_release_installer"),
-    path("health/", lambda r: __import__("django.http", fromlist=["HttpResponse"]).HttpResponse("ok", content_type="text/plain"), name="health"),
+    path("health/", health, name="health"),
     path("health/queue/", views.queue_health, name="queue_health"),
     path("i18n/catalog.js", catalogue, name="interface_catalogue"),
     # Teams app metadata. All three pages use static copy, separate from signed-in workspaces.

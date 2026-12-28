@@ -255,7 +255,7 @@ def _llm_invoke(prompt: str) -> str:
 _LLM_SEMAPHORE = threading.Semaphore(2)
 
 
-def recover_interrupted_rows() -> None:
+def recover_interrupted_rows(*, enqueue=None) -> None:
     """服务启动时调用：还标着 running 的行，线程已随上一次退出被杀。合并记录退回待抽取并马上重跑，
     其余行标成失败，可立即重试；刚认领不到一分钟的行不动。模型服务故障或请求预算造成的失败也退回重跑：
     那不是资料的问题。"""
@@ -278,10 +278,17 @@ def recover_interrupted_rows() -> None:
     # Older versions saved definite OOM failures under the generic service-error prefix.
     old_oom = [pk for pk, message in down.values_list("pk", "error").iterator() if memory_failure(message)]
     if old_oom: down = down.exclude(pk__in=old_oom)
-    singles = list(down.filter(item__isnull=True).order_by("pk").values_list("document_id", "tracker_id"))
     down.update(status=TrackerRow.Status.PENDING, error="", updated_at=now)
+    # Waiting jobs must also survive another restart halfway through recovery.
+    singles = TrackerRow.objects.filter(
+        status=TrackerRow.Status.PENDING, tracker__enabled=True, item__isnull=True,
+        feed__isnull=True, source_row__isnull=True, report_number=0,
+        document__split_pdf_reports=False, document__tracker_item__isnull=True,
+        document__status__in=("completed", "superseded"),
+    ).order_by("pk").values_list("document_id", "tracker_id")
+    schedule = enqueue or run_extraction_async
     for doc_id, tracker_id in singles:
-        run_extraction_async(doc_id, tracker_id)
+        schedule(doc_id, tracker_id)
 
 
 def run_extraction(doc_id, tracker_id=None) -> bool:

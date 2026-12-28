@@ -12,6 +12,39 @@
   </div>
 </header>
 
+{% if service_starts %}
+<details class="card dash-starts">
+  <summary><strong>服务启动记录</strong>
+    {% with current=service_starts.0 %}
+    <span>{% if current.current %}<span>本次启动</span> <time>{{ current.start|date:"m-d H:i:s" }}</time>{% else %}<span>最近一次记录</span> {{ current.start|date:"m-d H:i:s" }}{% endif %}</span>
+    {% endwith %}
+  </summary>
+  <div class="dash-start-table" tabindex="0" role="region" aria-label="服务启动记录">
+    <table>
+      <thead><tr>
+        <th scope="col">启动时间</th><th scope="col">运行状态</th><th scope="col">最后阶段</th>
+        <th scope="col">已观测时长</th><th scope="col">上次网页探测</th>
+        <th scope="col">内存峰值 / 上限</th><th scope="col">因内存不足终止的进程数</th>
+      </tr></thead>
+      <tbody>
+        {% for run in service_starts %}
+        <tr>
+          <td><span aria-hidden="true">启动时间</span>{{ run.start|date:"m-d H:i:s" }}</td>
+          <td{% if run.code %} class="dash-start-alert"{% endif %}><span aria-hidden="true">运行状态</span><span>{{ run.result }}</span>{% if run.code %} · <span>退出码</span> {{ run.code }}{% endif %}</td>
+          <td><span aria-hidden="true">最后阶段</span><span>{{ run.stage }}</span></td>
+          <td><span aria-hidden="true">已观测时长</span>{{ run.duration }}</td>
+          <td><span aria-hidden="true">上次网页探测</span>{% if run.health %}{{ run.health|date:"m-d H:i:s" }}{% else %}—{% endif %}</td>
+          <td><span aria-hidden="true">内存峰值 / 上限</span>{% if run.peak %}{{ run.peak|filesizeformat }}{% else %}—{% endif %} / {% if run.limit %}{{ run.limit|filesizeformat }}{% else %}—{% endif %}</td>
+          <td{% if run.kills %} class="dash-start-alert"{% endif %}><span aria-hidden="true">因内存不足终止的进程数</span>{{ run.kills|default_if_none:"—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p>仅保留最近 12 次应用启动，含部署和手动重启。后台任务单独重启不计入。内存数据涵盖整个容器，无法采集时显示横线。</p>
+</details>
+{% endif %}
+
 <!-- 顶部统计卡 -->
 <div class="stat-cards">
   <div class="stat-card">
@@ -191,6 +224,23 @@
 </div>
 
 <style>
+  .dash-starts{padding:14px 18px;margin-bottom:16px}
+  .dash-starts summary{cursor:pointer;color:var(--brand);font-size:14px}
+  .dash-starts summary>span{color:var(--dim);font-size:13px;display:inline-block;margin-left:14px}
+  .dash-start-table{overflow-x:auto;margin-top:12px}
+  .dash-start-table table{width:100%;white-space:nowrap;font-size:13px;font-variant-numeric:tabular-nums;border-collapse:collapse}
+  .dash-start-table td,.dash-start-table th{padding:9px 12px 9px 0;text-align:left;border-bottom:1px solid var(--rule)}
+  .dash-start-table th,.dash-starts p{font-size:12px;color:var(--dim)}
+  .dash-start-alert{color:var(--danger);font-weight:600}
+  .dash-starts p{margin:10px 0 0}
+  .dash-start-table td>span[aria-hidden]{display:none}
+  @media(max-width:830px){
+    .dash-start-table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+    .dash-start-table table,.dash-start-table tbody,.dash-start-table tr,.dash-start-table td{display:block;white-space:normal}
+    .dash-start-table tr{border-top:1px solid var(--rule);padding:8px 0}
+    .dash-start-table td{padding:3px 0;border:0;text-align:right;display:flow-root}
+    .dash-start-table td>span[aria-hidden]{display:block;float:left;color:var(--dim);font-weight:400;margin-right:6px}
+  }
   .dash-chart-card{padding:18px 20px}
   .dash-card-title{display:flex;align-items:center;justify-content:space-between;
     font-family:var(--fd);font-weight:600;font-size:15px;

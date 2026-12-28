@@ -1,9 +1,24 @@
 #!/bin/sh
 # 容器启动（Dockerfile 的 CMD）：先换入待恢复的数据、迁移、建管理员，再起网页和定时调度器。
 set -e
-python manage.py finalize_restore
-python manage.py migrate --noinput
-python manage.py ensure_admin
+# An entrypoint run gets one ID. Background service retries do not start a new run.
+FOS_BOOT_ID=$(python -m fos_rag.service_history begin) || FOS_BOOT_ID=
+export FOS_BOOT_ID
+record_step() {
+    python -m fos_rag.service_history "$@" || :
+}
+start_step() {
+    record_step "$1"
+    python manage.py "$@" || {
+        status=$?
+        echo "EnGenie startup failed: $1 (exit $status)" >&2
+        record_step "$1" "$status"
+        exit "$status"
+    }
+}
+start_step finalize_restore
+start_step migrate --noinput
+start_step ensure_admin
 
 # 随部署下发的一次性维护任务（kb/maintenance_requests.json）：没有待办就立刻退出；有就在后台执行一次，
 # 结果记在数据目录的 maintenance/ 下，下次启动不会再做。与网页进程并行，不挡启动。
@@ -58,4 +73,5 @@ if [ -n "${FOS_TEAMS_OWNER_EMAIL:-}" ] && command -v "${FOS_TEAMS_CLI:-teams}" >
 else
     echo "Teams owner channel: not configured (needs FOS_TEAMS_OWNER_EMAIL and the teams CLI), not started" >&2
 fi
+record_step web
 exec daphne -b 0.0.0.0 -p 8080 fos_rag.container_asgi:application
