@@ -62,49 +62,6 @@ class RetrievalBudgetTests(SimpleTestCase):
                 ToolMessage(content='Rendered',tool_call_id=str(index))])
         self.assertEqual(RetrievalBudget().prepare(request).tools,[])
 
-    def answer_handler(self, calls, *replies):
-        def handler(prepared):
-            calls.append(prepared)
-            return replies[min(len(calls),len(replies))-1]
-        async def ahandler(prepared):return handler(prepared)
-        return handler, ahandler
-
-    def test_a_reply_that_was_a_serialized_tool_call_is_asked_for_again_once(self):
-        import asyncio
-        draft=AIMessage(content='<tool_call>{"name":"search","args":{"query":"周期"}}</tool_call>')
-        final=AIMessage(content='按手册每季度检查。')
-        for asynchronous in (False,True):
-            calls=[]
-            handler,ahandler=self.answer_handler(calls,draft,final)
-            retry={'discard':True,'repairs':0}
-            budget=RetrievalBudget(answer_retry=retry)
-            result=(asyncio.run(budget.awrap_model_call(self.request(0),ahandler)) if asynchronous
-                    else budget.wrap_model_call(self.request(0),handler))
-            self.assertIs(result,final)
-            self.assertEqual(len(calls),2)
-            self.assertEqual(calls[1].tools,calls[0].tools)
-            self.assertEqual(calls[1].messages,calls[0].messages)
-            self.assertIn('原规则',calls[1].system_message.content)
-            self.assertIn('不要输出任何工具调用标记',calls[1].system_message.content)
-            self.assertEqual(retry,{'discard':False,'repairs':1})
-
-    def test_a_second_serialized_tool_call_in_the_turn_is_left_alone(self):
-        draft=AIMessage(content='<function=search>')
-        for budget in (RetrievalBudget(answer_retry={'discard':True,'repairs':1}),RetrievalBudget()):
-            calls=[]
-            handler,_=self.answer_handler(calls,draft)
-            self.assertIs(budget.wrap_model_call(self.request(0),handler),draft)
-            self.assertEqual(len(calls),1)
-
-    def test_a_reply_that_calls_a_tool_is_not_asked_again(self):
-        reply=AIMessage(content='<parameter=query>',tool_calls=[{'id':'1','name':'search','args':{'query':'周期'}}])
-        calls=[]
-        handler,_=self.answer_handler(calls,reply)
-        retry={'discard':True,'repairs':0}
-        self.assertIs(RetrievalBudget(answer_retry=retry).wrap_model_call(self.request(0),handler),reply)
-        self.assertEqual(len(calls),1)
-        self.assertEqual(retry,{'discard':False,'repairs':0})
-
     def test_new_user_turn_resets_budget(self):
         request=self.request(5)
         request.messages.append(HumanMessage(content='新问题'))

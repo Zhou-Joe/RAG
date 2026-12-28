@@ -570,8 +570,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
                  overview: bool = False, retrieval_state: dict | None = None,
                  relationship_conversation_id=None, relationship_user_id=None,
                  conversation_context: dict | None = None, memory_tools=(), search_scope=None,
-                 personal_context: str = "", catalog_question: str = "", has_attachments: bool = False,
-                 answer_retry: dict | None = None):
+                 personal_context: str = "", catalog_question: str = "", has_attachments: bool = False):
     """构建无默认检索来源的会话代理；kb_slug 仅用于显式手册概览。
 
     llm_cfg / top_k / department 由调用方在同步上下文中解析后传入，避免在 async
@@ -1351,8 +1350,7 @@ def _build_agent(kb_slug: str, thread_id: str, llm_cfg: dict, top_k: int, checkp
     if actor is not None:
         system_prompt += personal_context
     return create_agent(
-        middleware=[citation_guide, RetrievalBudget(selection=rag_selection, first_tracker=first_tracker,
-                                                     answer_retry=answer_retry)],
+        middleware=[citation_guide, RetrievalBudget(selection=rag_selection, first_tracker=first_tracker)],
         model=_get_llm(llm_cfg),
         tools=tools,
         system_prompt=system_prompt,
@@ -1510,9 +1508,6 @@ async def run_agent_stream(
                 yield SSE_STEP, {"stage": "query_plan", "status": "skip",
                                  "detail": "无需规划（闲聊）或规划不可用"}
 
-        # Set by the stream below when a reply is a serialized tool call that nobody has seen;
-        # the agent's model middleware then asks for that reply once more.
-        answer_retry: dict = {}
         agent = await sync_to_async(_build_agent)(overview_target if overview else "", thread_id, cfg, top_k, checkpointer,
                              citations=citations, department=department,
                              evidence=evidence, allowed_kb_slugs=(config or {}).get("allowed_kb_slugs"),
@@ -1522,7 +1517,6 @@ async def run_agent_stream(
                              conversation_context=context, memory_tools=memory_tools, search_scope=(config or {}).get("search_scope"),
                              catalog_question=(config or {}).get("question") or message,
                              has_attachments=bool((config or {}).get("attachment_ids")),
-                             answer_retry=answer_retry,
                              personal_context=(memory_prompt(personal, memory_complete, memory_total, previous_teaching_ids)
                                                if user_id and (config or {}).get('use_personal_memory') else ""))
         if retrieval_state.get('input_context'):
@@ -1553,7 +1547,7 @@ async def run_agent_stream(
             "recursion_limit": GRAPH_RECURSION_LIMIT,
         }
 
-        from .answer_text import TOOL_CALL_TEXT, AnswerText, ToolCallText
+        from .answer_text import AnswerText
         public_text = AnswerText()
         pending_reasoning: list[str] = []
         emitted_reasoning = False
@@ -1569,12 +1563,6 @@ async def run_agent_stream(
         announced_memories = set()
         memory_review = False
         superseded_memory_refs = {}
-        # A reply that was a serialized tool call is dropped here and asked for again by the
-        # model middleware. The turn fails only when no later reply brings the answer.
-        discarded_runs: set[str] = set()
-        discarded_final = False
-        shown_in_call = False
-        call_text_start = 0
 
         async for event in agent.astream_events(
             {"messages": input_messages},
@@ -1606,16 +1594,12 @@ async def run_agent_stream(
             if etype == "on_chat_model_start":
                 public_text = AnswerText()
                 pending_reasoning = []
-                shown_in_call = False
-                call_text_start = len(full_text)
 
             elif etype == "on_chat_model_stream":
                 chunk = data.get("chunk")
                 if chunk:
                     content = getattr(chunk, "content", None)
                     if isinstance(content, str) and content:
-                        if run_id in discarded_runs:
-                            continue
                         pending_reasoning.append(content)
                         selection_pending = retrieval_state.get('used') and not retrieval_state.get('finalized')
                         if not enhance and not selection_pending and len(pending_reasoning)==1:
@@ -1635,25 +1619,13 @@ async def run_agent_stream(
                             if search_step_on:
                                 yield SSE_STEP, {"stage": "hybrid_search", "status": "done"}
                             yield SSE_STEP, {"stage": "answer_generation", "status": "start"}
-                        if not selection_pending:
-                            try:
-                                ready = public_text.feed(content)
-                            except ToolCallText:
-                                # None of this reply reached the user, so it is dropped and the model is asked
-                                # once more. Text already shown cannot be taken back: that fails as before.
-                                if shown_in_call:
-                                    raise
-                                discarded_runs.add(run_id)
-                                del full_text[call_text_start:]
-                                answer_retry['discard'] = True
-                                continue
+                        if not enhance and not selection_pending:
+                            ready = public_text.feed(content)
                             if ready:
-                                if not enhance:
-                                    shown_in_call = True
-                                    # AnswerText releases paragraphs. Access can change while the
-                                    # model is streaming or while the client consumes earlier events.
-                                    await check_document_access()
-                                    yield SSE_TOKEN, {"text": ready}
+                                # AnswerText releases paragraphs. Access can change while the
+                                # model is streaming or while the client consumes earlier events.
+                                await check_document_access()
+                                yield SSE_TOKEN, {"text": ready}
 
             elif etype == "on_chat_model_end":
                 output = data.get("output")
@@ -1669,12 +1641,6 @@ async def run_agent_stream(
                     max_out = call_out
                 if private_model:
                     continue
-                if run_id in discarded_runs:
-                    # Its text was a serialized tool call. The middleware asks once more; the turn
-                    # fails only when no later reply brings the answer.
-                    discarded_final = not (getattr(output, "tool_calls", None) or [])
-                    pending_reasoning = []
-                    continue
                 tool_calls = getattr(output, "tool_calls", None) or []
                 if not tool_calls and retrieval_state.get('used') and not retrieval_state.get('finalized'):
                     # Middleware may retry this premature final response once.
@@ -1682,8 +1648,6 @@ async def run_agent_stream(
                     continue
                 finish_reason = (getattr(output, "response_metadata", None) or {}).get("finish_reason")
                 final_complete = not tool_calls and finish_reason not in ('length', 'content_filter')
-                if not tool_calls:
-                    discarded_final = False
                 if finish_reason in ("length", "content_filter"):
                     if enhance:
                         yield SSE_VERIFY, {"ok": False, "issues": ["输出截断，未发布草稿。"]}
@@ -1808,10 +1772,6 @@ async def run_agent_stream(
                     **({"search_timing": timing, "seconds": timing["total_ms"] / 1000} if timing else {}),
                     "output_preview": "" if enhance or name in ("kb_image_search", "search_personal_memory", "save_personal_memory") else _preview(output),
                 }
-
-        if discarded_final:
-            # Asked once more and still a serialized tool call, or nothing could ask again.
-            raise ToolCallText(TOOL_CALL_TEXT)
 
         if retrieval_state.get('used') and not retrieval_state.get('finalized'):
             yield SSE_CITATIONS, {'citations':await public_citations(),'replace':True}
