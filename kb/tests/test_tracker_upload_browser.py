@@ -15,7 +15,7 @@ from django.urls import reverse
 from playwright.sync_api import expect, sync_playwright
 
 from kb.browser_runtime import launch_options
-from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem
+from kb.models import ArchivePolicy, Document, DocumentFolder, KbTracker, KnowledgeBase, TrackerItem
 
 
 class WebRecordUploadTests(StaticLiveServerTestCase):
@@ -629,6 +629,130 @@ class WebRecordUploadTests(StaticLiveServerTestCase):
         row = tracker.rows.get()
         self.assertEqual(row.item.name, 'Application 017')
         self.assertEqual(row.item.documents.count(), 2)
+
+    def test_project_tracker_shows_named_group_in_current_folder_without_reloading(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True, fields=[{"label": "项目名称"}])
+        ArchivePolicy.objects.create(kb=self.kb, enabled=True, registry=True)
+        folder = DocumentFolder.objects.create(kb=self.kb, name="Work packages")
+        url = self.url + f"?folder={folder.pk}"
+        with self.browser_page(url=url) as page:
+            page.evaluate("window.originalDocuments = document")
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("response", lambda r: errors.append(r.url) if r.status >= 400 and "/kb/" in r.url else None)
+            for count in (1, 2):
+                page.locator("#uploadPanel").evaluate("panel => panel.open = true")
+                page.locator("#fileInput").set_input_files([
+                    {"name": name, "mimeType": "text/plain", "buffer": name.encode()}
+                    for name in ("request.txt", "approval.txt")
+                ])
+                page.get_by_role("radio", name="将所选文件合为一条记录").check()
+                expect(page.locator("#groupUploadHelp")).to_contain_text("追踪表按项目汇总")
+                expect(page.get_by_label("记录名称")).to_have_value("")
+                page.get_by_label("记录名称").fill("施工报审")
+                page.get_by_role("button", name="创建一条记录").click()
+                groups = page.locator("#docList > .record-entry:visible")
+                expect(groups).to_have_count(count)
+                expect(groups.first.locator(".record-open .doc-name-text")).to_have_text("施工报审")
+                expect(groups.first.locator(".record-source-row:visible")).to_have_count(2)
+                expect(page.locator("#uploadQueue li")).to_have_count(0)
+                self.assertEqual(page.url, url)
+                self.assertTrue(page.evaluate("document === window.originalDocuments"))
+            self.assertEqual(errors, [])
+        self.assertEqual(tracker.items.count(), 2)
+        self.assertEqual(folder.placements.count(), 2)
+
+    def test_group_post_error_preserves_files_and_name_for_retry(self):
+        KbTracker.objects.create(kb=self.kb, enabled=True)
+        with self.browser_page() as page:
+            self.drop(page, "one.txt", "two.txt")
+            page.get_by_role("radio", name="将所选文件合为一条记录").check()
+            page.get_by_label("记录名称").fill("First package")
+            page.route(self.url, lambda route: route.fulfill(status=404, content_type="text/html", body="<h1>404</h1>"))
+            page.locator("#uploadBtn").click()
+            expect(page.locator("#itemUploadError")).to_contain_text("HTTP 404")
+            expect(page.get_by_label("记录名称")).to_have_value("First package")
+            expect(page.locator("#uploadQueue li")).to_have_count(2)
+            page.unroute(self.url)
+            page.locator("#uploadBtn").click()
+            expect(page.locator("tr.trk-detail .trk-sources a")).to_have_count(2)
+        self.assertEqual(TrackerItem.objects.get().name, "First package")
+
+    def test_92_files_recover_lost_batch_and_commit_responses_without_duplicate_records(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        ArchivePolicy.objects.create(kb=self.kb, enabled=True, registry=True)
+        with self.browser_page() as page:
+            page.evaluate("""() => {
+                const send = window.fetch;
+                window.sentBatches = [];
+                window.commits = window.checks = 0;
+                window.fetch = async (url, options) => {
+                    const body = options?.body;
+                    const step = body instanceof FormData && body.get('record_transfer');
+                    const response = await send(url, options);
+                    const json = {headers: {'content-type': 'application/json'}};
+                    if (step === 'stage') {
+                        sentBatches.push(body.getAll('part').length);
+                        if (sentBatches.length === 2) return new Response('', json);
+                    }
+                    if (step === 'commit' && ++window.commits === 1) return new Response('{"ok":', json);
+                    if (step === 'status') ++window.checks;
+                    return response;
+                };
+            }""")
+            # Identical long prefixes must not merge files or become one combined name.
+            names = ["工程图" * 83 + f"{i:02}.txt" for i in range(92)]
+            self.drop(page, *names)
+            page.get_by_role("radio", name="将所选文件合为一条记录").check()
+            page.get_by_label("记录名称").fill("92 份报审材料")
+            page.locator("#uploadBtn").click()
+            expect(page.locator("#docList .record-entry .record-source-row")).to_have_count(92, timeout=20000)
+            expect(page.locator("#itemUploadError")).to_be_empty()
+            batches = page.evaluate("window.sentBatches")
+            self.assertGreater(len(batches), 1)
+            self.assertEqual(sum(batches), 92)
+            self.assertEqual(page.evaluate("[window.commits, window.checks]"), [1, 2])
+        self.assertCountEqual(tracker.items.get().documents.values_list("original_name", flat=True), names)
+        self.assertEqual(tracker.rows.count(), 1)
+
+    def test_large_member_resume_after_proxy_limit_and_retry_preserves_bytes(self):
+        tracker = KbTracker.objects.create(kb=self.kb, enabled=True)
+        with self.browser_page() as page:
+            page.evaluate("""() => {
+                const send = window.fetch;
+                window.received = [];
+                window.reject = true;
+                window.fetch = async (url, options) => {
+                    const body = options?.body;
+                    if (body instanceof FormData && body.get('record_transfer') === 'stage') {
+                        const size = body.getAll('part').reduce((n, f) => n + f.size, 0);
+                        if (size > 1024 * 1024) return new Response(null, {status:413});
+                        if (received.length && window.reject) return new Response(null, {status:404});
+                        received.push(body.get('position'));
+                        sessionStorage.setItem('positions', JSON.stringify(received));
+                    }
+                    return send(url, options);
+                };
+            }""")
+            raw = b"first" + b"x" * (4 * 1024 * 1024) + b"last"
+            page.locator("#fileInput").set_input_files([
+                {"name": "plan.pdf", "mimeType": "application/pdf", "buffer": raw},
+                {"name": "note.txt", "mimeType": "text/plain", "buffer": b"note"},
+            ])
+            page.get_by_role("radio", name="将所选文件合为一条记录").check()
+            page.get_by_label("记录名称").fill("Engineering")
+            page.locator("#uploadBtn").click()
+            expect(page.locator("#itemUploadError")).to_contain_text("HTTP 404")
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                self.assertFalse(worker.submit(tracker.items.exists).result())
+            page.evaluate("window.reject = false")
+            page.locator("#uploadBtn").click()
+            expect(page.locator("tr.trk-detail .trk-sources a")).to_have_count(2, timeout=12000)
+            self.assertEqual(page.evaluate("JSON.parse(sessionStorage.getItem('positions'))"),
+                             ["0:0", "0:1048576", "0:2097152", "0:3145728", "0:4194304"])
+        docs = tracker.items.get().documents
+        self.assertEqual(Path(docs.get(original_name="plan.pdf").file.path).read_bytes(), raw)
+        self.assertEqual(Path(docs.get(original_name="note.txt").file.path).read_bytes(), b"note")
 
     def test_editing_a_member_refreshes_the_group_caption_without_reloading(self):
         tracker = KbTracker.objects.create(kb=self.kb, enabled=True)

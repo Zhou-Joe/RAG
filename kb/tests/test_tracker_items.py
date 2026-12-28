@@ -10,7 +10,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from kb.models import Document, KbTracker, KnowledgeBase, TrackerItem, TrackerRow
+from kb.models import ArchivePolicy, Document, DocumentFolder, KbTracker, KnowledgeBase, TrackerItem, TrackerRow
 from kb.tracker import backfill_async, run_extraction
 from kb.tracker_items import source_failed
 from kb.tests.presentation_samples import pptx_bytes
@@ -39,6 +39,58 @@ class GroupedRecordTests(TestCase):
 
     def complete(self, doc, text):
         Document.objects.filter(pk=doc.pk).update(status='completed', md_content=text)
+
+    def test_project_group_and_retry_open_the_document_folder_not_a_hidden_tracker_row(self):
+        from kb.views import _editable_tracker_rows
+
+        ArchivePolicy.objects.create(kb=self.kb, enabled=True, registry=True)
+        folder = DocumentFolder.objects.create(kb=self.kb, name="Engineering")
+        key = str(uuid4())
+        for _ in range(2):
+            result = self.upload(["request.txt", "approval.txt"], document_folder=str(folder.pk),
+                                 tracker_upload_key=key).json()
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(result["project_tracker"])
+            target = f"{self.page}?folder={folder.pk}#document-record-{result['item_id']}"
+            self.assertEqual(result["record_url"], target)
+            self.assertContains(self.client.get(target), "轴承 B-17")
+        self.assertEqual(self.tr.items.get().documents.count(), 2)
+        self.assertFalse(_editable_tracker_rows(self.tr, self.kb, self.user).exists())
+        self.assertNotContains(self.client.get(self.tracker), "轴承 B-17")
+
+    def test_old_upload_link_follows_a_visible_group_only_when_the_register_takes_over(self):
+        policy = ArchivePolicy.objects.create(kb=self.kb, enabled=True, registry=False)
+        result = self.upload(["request.txt", "approval.txt"]).json()
+        row = self.tr.rows.get()
+        old = result["record_url"]
+        self.assertEqual(old, f"{self.tracker}?record={row.pk}#record-{row.pk}")
+        self.assertContains(self.client.get(old), "轴承 B-17")
+        policy.registry = True
+        policy.save(update_fields=["registry"])
+        self.assertRedirects(self.client.get(old), f"{self.page}#document-record-{row.item_id}")
+        self.assertEqual(self.client.get(self.tracker, {"record": row.pk, "updates": 1}).status_code, 404)
+        self.assertEqual(self.client.get(self.tracker, {"record": row.pk + 1}).status_code, 404)
+        row.item.documents.filter(original_name="approval.txt").update(status=Document.Status.DISABLED)
+        self.assertEqual(self.client.get(old).status_code, 404)
+
+    def test_project_tracker_keeps_zip_upload_in_documents(self):
+        ArchivePolicy.objects.create(kb=self.kb, enabled=False, registry=True)
+        package = self.archive("package.zip", [("a.txt", "A"), ("b.txt", "B")])
+        result = self.post_files([package]).json()
+        self.assertTrue(result["project_tracker"])
+        self.assertEqual(result["record_url"], f"{self.page}#document-record-{result['item_id']}")
+        self.assertContains(self.client.get(result["record_url"]), "package")
+
+    def test_retry_does_not_link_to_a_group_with_a_hidden_member(self):
+        key = str(uuid4())
+        names = ["a.txt", "b.txt"]
+        original = self.upload(names, tracker_upload_key=key).json()
+        self.tr.items.get().documents.filter(original_name="a.txt").update(status=Document.Status.DISABLED)
+        retry = self.upload(names, tracker_upload_key=key).json()
+        self.assertEqual(retry["item_id"], original["item_id"])
+        self.assertEqual(retry["record_url"], self.page)
+        self.assertEqual(self.client.get(original["record_url"]).status_code, 404)
+        self.assertEqual(self.tr.items.get().documents.count(), 2)
 
     def test_append_from_plain_file_without_tracker_is_idempotent_and_resumes_when_enabled(self):
         from kb.tracker import _queue_backfill

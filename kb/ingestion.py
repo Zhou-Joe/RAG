@@ -190,14 +190,20 @@ def run_next(index_lane=None):
 @contextmanager
 def _cleanup_worker():
     """Retry durable deletions even during long OCR requests and slow index operations."""
+    from time import monotonic
     from django.db import connections
     from .document_cleanup import drain
+    from .record_uploads import expire
     shutdown = threading.Event()
 
     def poll():
+        next_expiry = 0
         while not shutdown.is_set():
             try:
                 drain()
+                if monotonic() >= next_expiry:
+                    next_expiry = monotonic() + 3600
+                    expire()
             except Exception:
                 logger.exception("文档清理队列异常，稍后重试")
             finally:

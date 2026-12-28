@@ -13,11 +13,17 @@ from django.core.files.uploadhandler import MemoryFileUploadHandler, StopFutureH
 class StagedUpload(UploadedFile):
     """Close the writer after each part. Request/ZIP cleanup removes the path."""
 
-    def __init__(self, name, content_type=None, charset=None):
+    def __init__(self, name, content_type=None, charset=None, *, staged_path=None):
         self._cleanup = ExitStack()
+        if staged_path is not None:
+            # A multi-request upload owns this path until the whole record commits.
+            self._path = staged_path
+            super().__init__(None, name, content_type, staged_path.stat().st_size, charset)
+            return
         writer = self._cleanup.enter_context(NamedTemporaryFile(
             dir=settings.FILE_UPLOAD_TEMP_DIR, suffix=".upload", delete_on_close=False,
         ))
+        self._path = writer.name
         super().__init__(writer, name, content_type, 0, charset)
 
     def finish(self, size):
@@ -26,11 +32,11 @@ class StagedUpload(UploadedFile):
         return self
 
     def open_reader(self):
-        return open(self.file.name, "rb")
+        return open(self._path, "rb")
 
     def read(self, size=-1):
         # The upload center also has a single-file structured import.
-        if self.file.closed:
+        if self.file is None or self.file.closed:
             self.file = self._cleanup.enter_context(self.open_reader())
         return self.file.read(size)
 

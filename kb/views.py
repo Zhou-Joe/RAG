@@ -746,20 +746,65 @@ def _derive_unique_slug(original_name: str) -> str:
 
 def _record_upload_context(kb, tracker):
     from hashlib import blake2s
+    from . import archive_tracker
     from .tracker_sheets import readable_sheets
 
     # Designs can start or stop accepting new documents without a raw schema change.
     raw = extraction_fields(kb, tracker)
     designs = readable_sheets(tracker.sheets.filter(auto_include=True, definition__source="documents"))
     designed = [field["label"] for sheet in designs for field in sheet.definition["fields"]]
-    schema = blake2s(repr((raw, designed)).encode(), digest_size=12).hexdigest()
+    project_tracker = archive_tracker.enabled(kb.pk)
+    schema = blake2s(repr((raw, designed, project_tracker)).encode(), digest_size=12).hexdigest()
     return {"upload_key": uuid.uuid4(), "upload_schema": schema, "has_design_fields": bool(designed),
+            "project_tracker": project_tracker,
             "has_raw_fields": bool(raw), "extraction_fields": list(dict.fromkeys(raw + designed))}
 
 
 def _record_upload_options(context):
     from django.template.loader import render_to_string
     return render_to_string("kb/_record_upload_options.html", context)
+
+
+def _group_document_url(kb, item_id):
+    """Locate a saved upload group, including its current folder on a retry or an old link."""
+    from django.urls import reverse
+    from .models import DocumentPlacement
+
+    url = reverse("kb:manage_detail", args=[kb.slug])
+    folder = DocumentPlacement.objects.filter(folder__kb=kb, item_id=item_id).values_list("folder_id", flat=True).first()
+    if folder:
+        url += f"?folder={folder}"
+    return f"{url}#document-record-{item_id}"
+
+
+def _visible_upload_rows(kb, user):
+    """Manual upload groups with every source visible, even if the tracker now lists projects."""
+    from .models import TrackerRow
+    from .tracker_items import visible_uploads
+
+    return TrackerRow.objects.filter(visible_uploads(_scope_docs(kb, user)), tracker__kb=kb,
+                                     tracker__enabled=True, item__tracker__kb=kb, item__project__isnull=True)
+
+
+def _upload_destination(kb, user, ids, *, from_list=False):
+    from django.urls import reverse
+    from . import archive_tracker
+
+    # Project trackers only publish project rows. Upload groups still exist in Documents.
+    project_tracker = archive_tracker.enabled(kb.pk)
+    documents = reverse("kb:manage_detail", args=[kb.slug])
+    if from_list:
+        return documents, project_tracker
+    tracker = reverse("kb:tracker", args=[kb.slug])
+    if len(ids) != 1:
+        return (documents if project_tracker else tracker), project_tracker
+    row_id = _visible_upload_rows(kb, user).filter(item_id=ids[0]).values_list("pk", flat=True).first()
+    if row_id is None:
+        # A retry can refer to a previously saved group whose row is no longer visible.
+        return documents, project_tracker
+    if project_tracker:
+        return _group_document_url(kb, ids[0]), True
+    return f"{tracker}?record={row_id}#record-{row_id}", False
 
 
 def _scope_docs(kb: KnowledgeBase,user=None, *, include_disabled=False):
@@ -1160,8 +1205,9 @@ def manage_list(request):
                             raise ValueError("请分别上传需要按报告拆分的 PDF。")
                         from .tracker_items import upload as upload_items
                         vision = request.POST["page_embed"] == "on" if "page_embed" in request.POST else None
-                        upload_items(kb, request.user, files, request.POST, vision)
-                        return redirect("kb:tracker", slug=kb.slug)
+                        ids = upload_items(kb, request.user, files, request.POST, vision)
+                        target, _ = _upload_destination(kb, request.user, ids)
+                        return redirect(target)
                     docs = _save_individual_uploads(kb, request.user, files, request.POST)
                     messages.success(request, f"已上传手册「{docs[0].original_name}」，正在后台处理。" if len(docs) == 1
                                      else f"已上传 {len(docs)} 份文档，正在后台处理…")
@@ -1351,7 +1397,7 @@ def manage_detail(request, slug):
     from .tracker_items import TrackerUnavailable, accepts_items, appendable_rows
     # ---------- 上传：所有文件保留在用户选择的知识库 ----------
     # 结构化业务数据导入保留独立入口，不再因文件扩展名自动切换流程。
-    if request.method == "POST" and request.FILES.get("file"):
+    if request.method == "POST" and (request.FILES.get("file") or "record_transfer" in request.POST):
         if not can_upload:
             denied = "该知识库为只读（通用库由全局管理员维护），无法上传。"
             if request.headers.get("x-requested-with") == "XMLHttpRequest":
@@ -1362,22 +1408,25 @@ def manage_detail(request, slug):
         try:
             from .tracker_archives import is_zip
             files = request.FILES.getlist("file")
-            if request.POST.get("record_mode", "individual") != "individual" or any(is_zip(file) for file in files):
+            if ("record_transfer" in request.POST or request.POST.get("record_mode", "individual") != "individual"
+                    or any(is_zip(file) for file in files)):
                 if request.POST.get("split_pdf_reports") == "1":
                     raise ValueError("请分别上传需要按报告拆分的 PDF。")
-                from .tracker_items import upload as upload_items
-                ids = upload_items(kb, request.user, files, request.POST,
-                                   request.POST["page_embed"] == "on" if "page_embed" in request.POST else None)
-                from django.urls import reverse
-                from .models import TrackerRow
+                vision = request.POST["page_embed"] == "on" if "page_embed" in request.POST else None
+                if "record_transfer" in request.POST:
+                    from .record_uploads import transfer
+                    progress = transfer(kb, request.user, request.POST, request.FILES.getlist("part"), vision)
+                    if "item_id" not in progress:
+                        return JsonResponse({"ok": True, **progress})
+                    ids = [progress["item_id"]]
+                else:
+                    from .tracker_items import upload as upload_items
+                    ids = upload_items(kb, request.user, files, request.POST, vision)
                 from_list = request.POST.get("record_mode") == "append" and request.POST.get("target_document")
-                target = reverse("kb:manage_detail" if from_list else "kb:tracker", args=[slug])
-                if len(ids) == 1 and not from_list:
-                    row_id = TrackerRow.objects.filter(tracker__kb=kb, item_id=ids[0]).values_list("pk", flat=True).first()
-                    if row_id:
-                        target += f"?record={row_id}#record-{row_id}"
+                target, project_tracker = _upload_destination(kb, request.user, ids, from_list=from_list)
                 if is_ajax:
-                    return JsonResponse({"ok": True, "item_id": ids[0], "item_ids": ids, "record_url": target})
+                    return JsonResponse({"ok": True, "item_id": ids[0], "item_ids": ids, "record_url": target,
+                                         "project_tracker": project_tracker})
                 return redirect(target)
             docs = _save_individual_uploads(kb, request.user, files, request.POST)
             msg = (f"已上传「{docs[0].original_name}」，正在后台处理…" if len(docs) == 1
@@ -2417,6 +2466,14 @@ def _tracker_page(request, kb, tracker, docs, scoped_rows, fields, can_manage, *
             raise Http404("记录不存在")
         filtered = filtered.filter(pk=int(focus_id))
         if not filtered.exists():
+            # Old upload links (or a register enabled between POST and GET) may
+            # refer to a manual group. Never reveal a partial or foreign group.
+            from . import archive_tracker
+            if request.method == "GET" and set(request.GET) == {"record"} and archive_tracker.enabled(kb.pk):
+                item_id = (_visible_upload_rows(kb, request.user).filter(pk=int(focus_id))
+                           .values_list("item_id", flat=True).first())
+                if item_id:
+                    return redirect(_group_document_url(kb, item_id))
             raise Http404("记录不存在")
     from django.db.models import Case, When
     mapped = mapped_time(fields)

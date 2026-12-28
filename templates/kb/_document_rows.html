@@ -1,6 +1,6 @@
 {% for entry in document_entries %}
   {% if entry.record_name is not None %}
-    <div class="doc-item record-entry" data-entry-id="{{ entry.key }}" data-status="{% if entry.processing %}indexing{% elif entry.failed %}failed{% elif entry.disabled and not entry.completed %}disabled{% else %}completed{% endif %}">
+    <div class="doc-item record-entry" id="document-{{ entry.key }}" data-entry-id="{{ entry.key }}" data-status="{% if entry.processing %}indexing{% elif entry.failed %}failed{% elif entry.disabled and not entry.completed %}disabled{% else %}completed{% endif %}">
       <div class="doc-main">
         <a class="doc-name record-open" href="{% url 'kb:document_html' entry.opening_source.pk %}">
           <span class="record-icon"><svg class="kb-ui-icon" aria-hidden="true"><use href="#kb-i-folder"></use></svg></span>

@@ -221,10 +221,8 @@ def _item_for_upload(kb, tracker, user, title, target_id, target_doc):
     return item
 
 
-def upload(kb, user, files, post, page_embed):
-    from .views import _create_manual_document
-    from .pipeline import process_document_async
-    from .tracker_archives import expanded_uploads, is_zip
+def upload_target(kb, user, post):
+    """Apply the same record and permission checks to direct and staged requests."""
     mode = post.get("record_mode", "individual")
     if mode not in ("individual", "group", "append"):
         raise ValueError("请选择登记方式。")
@@ -256,9 +254,28 @@ def upload(kb, user, files, post, page_embed):
         raise ValueError("上传标识无效，请刷新后重试。") from None
     if not supports_item_uploads(kb):
         raise TrackerUnavailable("只有手动上传的文档库支持将文件合为一条记录。")
-    enabled_trackers = KbTracker.objects.filter(kb=kb, enabled=True)
-    if target_doc is None and not enabled_trackers.exists():
+    if target_doc is None and not KbTracker.objects.filter(kb=kb, enabled=True).exists():
         raise TrackerUnavailable("请先启用文档追踪表。")
+    return mode, title, target_id, target_doc, key
+
+
+def existing_upload(kb, user, key, target_id, target_doc):
+    previous = Document.objects.select_related("tracker_item__tracker").filter(tracker_upload_key=key).first()
+    if previous is None:
+        return None
+    item = previous.tracker_item
+    if (previous.uploaded_by_id != user.pk or not item or item.tracker.kb_id != kb.pk
+            or (target_id is not None and not item.tracker.rows.filter(pk=target_id, item=item).exists())
+            or (target_doc is not None and not item.documents.filter(pk=target_doc).exists())):
+        raise ValueError("上传标识已使用，请重新选择文件。")
+    return item.pk
+
+
+def upload(kb, user, files, post, page_embed):
+    from .views import _create_manual_document
+    from .pipeline import process_document_async
+    from .tracker_archives import expanded_uploads, is_zip
+    mode, title, target_id, target_doc, key = upload_target(kb, user, post)
     created, ids = [], []
     with expanded_uploads(files) as batches:
         from .spreadsheet_rows import checked_mode
@@ -278,21 +295,16 @@ def upload(kb, user, files, post, page_embed):
                     # The document list also supports grouping without turning on AI extraction.
                     tracker, _ = KbTracker.objects.select_for_update().get_or_create(kb=kb, defaults={"enabled": False})
                 else:
-                    tracker = enabled_trackers.select_for_update().first()
+                    tracker = KbTracker.objects.select_for_update().filter(kb=kb, enabled=True).first()
                 if tracker is None or not supports_item_uploads(kb):
                     raise TrackerUnavailable("此知识库当前无法登记文档记录。")
                 from .document_folders import upload_folder
                 from .models import DocumentPlacement
                 folder = upload_folder(kb, post.get("document_folder")) if mode != "append" else None
                 for name, members, group_key in groups:
-                    previous = Document.objects.select_related("tracker_item").filter(tracker_upload_key=group_key).first()
+                    previous = existing_upload(kb, user, group_key, target_id, target_doc)
                     if previous:
-                        if (previous.uploaded_by_id != user.pk or not previous.tracker_item_id
-                                or previous.tracker_item.tracker_id != tracker.pk
-                                or (target_id is not None and not tracker.rows.filter(pk=target_id, item_id=previous.tracker_item_id).exists())
-                                or (target_doc is not None and not previous.tracker_item.documents.filter(pk=target_doc).exists())):
-                            raise ValueError("上传标识已使用，请重新选择文件。")
-                        ids.append(previous.tracker_item_id)
+                        ids.append(previous)
                         continue
                     item = _item_for_upload(kb, tracker, user, name, target_id, target_doc)
                     if folder:
